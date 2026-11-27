@@ -106,17 +106,18 @@ func TestResourceQuotaOnlyEmitsConfiguredCaps(t *testing.T) {
 }
 
 func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "acme"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:        "acme",
-			ResourcePool:     "h800",
-			NominalQuota:     8,
-			BorrowLimit:      4,
-			PreemptionPolicy: "Never",
-		},
-	}
-	cq := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800")
+	cq := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:          "acme",
+		Namespace:          "acme",
+		QueueName:          "train",
+		ResourcePool:       "h800",
+		WithinClusterQueue: "Never",
+		Flavors: []FlavorQuota{{
+			Name:        "h800",
+			NominalGPU:  8,
+			BorrowLimit: 4,
+		}},
+	})
 	if cq.GetName() != "acme-train" {
 		t.Fatalf("name = %q", cq.GetName())
 	}
@@ -151,10 +152,20 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	if borrowPolicy != "LowerPriority" {
 		t.Fatalf("borrowWithinCohort.policy = %q, want LowerPriority", borrowPolicy)
 	}
-	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
-	_ = nsSel
 
-	cohortCQ := ClusterQueueWithCohort(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	cohortCQ := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:    "acme",
+		Namespace:    "acme",
+		QueueName:    "train",
+		ResourcePool: "h800",
+		Cohort:       wellknown.CohortName("org-a"),
+		CohortLabel:  "org-a",
+		Flavors: []FlavorQuota{{
+			Name:        "h800",
+			NominalGPU:  8,
+			BorrowLimit: 4,
+		}},
+	})
 	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohortName"); got != "kp-cohort-org-a" {
 		t.Fatalf("v1beta2 cohortName = %q, want kp-cohort-org-a", got)
 	}
@@ -164,7 +175,19 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	if got := cohortCQ.GetLabels()[wellknown.LabelCohort]; got != "org-a" {
 		t.Fatalf("cohort label = %q, want org-a", got)
 	}
-	v1b1CQ := ClusterQueueWithCohort(VersionsFor("v1beta1").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	v1b1CQ := ClusterQueue(VersionsFor("v1beta1").ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:    "acme",
+		Namespace:    "acme",
+		QueueName:    "train",
+		ResourcePool: "h800",
+		Cohort:       wellknown.CohortName("org-a"),
+		CohortLabel:  "org-a",
+		Flavors: []FlavorQuota{{
+			Name:        "h800",
+			NominalGPU:  8,
+			BorrowLimit: 4,
+		}},
+	})
 	if got, _, _ := unstructured.NestedString(v1b1CQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
 		t.Fatalf("v1beta1 cohort = %q, want kp-cohort-org-a", got)
 	}
@@ -240,19 +263,19 @@ func TestResourceFlavorWithTaintsAndClusterQueueMultiFlavorStopPolicy(t *testing
 		t.Fatalf("unexpected toleration entry: %+v", tol0)
 	}
 
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "spot-overflow", Namespace: "acme"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:     "acme",
-			ResourcePool:  "tidal-h800",
-			FallbackPools: []string{"elastic-h800"},
-			QuotaMode:     workspacev1alpha1.QueueQuotaModeDynamicPool,
+	cq := ClusterQueue(v.ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:    "acme",
+		Namespace:    "acme",
+		QueueName:    "spot-overflow",
+		ResourcePool: "tidal-h800",
+		Cohort:       "kp-cohort-org",
+		CohortLabel:  "org",
+		Flavors: []FlavorQuota{
+			{Name: "tidal-h800", NominalGPU: 0, BorrowLimit: 16},
+			{Name: "elastic-h800", NominalGPU: 8, BorrowLimit: 16},
 		},
-	}
-	cq := ClusterQueueWithOptions(v.ClusterQueue, q, "spot-overflow", "kp-cohort-org", "org", []FlavorQuota{
-		{Name: "tidal-h800", NominalGPU: 0, BorrowLimit: 16},
-		{Name: "elastic-h800", NominalGPU: 8, BorrowLimit: 16},
-	}, "None")
+		StopPolicy: "None",
+	})
 	stopPolicy, _, _ := unstructured.NestedString(cq.Object, "spec", "stopPolicy")
 	if stopPolicy != "None" {
 		t.Fatalf("stopPolicy = %q, want None", stopPolicy)
@@ -291,11 +314,9 @@ func TestCohortAndLogicalOnDemandAndSpotClusterQueues(t *testing.T) {
 	zero := int32(0)
 	borrow32 := int32(32)
 	thresh := wellknown.DefaultBorrowMaxPriorityThreshold
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "ondemand", Namespace: "ws-alpha"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "ws-alpha"},
-	}
-	cqOnDemand := ClusterQueueWithSpec(v.ClusterQueue, q, &ClusterQueueSpecOptions{
+	cqOnDemand := ClusterQueue(v.ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:                  "ws-alpha",
+		Namespace:                  "ws-alpha",
 		QueueName:                  "ondemand",
 		Cohort:                     "root-gpu-pool",
 		QueueClass:                 wellknown.QueueClassOnDemand,
@@ -320,11 +341,9 @@ func TestCohortAndLogicalOnDemandAndSpotClusterQueues(t *testing.T) {
 		t.Fatalf("unexpected ondemand gpu quota entry: %+v", gpuEntry)
 	}
 
-	qSpot := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "spot", Namespace: "ws-alpha"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "ws-alpha"},
-	}
-	cqSpot := ClusterQueueWithSpec(v.ClusterQueue, qSpot, &ClusterQueueSpecOptions{
+	cqSpot := ClusterQueue(v.ClusterQueue, &ClusterQueueSpecOptions{
+		Workspace:                "ws-alpha",
+		Namespace:                "ws-alpha",
 		QueueName:                "spot",
 		Cohort:                   "root-gpu-pool",
 		QueueClass:               wellknown.QueueClassSpot,

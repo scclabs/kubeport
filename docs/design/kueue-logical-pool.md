@@ -1,7 +1,7 @@
 # 统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度架构设计
 
-- **所属模块**：`apis/workspace` / `apis/metering` / `apis/wellknown`（跨模块契约）、`pkg/kubeutil`（无状态调度与准入守卫）、`modules/workspace`（`ComputeCohort` / `ResourcePool` / `Workspace` / `Queue` 与 Kueue `v1beta2` 投影）、`modules/devbox` / `modules/train` / `modules/infer` / `modules/rl`（工作负载解耦与默认入队）、`modules/metering`（真实落地供给归因）、`apiserver/inventory`（逻辑容量视图）、`kubeport-cloud`（按卡逻辑保底合约与超额核销）
-- **核心设计原则**：**全面采用统一公有云模式与 100% Kueue 逻辑保底（零物理节点租户硬绑定）——以 `ResourceFlavor` 表达“硬件卡型 × RDMA × 供给形态（`ondemand` / `tidal` / `iaas-spot`）”，以全局 `ComputeCohort` 单点承载公共弹性配额（扣减 N+1 热备）与动态潮汐总容量，每个 `Workspace` 自动维护 `ondemand`（保底+弹性合一）与 `spot`（瀑布流）两条托管队列。私有化场景直接复用同一底座，通过 `lendingLimit`、低价/免费 `spot` 填谷与内部预算钱包实现 90%+ 利用率与预算分配。**
+- **所属模块**：`apis/workspace` / `apis/metering` / `apis/wellknown`（跨模块契约）、`pkg/kubeutil`（无状态调度与准入守卫）、`modules/workspace`（`Workspace` / `ResourcePool` / `InstanceType` 与 `CohortProjectionReconciler` 内部投影 Kueue `v1beta2` `Cohort`/`ResourceFlavor`/`ClusterQueue`/`LocalQueue`）、`modules/devbox` / `modules/train` / `modules/infer` / `modules/rl`（工作负载解耦与默认入队）、`modules/metering`（真实落地供给归因）、`apiserver/inventory`（逻辑容量视图）、`kubeport-cloud`（按卡逻辑保底合约与超额核销）
+- **核心设计原则**：**全面采用统一公有云模式与 100% Kueue 逻辑保底（零物理节点租户硬绑定）——以 `ResourceFlavor` 表达“硬件卡型 × RDMA × 供给形态（`ondemand` / `tidal` / `iaas-spot`）”，由控制器内部投影全局根 Kueue `Cohort`（`root-gpu-pool`）单点承载公共弹性配额（扣减 `ResourcePool.status.hotSpareGPU` N+1 热备）与动态潮汐总容量，每个 `Workspace` 直接维护 `ondemand`（保底+弹性合一）与 `spot`（瀑布流）及可选 `subQueues` 托管队列（不再独立暴露 `Queue` 与 `ComputeCohort` CRD）。私有化场景直接复用同一底座，通过 `lendingLimit`、低价/免费 `spot` 填谷与内部预算钱包实现 90%+ 利用率与预算分配。**
 
 ---
 
@@ -22,25 +22,23 @@
 | **私有化团队高利用率** | 团队间 `lendingLimit: nil`（闲置 100% 出借）+ 低价/免费 `spot` 填谷 + 夜间潮汐并网 | 空闲保底随时借出、需要时 `reclaimWithinCohort: Any` 秒级收回，利用率拉升至 90%+ |
 | **私有化预算与公平控制** | 配合 `kubeport-cloud` 内部钱包配额 + 阶梯费率（`ondemand=1x, tidal=0.3x, spot=0.1x/0`）+ `borrowLimitGPUs` | 价格杠杆与硬借用上限比调度层 FairSharing 更能治本，避免“先占坑空占”且无需维护双抢占引擎 |
 
-> 如遇极少数千卡级多事业部需优先内部借用，仅需在根 `ComputeCohort` 下通过 `spec.parentCohort` 建立子 `ComputeCohort` 即可，无需改动调度语义。
-
 ---
 
 ## 2. 四层解耦架构全景
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. 租户工作空间层 (Workspace · 自动托管双队列)"]
-        WS["Workspace (如 ws-alpha)<br/>spec.cohort: root-gpu-pool<br/>spec.computeQuotas: [h800-rdma: guaranteed=16, borrow=32]<br/>spec.spotQuota: [h800-rdma: borrow=32, tidal=true]"]
+    subgraph L1["1. 租户工作空间层 (Workspace · 内建队列与可选 subQueues)"]
+        WS["Workspace (如 ws-alpha)<br/>spec.computeQuotas: [h800-rdma: guaranteed=16, borrow=32]<br/>spec.spotQuota: [h800-rdma: borrow=32, tidal=true]"]
         LQ1["LocalQueue: ondemand<br/>(DevBox / InferService / 正价 TrainJob·RLJob)"]
         LQ2["LocalQueue: spot<br/>(preemptible TrainJob·RLJob·Benchmark / 离线推理)<br/>硬禁止 DevBox 与非抢占 InferService"]
-        WS -- 自动物化 --> LQ1 & LQ2
+        WS -- WorkspaceReconciler 自动投影 --> LQ1 & LQ2
     end
 
-    subgraph L2["2. Kueue v1beta2 逻辑配额与 Cohort 层"]
+    subgraph L2["2. Kueue v1beta2 逻辑配额与内部 Cohort 投影层"]
         CQ1["ClusterQueue: ws-alpha-ondemand<br/>单 resourceGroup 挂载全部授权卡型 *-ondemand Flavor<br/>nominalQuota=16 (纯弹性=0), borrowingLimit=32, lendingLimit=nil/0<br/>reclaim: Any | borrow: LowerPriority (maxPriorityThreshold: -100)"]
         CQ2["ClusterQueue: ws-alpha-spot<br/>单 resourceGroup 瀑布流: ondemand → tidal → iaas-spot<br/>nominalQuota=0, borrowingLimit=32 | preemption: Never<br/>flavorFungibility: MayStopSearch / TryNextFlavor"]
-        COH["ComputeCohort (CRD) ──► Kueue Cohort (v1beta2)<br/>root-gpu-pool (支持可选 parentCohort 层级扩展)<br/>• h800-rdma-ondemand: 公共弹性 = max(0, 健康卡 - N+1热备 - Σ保底)<br/>• h800-rdma-tidal: 实时潮汐在线卡 (PreDrain/Offline 自动归 0)<br/>• h800-rdma-iaas-spot: 公有云竞价机扩容上限"]
+        COH["CohortProjectionReconciler ──► Kueue Cohort (v1beta2)<br/>root-gpu-pool (直接汇总 Node + ResourcePool + Workspace)<br/>• h800-rdma-ondemand: 公共弹性 = max(0, 健康卡 - hotSpareGPU - Σ保底)<br/>• h800-rdma-tidal: 实时潮汐在线卡 (PreDrain/Offline 自动归 0)<br/>• h800-rdma-iaas-spot: 公有云竞价机扩容上限"]
         LQ1 --> CQ1 --> COH
         LQ2 --> CQ2 --> COH
     end
@@ -115,33 +113,32 @@ preemption:
 
 ## 5. CRD 模型设计与容量安全不变量
 
-### 5.1 `ComputeCohort`（集群级配额大盘与热备守卫）
+### 5.1 `CohortProjectionReconciler`（内部根 Cohort 合成与热备守卫）
 
-`ComputeCohort`（`workspace.scclabs.dev/v1alpha1`, `shortName=cc`）由 `ComputeCohortReconciler` 调谐，并投影为 Kueue `Cohort` 与全量关联 `ResourceFlavor`：
+集群不再暴露独立的 `ComputeCohort` CRD，改为由 `CohortProjectionReconciler` 直接聚合全集群健康 `Node`、`ResourcePool` 与 `Workspace` 配额声明，在内部自动投影为 Kueue 根 `Cohort`（`root-gpu-pool`）与全量关联 `ResourceFlavor`：
 
 - **容量安全不变量**（按硬件族 `(gpuModel, rdma)` 独立校验）：
   $$\sum_{\text{ws} \in \text{Cohort}} G_{\text{ws}} + E_{\text{cohort}} \le C_{\text{healthy}} - R_{\text{hotSpare}}$$
-  其中 $C_{\text{healthy}}$ 为满足 `Ready && !Unschedulable && !HasTaint(node-warming)` 的常规池物理卡数，$R_{\text{hotSpare}} = \text{hotSpareNodes} \times \text{GPUsPerNode}$：
-  1. **单机故障（故障卡 $\le R_{\text{hotSpare}}$）**：热备池自动吸收，租户保底与公共弹性额度零折损（`Phase=Ready`, `CapacityInvariantHeld=True`）；
-  2. **连片故障突破热备（$C_{\text{healthy}} - R_{\text{hotSpare}} < \sum G_{\text{ws}} \le C_{\text{healthy}}$）**：自动将根 `Cohort` 公共弹性配额 $E_{\text{cohort}}$ 刹车压降至 $C_{\text{healthy}} - \sum G_{\text{ws}}$（`Phase=Degraded`），阻止新弹性/Spot 假准入；
-  3. **极端缺卡（$C_{\text{healthy}} < \sum G_{\text{ws}}$）**：$E_{\text{cohort}} = 0$、`CapacityInvariantHeld=False`、`Phase=Oversubscribed`，触发告警事件通知人工扩容。
-- **潮汐容量单点真相**：所有潮汐池 `status.schedulableGPU` 唯一汇总写入 `ComputeCohort` 上 `*-tidal` Flavor 的 `EffectiveCohortGPUs` 并投影到 Kueue `Cohort`，彻底消除旧版多租户 `DynamicPool` 造成的 N 倍配额虚增。
+  其中 $C_{\text{healthy}}$ 为满足 `Ready && !Unschedulable && !HasTaint(node-warming)` 的常规池物理卡数，$R_{\text{hotSpare}}$ 汇总各 `ResourcePool.status.hotSpareGPU`：
+  1. **单机故障（故障卡 $\le R_{\text{hotSpare}}$）**：热备池自动吸收，租户保底与公共弹性额度零折损（`CapacityInvariantHeld=True`）；
+  2. **连片故障突破热备（$C_{\text{healthy}} - R_{\text{hotSpare}} < \sum G_{\text{ws}} \le C_{\text{healthy}}$）**：自动将根 `Cohort` 公共弹性配额 $E_{\text{cohort}}$ 刹车压降至 $C_{\text{healthy}} - \sum G_{\text{ws}}$，阻止新弹性/Spot 假准入；
+  3. **极端缺卡（$C_{\text{healthy}} < \sum G_{\text{ws}}$）**：$E_{\text{cohort}} = 0$、`CapacityInvariantHeld=False`，记录告警事件并触发扩容提示。
+- **潮汐容量单点真相**：所有潮汐池 `status.schedulableGPU` 由 `CohortProjectionReconciler` 唯一汇总投影到 Kueue 根 `Cohort` 下 `*-tidal` Flavor 的弹性配额中，彻底消除旧版多租户 `DynamicPool` 造成的 N 倍配额虚增。
 - **未来演进（Kueue v0.20+ DQO）**：纯函数计算包 `modules/workspace/pkg/capacity` 与 Kueue 写入层解耦，未来可直接切换至 `CapacityProvider` 对接原生 DQO。
 
-### 5.2 `Workspace` 逻辑保底与自动托管双队列
+### 5.2 `Workspace` 逻辑保底与内建双队列/子队列
 
-`Workspace.spec` 新增 `computeQuotas[]`、`spotQuota` 与 `managedQueues`：
-- **自动双队列**：当启用托管队列（或声明 `computeQuotas`/`spotQuota` 且集群存在 `ComputeCohort`）时，`WorkspaceReconciler` 自动在 `{ws}` Namespace 维护：
-  - `Queue: {ws}/ondemand`（`queueClass: OnDemand`）：包含该 Workspace 已分配或同 Cohort 可用的全部 `*-ondemand` Flavor，按 `computeQuotas` 写入 `nominalQuota`（未声明为 `0`）、`borrowLimit` 与 `lendingLimit`；
-  - `Queue: {ws}/spot`（`queueClass: Spot`）：对每个硬件族按 `*-ondemand → *-tidal → *-iaas-spot` 瀑布流排序，`nominalQuota: 0`、`flavorFungibility: {whenCanBorrow: MayStopSearch, whenCanPreempt: TryNextFlavor}`、抢占全 `Never`。
-- **强合规兼容过渡**：`ResourcePool.spec.reservedForWorkspaces` 与 `spec.autoAllocate` 保留过渡兼容并标记为 Deprecated，推荐全部新业务使用 `Workspace.spec.computeQuotas` 逻辑保底。
+不再暴露独立 `Queue` CRD。每个 `Workspace` 由 `WorkspaceReconciler` 直接在 `{ws}` Namespace 维护以下 Kueue 队列pair（队列实时状态投影至 `Workspace.status.queues[]`）：
+- **内建 `ondemand` 队列（`queueClass: OnDemand`）**：包含该 Workspace 可用的全部 `*-ondemand` Flavor，按 `spec.computeQuotas` 写入 `nominalQuota`（未声明为 `0`）、`borrowLimit` 与 `lendingLimit`；
+- **内建 `spot` 队列（`queueClass: Spot`）**：受 `spec.spotQuota` 控制，对每个硬件族按 `*-ondemand → *-tidal → *-iaas-spot` 瀑布流排序，`nominalQuota: 0`、`flavorFungibility: {whenCanBorrow: MayStopSearch, whenCanPreempt: TryNextFlavor}`、抢占全 `Never`；
+- **可选 `spec.subQueues[]`**：当工作空间内部需要划分不同业务组子队列时，声明 `WorkspaceSubQueue`（`name` / `queueClass` / `borrowLimitByFlavor`），由同一 reconciler 直接投影独立 `ClusterQueue` + `LocalQueue`。
 
 ---
 
 ## 6. 潮汐四阶段闭环与工作负载无感解耦
 
 1. **Stage 01 物理硬隔离**：潮汐节点原子带 `capacity.scclabs.dev/provisioning=tidal` 与 `workspace.scclabs.dev/tidal=true:NoSchedule`；`cq-<ws>-ondemand` 不包含 `*-tidal` Flavor。
-2. **Stage 02 根 Cohort 实时同步**：`ComputeCohortReconciler` 监听 `ResourcePool` 与 `Node`，将实时可用卡数同步至根 `Cohort` 的 `*-tidal` 配额。
+2. **Stage 02 根 Cohort 实时同步**：`CohortProjectionReconciler` 监听 `ResourcePool` 与 `Node`，将实时可用卡数同步至根 `Cohort` 的 `*-tidal` 配额。
 3. **Stage 03 门禁冻结（T−60m `PreDrain`）**：`ResourcePool` 进入 `PreDrain` 时 `schedulableGPU` 置 `0` → 根 `Cohort` `*-tidal` 配额即刻归 `0`（不驱逐在跑任务，彻底拦截新任务准入）；作业如配置 `maxRuntimeSeconds`，控制器自动写入 `kueue.x-k8s.io/max-exec-time-seconds` 标签约束窗口上限。
 4. **Stage 04 优雅排空与跨池自动续训（T−15m `Draining`）**：
    - `ResourcePoolReconciler` 对潮汐节点执行 `cordon` 并打标 `workspace.scclabs.dev/tidal-cordoned=<pool>`（次晚通过 `NodeWarmingReady` 后仅对带该注解节点 `uncordon`，绝不误解封坏机）；
@@ -162,7 +159,7 @@ Pod 在使用逻辑队列（未指定物理独占池，或投递至 `spot` 多 F
 1. **物理计量双维度（`apis/metering` + `modules/metering`）**：`UsageRecordSpec` 扩展 `queueClass`（`ondemand | spot`）与 `actualProvisioning`（从落点 Node 实时采集 `ondemand | tidal | iaas-spot`），既保证对客户按队列契约结算，又支持平台精细核算沉没闲置毛利与云 IaaS 成本。
 2. **RDMA 感知的规格自动推导（`pkg/nodealloc` + `modules/workspace`）**：节点探测在普通规格（`gpu-{slug}-{n}x`）基础上，当节点启用 RDMA（`network.scclabs.dev/rdma=true`）时同步合成带高速互联标识的规格（`gpu-{slug}-rdma-{n}x`，`spec.rdma: true`），确保租户保底/借用配额的 `(gpuModel, rdma)` 维度与实例规格 `InstanceType` 一一对齐。
 3. **防碎片按节点离散槽位与 Spot 可抢占核算（`modules/workspace` + `apiserver/inventory`）**：
-   - `ResourcePoolReconciler` 维护 `ResourcePool.status.nodeSlots`（各节点空闲 CPU/内存/GPU，与按稳态按需语义剥离出 `reclaimableSpotGPU`——仅统计普通按需节点上可被按需/保底工作负载抢占的 `kp-spot-opportunistic` / Spot-Tidal Pod）；
+   - `ResourcePoolReconciler` 维护 `ResourcePool.status.nodeSlots`（各节点空闲 CPU/内存/GPU，与按稳态按需语义剥离出 `reclaimableSpotGPU`——仅统计普通按需节点上可被按需/保底工作负载抢占的 `kp-spot-opportunistic` / Spot-Tidal Pod）与 `status.hotSpareGPU`；
    - `WorkspaceReconciler` 持续汇总工作空间内活跃的非 Spot GPU Pod 用量写入 `Workspace.status.allocatedGPUs[familyKey]`，与 `ComputeQuota`（`guaranteedGPUs + borrowLimitGPUs`）计算逻辑配额余量 `remainingGPUs`；
    - 对于任意 `InstanceType`（单实例需 `g` 卡），结合工作空间允许访问的资源池节点槽位执行离散装箱与逻辑配额交集：
      $$\text{Startable}(w, t) = \min\Big(\lfloor \frac{\text{WorkspaceQuotaRemaining}(w, t)}{g} \rfloor,\ \sum_{n \in \text{allowed}(w)} \text{DiscreteFit}(n, t) + \text{ReclaimableSpotSlots}(w, t)\Big)$$
@@ -170,7 +167,7 @@ Pod 在使用逻辑队列（未指定物理独占池，或投递至 `spot` 多 F
      - `available`：`startable > 0`，可立即调度启动；
      - `queue_required`：`startable == 0` 且单实例规格未超过工作空间最大配额上限（集群忙碌、多卡跨节点碎片化或工作空间当前配额暂满），提交后进入 Kueue `LocalQueue` 排队等待；
      - `exceeds_quota`：`g > ceilingGPUs`（工作空间逻辑配额上限为 0 或小于单实例所需卡数），前端直接禁选。
-4. **`kubeport-cloud` 按卡购买逻辑保底**：支持按卡起购/续费/退订（通过 `ComputeCohort.status.flavors[].sellableGuaranteeGPUs` 校验余量，幂等 `PATCH Workspace.spec.computeQuotas`），并在账单核销中区分保底内核销与超额弹性计费。
+4. **`kubeport-cloud` 按卡购买逻辑保底**：支持按卡起购/续费/退订（通过 `ResourcePool.status` 扣减 `hotSpareGPU` 与已分配 `Workspace.spec.computeQuotas` 校验可售保证余量，幂等 `PATCH Workspace.spec.computeQuotas`），并在账单核销中区分保底内核销与超额弹性计费。
 
 ---
 
@@ -178,13 +175,14 @@ Pod 在使用逻辑队列（未指定物理独占池，或投递至 `spot` 多 F
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1
-kind: ComputeCohort
+kind: ResourcePool
 metadata:
-  name: root-gpu-pool
+  name: elastic-h800-rdma
 spec:
-  displayName: "集群统一算力共享池"
-  hotSpareDefaults:
-    defaultNodes: 1
+  displayName: "H800 RDMA 按需物理池"
+  provisioning: ondemand
+  gpuModel: h800
+  rdmaEnabled: true
 ---
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: Workspace
@@ -192,8 +190,6 @@ metadata:
   name: ws-alpha
 spec:
   displayName: "Alpha 研发团队"
-  cohort: root-gpu-pool
-  managedQueues: true
   computeQuotas:
     - gpuModel: h800
       rdma: true
@@ -205,4 +201,9 @@ spec:
     allowIaaSSpot: true
     borrowLimitByFlavor:
       h800-rdma: 32
+  subQueues:
+    - name: train-high
+      queueClass: OnDemand
+      borrowLimitByFlavor:
+        h800-rdma: 16
 ```

@@ -1,18 +1,14 @@
 /**
  * Volcengine Machine Learning Platform (MLP) Full-Page Resource Group
  * (`ResourcePool`) Creation Flow:
- *   - Section 1: Basic Info (`name`, `displayName`, pool mode cards
- *     `Dedicated` / `SharedDevBox`, billing mode pills).
- *   - Section 2: Resource Specs & Network — loads cluster `InstanceType` CRDs,
- *     prioritizes whole-node ResourceSpecs (`spec.isResourceSpec === true`) as
+ *   - Section 1: Basic Info (`name`, `displayName`, `provisioning` tier, `hotSpareNodes`).
+ *   - Section 2: Resource Specs & Network — loads cluster `InstanceType` CRDs as
  *     multi-select visual cards, plus RDMA fabric toggle.
  *   - Section 3: Node Selection & Taints (`nodeSelector` KV + optional `taints`).
- *   - Section 4: Workspace Isolation (shared across all workspaces vs reserved
- *     for selected workspaces).
  *   - Sticky bottom footer with live configuration summary + Cancel / Create.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createKind, listFull, listSpecPrices, v1CollectionPath, type ProjectedObject } from "../api";
 import { useI18n } from "../i18n";
 import { notify } from "../toast";
@@ -28,7 +24,6 @@ interface SpecCardItem {
   gpuType: string;
   cpu: number;
   memory: string;
-  isResourceSpec: boolean;
   unitPrice: string;
   currency: string;
   metric: string;
@@ -45,11 +40,11 @@ interface TaintRow {
   effect: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
 }
 
-const BILLING_MODES = [
-  { id: "subscription", zh: "包年包月", en: "Subscription" },
-  { id: "elastic", zh: "按量弹性", en: "Elastic (Pay-as-you-go)" },
-  { id: "spot", zh: "抢占式实例", en: "Spot" },
-  { id: "free", zh: "内部免费共享", en: "Free / Shared" },
+const PROVISIONING_TIERS = [
+  { id: "ondemand", zh: "按需物理池 (OnDemand)", en: "OnDemand" },
+  { id: "shared-devbox", zh: "高密开发机池 (SharedDevBox)", en: "SharedDevBox" },
+  { id: "tidal", zh: "潮汐混部池 (Tidal)", en: "Tidal" },
+  { id: "iaas-spot", zh: "云竞价实例池 (IaaS Spot)", en: "IaaS Spot" },
 ] as const;
 
 export function ResourcePoolCreatePage({
@@ -70,31 +65,21 @@ export function ResourcePoolCreatePage({
   const [targetCluster, setTargetCluster] = useState(
     () => initialCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
   );
-  const [clusterWorkspaces, setClusterWorkspaces] = useState<string[]>(() => fleet.workspaces);
   const prevClusterRef = useRef(targetCluster);
 
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
   const [displayName, setDisplayName] = useState("");
-  const [poolMode, setPoolMode] = useState<"Dedicated" | "SharedDevBox">("Dedicated");
-  const [billingMode, setBillingMode] = useState<string>("elastic");
-  const [billingTouched, setBillingTouched] = useState(false);
+  const [provisioning, setProvisioning] = useState<string>("ondemand");
   const [rdmaEnabled, setRdmaEnabled] = useState(false);
 
   const [specs, setSpecs] = useState<SpecCardItem[]>([]);
   const [loadingSpecs, setLoadingSpecs] = useState(true);
   const [selectedSpecs, setSelectedSpecs] = useState<string[]>([]);
-  const [showAllSlices, setShowAllSlices] = useState(false);
   const [customSpecInput, setCustomSpecInput] = useState("");
 
   const [selectors, setSelectors] = useState<KVRow[]>([]);
   const [taints, setTaints] = useState<TaintRow[]>([]);
-  const [allocMode, setAllocMode] = useState<"manual" | "auto">("manual");
-  const [autoFlavor, setAutoFlavor] = useState("");
-  const [autoNodeCount, setAutoNodeCount] = useState(1);
-
-  const [wsScope, setWsScope] = useState<"all" | "selected">("all");
-  const [reservedWorkspaces, setReservedWorkspaces] = useState<string[]>([]);
 
   const [formError, setFormError] = useState("");
 
@@ -103,17 +88,14 @@ export function ResourcePoolCreatePage({
     if (prevClusterRef.current !== targetCluster) {
       prevClusterRef.current = targetCluster;
       setSelectedSpecs([]);
-      setAutoFlavor("");
-      setReservedWorkspaces([]);
     }
     setLoadingSpecs(true);
     const cl = targetCluster.trim() || undefined;
     Promise.all([
       listFull("instancetypes", undefined, undefined, cl),
       listSpecPrices().catch(() => ({ items: [], total: 0 })),
-      listFull("workspaces", undefined, undefined, cl).catch(() => []),
     ])
-      .then(([list, prices, wsObjs]) => {
+      .then(([list, prices]) => {
         if (!live) return;
         const priceByFlavor = new Map<
           string,
@@ -146,7 +128,6 @@ export function ResourcePoolCreatePage({
               memory: String(getPath(item, "spec.memory") ?? ""),
               gpu: typeof gpuRaw === "number" ? gpuRaw : Number(gpuRaw ?? 0) || 0,
               gpuType: String(getPath(item, "spec.gpuType") ?? ""),
-              isResourceSpec: getPath(item, "spec.isResourceSpec") === true,
               unitPrice: pr?.unitPrice ?? "",
               currency: pr?.currency ?? "CNY",
               metric: pr?.metric ?? "",
@@ -154,24 +135,14 @@ export function ResourcePoolCreatePage({
           })
           .filter((s) => Boolean(s.name))
           .sort((a, b) => {
-            if (a.isResourceSpec !== b.isResourceSpec) return a.isResourceSpec ? -1 : 1;
             if (a.gpu !== b.gpu) return b.gpu - a.gpu;
             return a.name.localeCompare(b.name);
           });
         setSpecs(parsed);
-        const firstWhole = parsed.find((s) => s.isResourceSpec)?.name ?? parsed[0]?.name ?? "";
-        setAutoFlavor((cur) => (cur && parsed.some((s) => s.name === cur) ? cur : firstWhole));
-
-        const parsedWS = wsObjs
-          .map((w) => metaOf(w).name)
-          .filter(Boolean)
-          .sort((a, b) => a.localeCompare(b));
-        setClusterWorkspaces(parsedWS.length > 0 ? parsedWS : fleet.workspaces);
       })
       .catch(() => {
         if (live) {
           setSpecs([]);
-          setClusterWorkspaces(fleet.workspaces);
         }
       })
       .finally(() => {
@@ -180,13 +151,7 @@ export function ResourcePoolCreatePage({
     return () => {
       live = false;
     };
-  }, [targetCluster, fleet.workspaces]);
-
-  const resourceSpecs = useMemo(() => specs.filter((s) => s.isResourceSpec), [specs]);
-  const visibleSpecs = useMemo(() => {
-    if (showAllSlices || resourceSpecs.length === 0) return specs;
-    return resourceSpecs;
-  }, [showAllSlices, resourceSpecs, specs]);
+  }, [targetCluster]);
 
   const toggleSpec = (specName: string) => {
     setSelectedSpecs((prev) =>
@@ -203,39 +168,25 @@ export function ResourcePoolCreatePage({
     setCustomSpecInput("");
   };
 
-  const toggleWorkspace = (ws: string) => {
-    setReservedWorkspaces((prev) =>
-      prev.includes(ws) ? prev.filter((x) => x !== ws) : [...prev, ws],
-    );
-  };
-
   const buildPayload = (): Record<string, unknown> => {
     const trimmedName = name.trim();
     const payload: Record<string, unknown> = {
       name: trimmedName,
       displayName: displayName.trim() || trimmedName,
-      mode: poolMode,
-      billingMode,
+      provisioning,
       rdmaEnabled,
     };
     if (selectedSpecs.length > 0) {
       payload.instanceTypes = selectedSpecs;
     }
-    if (allocMode === "auto") {
-      payload.autoAllocate = {
-        instanceType: autoFlavor.trim(),
-        nodeCount: Math.max(1, autoNodeCount),
-      };
-    } else {
-      const selMap: Record<string, string> = {};
-      for (const row of selectors) {
-        const k = row.key.trim();
-        const v = row.value.trim();
-        if (k) selMap[k] = v;
-      }
-      if (Object.keys(selMap).length > 0) {
-        payload.nodeSelector = selMap;
-      }
+    const selMap: Record<string, string> = {};
+    for (const row of selectors) {
+      const k = row.key.trim();
+      const v = row.value.trim();
+      if (k) selMap[k] = v;
+    }
+    if (Object.keys(selMap).length > 0) {
+      payload.nodeSelector = selMap;
     }
     const cleanTaints = taints
       .filter((t) => t.key.trim() !== "")
@@ -246,9 +197,6 @@ export function ResourcePoolCreatePage({
       }));
     if (cleanTaints.length > 0) {
       payload.taints = cleanTaints;
-    }
-    if (wsScope === "selected" && reservedWorkspaces.length > 0) {
-      payload.reservedForWorkspaces = reservedWorkspaces;
     }
     return payload;
   };
@@ -284,31 +232,6 @@ export function ResourcePoolCreatePage({
       setFormError(zh ? "请输入资源组显示名称。" : "Display name is required.");
       return;
     }
-    if (wsScope === "selected") {
-      if (reservedWorkspaces.length === 0) {
-        setFormError(
-          zh
-            ? "指定工作空间独占资源组必须至少选择一个目标工作空间。"
-            : "Select at least one workspace for a dedicated resource group.",
-        );
-        return;
-      }
-      if (allocMode === "auto") {
-        if (!autoFlavor.trim() || autoNodeCount < 1) {
-          setFormError(
-            zh ? "自动纳管模式必须选择整机规格与目标节点数 (>=1)。" : "Auto-allocate mode requires a flavor and nodeCount >= 1.",
-          );
-          return;
-        }
-      } else if (!selectors.some((row) => row.key.trim() !== "")) {
-        setFormError(
-          zh
-            ? "专属工作空间资源组需配置 nodeSelector 规则或切换为「自动纳管空闲节点 (AutoAllocate)」。"
-            : "Dedicated workspace pools need at least one nodeSelector or AutoAllocate mode.",
-        );
-        return;
-      }
-    }
     const cl = targetCluster.trim() || undefined;
     submitMutation.run(`create resourcepool ${name.trim()}`, {
       payload: buildPayload(),
@@ -318,8 +241,8 @@ export function ResourcePoolCreatePage({
 
   const endpointPath = v1CollectionPath("resourcepools");
   const nameErr = nameTouched ? validateName(name) : undefined;
-  const billingLabel =
-    BILLING_MODES.find((b) => b.id === billingMode)?.[zh ? "zh" : "en"] ?? billingMode;
+  const provLabel =
+    PROVISIONING_TIERS.find((b) => b.id === provisioning)?.[zh ? "zh" : "en"] ?? provisioning;
 
   return (
     <div className="ve-create-page">
@@ -437,73 +360,34 @@ export function ResourcePoolCreatePage({
 
                 <div className="ve-form-row">
                   <div className="ve-form-label">
-                    {zh ? "资源组类型" : "Pool Mode"}
+                    {zh ? "供给分层" : "Provisioning Tier"}
                     <span className="req-star">*</span>
                   </div>
                   <div className="ve-form-control">
-                    <div className="ve-flavor-grid">
-                      <button
-                        type="button"
-                        className={`ve-flavor-card ${poolMode === "Dedicated" ? "active" : ""}`.trim()}
-                        onClick={() => setPoolMode("Dedicated")}
-                      >
-                        <div className="ve-flavor-head">
-                          <span className="ve-flavor-name">
-                            {zh ? "通用独占算力组 (Dedicated)" : "Dedicated Compute Pool"}
-                          </span>
-                        </div>
-                        <div className="ve-flavor-spec">
-                          {zh
-                            ? "支持开发机、分布式训练、在线推理与强化学习等全部负载类型"
-                            : "Supports DevBoxes, TrainJobs, InferServices, and RLJobs"}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        className={`ve-flavor-card ${poolMode === "SharedDevBox" ? "active" : ""}`.trim()}
-                        onClick={() => setPoolMode("SharedDevBox")}
-                      >
-                        <div className="ve-flavor-head">
-                          <span className="ve-flavor-name">
-                            {zh ? "共享开发机组 (SharedDevBox)" : "Shared DevBox Pool"}
-                          </span>
-                        </div>
-                        <div className="ve-flavor-spec">
-                          {zh
-                            ? "面向交互式开发机高密度混部优化，禁止提交重型训练与推理任务"
-                            : "Optimized for interactive DevBox packing; disallows training/serving"}
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "计费模式" : "Billing Mode"}</div>
-                  <div className="ve-form-control">
                     <div className="ve-pill-group">
-                      {BILLING_MODES.map((b) => (
+                      {PROVISIONING_TIERS.map((tier) => (
                         <button
-                          key={b.id}
+                          key={tier.id}
                           type="button"
-                          className={`ve-pill-btn ${billingMode === b.id ? "active" : ""}`.trim()}
-                          onClick={() => {
-                            setBillingMode(b.id);
-                            setBillingTouched(true);
-                          }}
+                          className={`ve-pill-btn ${provisioning === tier.id ? "active" : ""}`.trim()}
+                          onClick={() => setProvisioning(tier.id)}
                         >
-                          <span>{zh ? b.zh : b.en}</span>
+                          <span>{zh ? tier.zh : tier.en}</span>
                         </button>
                       ))}
                     </div>
                     <div className="field-hint">
-                      {billingMode === "spot"
+                      {provisioning === "iaas-spot"
                         ? zh
-                          ? "仅用于云厂商 Spot 抢占式虚拟机底层节点池（会自动拒绝在线推理服务）；常规可抢占训练/RL 任务可直接复用按量弹性池并在提交任务时勾选 preemptible。"
-                          : "Only for cloud-provider Spot VM node pools (rejects online InferServices). Regular preemptible jobs share elastic/dedicated pools via workload preemptible."
-                        : zh
-                          ? "专属包节点池推荐「包年包月」；全部工作空间共享的弹性计算池推荐「按量弹性」。"
-                          : "Use Subscription for workspace-dedicated nodes and Elastic for cluster-shared pools."}
+                          ? "仅用于云厂商 Spot 抢占式虚拟机底层节点池（会自动拒绝在线推理服务）；常规可抢占训练/RL 任务可直接复用按需弹性池并在提交任务时勾选 preemptible。"
+                          : "Only for cloud-provider Spot VM node pools (rejects online InferServices). Regular preemptible jobs share on-demand capacity via workload preemptible."
+                        : provisioning === "shared-devbox"
+                          ? zh
+                            ? "面向交互式开发机高密度超分混部；节点供给由 Kueue 统一队列与潮汐状态驱动。"
+                            : "Optimized for dense interactive DevBox sharing across workspaces."
+                          : zh
+                            ? "物理节点池按硬件家族与供给形态投影到 Kueue 统一 Cohort（通过 Workspace 配额控制隔离与保底）。"
+                            : "Physical pool projected into the cluster Kueue cohort; tenant guarantees are governed by Workspace computeQuotas."}
                     </div>
                   </div>
                 </div>
@@ -514,37 +398,22 @@ export function ResourcePoolCreatePage({
                 <div className="ve-create-section-head">
                   <div>
                     <h3 className="ve-create-section-title">
-                      {zh ? "资源规格与高速网络" : "Resource Specs & Network"}
+                      {zh ? "实例规格与高速网络" : "Instance Types & Network"}
                     </h3>
                     <p className="ve-create-section-sub">
                       {zh
-                        ? "资源组用于纳管整机节点，默认展示「资源 → 实例规格与定价」中标记为「资源规格」的整机最大规格。"
-                        : "Resource groups govern whole-node capacity. Whole-node ResourceSpecs from Resources → Instance Specs & Pricing are highlighted below."}
+                        ? "选择当前物理节点池开放调度的实例规格（管理入口：资源 → 实例规格与定价）。"
+                        : "Select InstanceTypes offered by this physical pool (managed under Resources → Instance Specs & Pricing)."}
                     </p>
                   </div>
-                  {resourceSpecs.length > 0 && specs.length > resourceSpecs.length ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setShowAllSlices((v) => !v)}
-                    >
-                      {showAllSlices
-                        ? zh
-                          ? "仅看资源规格"
-                          : "ResourceSpecs Only"
-                        : zh
-                          ? `显示全部规格 (${specs.length})`
-                          : `Show All (${specs.length})`}
-                    </button>
-                  ) : null}
                 </div>
 
                 <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "绑定资源规格" : "Resource Specs"}</div>
+                  <div className="ve-form-label">{zh ? "绑定实例规格" : "Instance Types"}</div>
                   <div className="ve-form-control">
-                    {visibleSpecs.length > 0 ? (
+                    {specs.length > 0 ? (
                       <div className="ve-flavor-grid">
-                        {visibleSpecs.map((s) => {
+                        {specs.map((s) => {
                           const active = selectedSpecs.includes(s.name);
                           return (
                             <button
@@ -555,9 +424,6 @@ export function ResourcePoolCreatePage({
                             >
                               <div className="ve-flavor-head">
                                 <span className="ve-flavor-name mono">{s.name}</span>
-                                {s.isResourceSpec ? (
-                                  <Pill label={zh ? "资源规格" : "ResourceSpec"} tone="live" />
-                                ) : null}
                               </div>
                               <div className="ve-flavor-spec">
                                 {s.gpu > 0
@@ -581,7 +447,7 @@ export function ResourcePoolCreatePage({
                       <div className="ve-empty-inline">
                         {zh
                           ? "当前集群暂无已探测的资源规格，可前往「资源 → 实例规格与定价」查看或手动添加规格名。"
-                          : "No probed ResourceSpecs yet. Manage specs under Resources → Instance Specs & Pricing or add a spec name below."}
+                          : "No probed InstanceTypes yet. Manage specs under Resources → Instance Specs & Pricing or add a spec name below."}
                       </div>
                     )}
 
@@ -646,81 +512,24 @@ export function ResourcePoolCreatePage({
                 <div className="ve-create-section-head">
                   <div>
                     <h3 className="ve-create-section-title">
-                      {zh ? "节点分配方式与污点调度" : "Node Allocation & Taints"}
+                      {zh ? "节点选择标签与污点调度" : "Node Selector & Taints"}
                     </h3>
                     <p className="ve-create-section-sub">
-                      {allocMode === "auto"
-                        ? zh
-                          ? "控制器将自动挑选具备 0 运行中工作负载且匹配整机规格的空闲节点，贴上独占污点与池标签。"
-                          : "Controller claims idle nodes with 0 active workloads matching the chosen whole-node flavor."
-                        : wsScope === "selected"
-                          ? zh
-                            ? "手动指定 nodeSelector 标签规则，控制器会自动为匹配节点添加专属独占污点。"
-                            : "Select physical Kubernetes nodes via nodeSelector labels; controller syncs exclusive taints."
-                          : zh
-                            ? "通过 nodeSelector 将物理节点归入本资源组；留空则匹配全部公共共享节点。"
-                            : "Select physical Kubernetes nodes via nodeSelector; leave empty to match shared nodes."}
+                      {zh
+                        ? "通过 nodeSelector 将物理节点归入本资源组；留空则匹配兼容该池规格的集群节点。"
+                        : "Select physical Kubernetes nodes via nodeSelector; leave empty to match cluster nodes."}
                     </p>
                   </div>
-                  {allocMode === "manual" ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setSelectors((prev) => [...prev, { key: "", value: "" }])}
-                    >
-                      + {zh ? "添加节点标签" : "Add Selector"}
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setSelectors((prev) => [...prev, { key: "", value: "" }])}
+                  >
+                    + {zh ? "添加节点标签" : "Add Selector"}
+                  </button>
                 </div>
 
-                <div className="ve-form-row" style={{ marginBottom: 12 }}>
-                  <div className="ve-form-label">{zh ? "节点来源" : "Allocation Mode"}</div>
-                  <div className="ve-form-control">
-                    <div className="ve-pill-group">
-                      <button
-                        type="button"
-                        className={`ve-pill-btn ${allocMode === "manual" ? "active" : ""}`.trim()}
-                        onClick={() => setAllocMode("manual")}
-                      >
-                        <span>{zh ? "手动标签选择 (nodeSelector)" : "Manual nodeSelector"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`ve-pill-btn ${allocMode === "auto" ? "active" : ""}`.trim()}
-                        onClick={() => setAllocMode("auto")}
-                      >
-                        <span>{zh ? "自动纳管空闲节点 (AutoAllocate)" : "AutoAllocate Idle Nodes"}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {allocMode === "auto" ? (
-                  <div className="form-grid" style={{ marginBottom: 14 }}>
-                    <div className="field">
-                      <label>{zh ? "整机资源规格" : "Whole-Node Flavor"}</label>
-                      <select value={autoFlavor} onChange={(e) => setAutoFlavor(e.target.value)}>
-                        {(resourceSpecs.length > 0 ? resourceSpecs : specs).map((s) => (
-                          <option key={s.name} value={s.name}>
-                            {s.displayName ? `${s.displayName} (${s.name})` : s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>{zh ? "独占节点数" : "Node Count"}</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={64}
-                        value={autoNodeCount}
-                        onChange={(e) => setAutoNodeCount(Math.max(1, Number(e.target.value) || 1))}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-
-                {allocMode === "manual" && selectors.length > 0 ? (
+                {selectors.length > 0 ? (
                   <div className="ve-subtable" style={{ marginBottom: 14 }}>
                     <table className="mac-table">
                       <thead>
@@ -773,7 +582,7 @@ export function ResourcePoolCreatePage({
                       </tbody>
                     </table>
                   </div>
-                ) : allocMode === "manual" ? (
+                ) : (
                   <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
                     <span className="muted" style={{ fontSize: 12 }}>
                       {zh ? "快捷预设：" : "Quick presets:"}
@@ -792,7 +601,7 @@ export function ResourcePoolCreatePage({
                       </button>
                     ))}
                   </div>
-                ) : null}
+                )}
 
                 <div className="ve-form-row">
                   <div className="ve-form-label">{zh ? "节点污点 (Taints)" : "Node Taints"}</div>
@@ -885,68 +694,6 @@ export function ResourcePoolCreatePage({
                   </div>
                 </div>
               </section>
-
-              {/* Section 4: Workspace Isolation */}
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">
-                  {zh ? "可见范围与工作空间隔离" : "Workspace Isolation"}
-                </h3>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "授权模式" : "Access Scope"}</div>
-                  <div className="ve-form-control">
-                    <div className="ve-pill-group">
-                      <button
-                        type="button"
-                        className={`ve-pill-btn ${wsScope === "all" ? "active" : ""}`.trim()}
-                        onClick={() => {
-                          setWsScope("all");
-                          if (!billingTouched) setBillingMode("elastic");
-                        }}
-                      >
-                        <span>{zh ? "全部工作空间共享" : "Shared across all workspaces"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`ve-pill-btn ${wsScope === "selected" ? "active" : ""}`.trim()}
-                        onClick={() => {
-                          setWsScope("selected");
-                          if (!billingTouched) setBillingMode("subscription");
-                        }}
-                      >
-                        <span>{zh ? "指定工作空间独占" : "Reserved for specific workspaces"}</span>
-                      </button>
-                    </div>
-
-                    {wsScope === "selected" ? (
-                      <div style={{ marginTop: 10 }}>
-                        {clusterWorkspaces.length > 0 ? (
-                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                            {clusterWorkspaces.map((ws) => {
-                              const picked = reservedWorkspaces.includes(ws);
-                              return (
-                                <button
-                                  key={ws}
-                                  type="button"
-                                  className={`ve-chip-btn mono ${picked ? "active" : ""}`.trim()}
-                                  onClick={() => toggleWorkspace(ws)}
-                                >
-                                  {picked ? "✓ " : "+ "}
-                                  {ws}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="muted" style={{ fontSize: 12 }}>
-                            {zh ? "目标集群暂无可选工作空间。" : "No workspaces available on target cluster."}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              </section>
         </div>
       </div>
 
@@ -959,15 +706,11 @@ export function ResourcePoolCreatePage({
             </span>
           ) : null}
           <span className="ve-summary-chip">
-            <strong>{zh ? "模式：" : "Mode: "}</strong>
-            {poolMode}
+            <strong>{zh ? "分层：" : "Tier: "}</strong>
+            {provLabel}
           </span>
           <span className="ve-summary-chip">
-            <strong>{zh ? "计费：" : "Billing: "}</strong>
-            {billingLabel}
-          </span>
-          <span className="ve-summary-chip">
-            <strong>{zh ? "资源规格：" : "Specs: "}</strong>
+            <strong>{zh ? "实例规格：" : "Specs: "}</strong>
             {selectedSpecs.length > 0
               ? `${selectedSpecs.length} ${zh ? "项" : "selected"}`
               : zh

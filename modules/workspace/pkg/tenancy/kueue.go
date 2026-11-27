@@ -177,10 +177,13 @@ type FlavorFungibilitySpec struct {
 	WhenCanPreempt string
 }
 
-// ClusterQueueSpecOptions controls detailed ClusterQueue preemption, cohort,
-// flavor fungibility, and admission-check projection.
+// ClusterQueueSpecOptions controls detailed ClusterQueue projection directly
+// from Workspace computeQuotas, spotQuota, subQueues, and cluster capacity.
 type ClusterQueueSpecOptions struct {
+	Workspace                  string
+	Namespace                  string
 	QueueName                  string
+	ResourcePool               string
 	Cohort                     string
 	CohortLabel                string
 	QueueClass                 string
@@ -194,7 +197,7 @@ type ClusterQueueSpecOptions struct {
 	AdmissionChecks            []string
 }
 
-// ClusterQueueName is the cluster-scoped queue name derived from a tenant queue.
+// ClusterQueueName is the cluster-scoped queue name derived from a workspace namespace and queue name.
 func ClusterQueueName(namespace, name string) string {
 	return namespace + "-" + name
 }
@@ -255,8 +258,8 @@ func buildFlavorObjects(flavors []FlavorQuota, includeLimits bool) []any {
 	return flavorObjs
 }
 
-// Cohort projects a ComputeCohort onto a Kueue Cohort (v1beta2/v1alpha1) carrying
-// shared cluster elastic capacity and live tidal capacity in a single resourceGroup.
+// Cohort projects cluster shared capacity onto a Kueue Cohort (v1beta2/v1alpha1)
+// carrying shared elastic capacity and live tidal capacity in one resourceGroup.
 func Cohort(gvk schema.GroupVersionKind, name, parentCohort string, flavors []FlavorQuota) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(gvk)
@@ -278,60 +281,21 @@ func Cohort(gvk schema.GroupVersionKind, name, parentCohort string, flavors []Fl
 	return obj
 }
 
-// ClusterQueue projects a Queue onto a Kueue ClusterQueue.
-func ClusterQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
-	return ClusterQueueWithCohort(gvk, q, queueName, flavor, "", "")
-}
-
-// ClusterQueueWithCohort projects a Queue onto a Kueue ClusterQueue optionally
-// attached to a borrowing Cohort.
-func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor, cohort, cohortLabel string) *unstructured.Unstructured {
-	nominal := q.Spec.NominalQuota
-	if nominal <= 0 {
-		nominal = 1
-	}
-	return ClusterQueueWithOptions(gvk, q, queueName, cohort, cohortLabel, []FlavorQuota{{
-		Name:        flavor,
-		NominalGPU:  nominal,
-		BorrowLimit: q.Spec.BorrowLimit,
-	}}, "")
-}
-
-// ClusterQueueWithOptions projects a Queue onto a Kueue ClusterQueue with
-// ordered multi-flavor overflow support, dynamic nominal quotas (including 0),
-// and Kueue stopPolicy ("None" | "Hold" | "HoldAndDrain").
-func ClusterQueueWithOptions(
-	gvk schema.GroupVersionKind,
-	q *workspacev1alpha1.Queue,
-	queueName, cohort, cohortLabel string,
-	flavors []FlavorQuota,
-	stopPolicy string,
-) *unstructured.Unstructured {
-	return ClusterQueueWithSpec(gvk, q, &ClusterQueueSpecOptions{
-		QueueName:   queueName,
-		Cohort:      cohort,
-		CohortLabel: cohortLabel,
-		Flavors:     flavors,
-		StopPolicy:  stopPolicy,
-	})
-}
-
-// ClusterQueueWithSpec projects a Queue onto a Kueue ClusterQueue using full
-// v1beta2/v1beta1 cohort, preemption threshold, lendingLimit, and flavorFungibility controls.
-func ClusterQueueWithSpec(
-	gvk schema.GroupVersionKind,
-	q *workspacev1alpha1.Queue,
-	opts *ClusterQueueSpecOptions,
-) *unstructured.Unstructured {
+// ClusterQueue builds a Kueue ClusterQueue directly from Workspace queue options.
+func ClusterQueue(gvk schema.GroupVersionKind, opts *ClusterQueueSpecOptions) *unstructured.Unstructured {
 	if opts == nil {
 		opts = &ClusterQueueSpecOptions{}
 	}
+	ns := opts.Namespace
+	if ns == "" && opts.Workspace != "" {
+		ns = wellknown.WorkspaceNamespace(opts.Workspace)
+	}
 	labels := map[string]string{
-		wellknown.LabelWorkspace:       q.Spec.Workspace,
+		wellknown.LabelWorkspace:       opts.Workspace,
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
-	if q.Spec.ResourcePool != "" {
-		labels[wellknown.LabelResourcePool] = q.Spec.ResourcePool
+	if opts.ResourcePool != "" {
+		labels[wellknown.LabelResourcePool] = opts.ResourcePool
 	}
 	if opts.CohortLabel != "" {
 		labels[wellknown.LabelCohort] = opts.CohortLabel
@@ -340,10 +304,7 @@ func ClusterQueueWithSpec(
 		labels[wellknown.LabelQueueClass] = opts.QueueClass
 	}
 
-	withinCQ := opts.WithinClusterQueue
-	if withinCQ == "" {
-		withinCQ = kueuePreemption(q.Spec.PreemptionPolicy)
-	}
+	withinCQ := kueuePreemption(opts.WithinClusterQueue)
 	reclaim := opts.ReclaimWithinCohort
 	if reclaim == "" {
 		reclaim = "Any"
@@ -361,14 +322,14 @@ func ClusterQueueWithSpec(
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(gvk)
-	obj.SetName(ClusterQueueName(q.Namespace, q.Name))
+	obj.SetName(ClusterQueueName(ns, opts.QueueName))
 	obj.SetLabels(labels)
 	if opts.QueueName != "" {
 		obj.SetAnnotations(map[string]string{"kubeport.scclabs.dev/queue": opts.QueueName})
 	}
 	spec := map[string]any{
 		"namespaceSelector": map[string]any{
-			"matchLabels": map[string]any{wellknown.LabelWorkspace: q.Spec.Workspace},
+			"matchLabels": map[string]any{wellknown.LabelWorkspace: opts.Workspace},
 		},
 		"resourceGroups": []any{map[string]any{
 			"coveredResources": coveredResourcesList(),
@@ -420,16 +381,16 @@ func ClusterQueueWithSpec(
 }
 
 // LocalQueue is the namespace-scoped handle workloads point at.
-func LocalQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, namespace string) *unstructured.Unstructured {
+func LocalQueue(gvk schema.GroupVersionKind, workspace, namespace, name string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(gvk)
 	obj.SetNamespace(namespace)
-	obj.SetName(q.Name)
+	obj.SetName(name)
 	obj.SetLabels(map[string]string{
-		wellknown.LabelWorkspace:       q.Spec.Workspace,
+		wellknown.LabelWorkspace:       workspace,
 		"app.kubernetes.io/managed-by": "kubeport",
 	})
-	obj.Object["spec"] = map[string]any{"clusterQueue": ClusterQueueName(q.Namespace, q.Name)}
+	obj.Object["spec"] = map[string]any{"clusterQueue": ClusterQueueName(namespace, name)}
 	return obj
 }
 

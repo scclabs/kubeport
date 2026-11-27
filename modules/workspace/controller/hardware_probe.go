@@ -160,16 +160,13 @@ func ensureNormalizedNodeLabels(ctx context.Context, c client.Client, node *core
 			prov = wellknown.ProvisioningTidal
 		case nodealloc.NodeHasTaintKey(node, wellknown.TaintIaaSSpotPool) ||
 			nodeMatchesPoolKind(node, pools.Items, func(rp *workspacev1alpha1.ResourcePool) bool {
-				return rp != nil && rp.Spec.BillingMode == wellknown.BillingSpot
+				return rp != nil && kubeutil.EffectivePoolProvisioning(&rp.Spec) == wellknown.ProvisioningIaaSSpot
 			}):
 			prov = wellknown.ProvisioningIaaSSpot
 		case nodeMatchesPoolKind(node, pools.Items, func(rp *workspacev1alpha1.ResourcePool) bool {
 			return rp != nil &&
-				len(rp.Spec.ReservedForWorkspaces) == 0 &&
-				rp.Spec.Mode != workspacev1alpha1.ResourcePoolModeSharedDevBox &&
 				!kubeutil.IsTidalPool(rp) &&
-				rp.Spec.BillingMode != wellknown.BillingSpot &&
-				(rp.Spec.Provisioning == "" || rp.Spec.Provisioning == wellknown.ProvisioningOnDemand)
+				kubeutil.EffectivePoolProvisioning(&rp.Spec) == wellknown.ProvisioningOnDemand
 		}) || isNodeEligibleForAutoPool(node, pools.Items):
 			prov = wellknown.ProvisioningOnDemand
 		}
@@ -269,10 +266,7 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 			},
 			Spec: workspacev1alpha1.ResourcePoolSpec{
 				DisplayName:   displayName,
-				Mode:          workspacev1alpha1.ResourcePoolModeDedicated,
-				BillingMode:   wellknown.BillingElastic,
 				RDMAEnabled:   rdma,
-				Cohort:        wellknown.DefaultComputeCohort,
 				GPUModel:      gpuModel,
 				Provisioning:  wellknown.ProvisioningOnDemand,
 				NodeSelector:  map[string]string{wellknown.LabelAutoPool: poolName},
@@ -390,8 +384,7 @@ func autoElasticPoolIdentity(node *corev1.Node) (poolName, displayName, gpuSlug 
 }
 
 // ensureHardwareInstanceTypes probes the given nodes' physical hardware and
-// creates missing sliced InstanceType CRDs (marking the whole-node maximum
-// flavor with IsResourceSpec=true). Existing InstanceTypes are never
+// creates missing sliced InstanceType CRDs. Existing InstanceTypes are never
 // overwritten so manual administrator adjustments are always preserved.
 func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*corev1.Node) error {
 	candidates := nodealloc.SynthesizeInstanceTypesFromNodes(nodes)

@@ -201,7 +201,7 @@ func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
 		t.Fatalf("workspace queues: %v", err)
 	}
 
-	if len(paths) != 2 || paths[0] != "GET /v1/workspaces/acme" || paths[1] != "GET /v1/queues" {
+	if len(paths) != 2 || paths[0] != "GET /v1/workspaces/acme" || paths[1] != "GET /v1/workspaces/acme" {
 		t.Fatalf("unexpected workspace paths: %+v", paths)
 	}
 }

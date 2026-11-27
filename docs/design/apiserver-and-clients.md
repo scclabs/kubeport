@@ -1,7 +1,7 @@
 # API Server 与客户端设计（`apiserver/` & `cli/`）
 
 > **架构基线（极简无状态单集群 API Server + 独立多集群商业控制面 `kubeport-cloud/`）**：
-> - 随算力集群部署的无状态 `kp-apiserver` + 集群内 11 个自治 Operators（`charts/kp-cluster` · **32 个 CRD**）+ 按调用方身份 Kubernetes RBAC Impersonation + **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）+ 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库、零商业钱包/定价/用户 Secret、零反向隧道**；
+> - 随算力集群部署的无状态 `kp-apiserver` + 集群内 11 个自治 Operators（`charts/kp-cluster` · **31 个 CRD**）+ 按调用方身份 Kubernetes RBAC Impersonation + **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）+ 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库、零商业钱包/定价/用户 Secret、零反向隧道**；
 > - **开发调试与轻量单集群界面**：默认内嵌零构建 **Cluster & OpenAPI 3.1 Inspector**（`GET /` 与 `GET /docs`，无 `node_modules` 依赖），供人类在开发验证阶段直接交互调试接口；完整多租户 **React Web 控制台**与多集群商业管理已抽离至独立子项目 **[`kubeport-cloud/`](../../kubeport-cloud/README.md)**。
 > - **纯物理对外契约**：统一暴露 Google AIP `/v1` RESTful JSON + OpenAPI 3.1、15 分钟 Ed25519 STS 令牌、`externalLabels` 透传以及**零定价纯物理计量（`/v1/metering` 与 `/v1/metering/records`）**。
 
@@ -37,7 +37,7 @@ graph TB
             APIGW["API & Auth Server 层<br/>• API Key / Trusted JWKS JWT 集群级 AuthN (Fail-Closed)<br/>• 最小权限 ServiceAccount 直连集群<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
         end
 
-        subgraph "集群内自治执行面 (K8s APIServer + 11 个 Operators / 32 CRDs)"
+        subgraph "集群内自治执行面 (K8s APIServer + 11 个 Operators / 31 CRDs)"
             Operators["Kueue (Cohort / LocalQueue / PodGroup) + kube-scheduler<br/>Workspace / Image / Storage / Catalog / Gateway / Metering / DevBox / Train / Infer / RL / Sandbox<br/>物理边界守卫 + ResourceQuota + NetworkPolicy"]
         end
 

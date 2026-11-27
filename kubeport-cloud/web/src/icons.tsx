@@ -125,8 +125,6 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "green", glyph: <CloudNodeGlyph /> };
     case "instancetypes":
       return { color: "green", glyph: <SlidersGlyph /> };
-    case "queues":
-      return { color: "blue", glyph: <QueueColumnsGlyph /> };
     case "sshkeys":
       return { color: "gray", glyph: <KeyGlyph /> };
     case "network":
@@ -255,16 +253,6 @@ function ModelHubGlyph() {
       <circle cx="4" cy="11.6" r="2" stroke="currentColor" strokeWidth="1.45" />
       <circle cx="12" cy="11.6" r="2" stroke="currentColor" strokeWidth="1.45" />
       <path d="M6.9 5.3 5 9.8M9.1 5.3 11 9.8M6 11.6h4" stroke="currentColor" strokeWidth="1.35" />
-    </svg>
-  );
-}
-
-function QueueColumnsGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-      <rect x="2.2" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="6.5" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="10.8" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
     </svg>
   );
 }

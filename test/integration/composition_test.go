@@ -112,12 +112,6 @@ func TestEveryModuleReconciles(t *testing.T) {
 	// One object per module. Required fields come from the CRD schemas, so a
 	// rejected object names the field the module's user would also have to set.
 	objects := []client.Object{
-		&workspacev1alpha1.Queue{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "training"},
-			Spec: workspacev1alpha1.QueueSpec{
-				Workspace: "tenant-comp", ResourcePool: "default", NominalQuota: 2,
-			},
-		},
 		&storagev1alpha1.CloudDisk{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "scratch"},
 			Spec:       storagev1alpha1.CloudDiskSpec{Workspace: "tenant-comp", Size: "10Gi"},

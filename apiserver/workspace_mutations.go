@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
@@ -31,11 +30,9 @@ import (
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
-
-// managedQueueAnnotation matches modules/workspace/pkg/capacity.ManagedQueueAnnotation.
-const managedQueueAnnotation = "workspace.scclabs.dev/managed-queue"
 
 type quotaFamilyKey struct {
 	gpuModel string
@@ -65,29 +62,18 @@ func decodeWorkspaceObject(u *unstructured.Unstructured) (*workspacev1alpha1.Wor
 	return &ws, nil
 }
 
-// applyWorkspaceCreateDefaults fills default cohort and managedQueues on POST /v1/workspaces.
-func applyWorkspaceCreateDefaults(ctx context.Context, dyn dynamic.Interface, obj *unstructured.Unstructured) {
+// applyWorkspaceCreateDefaults ensures POST /v1/workspaces has a non-nil spec map.
+func applyWorkspaceCreateDefaults(_ context.Context, _ dynamic.Interface, obj *unstructured.Unstructured) {
 	if obj == nil {
 		return
 	}
-	spec, _ := obj.Object["spec"].(map[string]any)
-	if spec == nil {
-		spec = map[string]any{}
-		obj.Object["spec"] = spec
-	}
-	if cohort, _ := spec["cohort"].(string); strings.TrimSpace(cohort) == "" && dyn != nil {
-		if cohortKind, err := kinds.LookupKind("computecohort"); err == nil {
-			if _, err := dyn.Resource(kinds.GVR(&cohortKind)).Get(ctx, wellknown.DefaultComputeCohort, metav1.GetOptions{}); err == nil {
-				spec["cohort"] = wellknown.DefaultComputeCohort
-			}
-		}
-	}
-	if _, hasManagedQueues := spec["managedQueues"]; !hasManagedQueues {
-		spec["managedQueues"] = true
+	if _, ok := obj.Object["spec"].(map[string]any); !ok {
+		obj.Object["spec"] = map[string]any{}
 	}
 }
 
-// validateWorkspaceComputeQuotas performs pre-write N+1 ComputeCohort capacity validation
+// validateWorkspaceComputeQuotas validates subQueues, computeQuotas inputs, and
+// performs pre-write N+1 cluster capacity validation against on-demand ResourcePools
 // on Workspace create, patch, and apply operations.
 func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, newObj, oldObj *unstructured.Unstructured) error {
 	newWS, err := decodeWorkspaceObject(newObj)
@@ -100,6 +86,32 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 	oldWS, err := decodeWorkspaceObject(oldObj)
 	if err != nil {
 		return err
+	}
+
+	seenSub := map[string]bool{}
+	for _, sq := range newWS.Spec.SubQueues {
+		name := strings.TrimSpace(sq.Name)
+		if name == "" {
+			return api.BadRequest("subQueues[].name must be non-empty", "provide a valid LocalQueue name")
+		}
+		if name == wellknown.QueueOnDemand || name == wellknown.QueueSpot {
+			return api.BadRequest(
+				fmt.Sprintf("subQueues name %q is reserved for built-in workspace queues", name),
+				"choose a custom subQueue name other than ondemand or spot",
+			)
+		}
+		if seenSub[name] {
+			return api.BadRequest(fmt.Sprintf("duplicate subQueues entry %q", name), "ensure each subQueue has a unique name")
+		}
+		seenSub[name] = true
+		for fam, lim := range sq.BorrowLimitByFlavor {
+			if lim < 0 {
+				return api.BadRequest(
+					fmt.Sprintf("subQueue %q borrowLimitByFlavor[%q] must be non-negative (got %d)", name, fam, lim),
+					"use a value >= 0",
+				)
+			}
+		}
 	}
 
 	newByFam := make(map[quotaFamilyKey]int32, len(newWS.Spec.ComputeQuotas))
@@ -137,36 +149,11 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 		return nil
 	}
 
-	cohortKind, err := kinds.LookupKind("computecohort")
-	if err != nil {
-		return FromAPI(err)
-	}
-	cohortClient := dyn.Resource(kinds.GVR(&cohortKind))
-
-	hasDefaultRoot := false
-	if _, rootErr := cohortClient.Get(ctx, wellknown.DefaultComputeCohort, metav1.GetOptions{}); rootErr == nil {
-		hasDefaultRoot = true
-	}
-
-	effectiveCohort := strings.TrimSpace(newWS.Spec.Cohort)
-	if effectiveCohort == "" && hasDefaultRoot {
-		effectiveCohort = wellknown.DefaultComputeCohort
-	}
-	if effectiveCohort == "" {
-		return nil
-	}
-
 	oldByFam := map[quotaFamilyKey]int32{}
 	if oldWS != nil {
-		oldCohort := strings.TrimSpace(oldWS.Spec.Cohort)
-		if oldCohort == "" && hasDefaultRoot {
-			oldCohort = wellknown.DefaultComputeCohort
-		}
-		if oldCohort == effectiveCohort {
-			for _, cq := range oldWS.Spec.ComputeQuotas {
-				key := quotaFamilyKey{gpuModel: normalizeWorkspaceGPUModel(cq.GPUModel), rdma: cq.RDMA}
-				oldByFam[key] += cq.GuaranteedGPUs
-			}
+		for _, cq := range oldWS.Spec.ComputeQuotas {
+			key := quotaFamilyKey{gpuModel: normalizeWorkspaceGPUModel(cq.GPUModel), rdma: cq.RDMA}
+			oldByFam[key] += cq.GuaranteedGPUs
 		}
 	}
 
@@ -181,22 +168,55 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 		return nil
 	}
 
-	cohortObj, err := cohortClient.Get(ctx, effectiveCohort, metav1.GetOptions{})
+	rpKind, err := kinds.LookupKind("resourcepool")
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
+		return FromAPI(err)
+	}
+	rpList, err := dyn.Resource(kinds.GVR(&rpKind)).List(ctx, metav1.ListOptions{Limit: 1000})
+	if err != nil {
+		//nolint:nilerr // best-effort guard when ResourcePool discovery/list is unavailable
+		return nil
+	}
+
+	flavorUsable := map[quotaFamilyKey]int32{}
+	observedFamily := map[quotaFamilyKey]bool{}
+	for i := range rpList.Items {
+		rawRP, mErr := json.Marshal(rpList.Items[i].Object)
+		if mErr != nil {
+			continue
 		}
-		return FromAPI(err)
+		var rp workspacev1alpha1.ResourcePool
+		if uErr := json.Unmarshal(rawRP, &rp); uErr != nil {
+			continue
+		}
+		if kubeutil.EffectivePoolProvisioning(&rp.Spec) != wellknown.ProvisioningOnDemand {
+			continue
+		}
+		gpuModel := strings.TrimSpace(rp.Spec.GPUModel)
+		rdma := rp.Spec.RDMAEnabled
+		if gpuModel == "" {
+			if m := strings.TrimSpace(rp.Spec.NodeSelector[wellknown.LabelGPUModel]); m != "" {
+				gpuModel = m
+				rdma = rdma || rp.Spec.NodeSelector[wellknown.LabelNetworkRDMA] == "true"
+			}
+		}
+		if gpuModel == "" {
+			continue
+		}
+		hasObs := rp.Status.TotalNodes > 0 || rp.Status.HealthyNodes > 0 ||
+			rp.Status.TotalGPU > 0 || rp.Status.SchedulableGPU > 0 || rp.Status.HotSpareGPU > 0
+		if !hasObs {
+			continue
+		}
+		usable := rp.Status.SchedulableGPU - rp.Status.HotSpareGPU
+		if usable < 0 {
+			usable = 0
+		}
+		key := quotaFamilyKey{gpuModel: normalizeWorkspaceGPUModel(gpuModel), rdma: rdma}
+		observedFamily[key] = true
+		flavorUsable[key] += usable
 	}
-	rawCohort, err := json.Marshal(cohortObj.Object)
-	if err != nil {
-		return FromAPI(err)
-	}
-	var cohort workspacev1alpha1.ComputeCohort
-	if err := json.Unmarshal(rawCohort, &cohort); err != nil {
-		return FromAPI(err)
-	}
-	if len(cohort.Status.Flavors) == 0 {
+	if len(observedFamily) == 0 {
 		return nil
 	}
 
@@ -219,30 +239,10 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 		if decErr != nil || other == nil {
 			continue
 		}
-		otherCohort := strings.TrimSpace(other.Spec.Cohort)
-		if otherCohort == "" && hasDefaultRoot {
-			otherCohort = wellknown.DefaultComputeCohort
-		}
-		if otherCohort != effectiveCohort {
-			continue
-		}
 		for _, cq := range other.Spec.ComputeQuotas {
 			key := quotaFamilyKey{gpuModel: normalizeWorkspaceGPUModel(cq.GPUModel), rdma: cq.RDMA}
 			otherReserved[key] += cq.GuaranteedGPUs
 		}
-	}
-
-	flavorUsable := map[quotaFamilyKey]int32{}
-	for _, fl := range cohort.Status.Flavors {
-		if fl.Provisioning != "" && fl.Provisioning != wellknown.ProvisioningOnDemand {
-			continue
-		}
-		usable := fl.SchedulableGPUs - fl.HotSpareGPUs
-		if usable < 0 {
-			usable = 0
-		}
-		key := quotaFamilyKey{gpuModel: normalizeWorkspaceGPUModel(fl.GPUModel), rdma: fl.RDMA}
-		flavorUsable[key] = usable
 	}
 
 	sort.Slice(increased, func(i, j int) bool {
@@ -252,10 +252,10 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 		return !increased[i].rdma && increased[j].rdma
 	})
 	for _, k := range increased {
-		usable, known := flavorUsable[k]
-		if !known {
+		if !observedFamily[k] {
 			continue
 		}
+		usable := flavorUsable[k]
 		newG := newByFam[k]
 		others := otherReserved[k]
 		if others+newG > usable {
@@ -263,10 +263,10 @@ func validateWorkspaceComputeQuotas(ctx context.Context, dyn dynamic.Interface, 
 				Status: http.StatusConflict,
 				Code:   "QUOTA_EXCEEDED",
 				Message: fmt.Sprintf(
-					"workspace %q requested guaranteedGPUs=%d for %s exceeds cohort %q usable capacity (%d usable, %d already reserved by other workspaces)",
-					newWS.Name, newG, wellknown.HardwareFamilyKey(k.gpuModel, k.rdma), effectiveCohort, usable, others,
+					"workspace %q requested guaranteedGPUs=%d for %s exceeds cluster usable capacity (%d usable, %d already reserved by other workspaces)",
+					newWS.Name, newG, wellknown.HardwareFamilyKey(k.gpuModel, k.rdma), usable, others,
 				),
-				Hint: fmt.Sprintf("reduce guaranteedGPUs to at most %d, or free reserved GPUs on other workspaces in cohort %q", max(0, usable-others), effectiveCohort),
+				Hint: fmt.Sprintf("reduce guaranteedGPUs to at most %d, or free reserved GPUs on other workspaces", max(0, usable-others)),
 			}
 		}
 	}
@@ -289,16 +289,8 @@ func checkWorkspaceDeletable(ctx context.Context, dyn dynamic.Interface, wsName,
 		if err != nil {
 			continue
 		}
-		count := 0
-		for j := range list.Items {
-			item := &list.Items[j]
-			if k.Kind == "Queue" && item.GetAnnotations()[managedQueueAnnotation] == "true" {
-				continue
-			}
-			count++
-		}
-		if count > 0 {
-			remaining = append(remaining, fmt.Sprintf("%s=%d", k.Plural, count))
+		if len(list.Items) > 0 {
+			remaining = append(remaining, fmt.Sprintf("%s=%d", k.Plural, len(list.Items)))
 		}
 	}
 	if len(remaining) == 0 {

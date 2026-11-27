@@ -69,8 +69,6 @@ func resolveWorkspaceArgOrSelected(cl *apiclient.Client, args []string) (string,
 func newWorkspaceCreate(a *ui.Attributes) *cobra.Command {
 	var (
 		displayName          string
-		cohort               string
-		managedQueues        = true
 		resourcePools        []string
 		storagePools         []string
 		maxStorageGiB        int64
@@ -90,12 +88,6 @@ func newWorkspaceCreate(a *ui.Attributes) *cobra.Command {
 			body := map[string]any{"name": args[0]}
 			if displayName != "" {
 				body["displayName"] = displayName
-			}
-			if cmd.Flags().Changed("cohort") {
-				body["cohort"] = cohort
-			}
-			if cmd.Flags().Changed("managed-queues") {
-				body["managedQueues"] = managedQueues
 			}
 			if len(resourcePools) > 0 {
 				body["resourcePools"] = resourcePools
@@ -145,8 +137,6 @@ func newWorkspaceCreate(a *ui.Attributes) *cobra.Command {
 	}
 	f := c.Flags()
 	f.StringVar(&displayName, "display-name", "", "Human-readable workspace display name")
-	f.StringVar(&cohort, "cohort", "", "ComputeCohort name (defaults server-side when root-gpu-pool exists)")
-	f.BoolVar(&managedQueues, "managed-queues", true, "Materialize default on-demand/spot Queues from ComputeCohort")
 	f.StringSliceVar(&resourcePools, "resource-pools", nil, "Allowed ResourcePool names (comma-separated or repeatable)")
 	f.StringSliceVar(&storagePools, "storage-pools", nil, "Allowed StorageClass / storage pool names")
 	f.Int64Var(&maxStorageGiB, "max-storage-gib", 0, "Storage capacity cap in GiB")
@@ -239,8 +229,6 @@ func newWorkspaceResume(a *ui.Attributes) *cobra.Command {
 
 func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 	var (
-		cohort               string
-		managedQueues        bool
 		resourcePools        []string
 		storagePools         []string
 		maxStorageGiB        int64
@@ -251,7 +239,7 @@ func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "set-quota [WORKSPACE]",
-		Short: "Patch quota, computeQuotas, cohort, or pool allowlists on a workspace",
+		Short: "Patch quota, computeQuotas, or pool allowlists on a workspace",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := apiclient.NewClient(a)
@@ -264,16 +252,6 @@ func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 			}
 			f := cmd.Flags()
 			spec := map[string]any{}
-			if f.Changed("cohort") {
-				if strings.TrimSpace(cohort) == "" {
-					spec["cohort"] = nil
-				} else {
-					spec["cohort"] = strings.TrimSpace(cohort)
-				}
-			}
-			if f.Changed("managed-queues") {
-				spec["managedQueues"] = managedQueues
-			}
 			if f.Changed("resource-pools") {
 				spec["resourcePools"] = resourcePools
 			}
@@ -322,7 +300,7 @@ func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{
 					Code:    "INVALID_ARGUMENT",
 					Message: "no quota or policy fields specified",
-					Hint:    "pass at least one flag such as --max-pods, --max-storage-gib, --compute-quota, or --cohort",
+					Hint:    "pass at least one flag such as --max-pods, --max-storage-gib, or --compute-quota",
 				}
 			}
 			var out any
@@ -333,8 +311,6 @@ func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	f := c.Flags()
-	f.StringVar(&cohort, "cohort", "", "Target ComputeCohort name (pass \"\" to clear)")
-	f.BoolVar(&managedQueues, "managed-queues", true, "Materialize default on-demand/spot Queues from ComputeCohort")
 	f.StringSliceVar(&resourcePools, "resource-pools", nil, "Replace allowed ResourcePool list")
 	f.StringSliceVar(&storagePools, "storage-pools", nil, "Replace allowed StorageClass / storage pool list")
 	f.Int64Var(&maxStorageGiB, "max-storage-gib", 0, "Storage capacity cap in GiB")
@@ -536,18 +512,15 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 			}
 			out := map[string]any{"workspace": ws}
 			if spec, ok := obj["spec"].(map[string]any); ok {
-				for _, k := range []string{"cohort", "managedQueues", "resourcePools", "storagePools", "quota", "computeQuotas", "spotQuota"} {
+				for _, k := range []string{"resourcePools", "storagePools", "quota", "computeQuotas", "spotQuota", "subQueues"} {
 					if v, exists := spec[k]; exists {
 						out[k] = v
 					}
 				}
 			}
 			if status, ok := obj["status"].(map[string]any); ok {
-				if v, exists := status["effectiveCohort"]; exists {
-					out["effectiveCohort"] = v
-				}
-				if v, exists := status["managedQueues"]; exists {
-					out["managedQueues"] = v
+				if v, exists := status["queues"]; exists {
+					out["queues"] = v
 				}
 				out["used"] = status
 			}
@@ -557,13 +530,54 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 }
 
 func newPoolList(a *ui.Attributes, which string) *cobra.Command {
-	short := "List resource pools with live free GPU capacity"
 	if which == "queues" {
-		short = "List queues with running, pending and admitted GPU counts"
+		return &cobra.Command{
+			Use:   "queues [WORKSPACE]",
+			Short: "List workspace Kueue queues with running, pending and admitted GPU counts",
+			Args:  cobra.MaximumNArgs(1),
+			RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+				cl, err := apiclient.NewClient(a)
+				if err != nil {
+					return err
+				}
+				ws := cl.Workspace
+				if len(args) == 1 {
+					ws = args[0]
+				}
+				if ws != "" {
+					var obj map[string]any
+					if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws), &obj); err != nil {
+						return err
+					}
+					var queues any = []any{}
+					if status, ok := obj["status"].(map[string]any); ok && status["queues"] != nil {
+						queues = status["queues"]
+					}
+					return emit(a, map[string]any{"workspace": ws, "queues": queues})
+				}
+				var list map[string]any
+				if err := cl.Get(cmd.Context(), "/v1/workspaces", &list); err != nil {
+					return err
+				}
+				items, _ := list["items"].([]any)
+				rows := make([]map[string]any, 0, len(items))
+				for _, raw := range items {
+					wm, _ := raw.(map[string]any)
+					metaMap, _ := wm["metadata"].(map[string]any)
+					name, _ := metaMap["name"].(string)
+					statusMap, _ := wm["status"].(map[string]any)
+					rows = append(rows, map[string]any{
+						"workspace": name,
+						"queues":    statusMap["queues"],
+					})
+				}
+				return emit(a, map[string]any{"items": rows})
+			}),
+		}
 	}
 	return &cobra.Command{
 		Use:   which,
-		Short: short,
+		Short: "List resource pools with live free GPU capacity",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)
@@ -571,7 +585,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/v1/"+map[string]string{"pools": "resourcepools", "queues": "queues"}[which], &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/resourcepools", &out); err != nil {
 				return err
 			}
 			return emit(a, out)

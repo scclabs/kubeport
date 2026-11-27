@@ -23,7 +23,7 @@ import (
 
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{
-	"Workspace", "ComputeCohort", "ResourcePool", "Queue", "InstanceType", "SSHKey",
+	"Workspace", "ResourcePool", "InstanceType", "SSHKey",
 }
 
 // Register installs the workspace controllers on mgr.
@@ -32,17 +32,14 @@ var Kinds = []string{
 // it, and nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	if err := (&WorkspaceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&WorkspaceReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("workspace controller: %w", err)
 	}
-	if err := (&ComputeCohortReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("computecohort controller: %w", err)
+	if err := (&CohortProjectionReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("cohort projection controller: %w", err)
 	}
 	if err := (&ResourcePoolReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("resourcepool controller: %w", err)
-	}
-	if err := (&QueueReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("queue controller: %w", err)
 	}
 	if err := (&InstanceTypeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("instancetype controller: %w", err)

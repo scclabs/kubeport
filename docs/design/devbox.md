@@ -103,7 +103,7 @@ apiserver/
 ### 3.1 逻辑池优先（Logical-Pool-First）与队列/规格隔离
 
 1. **逻辑池优先（默认不绑定物理资源池）**：
-   - 在基于 `ComputeCohort` 的统一逻辑资源架构下，日常用户创建/改配 `DevBox` 时只需关注 **镜像 + 计算规格（`instanceType`）+ 持久系统盘**；Web 控制台默认不自动选中任何物理 `ResourcePool`（保持 `spec.resourcePool` 留空），直接通过工作空间托管按需队列 `ondemand`（由 `InstanceType` 注入芯片/RDMA 选择器，由 Kueue 在同 Cohort 空闲节点上自动路由）。
+   - 在基于 Kueue 统一逻辑资源的架构下，日常用户创建/改配 `DevBox` 时只需关注 **镜像 + 计算规格（`instanceType`）+ 持久系统盘**；Web 控制台默认不自动选中任何物理 `ResourcePool`（保持 `spec.resourcePool` 留空），直接通过工作空间内建按需队列 `ondemand`（由 `InstanceType` 注入芯片/RDMA 选择器，由 Kueue 在同 Cohort 空闲节点上自动路由）。
    - `spec.resourcePool` 与 `spec.queue` 作为**高级可选逃生舱**保留在 API 与控制台「高级选项」中：前者用于绑定用户包节点的独占池或指定物理节点组，后者用于选择租户自定义按需子队列；Kueue 准入与控制台选择列表均强制屏蔽 `spot` 队列。
 2. **工作空间感知的剩余可启动数量展示**：
    - 控制台创建页与 `:resize` 弹窗统一请求 `GET /v1/inventory?workspace={ws}`，为每个 `InstanceType` 展示与当前工作空间 `ComputeQuota` 取交集后的三态余量：`可启动 N`（含可抢占 Spot 槽位）、`需排队`（提示集群忙碌、多卡碎片化或配额暂满）及 `超出配额上限`（禁选）。

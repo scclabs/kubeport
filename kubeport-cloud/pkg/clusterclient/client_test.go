@@ -25,80 +25,62 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
 )
 
-func TestPoolIsSellableExcludesSpotTidalReservedAndOptOut(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-
+func TestPoolIsSellableExcludesSpotTidalAndSharedDevBox(t *testing.T) {
 	cases := []struct {
 		name string
 		pool *workspacev1alpha1.ResourcePool
 		want bool
 	}{
 		{
-			name: "public always-on elastic",
+			name: "public always-on default",
 			pool: &workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "pub-elastic"},
-				Spec:       workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic},
+				ObjectMeta: metav1.ObjectMeta{Name: "pub-default"},
 			},
 			want: true,
 		},
 		{
-			name: "reserved dedicated pool",
+			name: "public always-on explicit ondemand",
 			pool: &workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "dedicated"},
-				Spec: workspacev1alpha1.ResourcePoolSpec{
-					BillingMode:           wellknown.BillingElastic,
-					ReservedForWorkspaces: []string{"acme"},
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "pub-ondemand"},
+				Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand},
+			},
+			want: true,
+		},
+		{
+			name: "shared devbox pool",
+			pool: &workspacev1alpha1.ResourcePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "devbox-pool"},
+				Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningSharedDevBox},
 			},
 			want: false,
 		},
 		{
-			name: "spot billing pool",
+			name: "iaas spot pool",
 			pool: &workspacev1alpha1.ResourcePool{
 				ObjectMeta: metav1.ObjectMeta{Name: "spot-pool"},
-				Spec:       workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot},
+				Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot},
 			},
 			want: false,
 		},
 		{
-			name: "tidal pool defaults to non-sellable",
+			name: "tidal provisioning pool",
 			pool: &workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "tidal-default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "tidal-prov"},
+				Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningTidal},
+			},
+			want: false,
+		},
+		{
+			name: "tidal availability pool",
+			pool: &workspacev1alpha1.ResourcePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "tidal-avail"},
 				Spec: workspacev1alpha1.ResourcePoolSpec{
-					BillingMode: wellknown.BillingElastic,
 					Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 						Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
-					},
-				},
-			},
-			want: false,
-		},
-		{
-			name: "tidal pool with explicit AllowAutoAllocate=true",
-			pool: &workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "tidal-optin"},
-				Spec: workspacev1alpha1.ResourcePoolSpec{
-					BillingMode: wellknown.BillingElastic,
-					Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
-						Kind:              workspacev1alpha1.ResourcePoolAvailabilityTidal,
-						AllowAutoAllocate: boolPtr(true),
-					},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "always-on pool with AllowAutoAllocate=false",
-			pool: &workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "alwayson-optout"},
-				Spec: workspacev1alpha1.ResourcePoolSpec{
-					BillingMode: wellknown.BillingElastic,
-					Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
-						Kind:              workspacev1alpha1.ResourcePoolAvailabilityAlwaysOn,
-						AllowAutoAllocate: boolPtr(false),
 					},
 				},
 			},
@@ -122,12 +104,12 @@ func TestCountSellableNodesExcludesTidalAndSpotPools(t *testing.T) {
 				"items": []workspacev1alpha1.ResourcePool{
 					{
 						ObjectMeta: metav1.ObjectMeta{Name: "public-h800"},
-						Spec:       workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic},
+						Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand},
 					},
 					{
 						ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800"},
 						Spec: workspacev1alpha1.ResourcePoolSpec{
-							BillingMode: wellknown.BillingElastic,
+							Provisioning: wellknown.ProvisioningTidal,
 							Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 								Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 							},
@@ -135,7 +117,7 @@ func TestCountSellableNodesExcludesTidalAndSpotPools(t *testing.T) {
 					},
 					{
 						ObjectMeta: metav1.ObjectMeta{Name: "spot-h800"},
-						Spec:       workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot},
+						Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot},
 					},
 				},
 			})
@@ -165,25 +147,28 @@ func TestCountSellableNodesExcludesTidalAndSpotPools(t *testing.T) {
 }
 
 func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
-	var appliedManifest string
+	gpus := int32(8)
+	wsObj := workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			ComputeQuotas: []workspacev1alpha1.WorkspaceComputeQuota{
+				{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 8},
+			},
+		},
+	}
+	var lastPatch string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/computecohorts/root-gpu-pool":
-			_ = json.NewEncoder(w).Encode(workspacev1alpha1.ComputeCohort{
-				ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort},
-				Status: workspacev1alpha1.ComputeCohortStatus{
-					Phase: "Ready",
-					Flavors: []workspacev1alpha1.CohortFlavorStatus{{
-						Flavor:                "h800-rdma-ondemand",
-						GPUModel:              "h800",
-						RDMA:                  true,
-						Provisioning:          wellknown.ProvisioningOnDemand,
-						EffectiveCohortGPUs:   16,
-						SellableGuaranteeGPUs: 8,
-					}},
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/gpu-h800-8x":
+			_ = json.NewEncoder(w).Encode(workspacev1alpha1.InstanceType{
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
+				Spec: workspacev1alpha1.InstanceTypeSpec{
+					CPU: 96, Memory: "512Gi", GPU: &gpus, GPUType: "NVIDIA-H800", RDMA: true,
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/alpha":
+			_ = json.NewEncoder(w).Encode(wsObj)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/alpha/capacity":
 			_ = json.NewEncoder(w).Encode(WorkspaceCapacity{
 				Cluster:     "east",
@@ -204,8 +189,26 @@ func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			raw, _ := json.Marshal(body)
-			appliedManifest = string(raw)
-			_, _ = w.Write([]byte(`{"metadata":{"name":"alpha"}}`))
+			lastPatch = string(raw)
+			if md, ok := body["metadata"].(map[string]any); ok {
+				if annos, ok := md["annotations"].(map[string]any); ok {
+					if wsObj.Annotations == nil {
+						wsObj.Annotations = map[string]string{}
+					}
+					for k, v := range annos {
+						if v == nil {
+							delete(wsObj.Annotations, k)
+						} else if s, ok := v.(string); ok {
+							wsObj.Annotations[k] = s
+						}
+					}
+				}
+			}
+			if spec, ok := body["spec"].(map[string]any); ok {
+				rawQ, _ := json.Marshal(spec["computeQuotas"])
+				_ = json.Unmarshal(rawQ, &wsObj.Spec.ComputeQuotas)
+			}
+			_ = json.NewEncoder(w).Encode(wsObj)
 		default:
 			http.NotFound(w, r)
 		}
@@ -215,31 +218,40 @@ func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
 	cl := New(nil)
 	cluster := &store.ClusterRecord{Name: "east", APIURL: srv.URL}
 
-	cohort, st, err := cl.GetComputeCohort(context.Background(), cluster, wellknown.DefaultComputeCohort)
-	if err != nil || st != http.StatusOK || cohort.Status.Phase != "Ready" || len(cohort.Status.Flavors) != 1 {
-		t.Fatalf("GetComputeCohort = (%+v, %d, %v)", cohort, st, err)
-	}
-
 	wsCap, err := cl.GetWorkspaceCapacity(context.Background(), cluster, AdminPrincipal(), "alpha")
 	if err != nil || wsCap.Workspace != "alpha" || len(wsCap.Flavors) != 1 || wsCap.Flavors[0].SellableGuaranteeGPUs != 8 {
 		t.Fatalf("GetWorkspaceCapacity = (%+v, %v)", wsCap, err)
 	}
 
-	err = cl.PatchWorkspaceComputeQuotas(context.Background(), cluster, "alpha", []workspacev1alpha1.WorkspaceComputeQuota{
-		{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 24},
-	}, "idem-quota-1")
+	err = cl.EnsureOrderWorkspaceQuota(context.Background(), cluster, &order.Record{
+		ID:           "ord-1",
+		Workspace:    "alpha",
+		InstanceType: "gpu-h800-8x",
+		NodeCount:    2,
+	}, "idem-order-1")
 	if err != nil {
-		t.Fatalf("PatchWorkspaceComputeQuotas: %v", err)
+		t.Fatalf("EnsureOrderWorkspaceQuota: %v", err)
 	}
-	var parsed struct {
-		Spec struct {
-			ComputeQuotas []workspacev1alpha1.WorkspaceComputeQuota `json:"computeQuotas"`
-		} `json:"spec"`
+	if len(wsObj.Spec.ComputeQuotas) != 1 || wsObj.Spec.ComputeQuotas[0].GuaranteedGPUs != 24 {
+		t.Fatalf("expected 8 + 16 = 24 GPUs after order grant, got %+v (patch=%s)", wsObj.Spec.ComputeQuotas, lastPatch)
 	}
-	if err := json.Unmarshal([]byte(appliedManifest), &parsed); err != nil {
-		t.Fatalf("unmarshal patched body: %v", err)
+	// Repeating EnsureOrderWorkspaceQuota must be idempotent (stays 24).
+	if err := cl.EnsureOrderWorkspaceQuota(context.Background(), cluster, &order.Record{
+		ID: "ord-1", Workspace: "alpha", InstanceType: "gpu-h800-8x", NodeCount: 2,
+	}, "idem-order-1"); err != nil {
+		t.Fatalf("EnsureOrderWorkspaceQuota retry: %v", err)
 	}
-	if len(parsed.Spec.ComputeQuotas) != 1 || parsed.Spec.ComputeQuotas[0].GuaranteedGPUs != 24 {
-		t.Fatalf("expected Workspace computeQuotas patch with 24 GPUs, got %+v", parsed)
+	if wsObj.Spec.ComputeQuotas[0].GuaranteedGPUs != 24 {
+		t.Fatalf("expected idempotent retry to stay 24, got %d", wsObj.Spec.ComputeQuotas[0].GuaranteedGPUs)
+	}
+
+	if err := cl.ReleaseOrderWorkspaceQuota(context.Background(), cluster, "alpha", "ord-1", "idem-rel-1"); err != nil {
+		t.Fatalf("ReleaseOrderWorkspaceQuota: %v", err)
+	}
+	if len(wsObj.Spec.ComputeQuotas) != 1 || wsObj.Spec.ComputeQuotas[0].GuaranteedGPUs != 8 {
+		t.Fatalf("expected release to restore 8 GPUs, got %+v", wsObj.Spec.ComputeQuotas)
+	}
+	if _, exists := wsObj.Annotations[AnnotationCloudOrders]; exists {
+		t.Fatalf("expected cloud-orders annotation deleted when empty, got %+v", wsObj.Annotations)
 	}
 }

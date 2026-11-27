@@ -270,7 +270,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
-	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, job.Spec.Queue, job.Spec.Preemptible)
+	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, job.Spec.Queue, job.Spec.Preemptible, strings.TrimSpace(job.Spec.ResourcePool) == "")
 	jobForPack := job
 	jobForPack.Spec.Queue = effectiveQueue
 
@@ -588,15 +588,16 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 }
 
 // resolveEffectiveQueue returns explicitQueue if set, or defaults to the
-// workspace's managed "ondemand"/"spot" Queue when present in ns.
-func (r *TrainJobReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, preemptible bool) string {
+// workspace's "ondemand"/"spot" queue when Workspace exists and no physical pool is fixed.
+func (r *TrainJobReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, preemptible, poolOmitted bool) string {
 	if q := strings.TrimSpace(explicitQueue); q != "" {
 		return q
 	}
-	var qOD, qSpot workspacev1alpha1.Queue
-	hasOD := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qOD) == nil
-	hasSpot := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueSpot}, &qSpot) == nil
-	return kubeutil.ResolveDefaultQueue(explicitQueue, preemptible, hasOD, hasSpot)
+	var ws workspacev1alpha1.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &ws); err != nil {
+		return ""
+	}
+	return kubeutil.ResolveWorkspaceQueue(&ws, explicitQueue, preemptible, poolOmitted)
 }
 
 func appendUnique(items []string, val string) []string {

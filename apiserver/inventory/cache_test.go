@@ -25,10 +25,9 @@ import (
 )
 
 var listKinds = map[schema.GroupVersionResource]string{
-	gvrByKind[KindInstanceType]:  "InstanceTypeList",
-	gvrByKind[KindResourcePool]:  "ResourcePoolList",
-	gvrByKind[KindWorkspace]:     "WorkspaceList",
-	gvrByKind[KindComputeCohort]: "ComputeCohortList",
+	gvrByKind[KindInstanceType]: "InstanceTypeList",
+	gvrByKind[KindResourcePool]: "ResourcePoolList",
+	gvrByKind[KindWorkspace]:    "WorkspaceList",
 }
 
 func flavor(name string, gpus int64, gpuType string) *unstructured.Unstructured {
@@ -291,40 +290,51 @@ func TestAvailabilityRespectsTidalStateAndSchedulableNodes(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCapacityJoinsWorkspaceAndCohort(t *testing.T) {
+func TestWorkspaceCapacityJoinsWorkspaceAndPools(t *testing.T) {
 	c := New()
 	defer c.Close()
 
-	cohort := &unstructured.Unstructured{Object: map[string]any{
+	odPool := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "ComputeCohort",
-		"metadata":   map[string]any{"name": "root-gpu-pool"},
+		"kind":       "ResourcePool",
+		"metadata":   map[string]any{"name": "h800-rdma-ondemand"},
+		"spec": map[string]any{
+			"gpuModel":     "h800",
+			"rdmaEnabled":  true,
+			"provisioning": "ondemand",
+		},
 		"status": map[string]any{
-			"phase": "Ready",
-			"flavors": []any{
-				map[string]any{
-					"flavor":                "h800-rdma-ondemand",
-					"gpuModel":              "h800",
-					"rdma":                  true,
-					"provisioning":          "ondemand",
-					"effectiveCohortGPUs":   int64(16),
-					"sellableGuaranteeGPUs": int64(8),
-				},
-				map[string]any{
-					"flavor":          "h800-rdma-tidal",
-					"gpuModel":        "h800",
-					"rdma":            true,
-					"provisioning":    "tidal",
-					"schedulableGPUs": int64(24),
-				},
-				map[string]any{
-					"flavor":          "h800-rdma-iaas-spot",
-					"gpuModel":        "h800",
-					"rdma":            true,
-					"provisioning":    "iaas-spot",
-					"schedulableGPUs": int64(64),
-				},
-			},
+			"phase":          "Running",
+			"totalNodes":     int64(5),
+			"healthyNodes":   int64(5),
+			"totalGPU":       int64(40),
+			"schedulableGPU": int64(40),
+			"hotSpareGPU":    int64(8), // usable = 32
+		},
+	}}
+	tidalPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "ResourcePool",
+		"metadata":   map[string]any{"name": "h800-rdma-tidal"},
+		"spec": map[string]any{
+			"gpuModel":     "h800",
+			"rdmaEnabled":  true,
+			"provisioning": "tidal",
+		},
+		"status": map[string]any{
+			"availabilityState": "Online",
+			"schedulableGPU":    int64(24),
+		},
+	}}
+	iaasPool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "ResourcePool",
+		"metadata":   map[string]any{"name": "h800-rdma-iaas-spot"},
+		"spec": map[string]any{
+			"gpuModel":     "h800",
+			"rdmaEnabled":  true,
+			"provisioning": "iaas-spot",
+			"iaasCapGPUs":  int64(64),
 		},
 	}}
 
@@ -349,7 +359,7 @@ func TestWorkspaceCapacityJoinsWorkspaceAndCohort(t *testing.T) {
 		},
 	}}
 
-	subscribeAndWait(t, c, "east", cohort, ws)
+	subscribeAndWait(t, c, "east", odPool, tidalPool, iaasPool, ws)
 
 	if _, found := c.WorkspaceCapacity("east", "missing"); found {
 		t.Fatal("expected false for unknown workspace")
@@ -369,7 +379,7 @@ func TestWorkspaceCapacityJoinsWorkspaceAndCohort(t *testing.T) {
 		fl.CohortElasticGPUs != 16 ||
 		fl.TidalSchedulableGPUs != 24 ||
 		fl.IaaSSpotCapGPUs != 64 ||
-		fl.SellableGuaranteeGPUs != 8 ||
+		fl.SellableGuaranteeGPUs != 16 ||
 		fl.SpotBorrowLimitGPUs == nil || *fl.SpotBorrowLimitGPUs != 48 {
 		t.Fatalf("unexpected flavor capacity row: %+v", fl)
 	}
@@ -392,6 +402,7 @@ func TestInstanceTypeAvailabilityFragmentationReclaimAndWorkspaceQuota(t *testin
 	// Pool A has 4 free GPUs fragmented 1+1+1+1 across 4 nodes, and 2 reclaimable spot GPUs on n4 (1 free + 2 reclaim = 3, still < 4).
 	fragPool := pool("elastic-h800-rdma", 4, 4, "gpu-h800-rdma-1x", "gpu-h800-rdma-4x")
 	_ = unstructured.SetNestedField(fragPool.Object, true, "spec", "rdmaEnabled")
+	_ = unstructured.SetNestedField(fragPool.Object, int64(10), "status", "schedulableGPU")
 	_ = unstructured.SetNestedField(fragPool.Object, int64(2), "status", "reclaimableSpotGPU")
 	_ = unstructured.SetNestedSlice(fragPool.Object, []any{
 		map[string]any{"node": "n1", "totalCPU": int64(64), "freeCPU": int64(16), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "freeGPU": int64(1)},
@@ -399,24 +410,6 @@ func TestInstanceTypeAvailabilityFragmentationReclaimAndWorkspaceQuota(t *testin
 		map[string]any{"node": "n3", "totalCPU": int64(64), "freeCPU": int64(16), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "freeGPU": int64(1)},
 		map[string]any{"node": "n4", "totalCPU": int64(64), "freeCPU": int64(16), "reclaimableSpotCPU": int64(32), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "reclaimableSpotMemoryGiB": int64(256), "freeGPU": int64(1), "reclaimableSpotGPU": int64(2)},
 	}, "status", "nodeSlots")
-
-	cohort := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "ComputeCohort",
-		"metadata":   map[string]any{"name": "root-gpu-pool"},
-		"status": map[string]any{
-			"phase": "Ready",
-			"flavors": []any{
-				map[string]any{
-					"flavor":              "h800-rdma-ondemand",
-					"gpuModel":            "h800",
-					"rdma":                true,
-					"provisioning":        "ondemand",
-					"effectiveCohortGPUs": int64(8),
-				},
-			},
-		},
-	}}
 
 	wsSmall := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
@@ -432,7 +425,7 @@ func TestInstanceTypeAvailabilityFragmentationReclaimAndWorkspaceQuota(t *testin
 		},
 	}}
 
-	subscribeAndWait(t, c, "east", it1x, it4x, fragPool, cohort, wsSmall)
+	subscribeAndWait(t, c, "east", it1x, it4x, fragPool, wsSmall)
 
 	// Cluster-wide physical view: 1x has 4 free + 2 reclaim = 6; 4x has 0 (fragmented despite 6 total GPUs!).
 	physByFlavor := map[string]InstanceTypeAvailability{}

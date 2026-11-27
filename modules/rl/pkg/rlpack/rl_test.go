@@ -217,7 +217,7 @@ func TestRolloutHostIsNamespaced(t *testing.T) {
 func TestPreemptibleRLJobSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true
-	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}
+	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand}
 	rollout, err := RolloutPodWithPool(job, pool, testFlavor(false), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestRLPodsPropagateQueueAndTidalGracePeriod(t *testing.T) {
 	job := testJob()
 	job.Spec.Queue = "q-rl"
 	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
-		BillingMode: wellknown.BillingElastic,
+		Provisioning: wellknown.ProvisioningTidal,
 		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 		},

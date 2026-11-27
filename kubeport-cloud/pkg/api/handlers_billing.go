@@ -621,7 +621,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		OperationID: "quotePoolOrder",
 		Method:      http.MethodPost,
 		Path:        "/v1/workspaces/{workspace}/resourcePoolOrders:quote",
-		Summary:     "Price a whole-node resource pool reservation with live sellableNodes and wallet balance",
+		Summary:     "Price a guaranteed GPU capacity reservation with live sellableNodes and wallet balance",
 		Tags:        []string{"ResourcePoolOrders"},
 	}, func(ctx context.Context, in *orderQuoteInput) (*orderQuoteOutput, error) {
 		p, err := requireWorkspace(ctx, in.Workspace)
@@ -639,7 +639,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		OperationID: "createPoolOrder",
 		Method:      http.MethodPost,
 		Path:        "/v1/workspaces/{workspace}/resourcePoolOrders",
-		Summary:     "Purchase a dedicated/SharedDevBox resource pool reservation (atomic wallet debit + durable outbox)",
+		Summary:     "Purchase a workspace guaranteed GPU quota reservation (atomic wallet debit + durable outbox)",
 		Tags:        []string{"ResourcePoolOrders"},
 	}, func(ctx context.Context, in *createOrderInput) (*orderOutput, error) {
 		p, err := requireWorkspace(ctx, in.Workspace)
@@ -1078,13 +1078,12 @@ func (s *Server) computeOrderQuote(
 			gpus = int64(*it.Spec.GPU)
 		}
 		ref := pricing.ResolveReferencePrice(nil, &pricing.InstanceSpec{
-			InstanceType:   it.Name,
-			DisplayName:    it.Spec.DisplayName,
-			GPUType:        it.Spec.GPUType,
-			GPUCount:       gpus,
-			CPUCores:       int64(it.Spec.CPU),
-			Memory:         it.Spec.Memory,
-			IsResourceSpec: it.Spec.IsResourceSpec,
+			InstanceType: it.Name,
+			DisplayName:  it.Spec.DisplayName,
+			GPUType:      it.Spec.GPUType,
+			GPUCount:     gpus,
+			CPUCores:     int64(it.Spec.CPU),
+			Memory:       it.Spec.Memory,
 		})
 		if ref.Metric == metric {
 			unitPrice = ref.UnitPrice
@@ -1130,13 +1129,12 @@ func (s *Server) syncMarketPricing(ctx context.Context, currency string, refresh
 				gpus = int64(*it.Spec.GPU)
 			}
 			ref := pricing.ResolveReferencePrice(snap, &pricing.InstanceSpec{
-				InstanceType:   it.Name,
-				DisplayName:    it.Spec.DisplayName,
-				GPUType:        it.Spec.GPUType,
-				GPUCount:       gpus,
-				CPUCores:       int64(it.Spec.CPU),
-				Memory:         it.Spec.Memory,
-				IsResourceSpec: it.Spec.IsResourceSpec,
+				InstanceType: it.Name,
+				DisplayName:  it.Spec.DisplayName,
+				GPUType:      it.Spec.GPUType,
+				GPUCount:     gpus,
+				CPUCores:     int64(it.Spec.CPU),
+				Memory:       it.Spec.Memory,
 			})
 			if ref.UnitPrice == "" {
 				continue

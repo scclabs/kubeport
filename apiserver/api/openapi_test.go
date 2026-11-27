@@ -217,7 +217,7 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 	// Verify InstanceType advertises unified physical ResourceSpec fields,
 	// and Principal omits stale multi-cluster / RBAC properties.
 	itProps := schemas["InstanceType"].(map[string]any)["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)
-	for _, field := range []string{"isResourceSpec", "displayName", "rdma", "gpuMemoryGiB"} {
+	for _, field := range []string{"displayName", "rdma", "gpuMemoryGiB"} {
 		if _, ok := itProps[field]; !ok {
 			t.Errorf("InstanceType.spec missing %q in OpenAPI schema", field)
 		}

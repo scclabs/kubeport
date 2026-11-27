@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ComputeCohort, ResourcePool, Queue, InstanceType, SSHKey.
+- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, InstanceType, SSHKey.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -44,13 +44,13 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
 
 ## Contract
 
-- Owns `Workspace`, `ResourcePool`, `Queue`, `InstanceType` (and its taint and
+- Owns `Workspace`, `ResourcePool`, `InstanceType` (and its taint and
   toleration types), `SSHKey`, `WorkspaceQuota`.
 - `Workspace` is the single physical isolation unit:
-  it carries optional `spec.cohort` (resolved to `status.effectiveCohort` and materialized
-  into Kueue `ClusterQueue.spec.cohort` as `kp-cohort-<cohort>` for cross-workspace idle
-  GPU borrowing) and `spec.managedQueues` (default `true`, reflected in
-  `status.managedQueues`).
+  it carries `computeQuotas`, `spotQuota`, and optional custom `subQueues` which
+  `WorkspaceReconciler` projects directly into Kueue `ClusterQueue` / `LocalQueue`
+  pairs (`ondemand`, `spot`, plus sub-queues, reflected in `status.queues`), attached to
+  the cluster's internal `root-gpu-pool` Kueue `Cohort` reconciled by `CohortProjectionReconciler`.
 - Emits the workspace namespace, `WorkspaceNamespace(workspace)`. Every namespaced
   object in the platform lives there, and the rest of the tree addresses it
   through that function rather than formatting a name.
@@ -66,12 +66,10 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
   NetworkPolicy and gateway ACL planes.
 - `NodeHardwareProbeReconciler` (`hardware_probe.go`) watches `Node`s to synthesize/prune
   auto-probed homogeneous `elastic-*` `ResourcePool`s and sliced `InstanceType`s (and
-  ensures the four platform `PriorityClass`es: `kp-infer-high`, `kp-devbox`, `kp-train`,
-  `kp-spot-opportunistic`); `ResourcePoolReconciler` also supports declarative
-  `spec.autoAllocate` (`{instanceType, nodeCount}`) via `pkg/nodealloc` (selecting only
-  nodes with zero running workload/GPU pods, populating `status.allocatedNodes` and
-  sliced `spec.instanceTypes`) and syncs dedicated pool taints and managed-pool-taint
-  annotations onto member `Node`s.
+  ensures the platform `PriorityClass`es: `kp-infer-high`, `kp-devbox`, `kp-train`,
+  `kp-tidal-batch`, `kp-spot-opportunistic`); `ResourcePoolReconciler` observes matching
+  nodes, computes `status.hotSpareGPU` & per-node `nodeSlots`, and syncs pool taints /
+  Tidal availability windows onto member `Node`s.
 - Reads/writes outside its own kinds: `Node`s (pool membership, `auto-pool` labels, and
   dedicated pool taints), pods in workspace namespaces (pool utilisation and idle-node
   checks), and `PriorityClass`es (`scheduling.k8s.io/v1`).

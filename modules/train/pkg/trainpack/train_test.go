@@ -321,7 +321,7 @@ func TestGroupScheduleSlidesTheWindow(t *testing.T) {
 func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true
-	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}
+	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand}
 	pod := WorkerWithPool(job, pool, testFlavor(), 0)
 	if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
 		t.Fatalf("PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
@@ -454,7 +454,7 @@ func TestBenchmarkLauncherResolvesNamedPatterns(t *testing.T) {
 
 func TestTidalWorkerPreservesAlwaysOnPriorityAndDefaultGrace(t *testing.T) {
 	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
-		BillingMode: wellknown.BillingElastic,
+		Provisioning: wellknown.ProvisioningTidal,
 		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 		},

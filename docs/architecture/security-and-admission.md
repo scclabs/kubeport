@@ -49,7 +49,7 @@ graph TB
    - `ImageBuild`（`BuildKit` 模式）在独立隔离构建命名空间 `{workspace}-build`（`BuildNamespace`）内的无特权 Rootless BuildKit 容器运行，并与工作空间业务网络隔离（禁止访问业务存储卷与邻租户网段）；
    - AI Agent 不可信代码执行强制落入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) 或 [Kata Containers](https://katacontainers.io/) 虚拟化沙箱（`SandboxPool` / `Sandbox`），配置严格 `SecurityContext`、剥离全部 Linux Capabilities 并禁用集群 `ServiceAccount` Token 自动挂载。
 2. **存储隔离与密钥零拷贝**：
-   - `SharedVolume` 在工作空间内部生成 PVC 并按工作空间白名单（`reservedForWorkspaces`）授权访问与子路径划分（`SubPath`）；
+   - `SharedVolume` 在工作空间内部生成 PVC 并按工作空间白名单（`allowedWorkspaces`）授权访问与子路径划分（`SubPath`）；
    - `ObjectMount` 引用的 AK/SK Secret 始终保留在工作空间自身命名空间，由 `DevBox` GeeseFS Native Sidecar 原地加载，控制面绝不跨空间复制明文凭据。
 
 ## 5. 第四道防线：多平面网络微隔离与网关 ACL 防护

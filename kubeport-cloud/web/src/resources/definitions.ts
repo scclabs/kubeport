@@ -1,7 +1,7 @@
 /**
- * Declarative schema definitions for all 32 single-cluster KubePort CRDs.
+ * Declarative schema definitions for all 31 single-cluster KubePort CRDs.
  *
- * Keeping all 32 resource schemas in one typed table guarantees that every
+ * Keeping all 31 resource schemas in one typed table guarantees that every
  * kind registered in `pkg/kinds/kinds.go` has consistent listing columns,
  * guided create forms, full JSON manifest templates, lifecycle actions, and
  * log support without duplicating boilerplate across views.
@@ -24,7 +24,7 @@ export const CATEGORIES: Array<{
   { id: "compute", label: "Workloads", subtitle: "devboxes, custom jobs, online serving" },
   { id: "experiments", label: "Experimental", subtitle: "reinforcement learning, ai sandboxes", beta: true },
   { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
-  { id: "resources", label: "Resources", subtitle: "queues, resource groups, workspaces" },
+  { id: "resources", label: "Resources", subtitle: "resource groups, instance types, workspaces" },
   { id: "network", label: "Network", subtitle: "ssh gateway, http gateway api, network access lists" },
   { id: "management", label: "Management", subtitle: "workspaces, users, metering, global config" },
 ];
@@ -124,7 +124,6 @@ export type LookupSource =
   | "models"
   | "datasets"
   | "sharedvolumes"
-  | "queues"
   | "httpgateways"
   | "sshgateways";
 
@@ -347,10 +346,22 @@ export const RESOURCES: ResourceDef[] = [
     label: "Workspaces",
     category: "resources",
     namespaced: false,
-    description: "Tenant & project isolation boundary: namespace, RBAC members, resource pools, Kueue cohort, and quota ceilings.",
+    description: "Tenant & project isolation boundary: namespace, RBAC members, managed queues, compute quotas, network policy, and quota ceilings.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Cohort", mono: true, value: (o) => str(o, "status.effectiveCohort") || str(o, "spec.cohort") },
+      {
+        label: "Queues",
+        mono: true,
+        value: (o) => {
+          const qs = getPath(o, "status.queues");
+          return Array.isArray(qs)
+            ? qs
+                .map((q) => (q && typeof q === "object" ? String((q as Record<string, unknown>).name ?? "") : ""))
+                .filter(Boolean)
+                .join(", ")
+            : "";
+        },
+      },
       {
         label: "Pools",
         mono: true,
@@ -372,14 +383,6 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "AI Research Team" },
-      {
-        path: "cohort",
-        label: "Cohort (optional)",
-        type: "text",
-        placeholder: "acme-org",
-        help: "Optional Kueue borrowing cohort name; workspaces in the same cohort share idle GPU capacity",
-      },
-      { path: "managedQueues", label: "Managed queues", type: "boolean", defaultValue: true },
       { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "rtx5090-gpu, cpu-shared" },
       { path: "storagePools", label: "Storage pools (CSV)", type: "csv", placeholder: "lustre-fast" },
       { path: "quota.maxStorageGiB", label: "Max storage GiB", type: "number", min: 0, integer: true, placeholder: "5000" },
@@ -401,10 +404,10 @@ export const RESOURCES: ResourceDef[] = [
     label: "Resource pools",
     category: "resources",
     namespaced: false,
-    description: "Node pools grouping CPU or GPU capacity with scheduling mode, instance types, and RDMA flags.",
+    description: "Node pools grouping CPU or GPU capacity with provisioning tier, instance types, and RDMA flags.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
+      { label: "Provisioning", mono: true, value: (o) => str(o, "spec.provisioning") || "ondemand" },
       {
         label: "GPUs (free/total)",
         mono: true,
@@ -413,24 +416,24 @@ export const RESOURCES: ResourceDef[] = [
           return `${m.freeGPU}/${m.totalGPU}`;
         },
       },
-      { label: "Allocated", mono: true, value: (o) => str(o, "status.allocatedNodes") },
+      { label: "HotSpare GPU", mono: true, value: (o) => String(numVal(o, "status.hotSpareGPU")) },
       { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdmaEnabled") ? "enabled" : "off") },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "RTX 5090 Pool" },
-      { path: "mode", label: "Mode", type: "select", defaultValue: "Dedicated", options: ["Dedicated", "SharedDevBox"] },
       {
-        path: "instanceTypes",
-        label: "Resource specs (CSV)",
-        type: "csv",
-        placeholder: "gpu-h20-8x, cpu-16c32g",
-        help: "Whole-node ResourceSpecs (isResourceSpec=true) governed by this pool; managed under Usage & Pricing",
+        path: "provisioning",
+        label: "Provisioning tier",
+        type: "select",
+        defaultValue: "ondemand",
+        options: ["ondemand", "tidal", "iaas-spot", "shared-devbox"],
       },
       {
-        path: "reservedForWorkspaces",
-        label: "Reserved workspaces (CSV)",
+        path: "instanceTypes",
+        label: "Instance types (CSV)",
         type: "csv",
-        placeholder: "empty = shared across all workspaces",
+        placeholder: "gpu-h20-8x, cpu-16c32g",
+        help: "InstanceType flavors served by this physical pool; managed under Usage & Pricing",
       },
       { path: "rdmaEnabled", label: "RDMA fabric enabled", type: "boolean", defaultValue: false },
     ],
@@ -473,40 +476,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "systemDiskGiB", label: "System disk GiB", type: "number", placeholder: "50" },
       { path: "rdma", label: "Require RDMA", type: "boolean", defaultValue: false },
       { path: "cpuSetPinning", label: "CPU set pinning", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "queues",
-    kind: "Queue",
-    singular: "queue",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Queues",
-    category: "resources",
-    namespaced: true,
-    specWorkspace: true,
-    description: "Per-workspace scheduling queues backed by a ResourcePool with guaranteed and burst GPU quota.",
-    columns: [
-      { label: "Pool", mono: true, value: (o) => str(o, "spec.resourcePool") },
-      {
-        label: "Nominal / Borrow",
-        mono: true,
-        value: (o) => `${numVal(o, "spec.nominalQuota")} / +${numVal(o, "spec.borrowLimit")}`,
-      },
-      { label: "Preemption", mono: true, value: (o) => str(o, "spec.preemptionPolicy") },
-    ],
-    fields: [
-      { path: "displayName", label: "Display name", type: "text", placeholder: "Default GPU queue" },
-      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
-      { path: "nominalQuota", label: "Nominal GPU quota", type: "number", required: true, defaultValue: 8 },
-      { path: "borrowLimit", label: "Borrow limit", type: "number", defaultValue: 0 },
-      { path: "priorityClass", label: "Priority class", type: "text", placeholder: "normal" },
-      {
-        path: "preemptionPolicy",
-        label: "Preemption policy",
-        type: "select",
-        defaultValue: "LowerPriority",
-        options: ["Never", "LowerPriority", "LowerOrEqualPriority"],
-      },
     ],
   },
   {
@@ -661,7 +630,7 @@ export const RESOURCES: ResourceDef[] = [
       },
       { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
-      { path: "queue", label: "Queue (optional)", type: "lookup", lookup: "queues" },
+      { path: "queue", label: "Queue (optional)", type: "text", placeholder: "ondemand / spot" },
       { path: "workers", label: "Workers", type: "number", required: true, defaultValue: 1 },
       {
         path: "command",
@@ -939,7 +908,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
       },
       { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
-      { path: "queue", label: "Queue (optional)", type: "lookup", lookup: "queues" },
+      { path: "queue", label: "Queue (optional)", type: "text", placeholder: "ondemand / spot" },
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
       { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
       { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },

@@ -791,8 +791,9 @@ func (m *MemoryStore) CancelPoolOrderWithRefund(_ context.Context, workspace, id
 	o.UpdatedAt = time.Now().UTC()
 	m.orders[o.ID] = o
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":cancel", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	})
 	cp := o
 	return &cp, nil
@@ -853,8 +854,9 @@ func (m *MemoryStore) MarkPoolOrderFailedAndRefund(_ context.Context, id, reason
 	o.UpdatedAt = time.Now().UTC()
 	m.orders[id] = o
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":fail", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	})
 	return nil
 }
@@ -874,8 +876,9 @@ func (m *MemoryStore) MarkPoolOrderExpired(_ context.Context, id string) error {
 	o.UpdatedAt = time.Now().UTC()
 	m.orders[id] = o
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":expire", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	})
 	return nil
 }

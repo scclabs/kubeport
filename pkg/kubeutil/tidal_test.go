@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
@@ -129,28 +128,12 @@ func TestEvaluateTidalAvailabilityDesiredOverridesAndNoCron(t *testing.T) {
 	}
 }
 
-func TestPoolAllowsAutoAllocateAndGracePeriod(t *testing.T) {
-	elastic := &workspacev1alpha1.ResourcePool{Spec: workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}}
-	spot := &workspacev1alpha1.ResourcePool{Spec: workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot}}
+func TestEffectiveTerminationGracePeriod(t *testing.T) {
+	elastic := &workspacev1alpha1.ResourcePool{}
 	tidal := &workspacev1alpha1.ResourcePool{
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			BillingMode:  wellknown.BillingElastic,
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal},
 		},
-	}
-	if !PoolAllowsAutoAllocate(elastic) {
-		t.Fatal("elastic AlwaysOn pool should allow autoAllocate")
-	}
-	if PoolAllowsAutoAllocate(spot) {
-		t.Fatal("spot pool must disallow autoAllocate by default")
-	}
-	if PoolAllowsAutoAllocate(tidal) {
-		t.Fatal("tidal pool must disallow autoAllocate by default")
-	}
-	allow := true
-	tidal.Spec.Availability.AllowAutoAllocate = &allow
-	if !PoolAllowsAutoAllocate(tidal) {
-		t.Fatal("explicit allowAutoAllocate=true must override tidal default")
 	}
 
 	if got := EffectiveTerminationGracePeriod(nil, &elastic.Spec); got != nil {

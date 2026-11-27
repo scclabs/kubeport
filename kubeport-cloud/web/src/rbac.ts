@@ -99,7 +99,7 @@ export function canMutateResource(
   if (wsRole === "viewer") {
     return false;
   }
-  if (def.id === "networkaccesspolicies" || def.id === "queues") {
+  if (def.id === "networkaccesspolicies") {
     return wsRole === "owner" || wsRole === "admin";
   }
   return true;

@@ -236,7 +236,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
-	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, svc.Spec.Queue, svc.Spec.AllowPreemptible)
+	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, svc.Spec.Queue, svc.Spec.AllowPreemptible, strings.TrimSpace(svc.Spec.ResourcePool) == "")
 	if qErr := kubeutil.ValidateQueueAdmission(wellknown.WorkloadInfer, effectiveQueue, svc.Spec.AllowPreemptible); qErr != nil {
 		svc.Status.Phase = wellknown.PhasePending
 		kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
@@ -1598,14 +1598,15 @@ type disaggRolloutResult struct {
 	rolling        bool
 }
 
-func (r *InferServiceReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, allowPreemptible bool) string {
+func (r *InferServiceReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, allowPreemptible, poolOmitted bool) string {
 	if q := strings.TrimSpace(explicitQueue); q != "" {
 		return q
 	}
-	var qOD, qSpot workspacev1alpha1.Queue
-	hasOD := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qOD) == nil
-	hasSpot := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueSpot}, &qSpot) == nil
-	return kubeutil.ResolveDefaultQueue(explicitQueue, allowPreemptible, hasOD, hasSpot)
+	var ws workspacev1alpha1.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &ws); err != nil {
+		return ""
+	}
+	return kubeutil.ResolveWorkspaceQueue(&ws, explicitQueue, allowPreemptible, poolOmitted)
 }
 
 func (r *InferServiceReconciler) reconcileDisaggregated(

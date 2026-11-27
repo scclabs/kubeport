@@ -1387,13 +1387,14 @@
       <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: workspace.scclabs.dev/v1alpha1
 kind: ResourcePool
 metadata:
-  name: dedicated-demo
+  name: ondemand-demo
 spec:
-  displayName: Dedicated Demo Pool
-  reservedForWorkspaces: ["default"]
-  autoAllocate:
-    instanceType: gpu-h800-8x
-    nodeCount: 1</textarea>
+  displayName: On-Demand Demo Pool
+  provisioning: ondemand
+  gpuModel: h800
+  rdmaEnabled: true
+  nodeSelector:
+    kubeport.scclabs.dev/pool: ondemand-demo</textarea>
       <div class="row between mt-12 mb-8">
         <span class="pill" id="apply-status">ready</span>
       </div>

@@ -73,8 +73,8 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/acme" {
 			_, _ = io.WriteString(w, `{
 				"metadata":{"name":"acme"},
-				"spec":{"cohort":"custom-c","quota":{"maxPods":32},"computeQuotas":[{"gpuModel":"h800","rdma":true,"guaranteedGPUs":8}]},
-				"status":{"phase":"Active","effectiveCohort":"custom-c","managedQueues":[{"name":"on-demand","provisioning":"ondemand","phase":"Ready"}]}
+				"spec":{"quota":{"maxPods":32},"computeQuotas":[{"gpuModel":"h800","rdma":true,"guaranteedGPUs":8}],"subQueues":[{"name":"eval","queueClass":"OnDemand"}]},
+				"status":{"phase":"Running","queues":[{"name":"ondemand","queueClass":"OnDemand","state":"Open"}]}
 			}`)
 			return
 		}
@@ -105,9 +105,9 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 		return string(out)
 	}
 
-	// 1. create with compute-quota, max-pods, and managed-queues=false
-	run("create", "team-new", "--display-name", "Team New", "--cohort", "root-gpu-pool",
-		"--managed-queues=false", "--max-pods", "32", "--max-storage-gib", "500",
+	// 1. create with compute-quota and max-pods
+	run("create", "team-new", "--display-name", "Team New",
+		"--max-pods", "32", "--max-storage-gib", "500",
 		"--max-dedicated-gateways", "-1", "--compute-quota", "h800:rdma=8,borrow=16")
 
 	// 2. set-quota without flags must error client-side.
@@ -120,18 +120,19 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 	// 3. set-quota with --max-pods & --compute-quota issues PATCH.
 	run("set-quota", "team-new", "--max-pods", "64", "--compute-quota", "h800:rdma=16")
 
-	// 4. suspend with reason, resume, capacity, quota, delete & delete --force
+	// 4. suspend with reason, resume, capacity, quota, queues, delete & delete --force
 	run("suspend", "team-new", "--reason", "maintenance")
 	run("resume", "team-new")
 	run("capacity", "team-new")
 	quotaOut := run("quota", "acme")
+	queuesOut := run("queues", "acme")
 	run("delete", "team-new")
 	run("delete", "team-new", "--force")
 
-	if len(calls) != 8 {
-		t.Fatalf("recorded %d calls, want 8: %+v", len(calls), calls)
+	if len(calls) != 9 {
+		t.Fatalf("recorded %d calls, want 9: %+v", len(calls), calls)
 	}
-	if calls[0].method != http.MethodPost || calls[0].uri != "/v1/workspaces" || calls[0].body["managedQueues"] != false {
+	if calls[0].method != http.MethodPost || calls[0].uri != "/v1/workspaces" {
 		t.Fatalf("call[0] create = %+v", calls[0])
 	}
 	qMap := calls[0].body["quota"].(map[string]any)
@@ -154,13 +155,16 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 	if calls[4].method != http.MethodGet || calls[4].uri != "/v1/workspaces/team-new/capacity" {
 		t.Fatalf("call[4] capacity = %+v", calls[4])
 	}
-	if !strings.Contains(quotaOut, `"effectiveCohort"`) || !strings.Contains(quotaOut, `"managedQueues"`) || !strings.Contains(quotaOut, `"computeQuotas"`) {
-		t.Fatalf("quota output missing cohort/queues/computeQuotas fields: %s", quotaOut)
+	if !strings.Contains(quotaOut, `"queues"`) || !strings.Contains(quotaOut, `"subQueues"`) || !strings.Contains(quotaOut, `"computeQuotas"`) {
+		t.Fatalf("quota output missing queues/subQueues/computeQuotas fields: %s", quotaOut)
 	}
-	if calls[6].method != http.MethodDelete || calls[6].uri != "/v1/workspaces/team-new" {
-		t.Fatalf("call[6] delete = %+v", calls[6])
+	if calls[6].method != http.MethodGet || calls[6].uri != "/v1/workspaces/acme" || !strings.Contains(queuesOut, `"ondemand"`) {
+		t.Fatalf("call[6] queues = %+v, out=%s", calls[6], queuesOut)
 	}
-	if calls[7].method != http.MethodDelete || calls[7].uri != "/v1/workspaces/team-new?force=true" {
-		t.Fatalf("call[7] forced delete = %+v", calls[7])
+	if calls[7].method != http.MethodDelete || calls[7].uri != "/v1/workspaces/team-new" {
+		t.Fatalf("call[7] delete = %+v", calls[7])
+	}
+	if calls[8].method != http.MethodDelete || calls[8].uri != "/v1/workspaces/team-new?force=true" {
+		t.Fatalf("call[8] forced delete = %+v", calls[8])
 	}
 }

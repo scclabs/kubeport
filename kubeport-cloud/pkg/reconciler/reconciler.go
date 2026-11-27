@@ -147,28 +147,28 @@ func (r *Reconciler) deliverOutboxEvent(ctx context.Context, cluster *store.Clus
 		if ord.Phase == order.PhaseCancelled || ord.Phase == order.PhaseFailed || ord.Phase == order.PhaseExpired {
 			return nil
 		}
-		return r.Client.EnsureAutoAllocatedPool(ctx, cluster, ord, ev.IdempotencyKey)
+		return r.Client.EnsureOrderWorkspaceQuota(ctx, cluster, ord, ev.IdempotencyKey)
 	case store.EventReleasePool:
-		poolName, _ := ev.Payload["poolName"].(string)
-		if poolName == "" {
-			if ord, err := r.Store.GetPoolOrder(ctx, "", ev.AggregateID); err == nil {
-				poolName = ord.PoolName
+		workspace, _ := ev.Payload["workspace"].(string)
+		orderID, _ := ev.Payload["orderId"].(string)
+		if orderID == "" {
+			orderID = ev.AggregateID
+		}
+		if workspace == "" && orderID != "" {
+			if ord, err := r.Store.GetPoolOrder(ctx, "", orderID); err == nil {
+				workspace = ord.Workspace
 			}
 		}
-		if poolName == "" {
+		if workspace == "" || orderID == "" {
 			return nil
 		}
-		st, err := r.Client.DeleteResourcePool(ctx, cluster, poolName, ev.IdempotencyKey)
-		if st == 404 {
-			return nil
-		}
-		return err
+		return r.Client.ReleaseOrderWorkspaceQuota(ctx, cluster, workspace, orderID, ev.IdempotencyKey)
 	default:
 		return fmt.Errorf("unknown outbox event type %q", ev.EventType)
 	}
 }
 
-// ReconcileOrders converges Provisioning orders against live cluster ResourcePool status,
+// ReconcileOrders converges Provisioning orders against live cluster Workspace computeQuotas,
 // fails and refunds capacity failures, and expires finished Active orders.
 func (r *Reconciler) ReconcileOrders(ctx context.Context) error {
 	orders, err := r.Store.ListActiveOrPendingOrders(ctx)
@@ -188,27 +188,33 @@ func (r *Reconciler) ReconcileOrders(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		rp, st, err := r.Client.GetResourcePool(ctx, cluster, ord.PoolName)
+		ws, st, err := r.Client.GetWorkspace(ctx, cluster, ord.Workspace)
 		if err != nil {
 			if st == 404 {
 				continue
 			}
 			continue
 		}
-		for _, cond := range rp.Status.Conditions {
-			if cond.Type == "CapacityObserved" && cond.Status == metav1.ConditionFalse &&
-				(cond.Reason == "InsufficientCapacity" || cond.Reason == "InvalidAutoAllocate" || cond.Reason == "SelectorRequired") {
+		failed := false
+		for _, cond := range ws.Status.Conditions {
+			if cond.Status == metav1.ConditionFalse &&
+				(cond.Reason == "InsufficientCapacity" || cond.Reason == "InvalidQuota") {
 				_ = r.Store.MarkPoolOrderFailedAndRefund(ctx, ord.ID, cond.Message)
+				failed = true
 				break
 			}
 		}
-		if rp.Status.Phase == "Invalid" {
-			_ = r.Store.MarkPoolOrderFailedAndRefund(ctx, ord.ID, "cluster rejected resource pool configuration")
+		if failed {
 			continue
 		}
-		if rp.Status.Phase == "Running" && len(rp.Status.AllocatedNodes) >= int(ord.NodeCount) {
+		if ws.Status.Phase == "Invalid" {
+			_ = r.Store.MarkPoolOrderFailedAndRefund(ctx, ord.ID, "cluster rejected workspace quota configuration")
+			continue
+		}
+		grants := clusterclient.ParseCloudOrderGrants(ws)
+		if _, granted := grants[ord.ID]; granted && (ws.Status.Phase == "Running" || ws.Status.Phase == "") {
 			exp := now.Add(time.Duration(ord.DurationDays) * 24 * time.Hour)
-			_ = r.Store.MarkPoolOrderActive(ctx, ord.ID, rp.Status.AllocatedNodes, now, exp)
+			_ = r.Store.MarkPoolOrderActive(ctx, ord.ID, nil, now, exp)
 		}
 	}
 	return nil

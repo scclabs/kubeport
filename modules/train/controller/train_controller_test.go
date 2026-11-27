@@ -540,7 +540,7 @@ func TestTrainJobTidalLifecyclePreDrainPauseAutoResumeAndActiveRuntime(t *testin
 	pool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			BillingMode: wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 			},
@@ -923,8 +923,6 @@ func TestTrainJobDefaultQueueResolutionAndSpotPreemptionRequeue(t *testing.T) {
 		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpus, GPUType: "NVIDIA H800", RDMA: true},
 	}
 	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	qOD := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueOnDemand, Namespace: "acme"}}
-	qSpot := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueSpot, Namespace: "acme"}}
 
 	job := &trainv1alpha1.TrainJob{
 		ObjectMeta: metav1.ObjectMeta{
@@ -943,7 +941,7 @@ func TestTrainJobDefaultQueueResolutionAndSpotPreemptionRequeue(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, qOD, qSpot, job).WithStatusSubresource(job, &corev1.Pod{}).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, job).WithStatusSubresource(job, &corev1.Pod{}).Build()
 	r := &TrainJobReconciler{Client: c}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {

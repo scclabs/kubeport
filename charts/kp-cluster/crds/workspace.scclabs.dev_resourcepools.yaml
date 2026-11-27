@@ -31,8 +31,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ResourcePool is one schedulable pool of GPU nodes with a cost
-          and tenancy profile.
+        description: ResourcePool is one pure physical supply group of compute nodes.
         properties:
           apiVersion:
             description: |-
@@ -52,48 +51,18 @@ spec:
           metadata:
             type: object
           spec:
-            description: ResourcePoolSpec declares pool membership and cost policy.
+            description: ResourcePoolSpec declares physical node membership, provisioning
+              tier, and hardware profile.
             properties:
               admissionCheck:
                 description: |-
                   AdmissionCheck names a Kueue AdmissionCheck (e.g. ProvisioningRequest)
                   attached to queues consuming this pool's flavor.
                 type: string
-              autoAllocate:
-                description: |-
-                  AutoAllocate asks the ResourcePoolReconciler to automatically select and
-                  claim idle whole nodes matching an InstanceType rather than relying solely
-                  on a manual nodeSelector.
-
-                  Legacy physical-pinning option: prefer logical Workspace.spec.computeQuotas
-                  for N+1 self-healing without binding physical servers to tenants.
-                properties:
-                  instanceType:
-                    description: |-
-                      InstanceType names the whole-node flavor (spec.isResourceSpec=true) used to
-                      match eligible idle nodes.
-                    minLength: 1
-                    type: string
-                  nodeCount:
-                    description: NodeCount is the target number of whole nodes to
-                      claim.
-                    format: int32
-                    maximum: 256
-                    minimum: 1
-                    type: integer
-                required:
-                - instanceType
-                - nodeCount
-                type: object
               availability:
-                description: |-
-                  Availability declares node lifecycle and day-night tidal scheduling windows
-                  independently from billingMode and workload preemptibility.
+                description: Availability declares node lifecycle and day-night tidal
+                  scheduling windows.
                 properties:
-                  allowAutoAllocate:
-                    description: AllowAutoAllocate overrides whether reserved whole-node
-                      autoAllocate may claim nodes from this pool.
-                    type: boolean
                   allowedWorkloads:
                     description: AllowedWorkloads restricts workload kinds admitted
                       on this pool (defaults to train/rl on Tidal pools).
@@ -157,20 +126,6 @@ spec:
                       windows (defaults to Asia/Shanghai).
                     type: string
                 type: object
-              billingMode:
-                default: subscription
-                description: BillingMode is the default charge model for workloads
-                  in this pool.
-                enum:
-                - subscription
-                - elastic
-                - spot
-                - free
-                type: string
-              cohort:
-                description: Cohort names the ComputeCohort that aggregates this pool's
-                  live capacity.
-                type: string
               displayName:
                 description: DisplayName is the console label, e.g. "H800 训练池".
                 type: string
@@ -186,8 +141,7 @@ spec:
                 minimum: 0
                 type: integer
               iaasCapGPUs:
-                description: |-
-                  IaaSCapGPUs caps cloud autoscaler spot capacity advertised to the Cohort
+                description: IaaSCapGPUs caps cloud autoscaler spot capacity advertised
                   when Provisioning is "iaas-spot".
                 format: int32
                 minimum: 0
@@ -198,14 +152,6 @@ spec:
                 items:
                   type: string
                 type: array
-              mode:
-                default: Dedicated
-                description: Mode selects Dedicated (all workloads) or SharedDevBox
-                  (interactive DevBox only).
-                enum:
-                - Dedicated
-                - SharedDevBox
-                type: string
               nodeSelector:
                 additionalProperties:
                   type: string
@@ -226,18 +172,9 @@ spec:
                   RDMAEnabled marks the pool as having high-speed RDMA fabric for
                   distributed training and RL weight synchronization.
                 type: boolean
-              reservedForWorkspaces:
-                description: |-
-                  ReservedForWorkspaces restricts the pool to these tenants (empty = shared).
-
-                  Legacy physical-pinning option: prefer logical Workspace.spec.computeQuotas
-                  inside a ComputeCohort instead of physically pinning nodes to workspaces.
-                items:
-                  type: string
-                type: array
               taints:
-                description: Taints are applied to member nodes so only pool workloads
-                  land on them.
+                description: Taints are applied to member nodes so only authorized
+                  workloads land on them.
                 items:
                   description: ResourcePoolTaint mirrors a node taint.
                   properties:
@@ -265,12 +202,6 @@ spec:
               allocatedGPU:
                 format: int32
                 type: integer
-              allocatedNodes:
-                description: AllocatedNodes lists the node names claimed for this
-                  pool via spec.autoAllocate.
-                items:
-                  type: string
-                type: array
               availabilityState:
                 description: AvailabilityState reports Online | PreDrain | Draining
                   | Drained | Offline.
@@ -350,6 +281,11 @@ spec:
                 type: integer
               healthyNodes:
                 description: HealthyNodes and TotalNodes report node readiness.
+                format: int32
+                type: integer
+              hotSpareGPU:
+                description: HotSpareGPU reports the N+1 hot-spare GPU reserve withheld
+                  for fault self-healing on this pool.
                 format: int32
                 type: integer
               nextTransitionAt:

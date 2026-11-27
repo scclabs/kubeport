@@ -30,15 +30,12 @@ import (
 
 // NamespaceLabels are the labels every workspace namespace carries.
 func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
-	labels := map[string]string{
+	return map[string]string{
 		wellknown.LabelWorkspace:       ws.Name,
+		wellknown.LabelCohort:          wellknown.DefaultComputeCohort,
 		"app.kubernetes.io/part-of":    "kubeport",
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
-	if ws.Spec.Cohort != "" {
-		labels[wellknown.LabelCohort] = ws.Spec.Cohort
-	}
-	return labels
 }
 
 // AuthorizedKeysSecret builds the workspace key secret in the tenant namespace

@@ -1013,13 +1013,6 @@ function Sidebar({
           <div className="nav-group">
             {renderGroupTitle("resources")}
             <div className="nav-group-items">
-              <SidebarLink
-                id="queues"
-                label={tRes("queues", "Queues")}
-                hrefUrl={tabUrl("queues")}
-                active={activeTab === "queues"}
-                collapsed={collapsed}
-              />
               {groupLink("resourcegroups")}
               {caps.canManagePricing ? (
                 <SidebarLink

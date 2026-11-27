@@ -26,22 +26,29 @@ import (
 	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
+// EffectivePoolProvisioning returns the canonical provisioning tier of pool
+// ("ondemand", "tidal", "iaas-spot", or "shared-devbox").
+func EffectivePoolProvisioning(pool *workspacev1alpha1.ResourcePoolSpec) string {
+	if pool == nil {
+		return wellknown.ProvisioningOnDemand
+	}
+	if p := strings.TrimSpace(pool.Provisioning); p != "" {
+		return p
+	}
+	if IsTidalPoolSpec(pool) {
+		return wellknown.ProvisioningTidal
+	}
+	return wellknown.ProvisioningOnDemand
+}
+
 // EffectivePoolSpec returns a copy of pool.Spec with platform-managed defaults
-// applied, synthesizing a pool nodeSelector when AutoAllocate is set without an
-// explicit selector, and appending the dedicated/tidal workspace node taint when
-// NodeSelector is non-empty.
+// applied, synthesizing the managed Tidal pool taint when nodeSelector is configured.
 func EffectivePoolSpec(pool *workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePoolSpec {
 	if pool == nil {
 		return nil
 	}
 	out := pool.Spec.DeepCopy()
-	if out.AutoAllocate != nil && len(out.NodeSelector) == 0 {
-		out.NodeSelector = map[string]string{wellknown.LabelNodePool: pool.Name}
-	}
-	if len(out.ReservedForWorkspaces) > 0 && len(out.NodeSelector) > 0 {
-		out.Taints = appendPoolTaintIfMissing(out.Taints, wellknown.TaintDedicatedPool, pool.Name)
-	}
-	if IsTidalPoolSpec(out) && len(out.NodeSelector) > 0 {
+	if (IsTidalPoolSpec(out) || EffectivePoolProvisioning(out) == wellknown.ProvisioningTidal) && len(out.NodeSelector) > 0 {
 		out.Taints = appendPoolTaintIfMissing(out.Taints, wellknown.TaintTidalPool, pool.Name)
 	}
 	return out
@@ -170,6 +177,43 @@ func ResolveDefaultQueue(explicitQueue string, preemptible, hasOnDemand, hasSpot
 	return ""
 }
 
+// ResolveWorkspaceQueue picks the Kueue LocalQueue name for a workload in ws.
+// An explicitQueue always wins. When explicitQueue is empty and poolOmitted is true,
+// it resolves to "spot" (for preemptible workloads when Spot queues are enabled) or "ondemand".
+func ResolveWorkspaceQueue(ws *workspacev1alpha1.Workspace, explicitQueue string, preemptible, poolOmitted bool) string {
+	if q := strings.TrimSpace(explicitQueue); q != "" {
+		return q
+	}
+	if !poolOmitted {
+		return ""
+	}
+	hasOnDemand, hasSpot := workspaceQueueCapabilities(ws)
+	return ResolveDefaultQueue("", preemptible, hasOnDemand, hasSpot)
+}
+
+func workspaceQueueCapabilities(ws *workspacev1alpha1.Workspace) (hasOnDemand, hasSpot bool) {
+	if ws == nil {
+		return false, false
+	}
+	if len(ws.Status.Queues) > 0 {
+		for _, q := range ws.Status.Queues {
+			switch q.Name {
+			case wellknown.QueueOnDemand:
+				hasOnDemand = true
+			case wellknown.QueueSpot:
+				hasSpot = true
+			}
+		}
+		return hasOnDemand, hasSpot
+	}
+	if len(ws.Spec.ResourcePools) > 0 && len(ws.Spec.ComputeQuotas) == 0 && len(ws.Spec.SubQueues) == 0 && ws.Spec.SpotQuota == nil {
+		return false, false
+	}
+	hasOnDemand = true
+	hasSpot = ws.Spec.SpotQuota == nil || ws.Spec.SpotQuota.Enabled == nil || *ws.Spec.SpotQuota.Enabled
+	return hasOnDemand, hasSpot
+}
+
 // ValidateQueueAdmission enforces workload-class compatibility against the
 // logical queue tier ("spot" rejects DevBox and non-preemptible InferService).
 func ValidateQueueAdmission(workloadKind, queueName string, allowPreemptible bool) error {
@@ -187,46 +231,36 @@ func ValidateQueueAdmission(workloadKind, queueName string, allowPreemptible boo
 	return nil
 }
 
-// ValidatePoolAccess enforces workspace-to-pool allowlists and pool mode
-// constraints (e.g. SharedDevBox pools only admit DevBox workloads, and spot
-// node pools reject online InferService workloads unless allowPreemptible is set).
-//
-// ResourcePool.Spec.ReservedForWorkspaces is the single authoritative owner
-// grant for dedicated pools: a workspace listed there is authorized without
-// duplicating the pool name in Workspace.Spec.ResourcePools. For shared pools
-// (empty ReservedForWorkspaces), a non-empty Workspace.Spec.ResourcePools acts
-// as an allowlist restricting which shared pools the workspace may consume.
+// ValidatePoolAccess enforces workspace-to-pool allowlists and pool provisioning
+// constraints (e.g. shared-devbox pools only admit DevBox workloads, and IaaS spot
+// / tidal pools reject online InferService workloads unless allowPreemptible is set).
 func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string) error {
 	return ValidatePoolAccessWithOptions(ws, pool, workloadKind, false)
 }
 
-// ValidatePoolAccessWithOptions enforces workspace-to-pool allowlists, pool mode
-// constraints, and optional spot billing opt-in (allowSpot=true permits
-// InferService workloads with spec.allowPreemptible=true on spot pools).
+// ValidatePoolAccessWithOptions enforces workspace-to-pool allowlists, pool
+// provisioning constraints, and optional spot opt-in (allowSpot=true permits
+// InferService workloads with spec.allowPreemptible=true on spot/tidal pools).
 func ValidatePoolAccessWithOptions(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string, allowSpot bool) error {
 	if pool == nil {
 		return nil
 	}
-	switch {
-	case len(pool.Spec.ReservedForWorkspaces) > 0:
-		wsName := ""
-		if ws != nil {
-			wsName = ws.Name
-		}
-		if wsName == "" || !slices.Contains(pool.Spec.ReservedForWorkspaces, wsName) {
-			return fmt.Errorf("resource pool %q is reserved for %v, not workspace %q", pool.Name, pool.Spec.ReservedForWorkspaces, wsName)
-		}
-	case ws == nil && workloadKind != "":
+	if ws == nil && workloadKind != "" {
 		return fmt.Errorf("workspace is required to validate access to resource pool %q", pool.Name)
-	case ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name):
+	}
+	if ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name) {
 		return fmt.Errorf("workspace %q is not authorized for resource pool %q", ws.Name, pool.Name)
 	}
 	if workloadKind != "" {
-		if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox && workloadKind != wellknown.WorkloadDevBox {
-			return fmt.Errorf("resource pool %q is in SharedDevBox mode and rejects %s workloads", pool.Name, workloadKind)
+		prov := EffectivePoolProvisioning(&pool.Spec)
+		if prov == wellknown.ProvisioningSharedDevBox && workloadKind != wellknown.WorkloadDevBox {
+			return fmt.Errorf("resource pool %q is in %s provisioning mode and rejects %s workloads", pool.Name, wellknown.ProvisioningSharedDevBox, workloadKind)
 		}
-		if IsTidalPool(pool) {
-			allowed := pool.Spec.Availability.AllowedWorkloads
+		if IsTidalPool(pool) || prov == wellknown.ProvisioningTidal {
+			var allowed []string
+			if pool.Spec.Availability != nil {
+				allowed = pool.Spec.Availability.AllowedWorkloads
+			}
 			if len(allowed) > 0 {
 				if !slices.Contains(allowed, workloadKind) {
 					return fmt.Errorf("tidal resource pool %q only admits %v workloads, not %s", pool.Name, allowed, workloadKind)
@@ -246,16 +280,16 @@ func ValidatePoolAccessWithOptions(ws *workspacev1alpha1.Workspace, pool *worksp
 				}
 			}
 		}
-		if pool.Spec.BillingMode == wellknown.BillingSpot && workloadKind == wellknown.WorkloadInfer && !allowSpot {
-			return fmt.Errorf("resource pool %q uses spot billing and rejects %s workloads", pool.Name, workloadKind)
+		if prov == wellknown.ProvisioningIaaSSpot && workloadKind == wellknown.WorkloadInfer && !allowSpot {
+			return fmt.Errorf("resource pool %q uses %s provisioning and rejects %s workloads", pool.Name, wellknown.ProvisioningIaaSSpot, workloadKind)
 		}
 	}
 	return nil
 }
 
 // ApplyWorkloadQoS sets the pod's billing-mode metering label and
-// PriorityClassName according to pool billing defaults, workload preemptibility,
-// and any explicit PriorityClass override.
+// PriorityClassName according to pool provisioning defaults, workload
+// preemptibility, and any explicit PriorityClass override.
 func ApplyWorkloadQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec, explicitPriority string, preemptible bool) {
 	if pod == nil {
 		return
@@ -263,11 +297,11 @@ func ApplyWorkloadQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec,
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
 	}
-	isSpotPool := pool != nil && pool.BillingMode == wellknown.BillingSpot
-	if preemptible {
+	isSpotPool := pool != nil && EffectivePoolProvisioning(pool) == wellknown.ProvisioningIaaSSpot
+	if preemptible || isSpotPool {
 		pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingSpot
-	} else if pool != nil && pool.BillingMode != "" {
-		pod.Labels[wellknown.LabelBillingMode] = pool.BillingMode
+	} else if pool != nil {
+		pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingElastic
 	}
 	if explicitPriority != "" {
 		pod.Spec.PriorityClassName = explicitPriority

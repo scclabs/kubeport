@@ -239,12 +239,10 @@ function WorkspaceIndex({
       if (!q) return true;
       const m = metaOf(w);
       const disp = String(getPath(w, "spec.displayName") ?? "");
-      const cohort = String(getPath(w, "spec.cohort") ?? "");
       const clusterMatch = g.instances.some((i) => i.cluster.toLowerCase().includes(q));
       return (
         m.name.toLowerCase().includes(q) ||
         disp.toLowerCase().includes(q) ||
-        cohort.toLowerCase().includes(q) ||
         clusterMatch
       );
     });
@@ -483,9 +481,13 @@ function WorkspaceIndex({
                       const phase = phaseOf(w) || "Active";
                       const dispRaw = String(getPath(w, "spec.displayName") ?? "");
                       const disp = dispRaw && dispRaw !== m.name ? dispRaw : "";
-                      const cohortName = String(
-                        getPath(w, "status.effectiveCohort") || getPath(w, "spec.cohort") || "",
-                      );
+                      const rawQueues = getPath(w, "status.queues");
+                      const queueSummary = Array.isArray(rawQueues)
+                        ? rawQueues
+                            .map((q) => (q && typeof q === "object" ? String((q as Record<string, unknown>).name ?? "") : ""))
+                            .filter(Boolean)
+                            .join(", ")
+                        : "";
                       const pools = getPath(w, "spec.resourcePools");
                       const members = getPath(w, "spec.members");
                       const memberCount = Array.isArray(members) ? members.length : 0;
@@ -538,8 +540,8 @@ function WorkspaceIndex({
                               <span className="cell-zero">—</span>
                             )}
                           </td>
-                          <td className={`mono ${cohortName ? "" : "cell-zero"}`.trim()}>
-                            {cohortName || "-"}
+                          <td className={`mono ${queueSummary ? "" : "cell-zero"}`.trim()}>
+                            {queueSummary || "ondemand, spot"}
                           </td>
                           <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
                             {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "-"}
@@ -614,20 +616,24 @@ interface WorkspaceNetworkSpec {
 
 interface WorkspaceQueueStatus {
   name: string;
-  provisioning?: string;
-  phase?: string;
+  queueClass?: string;
+  state?: string;
+}
+
+interface WorkspaceSubQueue {
+  name: string;
+  displayName?: string;
+  queueClass?: string;
 }
 
 interface WorkspaceStatus {
   phase?: string;
-  effectiveCohort?: string;
-  managedQueues?: WorkspaceQueueStatus[];
+  queues?: WorkspaceQueueStatus[];
 }
 
 interface WorkspaceSpec {
   displayName?: string;
-  cohort?: string;
-  managedQueues?: boolean;
+  subQueues?: WorkspaceSubQueue[];
   members?: WorkspaceMember[];
   resourcePools?: string[];
   storagePools?: string[];
@@ -1046,8 +1052,8 @@ function WorkspaceDetail({
   }, [overview.data]);
   const poolCount = spec?.resourcePools?.length ?? 0;
   const adminCount = members.filter((m) => m.role === "owner" || m.role === "admin").length;
-  const effectiveCohort = doc.data?.status?.effectiveCohort || spec?.cohort || "";
-  const managedQueues = doc.data?.status?.managedQueues ?? [];
+  const activeQueues = doc.data?.status?.queues ?? [];
+  const subQueues = spec?.subQueues ?? [];
   const quotaSummary = [
     spec?.quota?.maxPods ? `${spec.quota.maxPods} pods` : "",
     spec?.quota?.maxStorageGiB ? `${spec.quota.maxStorageGiB} GiB` : "",
@@ -1073,12 +1079,13 @@ function WorkspaceDetail({
           <>
             <Pill label={workspace} />
             <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
-            {effectiveCohort ? <Pill label={`cohort: ${effectiveCohort}`} /> : null}
-            {managedQueues.length > 0 ? (
-              <Pill label={`queues: ${managedQueues.map((q) => q.name).join(",")}`} />
-            ) : spec?.managedQueues === false ? (
-              <Pill label="queues: manual" />
-            ) : null}
+            {activeQueues.length > 0 ? (
+              <Pill label={`queues: ${activeQueues.map((q) => q.name).join(",")}`} />
+            ) : subQueues.length > 0 ? (
+              <Pill label={`queues: ondemand,spot,${subQueues.map((q) => q.name).join(",")}`} />
+            ) : (
+              <Pill label="queues: ondemand,spot" />
+            )}
             {clusterEntries.map((e) => (
               <Pill
                 key={e.cluster}

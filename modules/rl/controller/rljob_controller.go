@@ -282,7 +282,8 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		sharedVolumes = map[string]*storagev1alpha1.SharedVolume{job.Spec.SharedVolumeName: sv}
 	}
 
-	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, job.Spec.Queue, job.Spec.Preemptible)
+	poolOmitted := strings.TrimSpace(job.Spec.Rollout.ResourcePool) == "" && strings.TrimSpace(job.Spec.Trainer.ResourcePool) == ""
+	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, job.Spec.Queue, job.Spec.Preemptible, poolOmitted)
 	jobForPack := job
 	jobForPack.Spec.Queue = effectiveQueue
 
@@ -366,15 +367,19 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // resolveEffectiveQueue returns explicitQueue if set, or defaults to the
-// workspace's managed "ondemand"/"spot" Queue when present in ns.
-func (r *RLJobReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, preemptible bool) string {
+// workspace's "ondemand"/"spot" queue when poolOmitted is true and Workspace exists.
+func (r *RLJobReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, preemptible, poolOmitted bool) string {
 	if q := strings.TrimSpace(explicitQueue); q != "" {
 		return q
 	}
-	var qOD, qSpot workspacev1alpha1.Queue
-	hasOD := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qOD) == nil
-	hasSpot := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueSpot}, &qSpot) == nil
-	return kubeutil.ResolveDefaultQueue(explicitQueue, preemptible, hasOD, hasSpot)
+	if !poolOmitted {
+		return ""
+	}
+	var ws workspacev1alpha1.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &ws); err != nil {
+		return ""
+	}
+	return kubeutil.ResolveWorkspaceQueue(&ws, explicitQueue, preemptible, poolOmitted)
 }
 
 // flavor loads an InstanceType by name.

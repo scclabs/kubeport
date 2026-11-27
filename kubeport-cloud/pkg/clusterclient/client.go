@@ -396,30 +396,66 @@ func (c *Client) ListResourcePoolsRaw(ctx context.Context, cluster *store.Cluste
 	return c.ListCollectionRaw(ctx, cluster, p, "resourcepools", "", nil)
 }
 
-// poolIsSellable reports whether nodes in rp may be allocated for dedicated
-// commercial orders. Reserved, Spot, explicitly opted-out, and Tidal pools
-// (unless AllowAutoAllocate is explicitly true) are excluded.
+// AnnotationCloudOrders stores serialized active commercial order GPU quota
+// grants on a Workspace so repeated provisioning or cancellations stay idempotent.
+const AnnotationCloudOrders = "kubeport.scclabs.dev/cloud-orders"
+
+// CloudOrderGrant records the guaranteed GPU reservation granted by one cloud order.
+type CloudOrderGrant struct {
+	GPUModel     string `json:"gpuModel"`
+	RDMA         bool   `json:"rdma,omitempty"`
+	GPUs         int32  `json:"gpus"`
+	InstanceType string `json:"instanceType,omitempty"`
+	NodeCount    int32  `json:"nodeCount,omitempty"`
+}
+
+// ParseCloudOrderGrants decodes AnnotationCloudOrders from ws if present.
+func ParseCloudOrderGrants(ws *workspacev1alpha1.Workspace) map[string]CloudOrderGrant {
+	grants := map[string]CloudOrderGrant{}
+	if ws == nil || len(ws.Annotations) == 0 {
+		return grants
+	}
+	raw := strings.TrimSpace(ws.Annotations[AnnotationCloudOrders])
+	if raw == "" {
+		return grants
+	}
+	_ = json.Unmarshal([]byte(raw), &grants)
+	return grants
+}
+
+func normalizeOrderGPUModel(gpuType, flavorName string) string {
+	raw := strings.TrimSpace(gpuType)
+	if raw == "" {
+		raw = strings.TrimSpace(flavorName)
+	}
+	s := strings.ToLower(raw)
+	for _, prefix := range []string{"nvidia-", "amd-", "ascend-", "gpu-"} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	s = strings.TrimSuffix(s, "-8x")
+	s = strings.TrimSuffix(s, "-4x")
+	s = strings.TrimSuffix(s, "-2x")
+	s = strings.TrimSuffix(s, "-1x")
+	return strings.Trim(s, "-")
+}
+
+// poolIsSellable reports whether nodes in rp represent sellable on-demand capacity.
+// Spot, IaaS-spot, SharedDevBox, and Tidal pools are excluded.
 func poolIsSellable(rp *workspacev1alpha1.ResourcePool) bool {
-	if rp == nil || len(rp.Spec.ReservedForWorkspaces) > 0 {
+	if rp == nil {
 		return false
 	}
-	if rp.Spec.BillingMode == wellknown.BillingSpot {
+	if prov := strings.TrimSpace(rp.Spec.Provisioning); prov != "" && prov != wellknown.ProvisioningOnDemand {
 		return false
 	}
-	if rp.Spec.Availability != nil {
-		if rp.Spec.Availability.AllowAutoAllocate != nil && !*rp.Spec.Availability.AllowAutoAllocate {
-			return false
-		}
-		if rp.Spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal &&
-			(rp.Spec.Availability.AllowAutoAllocate == nil || !*rp.Spec.Availability.AllowAutoAllocate) {
-			return false
-		}
+	if rp.Spec.Availability != nil && rp.Spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal {
+		return false
 	}
 	return true
 }
 
 // CountSellableNodes estimates whole-node idle capacity on cluster for flavorName
-// by inspecting public/unreserved pools and live /v1/inventory startable counts.
+// by inspecting sellable on-demand pools and live /v1/inventory startable counts.
 func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, flavorName string) (int32, error) {
 	pools, err := c.ListResourcePools(ctx, cluster, p)
 	if err != nil {
@@ -445,25 +481,138 @@ func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterR
 	return total, nil
 }
 
-// EnsureAutoAllocatedPool sends an idempotent /v1/apply request to cluster creating
-// or updating a dedicated ResourcePool driven by spec.autoAllocate.
-func (c *Client) EnsureAutoAllocatedPool(ctx context.Context, cluster *store.ClusterRecord, ord *order.Record, idemKey string) error {
-	mode := ord.Mode
-	if mode == "" {
-		mode = order.ModeDedicated
+// GetWorkspace fetches one Workspace resource from cluster as admin.
+func (c *Client) GetWorkspace(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.Workspace, int, error) {
+	var out workspacev1alpha1.Workspace
+	st, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/workspaces/"+url.PathEscape(name), nil, "", &out)
+	if err != nil {
+		return nil, st, err
 	}
-	displayName := ord.DisplayName
-	if strings.TrimSpace(displayName) == "" {
-		displayName = ord.PoolName
+	return &out, st, nil
+}
+
+// EnsureOrderWorkspaceQuota idempotently grants ord's guaranteed GPU reservation
+// in Workspace.spec.computeQuotas and tracks the order in AnnotationCloudOrders.
+func (c *Client) EnsureOrderWorkspaceQuota(ctx context.Context, cluster *store.ClusterRecord, ord *order.Record, idemKey string) error {
+	it, err := c.GetInstanceType(ctx, cluster, AdminPrincipal(), ord.InstanceType)
+	if err != nil {
+		return err
 	}
-	manifest := fmt.Sprintf(
-		"apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: %s\n  annotations:\n    kubeport.scclabs.dev/cloud-order-id: %q\nspec:\n  displayName: %q\n  mode: %s\n  billingMode: subscription\n  reservedForWorkspaces:\n    - %s\n  autoAllocate:\n    instanceType: %s\n    nodeCount: %d\n",
-		ord.PoolName, ord.ID, displayName, mode, ord.Workspace, ord.InstanceType, ord.NodeCount,
-	)
-	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/apply", map[string]any{
-		"manifest": manifest,
-	}, idemKey, nil)
+	if it.Spec.GPU == nil || *it.Spec.GPU <= 0 {
+		return &APIError{
+			Status:  http.StatusBadRequest,
+			Code:    "INVALID_ARGUMENT",
+			Message: fmt.Sprintf("instance type %s has no GPUs for compute quota reservation", ord.InstanceType),
+		}
+	}
+	gpuModel := normalizeOrderGPUModel(it.Spec.GPUType, it.Name)
+	rdma := it.Spec.RDMA
+	grantGPUs := (*it.Spec.GPU) * ord.NodeCount
+
+	ws, _, err := c.GetWorkspace(ctx, cluster, ord.Workspace)
+	if err != nil {
+		return err
+	}
+	grants := ParseCloudOrderGrants(ws)
+	prev := grants[ord.ID]
+	delta := grantGPUs - prev.GPUs
+	grants[ord.ID] = CloudOrderGrant{
+		GPUModel:     gpuModel,
+		RDMA:         rdma,
+		GPUs:         grantGPUs,
+		InstanceType: ord.InstanceType,
+		NodeCount:    ord.NodeCount,
+	}
+
+	quotas := append([]workspacev1alpha1.WorkspaceComputeQuota(nil), ws.Spec.ComputeQuotas...)
+	if prev.GPUs > 0 && (!strings.EqualFold(prev.GPUModel, gpuModel) || prev.RDMA != rdma) {
+		quotas = adjustComputeQuota(quotas, prev.GPUModel, prev.RDMA, -prev.GPUs)
+		quotas = adjustComputeQuota(quotas, gpuModel, rdma, grantGPUs)
+	} else {
+		quotas = adjustComputeQuota(quotas, gpuModel, rdma, delta)
+	}
+
+	grantsJSON, err := json.Marshal(grants)
+	if err != nil {
+		return err
+	}
+	patch := map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				AnnotationCloudOrders: string(grantsJSON),
+			},
+		},
+		"spec": map[string]any{
+			"computeQuotas": quotas,
+		},
+	}
+	_, err = c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPatch, "/v1/workspaces/"+url.PathEscape(ord.Workspace), patch, idemKey, nil)
 	return err
+}
+
+// ReleaseOrderWorkspaceQuota idempotently removes orderID's GPU grant from
+// Workspace.spec.computeQuotas and AnnotationCloudOrders.
+func (c *Client) ReleaseOrderWorkspaceQuota(ctx context.Context, cluster *store.ClusterRecord, workspace, orderID, idemKey string) error {
+	ws, st, err := c.GetWorkspace(ctx, cluster, workspace)
+	if err != nil {
+		if st == http.StatusNotFound {
+			return nil
+		}
+		return err
+	}
+	grants := ParseCloudOrderGrants(ws)
+	grant, ok := grants[orderID]
+	if !ok {
+		return nil
+	}
+	delete(grants, orderID)
+
+	quotas := adjustComputeQuota(append([]workspacev1alpha1.WorkspaceComputeQuota(nil), ws.Spec.ComputeQuotas...), grant.GPUModel, grant.RDMA, -grant.GPUs)
+
+	var annoVal any
+	if len(grants) > 0 {
+		raw, err := json.Marshal(grants)
+		if err != nil {
+			return err
+		}
+		annoVal = string(raw)
+	}
+	patch := map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				AnnotationCloudOrders: annoVal,
+			},
+		},
+		"spec": map[string]any{
+			"computeQuotas": quotas,
+		},
+	}
+	_, err = c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPatch, "/v1/workspaces/"+url.PathEscape(workspace), patch, idemKey, nil)
+	return err
+}
+
+func adjustComputeQuota(quotas []workspacev1alpha1.WorkspaceComputeQuota, gpuModel string, rdma bool, delta int32) []workspacev1alpha1.WorkspaceComputeQuota {
+	for i := range quotas {
+		q := &quotas[i]
+		if strings.EqualFold(q.GPUModel, gpuModel) && q.RDMA == rdma {
+			q.GuaranteedGPUs += delta
+			if q.GuaranteedGPUs < 0 {
+				q.GuaranteedGPUs = 0
+			}
+			if q.GuaranteedGPUs == 0 && q.BorrowLimitGPUs == nil && q.LendingLimitGPUs == nil {
+				return append(quotas[:i], quotas[i+1:]...)
+			}
+			return quotas
+		}
+	}
+	if delta > 0 {
+		quotas = append(quotas, workspacev1alpha1.WorkspaceComputeQuota{
+			GPUModel:       gpuModel,
+			RDMA:           rdma,
+			GuaranteedGPUs: delta,
+		})
+	}
+	return quotas
 }
 
 func (c *Client) GetResourcePool(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.ResourcePool, int, error) {
@@ -529,16 +678,6 @@ type WorkspaceCapacity struct {
 	Synced        bool                       `json:"synced"`
 	Flavors       []WorkspaceFlavorCapacity  `json:"flavors"`
 	InstanceTypes []InstanceTypeAvailability `json:"instanceTypes,omitempty"`
-}
-
-// GetComputeCohort fetches one ComputeCohort resource from cluster.
-func (c *Client) GetComputeCohort(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.ComputeCohort, int, error) {
-	var out workspacev1alpha1.ComputeCohort
-	st, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/computecohorts/"+url.PathEscape(name), nil, "", &out)
-	if err != nil {
-		return nil, st, err
-	}
-	return &out, st, nil
 }
 
 // GetWorkspaceCapacity fetches joined logical quota and cohort headroom for workspace.

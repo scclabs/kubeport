@@ -30,8 +30,8 @@ import (
 // agent that cannot introspect a kind will hallucinate its fields.
 func TestSchemasCoverEveryGroup(t *testing.T) {
 	kinds := cli.KnownKinds()
-	if len(kinds) != 33 {
-		t.Fatalf("schema catalog covers %d kinds (%v), want 33 single-cluster CRDs", len(kinds), kinds)
+	if len(kinds) != 31 {
+		t.Fatalf("schema catalog covers %d kinds (%v), want 31 single-cluster CRDs", len(kinds), kinds)
 	}
 	for _, kind := range kinds {
 		ex, ok := cli.ExampleFor(kind)

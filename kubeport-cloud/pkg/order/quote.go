@@ -35,8 +35,8 @@ import (
 const (
 	HoursPerDay int64 = 24
 
-	ModeDedicated    = string(workspacev1alpha1.ResourcePoolModeDedicated)
-	ModeSharedDevBox = string(workspacev1alpha1.ResourcePoolModeSharedDevBox)
+	ModeDedicated    = "Dedicated"
+	ModeSharedDevBox = "SharedDevBox"
 
 	PayerWorkspace = "workspace"
 	PayerMember    = "member"
@@ -50,7 +50,6 @@ const (
 )
 
 var (
-	ErrNotWholeNode      = errors.New("instance type is not a whole-node flavor")
 	ErrMissingPrice      = errors.New("flavor has no pricing rule or market reference price")
 	ErrUnsupportedMetric = errors.New("unsupported pricing metric for a node reservation")
 	ErrInvalidRequest    = errors.New("invalid reservation request")
@@ -122,9 +121,6 @@ func QuoteFor(it *workspacev1alpha1.InstanceType, metric, unitPrice, currency st
 	}
 	if it == nil {
 		return q, fmt.Errorf("%w: instance type is required", ErrInvalidRequest)
-	}
-	if !it.Spec.IsResourceSpec {
-		return q, fmt.Errorf("%w: %s is a sliced flavor; choose a whole-node flavor (isResourceSpec=true)", ErrNotWholeNode, it.Name)
 	}
 	price := strings.TrimSpace(unitPrice)
 	if price == "" {
@@ -277,7 +273,7 @@ func OrderPoolName(orderID string) string {
 	return strings.Trim(name[:cut], "-") + "-" + suffix
 }
 
-// LogicalQuotaQuote is the price breakdown for a guaranteed GPU commitment in a ComputeCohort.
+// LogicalQuotaQuote is the price breakdown for a guaranteed GPU commitment in the Kueue cohort.
 type LogicalQuotaQuote struct {
 	Currency       string `json:"currency"`
 	GPUModel       string `json:"gpuModel"`

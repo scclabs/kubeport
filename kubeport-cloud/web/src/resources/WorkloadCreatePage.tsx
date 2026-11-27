@@ -351,44 +351,33 @@ export function WorkloadCreatePage({
       .filter((entry) => {
         const p = entry.object;
         const m = metaOf(p);
-        const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
-        if (reserved.length > 0 && scope && !reserved.includes(scope)) return false;
         if (entry.cluster === targetCluster && wsAllowedPools.length > 0 && !wsAllowedPools.includes(m.name)) {
           return false;
         }
-        const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
-        if (modeLabel === "SharedDevBox" && kindId !== "devboxes") return false;
-        const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
-        if (billing === "spot" && kindId === "inferservices") return false;
+        const prov = asString(getPath(p, "spec.provisioning")) || "ondemand";
+        if (prov === "shared-devbox" && kindId !== "devboxes") return false;
+        if (prov === "iaas-spot" && kindId === "inferservices") return false;
         return true;
       })
       .map((entry) => {
         const p = entry.object;
         const m = metaOf(p);
         const pm = poolMetrics(p);
-        const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
-        const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
-        const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
-        const scopeTag =
-          reserved.length > 0 ? (zh ? "专属" : "Dedicated") : zh ? "公共" : "Shared";
-        const billingTag =
-          billing === "elastic"
-            ? zh
-              ? "弹性"
-              : "Elastic"
-            : billing === "spot"
-              ? "Spot"
-              : billing === "free"
-                ? zh
-                  ? "免费"
-                  : "Free"
+        const prov = asString(getPath(p, "spec.provisioning")) || "ondemand";
+        const provTag =
+          prov === "iaas-spot"
+            ? "Spot"
+            : prov === "tidal"
+              ? zh
+                ? "潮汐"
+                : "Tidal"
+              : prov === "shared-devbox"
+                ? "SharedDevBox"
                 : zh
-                  ? "包节点"
-                  : "Subscription";
-        const poolType =
-          modeLabel === "SharedDevBox"
-            ? `${scopeTag} · SharedDevBox`
-            : `${scopeTag} · ${billingTag}`;
+                  ? "按需"
+                  : "OnDemand";
+        const availKind = asString(getPath(p, "spec.availability.kind"));
+        const poolType = availKind === "Tidal" ? `${provTag} · Tidal` : provTag;
         return {
           name: m.name,
           displayName: asString(getPath(p, "spec.displayName")) || m.name,
@@ -456,7 +445,6 @@ export function WorkloadCreatePage({
       scope ? safe(getKind("workspaces", scope, cl), null) : Promise.resolve(null),
       safe(listFull("imageregistries", undefined, undefined, cl), []),
       safe(listFull("instancetypes", undefined, undefined, cl), []),
-      safe(listFull("queues", scope, undefined, cl), []),
       safe(listFull("clusterimages", undefined, { scope: imgScope }, cl), []),
       safe(listFull("imagerepositories", scope, undefined, cl), []),
       safe(listFull("sharedvolumes", scope, undefined, cl), []),
@@ -471,7 +459,6 @@ export function WorkloadCreatePage({
         wsObj,
         rawRegistries,
         rawFlavors,
-        rawQueues,
         rawClusterImgs,
         rawRepos,
         rawShared,
@@ -485,6 +472,19 @@ export function WorkloadCreatePage({
         if (!live) return;
 
         setWsAllowedPools(wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : []);
+        const statusQueueNames = Array.isArray(getPath(wsObj, "status.queues"))
+          ? (getPath(wsObj, "status.queues") as Array<Record<string, unknown>>)
+              .map((q) => asString(q?.name))
+              .filter(Boolean)
+          : [];
+        const subQueueNames = Array.isArray(getPath(wsObj, "spec.subQueues"))
+          ? (getPath(wsObj, "spec.subQueues") as Array<Record<string, unknown>>)
+              .map((q) => asString(q?.name))
+              .filter(Boolean)
+          : [];
+        const rawQueueNames = Array.from(
+          new Set([...(statusQueueNames.length > 0 ? statusQueueNames : ["ondemand", "spot"]), ...subQueueNames]),
+        );
 
         const parsedFlavors: FlavorItem[] = rawFlavors.map((f) => {
           const m = metaOf(f);
@@ -543,9 +543,7 @@ export function WorkloadCreatePage({
           };
         });
 
-        const nextQueues = rawQueues
-          .map((q) => metaOf(q).name)
-          .filter((q) => Boolean(q) && (kindId !== "devboxes" || q !== "spot"));
+        const nextQueues = rawQueueNames.filter((q) => Boolean(q) && (kindId !== "devboxes" || q !== "spot"));
         setFlavors(parsedFlavors);
         setQueues(nextQueues);
         setQueue((prev) => (prev && nextQueues.includes(prev) ? prev : ""));

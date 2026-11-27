@@ -413,7 +413,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
   });
 
   it("builds GatewayRoute API payloads (Gateway API only), shows shared gateway and resourcepool tabs", () => {
-    expect(RESOURCES.length).toBe(32);
+    expect(RESOURCES.length).toBe(31);
     const def = RESOURCES.find((r) => r.id === "gatewayroutes")!;
     const values = valuesFor(def);
     values.targetKind = "infer";
@@ -538,7 +538,6 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
 
   it("enforces fine-grained RBAC across viewer, member, workspace admin, and platform admin", () => {
     const netDef = RESOURCES.find((r) => r.id === "networkaccesspolicies")!;
-    const queueDef = RESOURCES.find((r) => r.id === "queues")!;
     const devboxDef = RESOURCES.find((r) => r.id === "devboxes")!;
     const usageDef = RESOURCES.find((r) => r.id === "usagerecords")!;
     const poolDef = RESOURCES.find((r) => r.id === "resourcepools")!;
@@ -552,11 +551,6 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     expect(canMutateResource(netDef, userCaps, "team-b", roles)).toBe(false);
     expect(canMutateResource(netDef, userCaps, "team-d", roles)).toBe(false);
     expect(canMutateResource(netDef, userCaps, "", roles)).toBe(false);
-
-    expect(canMutateResource(queueDef, userCaps, "team-a", roles)).toBe(true);
-    expect(canMutateResource(queueDef, userCaps, "team-c", roles)).toBe(true);
-    expect(canMutateResource(queueDef, userCaps, "team-b", roles)).toBe(false);
-    expect(canMutateResource(queueDef, userCaps, "team-d", roles)).toBe(false);
 
     expect(canMutateResource(devboxDef, userCaps, "team-b", roles)).toBe(true);
     expect(canMutateResource(devboxDef, userCaps, "team-d", roles)).toBe(false);

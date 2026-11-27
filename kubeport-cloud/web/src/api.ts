@@ -1411,7 +1411,7 @@ export function quotePoolOrder(
   });
 }
 
-/** createPoolOrder atomically debits wallet and enqueues AutoAllocate pool provisioning. */
+/** createPoolOrder atomically debits wallet and enqueues workspace guaranteed quota provisioning. */
 export function createPoolOrder(
   workspace: string,
   req: PoolOrderRequest,

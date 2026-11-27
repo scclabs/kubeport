@@ -2,8 +2,8 @@
 
 欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库。本项目坚持**“极简单集群底座 (`./`) vs. 多集群商业控制面与控制台 (`../kubeport-cloud/`)”**的双层模块化演进原则：
 
-- **层 1 · 单集群底座 (`charts/kp-cluster` + 无状态 `kp-apiserver`，33 个 CRD)**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator 与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零中心联邦库、零反向隧道**即可提供 `/v1` REST API（OpenAPI 3.1）、内置零构建 **Cluster & OpenAPI Inspector**（`/` 与 `/docs`，便于单集群接口验证）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权、单一 `Workspace` 隔离与可选 Kueue `cohort` 资源借用、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、`externalLabels` 透传、`:suspend` 保盘冻结，以及**零定价、纯物理的 `UsageRecord` 计量 Outbox**（`/v1/metering` & `/v1/metering/records`）；
-- **层 2 · 多集群商业控制面与 Web 控制台（独立子项目 [`kubeport-cloud/`](../kubeport-cloud/README.md)）**：多集群聚合与反向代理、统一账号/API Key/JWKS 身份签发、工作空间内嵌钱包与子钱包划拨、公开云参考定价、按天包节点 `ResourcePoolOrder`（联动单集群 `autoAllocate`）、增量去重扣费与完整 **React Web 控制台**均已独立拆分至 `kubeport-cloud/` 维护，仅通过标准 REST API + 60 秒 JWT 与下层单集群对接（公司自有 **AI 训推平台 PRD 与交互演示**亦归档于 [`kubeport-cloud/docs/product/`](../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)）；
+- **层 1 · 单集群底座 (`charts/kp-cluster` + 无状态 `kp-apiserver`，31 个 CRD)**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator 与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零中心联邦库、零反向隧道**即可提供 `/v1` REST API（OpenAPI 3.1）、内置零构建 **Cluster & OpenAPI Inspector**（`/` 与 `/docs`，便于单集群接口验证）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权、单一 `Workspace` 隔离、`spec.computeQuotas` 逻辑配额与内建 `ondemand`/`spot`（及 `subQueues`）队列、`ResourcePool` N+1 热备预留、`externalLabels` 透传、`:suspend` 保盘冻结，以及**零定价、纯物理的 `UsageRecord` 计量 Outbox**（`/v1/metering` & `/v1/metering/records`）；
+- **层 2 · 多集群商业控制面与 Web 控制台（独立子项目 [`kubeport-cloud/`](../kubeport-cloud/README.md)）**：多集群聚合与反向代理、统一账号/API Key/JWKS 身份签发、工作空间内嵌钱包与子钱包划拨、公开云参考定价、按天保底配额 `ResourcePoolOrder`（幂等 `PATCH Workspace.spec.computeQuotas`）、增量去重扣费与完整 **React Web 控制台**均已独立拆分至 `kubeport-cloud/` 维护，仅通过标准 REST API + 60 秒 JWT 与下层单集群对接（公司自有 **AI 训推平台 PRD 与交互演示**亦归档于 [`kubeport-cloud/docs/product/`](../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)）；
 - **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 `kp-apiserver` 经集群内 per-caller RBAC 模拟统一驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**。
 
 ## 1. 按读者角色推荐阅读路线
@@ -35,7 +35,7 @@
 | 文档名称 | 核心内容概要 |
 | :--- | :--- |
 | [（一）端到端 AI 工作流快速上手](./user-guide/quickstart.md) | `kpctl` CLI 与 REST API 双视角：走通开发调试 → 快照转镜像 → 多机训练 → 在线推理零数据迁移闭环 |
-| [（二）工作空间、算力资源池与队列管理](./user-guide/workspace-and-resources.md) | 单一 `Workspace` 隔离与 `spec.cohort`、四类物理资源池、离散节点槽位实时可启动数、四级 RBAC、显式物理配额与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 工作守恒队列 |
+| [（二）工作空间、算力资源池与队列管理](./user-guide/workspace-and-resources.md) | 单一 `Workspace` 隔离与 `computeQuotas`/`subQueues`、四类供给 `ResourcePool`、离散节点槽位实时可启动数、四级 RBAC、显式物理配额与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 工作守恒队列 |
 | [（三）交互式开发机 (`DevBox`)](./user-guide/devbox.md) | 统一承载 CPU 与 GPU 规格，纯 CPU 池离卡准备数据、无特权持久化用户环境目录、挂起释放算力、网络块盘安全跨节点/跨池改配与 `KP_CPUSET` |
 | [（四）分布式训练、任务组与千卡压测](./user-guide/training.md) | 标准无头服务 FQDN 协商、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `PodGroup` 成组准入与统一单调度器混部、`maxRetries` 与坏节点排除续训、`preemptible` Spot 抢占混部、串行/并行 `TrainJobGroup` 与阶梯压测 |
 | [（五）推理服务部署、灰度升级与弹性扩缩容](./user-guide/inference.md) | 单机与跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 显存分片推理、30m `StartupProbe` 冷启动保护、优雅排空滚动升级（`Rollout`）、Cron 定时缩零（`spec.schedule`）及 `GatewayRoute` 对外暴露 |
@@ -49,9 +49,9 @@
 | **核心计算** | [交互式开发机设计 (`modules/devbox`)](./design/devbox.md) | 统一承载 CPU/GPU 规格与跨池改配、持久化用户环境目录、运行态安全 `resize` 与 RWO 卷解绑重建、注入 `50%` 共享内存与真实活跃度探测 |
 | **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 标准无头服务 FQDN 协商、Kueue `PodGroup` 成组准入与统一 `kube-scheduler` 混部、单点失败全组秒级止损与 `maxRetries` 整组续训、`TrainJobGroup` 与 `BenchmarkSuite` |
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 兼容单机与 LeaderWorkerSet 多机显存分片推理、`StartupProbe` 冷启动保护、`preStop` 排空滚动升级与 Cron 定时缩零（双子服务 Canary / HPA 为保留演进契约） |
-| **配套底座** | [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计 (`kueue-logical-pool`)](./design/kueue-logical-pool.md) | **推荐总体底座**：零物理节点硬绑定、三元互斥节点标签、`ComputeCohort`（N+1 热备与潮汐单点容量收口）、`Workspace` 逻辑保底与托管双队列（`ondemand`/`spot`）、`maxPriorityThreshold: -100` 单向抢占、工作负载默认队列化与真实供给计量归因 |
-| **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、`spec.network` 与 `maxDedicatedGateways`、本地 `Startable` 投影与基于 `spec.cohort` 的 Kueue `v1beta2` 队列借用 |
-| **配套底座** | [资源组分级治理、`autoAllocate` 与抢占混部设计 (`resource-group`)](./design/resource-group.md) | 专属包节点池、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、同构弹性池自动生成（`elastic-*`）、抢占式任务（`kp-spot-opportunistic` + `reclaimWithinCohort`） |
+| **配套底座** | [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计 (`kueue-logical-pool`)](./design/kueue-logical-pool.md) | **推荐总体底座**：零物理节点硬绑定、三元互斥节点标签、内部投影统一 `Cohort`（N+1 热备与潮汐单点容量收口）、`Workspace` 逻辑保底与内建双队列（`ondemand`/`spot`）+ 可选 `subQueues`、`maxPriorityThreshold: -100` 单向抢占、工作负载默认队列化与真实供给计量归因 |
+| **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、`spec.network` 与 `maxDedicatedGateways`、本地 `Startable` 投影与基于 `computeQuotas`/`subQueues` 的 Kueue `v1beta2` 队列借用 |
+| **配套底座** | [资源组分级治理与抢占混部设计 (`resource-group`)](./design/resource-group.md) | `Provisioning` 分层供给、`NodeSelector`/`Taint` 节点分组、同构弹性池自动生成（`elastic-*`）、抢占式任务（`kp-spot-opportunistic` + `reclaimWithinCohort`） |
 | **配套底座** | [潮汐资源池与昼夜跨集群调度设计 (`tidal-resource-pool`)](./design/tidal-resource-pool.md) | 早出晚归节点物理隔离（`Availability: Tidal`）、`PreDrain`/`Draining`/`PoolDrained` 状态机、Kueue 动态配额与 Multi-Flavor 溢出、`TrainJob`/`RLJob` 优雅存盘暂停与自动续训，以及与常规 Spot 的三维正交模型 |
 | **配套底座** | [存储管理设计 (`modules/storage`)](./design/storage.md) | 四类存储 CRD（`SharedVolume`/`CloudDisk`/`ObjectMount`/`PublicData`）建模：动态 PVC + `SubPath` 租户隔离、系统盘解耦及 DevBox GeeseFS Native Sidecar 直挂 |
 | **配套底座** | [镜像船坞与构建设计 (`modules/image`)](./design/image.md) | 主空间统一提交的五模 `ImageBuild`（`BuildKit`/`Snapshot`/`Import`/`Commit`/`BaseImageScript`）、集群级 `ImageRegistry` + 空间级 `ImageRepository`、Harbor 配额与级联 GC、节点预热 `ClusterImage` |

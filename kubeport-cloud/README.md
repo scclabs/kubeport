@@ -3,7 +3,7 @@
 **KubePort Cloud**（Go Module：`github.com/scclabs/kubeport/kubeport-cloud`）是构建在单集群算力底座 [**KubePort (`..`)**](../README.md) 之上的**独立多集群商业化、统一 IAM 治理与 React Web 控制台子项目**。
 
 > **架构分工一目了然**：
-> - **单集群底座 (`../`)**：零外部数据库、32 个 CRD 的极简计算/存储/网关/物理计量执行引擎（`kp-apiserver` + 11 个自治 Operator），原生内嵌零构建诊断控制台（`/` & `/docs` Inspector）。
+> - **单集群底座 (`../`)**：零外部数据库、31 个 CRD 的极简计算/存储/网关/物理计量执行引擎（`kp-apiserver` + 11 个自治 Operator），原生内嵌零构建诊断控制台（`/` & `/docs` Inspector）。
 > - **多集群商业控制面 (`./`)**：独立部署、可连接任意数量的单集群 `kp-apiserver` 实例，统筹多集群聚合、统一账号/API Key 鉴权与 Ed25519 JWKS 身份委派、**工作空间内嵌钱包**、**独立包节点资源组订单**、公开云行情参考定价同步、增量去重计费扣款、欠费保盘冻结与完整 React 管理控制台。
 
 ## 核心能力
@@ -11,7 +11,7 @@
 - **统一 IAM 与 Ed25519 JWKS 无密码/免配置委派鉴权**：集中维护用户、密码（bcrypt）、API Key（`kp_sk_*`）与会话令牌（`kp_sess_*`），通过 `GET /.well-known/jwks.json` 暴露公钥集，向下游单集群 `kp-apiserver` 发起请求时签发 60 秒短效 `EdDSA` JWT，下游开启 `--trusted-jwks-url` 即可无状态验签并以原调用方身份执行集群 RBAC 模拟。
 - **多集群注册与智能反向代理**：注册多个 `ClusterRecord`（含独立 CA 证书配置），自动扇出聚合 `/v1/overview` 与 `/v1/inventory`，并通过 `X-Kubeport-Cluster` / `?cluster=` 透明转发全量单集群工作负载操作。
 - **工作空间内嵌钱包与子钱包划拨（Wallet inside Workspace）**：每个 `Workspace` 拥有独立主钱包（主账户）及可选成员子钱包（`/v1/workspaces/{ws}/wallet*`），全部采用 `math/big.Rat` 精确十进制字符串算术与 PostgreSQL 事务防并发超卖，支持平台管理员充值/调账（`:credit`/`:debit`/`:set`）、工作空间管理者向成员划拨子预算（`:transfer`）及不可变审计流水（`/transactions`）。
-- **独立资源组包节点采购（`ResourcePoolOrder`）**：向全员开放独立的物理资源组目录与按天包节点采购流程——实时报价（`:quote`）同步展示集群真实**空闲可售整机数 (`sellableNodes`)** 与钱包余额，下单后经 **Transactional Outbox** 向目标集群下发带 `spec.autoAllocate` 的 `ResourcePool`（`Dedicated` 或 `SharedDevBox`），库存不足或永久失败时自动幂等全额退款，退订（`:cancel`）按剩余整小时向下取整退回并释放整机节点。
+- **工作空间保底算力采购（`ResourcePoolOrder`）**：向全员开放独立的集群规格目录与按天保底配额采购流程——实时报价（`:quote`）同步展示集群真实**可售节点容量 (`sellableNodes`)** 与钱包余额，下单后经 **Transactional Outbox** 幂等 `PATCH Workspace.spec.computeQuotas` 赋予逻辑保底配额，库存不足或永久失败时自动幂等全额退款，退订（`:cancel`）与到期后按剩余整小时向下取整退回并释放对应配额。
 - **物理计量增量拉取与实时行情定价（Metering Puller & Rater）**：游标分页拉取各集群无价格物理 `UsageRecord`，按 `(cluster, record_id, billed_quantity)` 增量幂等扣费；主钱包余额降为 `<= 0` 时异步驱动全关联集群 `Workspace:suspend` 保盘冻结计算 Pod，充值恢复后自动 `:unsuspend`。
 - **Huma v2 + chi/v5 OpenAPI 3.1 引擎与内置 Web Console**：REST 路由统一由 Huma v2 生成标准 OpenAPI 3.1 契约（`/v1/openapi.json`）、离线零外部依赖的 `/docs` API 调试器及同域托管的 React 控制台（`web/`）。
 
@@ -25,8 +25,8 @@ kubeport-cloud/
 ├── pkg/
 │   ├── api/                      # chi/v5 + Huma v2 OpenAPI 3.1 REST 服务、JWKS 端点、多集群反向代理、离线 /docs
 │   ├── auth/                     # 中央用户/API Key/会话存储、Ed25519 JWKS 签名器 (MintDelegatedToken)
-│   ├── clusterclient/            # 对接单集群 kp-apiserver 的 HTTPS 客户端、JWT 注入、库存探测与 AutoAllocate 建池
-│   ├── order/                    # 资源组包节点报价、续费与按剩余整小时退款算术
+│   ├── clusterclient/            # 对接单集群 kp-apiserver 的 HTTPS 客户端、JWT 注入、库存探测与 Workspace 配额订购同步
+│   ├── order/                    # 算力包年/包天报价、续费与按剩余整小时退款算术
 │   ├── pricing/                  # 定价规则精准匹配、公开云行情抓取（Azure / RunPod / SkyPilot + 自定义 Feed）
 │   ├── reconciler/               # Outbox 投递退避、订单状态收敛/过期、欠费冻结同步与增量计量扣款循环
 │   ├── store/                    # 持久化抽象接口：PostgreSQL pgx/v5 PGStore (001_init.sql) + 事务型 MemoryStore

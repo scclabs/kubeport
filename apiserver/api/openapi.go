@@ -118,7 +118,7 @@ func Build() map[string]any {
 				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}),
 			"patch": operationWithDesc(k.Kind, "v1 patch "+k.Plural, "Patch one "+k.Kind+" via the canonical /v1 REST API.",
-				"Apply an RFC 7396 JSON/YAML merge patch to one "+k.Kind+" object by metadata.name. Server-managed metadata and status fields are stripped; Workspace patches enforce N+1 ComputeCohort capacity headroom before persisting.",
+				"Apply an RFC 7396 JSON/YAML merge patch to one "+k.Kind+" object by metadata.name. Server-managed metadata and status fields are stripped; Workspace patches enforce N+1 cluster capacity headroom before persisting.",
 				append(append([]any(nil), v1ItemParams...), idempotencyKeyParam()),
 				map[string]any{
 					"200": jsonResponse("The patched object.", map[string]any{"$ref": ref}),
@@ -278,8 +278,8 @@ func Build() map[string]any {
 		map[string]any{"200": jsonResponse("Workspace overview.", map[string]any{"type": "object"})})
 	paths["/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
 
-	wsCapacityOp := operationWithDesc("System", "workspace capacity", "Read a workspace's logical GPU guarantees and backing ComputeCohort headroom.",
-		"Joins the cached Workspace computeQuotas/spotQuota with the backing ComputeCohort flavor status (sellable guarantee, elastic headroom, tidal capacity, IaaS spot cap).",
+	wsCapacityOp := operationWithDesc("System", "workspace capacity", "Read a workspace's logical GPU guarantees and cluster capacity headroom.",
+		"Joins the cached Workspace computeQuotas/spotQuota with live on-demand, tidal, and IaaS spot ResourcePool headroom.",
 		[]any{workspacePathParam()},
 		map[string]any{
 			"200": jsonResponse("Workspace capacity view.", map[string]any{"type": "object"}),
@@ -382,7 +382,7 @@ func Build() map[string]any {
 	}
 	paths["/v1/inventory"] = map[string]any{
 		"get": operationWithDesc("System", "v1 startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.",
-			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool + Workspace + ComputeCohort) to report real discrete startable instance slots per flavor, optionally filtered by ?workspace=, ?resourcePool= (alias ?pool=).",
+			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool + Workspace) to report real discrete startable instance slots per flavor, optionally filtered by ?workspace=, ?resourcePool= (alias ?pool=).",
 			[]any{
 				queryParam("workspace", "optional Workspace name to intersect discrete physical capacity with logical quota headroom"),
 				queryParam("resourcePool", "optional ResourcePool name filter"),

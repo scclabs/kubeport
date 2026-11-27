@@ -807,8 +807,9 @@ func (p *PGStore) CancelPoolOrderWithRefund(ctx context.Context, workspace, id, 
 		return nil, err
 	}
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":cancel", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	}); err != nil {
 		return nil, err
 	}
@@ -851,8 +852,9 @@ func (p *PGStore) MarkPoolOrderFailedAndRefund(ctx context.Context, id, reason s
 		return err
 	}
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":fail", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	}); err != nil {
 		return err
 	}
@@ -873,8 +875,9 @@ func (p *PGStore) MarkPoolOrderExpired(ctx context.Context, id string) error {
 		return err
 	}
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":expire", map[string]any{
-		"orderId":  o.ID,
-		"poolName": o.PoolName,
+		"orderId":   o.ID,
+		"workspace": o.Workspace,
+		"poolName":  o.PoolName,
 	}); err != nil {
 		return err
 	}

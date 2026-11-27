@@ -22,9 +22,6 @@ spec:
     - jsonPath: .spec.displayName
       name: Display
       type: string
-    - jsonPath: .status.effectiveCohort
-      name: Cohort
-      type: string
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -60,12 +57,6 @@ spec:
               WorkspaceSpec declares one isolated workspace: the single physical isolation,
               quota, storage, network, and metering boundary in a cluster.
             properties:
-              cohort:
-                description: |-
-                  Cohort names the ComputeCohort / Kueue cohort this workspace belongs to
-                  (defaults at runtime and API create time to "root-gpu-pool" when present)
-                  so peer queues can share elastic GPUs cleanly.
-                type: string
               computeQuotas:
                 description: |-
                   ComputeQuotas declares per-accelerator logical guaranteed GPUs, borrowing
@@ -73,7 +64,7 @@ spec:
                 items:
                   description: |-
                     WorkspaceComputeQuota declares logical guaranteed and elastic limits for one
-                    accelerator family inside a ComputeCohort.
+                    accelerator family inside the cluster's shared compute cohort.
                   properties:
                     borrowLimitGPUs:
                       description: BorrowLimitGPUs caps additional GPUs borrowed from
@@ -110,12 +101,6 @@ spec:
                 description: DisplayName is the human readable workspace name shown
                   in the console.
                 type: string
-              managedQueues:
-                description: |-
-                  ManagedQueues automatically materializes and reconciles the workspace's
-                  managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota
-                  (defaults to true when ComputeCohorts, ComputeQuotas, or SpotQuota are active).
-                type: boolean
               network:
                 description: |-
                   Network configures workspace-level outbound traffic limits, default
@@ -206,8 +191,8 @@ spec:
               resourcePools:
                 description: |-
                   ResourcePools is the shared physical pool allowlist evaluated when a workload
-                  explicitly specifies spec.resourcePool or targets SharedDevBox pools (empty =
-                  all shared pools). Managed "ondemand"/"spot" queues draw directly from Cohort.
+                  explicitly specifies spec.resourcePool or targets shared-devbox pools (empty =
+                  all shared pools). Logical scheduling draws directly from managed "ondemand"/"spot" queues.
                 items:
                   type: string
                 type: array
@@ -233,7 +218,7 @@ spec:
                     type: object
                   enabled:
                     description: Enabled controls whether the workspace receives a
-                      managed "spot" Queue (defaults to true).
+                      managed "spot" queue (defaults to true).
                     type: boolean
                 type: object
               storagePools:
@@ -242,6 +227,41 @@ spec:
                   use across CloudDisk, SharedVolume, and DevBox.spec.storageClassName (empty = all).
                 items:
                   type: string
+                type: array
+              subQueues:
+                description: |-
+                  SubQueues declares optional custom sub-queues projected alongside the
+                  workspace's managed "ondemand" and "spot" Kueue LocalQueues/ClusterQueues.
+                items:
+                  description: |-
+                    WorkspaceSubQueue declares an optional extra LocalQueue/ClusterQueue lane
+                    inside a workspace beyond the built-in "ondemand" and "spot" queues.
+                  properties:
+                    borrowLimitByFlavor:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      description: 'BorrowLimitByFlavor caps borrowed GPUs per hardware
+                        family key (e.g. "h800-rdma": 4).'
+                      type: object
+                    displayName:
+                      description: DisplayName is an optional human-readable label.
+                      type: string
+                    name:
+                      description: Name is the Kueue LocalQueue name inside the workspace
+                        namespace (must not be "ondemand" or "spot").
+                      minLength: 1
+                      type: string
+                    queueClass:
+                      default: OnDemand
+                      description: QueueClass selects "OnDemand" (default) or "Spot".
+                      enum:
+                      - OnDemand
+                      - Spot
+                      type: string
+                  required:
+                  - name
+                  type: object
                 type: array
               suspend:
                 description: |-
@@ -264,7 +284,7 @@ spec:
                 type: object
               conditions:
                 description: Conditions describe readiness of the namespace, authorized_keys,
-                  quota, network isolation, and managed queues.
+                  quota, network isolation, and Kueue queues.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -323,24 +343,38 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              effectiveCohort:
-                description: EffectiveCohort is the resolved ComputeCohort backing
-                  this workspace.
+              namespace:
+                description: Namespace is the materialized tenant namespace.
                 type: string
-              managedQueues:
-                description: ManagedQueues reports the state and admission counters
-                  of managed queues ("ondemand", "spot").
+              observedGeneration:
+                description: ObservedGeneration is the last reconciled generation.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Pending | Running | Suspended | Failed.
+                type: string
+              queues:
+                description: Queues reports live state and admission counters of the
+                  workspace's Kueue queues ("ondemand", "spot", and subQueues).
                 items:
-                  description: WorkspaceQueueStatus summarizes one managed Queue materialized
-                    for a Workspace.
+                  description: WorkspaceQueueStatus summarizes one Kueue queue pair
+                    materialized for a Workspace.
                   properties:
+                    admittedByFlavor:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      description: AdmittedByFlavor reports active GPU reservations
+                        per Kueue ResourceFlavor name.
+                      type: object
                     admittedGPU:
                       description: AdmittedGPU is the total GPU count reserved by
                         admitted workloads.
                       format: int32
                       type: integer
                     name:
-                      description: Name is the managed Queue name ("ondemand" or "spot").
+                      description: Name is the Kueue LocalQueue name (e.g. "ondemand",
+                        "spot", or a subQueue).
                       type: string
                     pendingJobs:
                       description: PendingJobs counts waiting workloads on this queue.
@@ -356,22 +390,12 @@ spec:
                       type: integer
                     state:
                       description: State is Open | Closed | Suspended as projected
-                        by QueueReconciler.
+                        onto Kueue.
                       type: string
                   required:
                   - name
                   type: object
                 type: array
-              namespace:
-                description: Namespace is the materialized tenant namespace.
-                type: string
-              observedGeneration:
-                description: ObservedGeneration is the last reconciled generation.
-                format: int64
-                type: integer
-              phase:
-                description: Phase is Pending | Running | Suspended | Failed.
-                type: string
             type: object
         type: object
     served: true

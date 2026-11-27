@@ -52,7 +52,7 @@ func baseInput() *BuildInput {
 		Workspace:    "acme",
 		Image:        "pytorch/pytorch:2.4.0@sha256:0123456789abcdef",
 		PoolName:     "cpu-aux",
-		Pool:         &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingFree},
+		Pool:         &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningSharedDevBox},
 		InstanceType: "cpu-4c8g",
 		Flavor:       &workspacev1alpha1.InstanceTypeSpec{CPU: 4, Memory: "16Gi"},
 	}
@@ -320,9 +320,9 @@ func TestSelectDefaultImageInstanceTypeAndPool(t *testing.T) {
 		Spec:       workspacev1alpha1.WorkspaceSpec{ResourcePools: []string{"cpu-aux", "gpu-ded", "gpu-shared"}},
 	}
 	pools := []workspacev1alpha1.ResourcePool{
-		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeSharedDevBox, InstanceTypes: []string{"cpu-2c4g", "cpu-8c16g"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-ded"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeDedicated, InstanceTypes: []string{"gpu-a100"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-shared"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeSharedDevBox, InstanceTypes: []string{"gpu-a100"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"}, Spec: workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningSharedDevBox, InstanceTypes: []string{"cpu-2c4g", "cpu-8c16g"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-ded"}, Spec: workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand, InstanceTypes: []string{"gpu-a100"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-shared"}, Spec: workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningSharedDevBox, InstanceTypes: []string{"gpu-a100"}}},
 	}
 	// Auto-picks SharedDevBox pool for gpu-a100 when no preference.
 	p1, err := SelectCompatiblePool(ws, pools, "gpu-a100", "")

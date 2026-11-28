@@ -4,7 +4,7 @@ kubeport is a stateless, single-cluster modular monorepo for cloud-native AI com
 training, inference, image dock, storage, catalog, metering, RL and high-density sandboxes — plus
 `kp-apiserver`, the stateless single-cluster REST API server & embedded Cluster/OpenAPI Inspector (zero external database),
 and `kpctl`. Multi-cluster federation, commercial billing/wallets, unified IAM, and the full React Web
-Console live in the independent nested subproject [`kubeport-cloud/`](kubeport-cloud/README.md).
+Console live in the separate repository [scclabs/kubeport-cloud](https://github.com/scclabs/kubeport-cloud).
 Module path `github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
@@ -36,7 +36,6 @@ apiserver/               kp-apiserver: stateless single-cluster semantic REST AP
 cli/                     kpctl (ui = shared types, apiclient = API client, cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
 charts/kp-cluster/       single Helm chart (operators + optional kp-apiserver API server; CRDs live here and envtest loads them)
-kubeport-cloud/          independent multi-cluster commercial control plane & Web Console (own go.mod)
 test/boundary/           architecture tests
 ```
 
@@ -111,7 +110,7 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 
 - **Single `Workspace` isolation unit.** `Workspace` is cluster-scoped and is the sole
   tenancy/project boundary: it owns a namespace, resource/storage pool allowlists
-  (multi-tenant users and RBAC live upstream in `kubeport-cloud/`), quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
+  (multi-tenant users and RBAC live upstream in `kubeport-cloud`), quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
   network policy (`spec.network`: `egressMode`, `isolateCrossWorkspace`, `gatewayAccessMode`),
   logical GPU quotas (`spec.computeQuotas`, `spec.spotQuota`), and Kueue-projected queues
   (`"ondemand"`, `"spot"`, plus optional `spec.subQueues`, reflected in `status.queues`).

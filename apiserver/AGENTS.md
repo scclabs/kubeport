@@ -16,7 +16,7 @@ zero reverse tunnels:
    through, and exposes cursor-paginated physical usage outbox endpoints
    (`/v1/metering/records`, `/v1/workspaces/{ws}/meteringRecords`). Users,
    wallets, pricing rules, paid GPU quota orders (`Workspace.spec.computeQuotas`), and multi-cluster fan-out live
-   in `./kubeport-cloud/`.
+   in the separate `scclabs/kubeport-cloud` repository.
 
 ## Boundary
 

@@ -16,14 +16,14 @@
    - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、并行共享卷（`SharedVolume`）与目录版本资产（`Catalog`）；精确建模节点离散可启动槽位（`Startable`）、同构节点自动合成 `elastic-*` 弹性池、N+1 热备预留（`ResourcePool.status.hotSpareGPU`）、五级 `PriorityClass`（含 `kp-tidal-batch` 与 `kp-spot-opportunistic` 抢占式混部）、大容量 `/dev/shm`、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 根 `Cohort`（`root-gpu-pool`）借用 / `PodGroup` 成组准入、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
 4. **单仓零横向耦合与清晰的上下层边界**
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
-   - **多集群聚合、商业系统与完整 Web 控制台**：已完全独立至同仓嵌套子项目 [**`kubeport-cloud/`**](../../kubeport-cloud/README.md)，通过标准 REST API 与 60s Ed25519 JWT 委派接入多个单集群 `kp-apiserver`。
+   - **多集群聚合、商业系统与完整 Web 控制台**：已完全独立至外部仓库 [**`scclabs/kubeport-cloud`**](https://github.com/scclabs/kubeport-cloud)，通过标准 REST API 与 60s Ed25519 JWT 委派接入多个单集群 `kp-apiserver`。
 
 ### 1.1 底座与多集群商业控制面（`kubeport-cloud`）两层职责定位
 
 | 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
 | :--- | :--- | :--- | :--- | :--- |
 | **层 1 · 极简单集群算力底座（主仓库）** | `charts/kp-cluster`（11 个 Operator · 31 CRD + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络闭环；单一 `Workspace` 隔离、`spec.computeQuotas` 与内建队列及 `:suspend`/`:unsuspend` 保盘冻结；`ResourcePool` 与 `Cohort` 自动容灾扣减；Trusted JWKS JWT + `/v1` & `/docs` Inspector；纯物理 `UsageRecord` 导出 | 严禁内置外部数据库/隧道、商业用户/账号管理库、价格表、预付费钱包、付费订单或复杂 React 门户 | 研发自用单集群、AI 算力执行集群、第三方接入底盘 |
-| **层 2 · 多集群商业控制面与控制台（[`kubeport-cloud/`](../../kubeport-cloud/README.md)）** | 独立服务 `kp-cloud`（Huma v2 + PostgreSQL + React Console） | 多集群注册与 `/v1/overview`/`/v1/inventory` 聚合代理、中央 IAM 与 Ed25519 JWKS 60s JWT 签发、工作空间主钱包与子钱包划拨、公开云参考定价同步、按天 GPU 保底配额 `ResourcePoolOrder`（`Workspace.spec.computeQuotas` + Transactional Outbox）、增量去重扣费、OpenAI 兼容 AI Gateway（`/ai/v1`）与完整 Web 控制台 | 不私连底层 `kube-apiserver`、不在 PG 中镜像工作负载态，仅经 REST `/v1` 与各单集群交互 | 多集群云平台运营、公有云/商业化团队 |
+| **层 2 · 多集群商业控制面与控制台（[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)）** | 独立服务 `kp-cloud`（Huma v2 + PostgreSQL + React Console） | 多集群注册与 `/v1/overview`/`/v1/inventory` 聚合代理、中央 IAM 与 Ed25519 JWKS 60s JWT 签发、工作空间主钱包与子钱包划拨、公开云参考定价同步、按天 GPU 保底配额 `ResourcePoolOrder`（`Workspace.spec.computeQuotas` + Transactional Outbox）、增量去重扣费、OpenAI 兼容 AI Gateway（`/ai/v1`）与完整 Web 控制台 | 不私连底层 `kube-apiserver`、不在 PG 中镜像工作负载态，仅经 REST `/v1` 与各单集群交互 | 多集群云平台运营、公有云/商业化团队 |
 
 ## 2. 单集群极简三层架构拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
@@ -96,7 +96,7 @@ graph TB
 | **配套底座服务** | `modules/image` | `image.scclabs.dev` | `ClusterImage`、`ImageRegistry`、`ImageRepository`、`ImageBuild` | **Core（配套底座）** |
 | **配套底座服务** | `modules/catalog` | `catalog.scclabs.dev` | `Model`、`ModelVersion`、`Dataset`、`DatasetVersion` | **Core（配套底座）** |
 | **配套底座服务** | `modules/gateway` | `gateway.scclabs.dev` | `SSHGateway`、`SSHRoute`、`HTTPGateway`、`GatewayRoute`、`NetworkAccessPolicy` + 静态 `kp-fileagent` | **Core（配套底座）** |
-| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | 单集群纯物理 `UsageRecord` + `UsageRecordStatus` 计量账本（零定价；商业定价与计费归属 `kubeport-cloud/`） | **Core（配套底座）** |
+| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | 单集群纯物理 `UsageRecord` + `UsageRecordStatus` 计量账本（零定价；商业定价与计费归属 `kubeport-cloud`） | **Core（配套底座）** |
 | **实验前瞻功能** | `modules/rl` | `rl.scclabs.dev` | `RLJob` | **Experimental（提前架构设计）** |
 | **实验前瞻功能** | `modules/sandbox` | `sandbox.scclabs.dev` | `SandboxPool`、`Sandbox`、`SandboxClaim` | **Experimental（提前架构设计）** |
 

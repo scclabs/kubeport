@@ -38,7 +38,6 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
-	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/initroot"
@@ -117,6 +116,36 @@ func SetInitImage(ref string) {
 	if trimmed := strings.TrimSpace(ref); trimmed != "" {
 		InitImage = trimmed
 	}
+}
+
+// DefaultSystemDiskStorageClass is the cluster-wide fallback StorageClass for
+// DevBox system disks when spec.systemDisk.storageClassName is omitted.
+// Overridable via KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS (SetDefaultSystemDiskStorageClass).
+var DefaultSystemDiskStorageClass string
+
+// SetDefaultSystemDiskStorageClass overrides the fallback StorageClass for new
+// DevBox system disk PVCs. Empty clears the fallback.
+func SetDefaultSystemDiskStorageClass(sc string) {
+	DefaultSystemDiskStorageClass = strings.TrimSpace(sc)
+}
+
+// ExplicitSystemDiskStorageClass returns the StorageClass explicitly requested on
+// db.Spec.SystemDisk, or empty string if omitted.
+func ExplicitSystemDiskStorageClass(db *devboxv1alpha1.DevBox) string {
+	if db == nil || db.Spec.SystemDisk == nil {
+		return ""
+	}
+	return strings.TrimSpace(db.Spec.SystemDisk.StorageClassName)
+}
+
+// EffectiveSystemDiskStorageClass returns the StorageClass used when creating
+// db's system disk PVC: explicit spec.systemDisk.storageClassName first, then
+// DefaultSystemDiskStorageClass.
+func EffectiveSystemDiskStorageClass(db *devboxv1alpha1.DevBox) string {
+	if sc := ExplicitSystemDiskStorageClass(db); sc != "" {
+		return sc
+	}
+	return strings.TrimSpace(DefaultSystemDiskStorageClass)
 }
 
 // BuildInput bundles the platform objects and defaults resolved by DevBoxReconciler.
@@ -382,62 +411,56 @@ func PodLabels(db *devboxv1alpha1.DevBox, in *BuildInput) map[string]string {
 	return out
 }
 
-// ResolveVolumeMount validates and converts one DevBoxVolume into a concrete PVC mount.
+// ResolveVolumeMount validates and converts one DevBoxVolume (referencing a
+// PersistentVolumeClaim in db.Namespace) into a concrete PVC mount. When pvc is
+// non-nil, platform projection annotations (storage.scclabs.dev/*) enforce
+// read-only access, tenant subPath prefixes, and default mount paths.
 func ResolveVolumeMount(
 	idx int,
 	v devboxv1alpha1.DevBoxVolume,
-	effectiveKind, workspace string,
-	sv *storagev1alpha1.SharedVolume,
-	pd *storagev1alpha1.PublicData,
+	db *devboxv1alpha1.DevBox,
+	pvc *corev1.PersistentVolumeClaim,
 ) (ResolvedVolume, error) {
-	if err := kubeutil.RequireName("DevBox", fmt.Sprintf("volumes[%d].name", idx), v.Name); err != nil {
+	if err := kubeutil.RequireName("DevBox", fmt.Sprintf("volumes[%d].claimName", idx), v.ClaimName); err != nil {
 		return ResolvedVolume{}, err
+	}
+	if db != nil && v.ClaimName == SystemDiskClaimName(db) {
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].claimName %q cannot mount DevBox system disk PVC directly", idx, v.ClaimName)
 	}
 	sub, err := cleanSubPath(v.SubPath)
 	if err != nil {
 		return ResolvedVolume{}, fmt.Errorf("volumes[%d].subPath: %w", idx, err)
 	}
-	kind := effectiveKind
-	if kind == "" {
-		kind = v.Kind
-	}
 
-	var claim, mp string
+	claim := v.ClaimName
+	mp := strings.TrimSpace(v.MountPath)
 	ro := v.ReadOnly
-	switch kind {
-	case "pvc":
-		if strings.HasPrefix(v.Name, "kp-sharedvolume-") || strings.HasPrefix(v.Name, "kp-publicdata-") {
-			return ResolvedVolume{}, fmt.Errorf(
-				"volumes[%d]: reserved platform PVC %q cannot be mounted with kind \"pvc\"; use kind \"sharedVolume\" or \"publicData\"",
-				idx, v.Name,
-			)
-		}
-		claim = v.Name
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
-	case "cloudDisk":
-		claim = "kp-clouddisk-" + wellknown.SanitizeName(v.Name)
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
-	case "sharedVolume":
-		claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
-		mp, sub, ro = kubeutil.EffectiveSharedVolumeMount(sv, workspace, v.Name, strings.TrimSpace(v.MountPath), sub, v.ReadOnly)
-	case "publicData":
-		claim = "kp-publicdata-" + wellknown.SanitizeName(v.Name)
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" && pd != nil {
-			mp = strings.TrimSpace(pd.Spec.MountPath)
-		}
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
+	if strings.HasPrefix(claim, "kp-publicdata-") {
 		ro = true
-	default:
-		return ResolvedVolume{}, fmt.Errorf("volumes[%d].kind %q is unsupported (use sharedVolume, publicData, cloudDisk, or pvc)", idx, kind)
+	}
+	if pvc != nil {
+		if strings.EqualFold(strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeReadOnly]), "true") {
+			ro = true
+		}
+		if prefixRaw := strings.TrimLeft(strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeSubPathPrefix]), "/"); prefixRaw != "" {
+			prefix, pErr := cleanSubPath(prefixRaw)
+			if pErr != nil {
+				return ResolvedVolume{}, fmt.Errorf("volumes[%d] platform subPath prefix: %w", idx, pErr)
+			}
+			if prefix != "" {
+				if sub == "" {
+					sub = prefix
+				} else {
+					sub = path.Join(prefix, sub)
+				}
+			}
+		}
+		if mp == "" {
+			mp = strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeDefaultMountPath])
+		}
+	}
+	if mp == "" {
+		mp = "/mnt/" + wellknown.SanitizeName(claim)
 	}
 
 	if !strings.HasPrefix(mp, "/") {
@@ -509,7 +532,7 @@ func cleanSubPath(raw string) (string, error) {
 // PersistWorkspace reports whether subPath "workspace" from the system disk should
 // be mounted at /workspace outside OverlayFS upper/.
 func PersistWorkspace(db *devboxv1alpha1.DevBox, vols []ResolvedVolume) bool {
-	if db.Spec.PersistWorkspace != nil && !*db.Spec.PersistWorkspace {
+	if db.Spec.SystemDisk != nil && db.Spec.SystemDisk.PersistWorkspace != nil && !*db.Spec.SystemDisk.PersistWorkspace {
 		return false
 	}
 	for _, v := range vols {
@@ -560,18 +583,12 @@ func ComputeResources(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.Insta
 	return limits, shmSize, isGPU, nil
 }
 
-// AuthorizedKeysData merges, deduplicates, and validates OpenSSH public key lines
-// from an optional workspace Secret and inline spec.sshPublicKeys.
-func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
-	rawLines := make([]string, 0, len(inline)+4)
-	if len(secretData) > 0 {
-		rawLines = append(rawLines, strings.Split(string(secretData), "\n")...)
-	}
-	rawLines = append(rawLines, inline...)
-
-	deduped := make([]string, 0, len(rawLines))
-	seen := make(map[string]struct{}, len(rawLines))
-	for _, line := range rawLines {
+// AuthorizedKeysData deduplicates and validates OpenSSH public key lines from
+// inline spec.sshPublicKeys.
+func AuthorizedKeysData(inline []string) ([]byte, error) {
+	deduped := make([]string, 0, len(inline))
+	seen := make(map[string]struct{}, len(inline))
+	for _, line := range inline {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -593,8 +610,8 @@ func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
 
 // SystemDiskGiB returns the effective persistent root disk size in GiB.
 func SystemDiskGiB(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.InstanceTypeSpec) int32 {
-	if db.Spec.SystemDiskGiB > 0 {
-		return db.Spec.SystemDiskGiB
+	if db.Spec.SystemDisk != nil && db.Spec.SystemDisk.SizeGiB > 0 {
+		return db.Spec.SystemDisk.SizeGiB
 	}
 	if flavor != nil && flavor.SystemDiskGiB > 0 {
 		return flavor.SystemDiskGiB
@@ -623,7 +640,7 @@ func SystemDiskPVC(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.Persistent
 			},
 		},
 	}
-	if sc := strings.TrimSpace(db.Spec.StorageClassName); sc != "" {
+	if sc := EffectiveSystemDiskStorageClass(db); sc != "" {
 		pvc.Spec.StorageClassName = kubeutil.PtrTo(sc)
 	}
 	return pvc

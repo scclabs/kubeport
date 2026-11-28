@@ -90,9 +90,12 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "int-box", Namespace: ns},
 		Spec: devboxv1alpha1.DevBoxSpec{
 			Workspace: ns,
+			SystemDisk: &devboxv1alpha1.SystemDiskSpec{
+				SizeGiB:          100,
+				StorageClassName: "fast-nvme",
+			},
 			Volumes: []devboxv1alpha1.DevBoxVolume{{
-				Kind:      "pvc",
-				Name:      "team-data",
+				ClaimName: "team-data",
 				MountPath: "/data",
 				SubPath:   "datasets",
 				ReadOnly:  true,
@@ -137,4 +140,25 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 		}
 		return true, nil
 	})
+
+	// CEL validation: storageClassName is immutable and sizeGiB cannot shrink.
+	var cur devboxv1alpha1.DevBox
+	if err := env.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: "int-box"}, &cur); err != nil {
+		t.Fatalf("get int-box for CEL check: %v", err)
+	}
+	scMutated := cur.DeepCopy()
+	scMutated.Spec.SystemDisk.StorageClassName = "slow-nfs"
+	if err := env.Client.Update(ctx, scMutated); err == nil {
+		t.Fatalf("expected CEL validation error when mutating systemDisk.storageClassName")
+	}
+	shrunk := cur.DeepCopy()
+	shrunk.Spec.SystemDisk.SizeGiB = 50
+	if err := env.Client.Update(ctx, shrunk); err == nil {
+		t.Fatalf("expected CEL validation error when shrinking systemDisk.sizeGiB")
+	}
+	grown := cur.DeepCopy()
+	grown.Spec.SystemDisk.SizeGiB = 200
+	if err := env.Client.Update(ctx, grown); err != nil {
+		t.Fatalf("expected growing systemDisk.sizeGiB to succeed, got: %v", err)
+	}
 }

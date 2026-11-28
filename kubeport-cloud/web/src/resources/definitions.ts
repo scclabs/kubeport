@@ -92,7 +92,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "network",
     visualId: "sshgateways",
     defaultTab: "sshgateways",
-    tabs: ["sshgateways", "sshroutes", "sshkeys"],
+    tabs: ["sshgateways", "sshroutes"],
   },
   {
     id: "httpgateway",
@@ -469,38 +469,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "rdma", label: "Require RDMA", type: "boolean", defaultValue: false },
     ],
   },
-  {
-    id: "sshkeys",
-    kind: "SSHKey",
-    singular: "sshkey",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "SSH keys",
-    category: "network",
-    namespaced: true,
-    description: "Member SSH public keys synchronized into workspace DevBoxes and gateway authorized_keys.",
-    columns: [
-      { label: "Owner", mono: true, value: (o) => str(o, "spec.owner") },
-      { label: "Type", mono: true, value: (o) => str(o, "spec.type") },
-      { label: "Comment", value: (o) => str(o, "spec.comment") },
-    ],
-    fields: [
-      { path: "owner", label: "Owner identity", type: "text", required: true, placeholder: "admin@paratera" },
-      {
-        path: "type",
-        label: "Algorithm (optional)",
-        type: "select",
-        options: ["", "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"],
-      },
-      {
-        path: "publicKey",
-        label: "Public key",
-        type: "textarea",
-        required: true,
-        placeholder: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... user@host",
-      },
-      { path: "comment", label: "Comment", type: "text", placeholder: "macbook-pro" },
-    ],
-  },
 
   // ==================== 2. Compute Workloads ====================
   {
@@ -570,10 +538,11 @@ export const RESOURCES: ResourceDef[] = [
       },
       { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools" },
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes" },
-      { path: "systemDiskGiB", label: "System disk GiB", type: "number", defaultValue: 50 },
+      { path: "systemDisk.sizeGiB", label: "System disk GiB", type: "number", defaultValue: 100 },
+      { path: "systemDisk.storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
       { path: "idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", defaultValue: 30 },
-      { path: "storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
       { path: "sshEnabled", label: "Enable SSH", type: "boolean", defaultValue: true },
+      { path: "sshPublicKeys", label: "SSH public keys", type: "csv", placeholder: "ssh-ed25519 AAAA... you@host" },
       { path: "suspend", label: "Start suspended", type: "boolean", defaultValue: false },
     ],
     actions: [

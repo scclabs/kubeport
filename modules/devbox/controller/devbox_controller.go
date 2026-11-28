@@ -38,7 +38,6 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
-	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
@@ -81,7 +80,7 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForAuthSecret)).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForPlatformPVC)).
 		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForWorkspace)).
 		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForResourcePool)).
 		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForInstanceType)).
@@ -89,8 +88,9 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *DevBoxReconciler) devBoxesForAuthSecret(ctx context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetName() != wellknown.DevBoxAuthorizedKeysSecret {
+func (r *DevBoxReconciler) devBoxesForPlatformPVC(ctx context.Context, obj client.Object) []reconcile.Request {
+	name := obj.GetName()
+	if !strings.HasPrefix(name, "kp-sharedvolume-") && !strings.HasPrefix(name, "kp-publicdata-") {
 		return nil
 	}
 	return r.devBoxesInNamespace(ctx, obj.GetNamespace())
@@ -181,7 +181,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.reconcileWorkspaceSuspended(ctx, &db, base)
 	}
-	if sc := strings.TrimSpace(db.Spec.StorageClassName); sc != "" && wsPtr != nil && len(wsPtr.Spec.StoragePools) > 0 && !slices.Contains(wsPtr.Spec.StoragePools, sc) {
+	if sc := devboxpack.ExplicitSystemDiskStorageClass(&db); sc != "" && wsPtr != nil && len(wsPtr.Spec.StoragePools) > 0 && !slices.Contains(wsPtr.Spec.StoragePools, sc) {
 		return r.failSpec(ctx, &db, base, condDisk, "StoragePoolDenied",
 			fmt.Sprintf("storage class %q is not in workspace %q storagePools", sc, wsPtr.Name))
 	}
@@ -224,7 +224,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	db.Status.Queue = effectiveQueue
 	db.Status.ActiveImage = image
 
-	vols, volPending, volErr := r.resolveVolumes(ctx, &db, wsName)
+	vols, volPending, volErr := r.resolveVolumes(ctx, &db)
 	if volErr != nil {
 		return r.failSpec(ctx, &db, base, condVolumes, "InvalidVolumes", volErr.Error())
 	}
@@ -460,49 +460,26 @@ func (r *DevBoxReconciler) resolvePlacement(
 	return res, nil
 }
 
-func (r *DevBoxReconciler) resolveVolumes(ctx context.Context, db *devboxv1alpha1.DevBox, wsName string) ([]devboxpack.ResolvedVolume, string, error) {
+func (r *DevBoxReconciler) resolveVolumes(ctx context.Context, db *devboxv1alpha1.DevBox) ([]devboxpack.ResolvedVolume, string, error) {
 	out := make([]devboxpack.ResolvedVolume, 0, len(db.Spec.Volumes))
 	for i, v := range db.Spec.Volumes {
-		effKind := strings.TrimSpace(v.Kind)
-		var (
-			sv *storagev1alpha1.SharedVolume
-			pd *storagev1alpha1.PublicData
-		)
-		if effKind == "" {
-			detectedKind, detSV, detPD, pendingMsg, err := r.autoDetectVolume(ctx, db.Namespace, wsName, v.Name)
-			if err != nil {
-				return nil, "", err
-			}
-			if pendingMsg != "" {
-				return nil, pendingMsg, nil
-			}
-			effKind = detectedKind
-			sv = detSV
-			pd = detPD
-		} else {
-			switch effKind {
-			case "sharedVolume":
-				resolvedSV, err := kubeutil.ResolveSharedVolume(ctx, r.Client, v.Name, wsName)
-				if err != nil {
-					if strings.Contains(err.Error(), "not found") {
-						return nil, err.Error(), nil
-					}
-					return nil, "", err
+		claimName := strings.TrimSpace(v.ClaimName)
+		var pvcPtr *corev1.PersistentVolumeClaim
+		if claimName != "" {
+			var pvc corev1.PersistentVolumeClaim
+			err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: claimName}, &pvc)
+			switch {
+			case err == nil:
+				pvcPtr = &pvc
+			case apierrors.IsNotFound(err):
+				if strings.HasPrefix(claimName, "kp-sharedvolume-") || strings.HasPrefix(claimName, "kp-publicdata-") {
+					return nil, fmt.Sprintf("platform PVC %q is not yet projected into workspace %q", claimName, db.Namespace), nil
 				}
-				sv = resolvedSV
-			case "publicData":
-				var fetchedPD storagev1alpha1.PublicData
-				if err := r.Get(ctx, client.ObjectKey{Name: v.Name}, &fetchedPD); err != nil {
-					if apierrors.IsNotFound(err) {
-						return nil, fmt.Sprintf("publicData %q not found", v.Name), nil
-					}
-					return nil, "", fmt.Errorf("get publicData %q: %w", v.Name, err)
-				}
-				pd = &fetchedPD
+			default:
+				return nil, "", fmt.Errorf("get PVC %s/%s: %w", db.Namespace, claimName, err)
 			}
 		}
-
-		rv, err := devboxpack.ResolveVolumeMount(i, v, effKind, wsName, sv, pd)
+		rv, err := devboxpack.ResolveVolumeMount(i, v, db, pvcPtr)
 		if err != nil {
 			return nil, "", err
 		}
@@ -512,47 +489,6 @@ func (r *DevBoxReconciler) resolveVolumes(ctx context.Context, db *devboxv1alpha
 		return nil, "", err
 	}
 	return out, "", nil
-}
-
-func (r *DevBoxReconciler) autoDetectVolume(ctx context.Context, ns, wsName, name string) (
-	kind string,
-	sv *storagev1alpha1.SharedVolume,
-	pd *storagev1alpha1.PublicData,
-	pendingMsg string,
-	err error,
-) {
-	var disk storagev1alpha1.CloudDisk
-	if gErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &disk); gErr == nil {
-		return "cloudDisk", nil, nil, "", nil
-	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
-		return "", nil, nil, "", fmt.Errorf("get cloudDisk %q: %w", name, gErr)
-	}
-
-	var pvc corev1.PersistentVolumeClaim
-	if gErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &pvc); gErr == nil {
-		return "pvc", nil, nil, "", nil
-	} else if !apierrors.IsNotFound(gErr) {
-		return "", nil, nil, "", fmt.Errorf("get PVC %q: %w", name, gErr)
-	}
-
-	var fetchedSV storagev1alpha1.SharedVolume
-	if gErr := r.Get(ctx, client.ObjectKey{Name: name}, &fetchedSV); gErr == nil {
-		if len(fetchedSV.Spec.AllowedWorkspaces) > 0 && !slices.Contains(fetchedSV.Spec.AllowedWorkspaces, wsName) {
-			return "", nil, nil, "", fmt.Errorf("workspace %q is not allowed to mount sharedVolume %q", wsName, name)
-		}
-		return "sharedVolume", &fetchedSV, nil, "", nil
-	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
-		return "", nil, nil, "", fmt.Errorf("get sharedVolume %q: %w", name, gErr)
-	}
-
-	var fetchedPD storagev1alpha1.PublicData
-	if gErr := r.Get(ctx, client.ObjectKey{Name: name}, &fetchedPD); gErr == nil {
-		return "publicData", nil, &fetchedPD, "", nil
-	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
-		return "", nil, nil, "", fmt.Errorf("get publicData %q: %w", name, gErr)
-	}
-
-	return "", nil, nil, fmt.Sprintf("volume %q not found as CloudDisk, PVC, SharedVolume, or PublicData", name), nil
 }
 
 func (r *DevBoxReconciler) failSpec(ctx context.Context, db, base *devboxv1alpha1.DevBox, condType, reason, message string) (ctrl.Result, error) {
@@ -605,7 +541,7 @@ func (r *DevBoxReconciler) ensureSystemDiskPVC(ctx context.Context, db *devboxv1
 		return nil, fmt.Errorf("get system disk PVC %s: %w", desired.Name, err)
 	}
 
-	if wantedSC := strings.TrimSpace(db.Spec.StorageClassName); wantedSC != "" &&
+	if wantedSC := devboxpack.ExplicitSystemDiskStorageClass(db); wantedSC != "" &&
 		cur.Spec.StorageClassName != nil && *cur.Spec.StorageClassName != wantedSC {
 		return nil, fmt.Errorf("system disk PVC %s has storageClassName %q, cannot switch in place to %q",
 			cur.Name, *cur.Spec.StorageClassName, wantedSC)
@@ -637,16 +573,7 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 		return nil
 	}
 
-	var refData []byte
-	var authSecret corev1.Secret
-	err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: wellknown.DevBoxAuthorizedKeysSecret}, &authSecret)
-	if err == nil {
-		refData = authSecret.Data[devboxpack.SSHAuthorizedKeysDataKey]
-	} else if !apierrors.IsNotFound(err) {
-		return fmt.Errorf("get authorized_keys Secret %s: %w", wellknown.DevBoxAuthorizedKeysSecret, err)
-	}
-
-	authBytes, err := devboxpack.AuthorizedKeysData(refData, db.Spec.SSHPublicKeys)
+	authBytes, err := devboxpack.AuthorizedKeysData(db.Spec.SSHPublicKeys)
 	if err != nil {
 		return err
 	}

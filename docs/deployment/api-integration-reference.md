@@ -16,7 +16,7 @@
 | 约定项 | 实际服务端行为与规范 |
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTP/HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约（由 `pkg/kinds` 与 `pkg/schema` 自动生成）。 |
-| **资源集合命名（31 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
+| **资源集合命名（30 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
 | **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或网络配置变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）。 |
 | **列表查询参数与跨空间列表** | • 通用 CRD 列表仅支持 **`?labelSelector=`**、**`?view=full`**（返回完整清单而非摘要投影）与 `clusterimages` 专用的 **`?scope=devbox|train|infer|rl|sandbox`**；<br>• 跨工作空间集群级查询使用 **`GET /v1/{collection}`**（由上层 `kubeport-cloud` 按租户视图过滤；暂不支持 `/v1/workspaces/-/{collection}` 通配路径或 AIP-160 `filter`/`pageSize`）；<br>• 游标分页目前仅用于计量 Outbox **`GET /v1/metering/records`** 与 **`GET /v1/workspaces/{ws}/meteringRecords`**（参数 `from`、`to`、`metric`、`page_size`、`page_token`）。 |
 | **幂等创建（Idempotency）** | `POST /v1/*` 识别标准请求头 **`Idempotency-Key`**（兼容 **`X-Kubeport-Idempotency-Key`**），在内存缓存 `24h` 内对相同方法/路径/Body 的超时重试原样返回首次响应（并发/同 Key 不同 Body 返回 `409 IDEMPOTENCY_CONFLICT`）；对象创建亦写入 `kubeport.scclabs.dev/idempotency-key` 注解。 |
@@ -48,7 +48,7 @@
 | :--- | :--- | :--- |
 | `400` | `BAD_REQUEST` | JSON/YAML 语法非法、参数格式错误（如时间窗非 RFC3339、非法主机名、缺少必填字段） |
 | `401` | `UNAUTHENTICATED` | Bearer Token / 会话令牌缺失、格式错误或已过期 |
-| `403` | `FORBIDDEN` | RBAC 权限不足、越权访问其他 `Workspace`、非平台管理员写 `ResourcePool` / 创建 `Workspace`、成员伪造 `SSHKey.spec.owner` |
+| `403` | `FORBIDDEN` | RBAC 权限不足、越权访问其他 `Workspace`、非平台管理员写 `ResourcePool` / 创建 `Workspace` |
 | `404` | `NOT_FOUND` | 目标 CRD 资源、工作空间、用户或定价规则不存在 |
 | `405` | `METHOD_NOT_ALLOWED` | 对 CRD 集合使用不支持的 `PATCH` / `PUT` 等 HTTP 方法 |
 | `409` | `ALREADY_EXISTS` / `CONFLICT` / `IDEMPOTENCY_CONFLICT` | 同名资源已存在、乐观并发 `resourceVersion` 冲突、同一 `Idempotency-Key` 提交了不同 Body |
@@ -66,7 +66,7 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/version` | 公开 | 返回构建版本与品牌信息。 |
-| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 31 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
+| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 30 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
 | `GET /v1/openapi.json` | 公开 | 获取基于 `pkg/kinds` 与 `pkg/schema` 自动生成的完整 OpenAPI 3.1 JSON 契约（`/docs` 提供离线调试页面）。 |
 | `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（RFC 8037 OKP JWKS），供边缘网关离线验签。 |
 | `GET\|POST /v1/auth/verify` | 已认证主体 | 边缘网关（如 Envoy `SecurityPolicy`）转发鉴权端点：校验凭证及可选 `workspace` 成员资格（通过返回 `200`，附带身份响应头）。 |
@@ -88,13 +88,12 @@
 
 ---
 
-### 2.3 域三：单一工作空间（`Workspace`）、SSH 公钥与纯物理计量
+### 2.3 域三：单一工作空间（`Workspace`）与纯物理计量
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `POST\|GET\|DELETE /v1/workspaces`、`GET\|DELETE /v1/workspaces/{ws}`（更新走 `POST /v1/apply`） | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`resourcePools`、`storagePools`、`computeQuotas`、`spotQuota`、`subQueues`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`externalLabels`；非空删除需 `?force=true`）。 |
 | `POST /v1/workspaces/{ws}:suspend`（`:freeze`）/ `:unsuspend`（`:unfreeze`） | `PLATFORM_ADMIN` | **保盘冻结 / 恢复**：将工作空间 `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断计算 Pod 创建，保留存储 PVC 与元数据。 |
-| `POST\|GET\|DELETE /v1/workspaces/{ws}/sshkeys` | `MEMBER+` 写 / `VIEWER+` 读 | 登记/删除成员 OpenSSH 公钥（非管理员由服务端锁定 `spec.owner == caller`），自动同步至开发机 `authorized_keys`。 |
 | `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理用量聚合统计**：基于 `UsageRecord`（`big.Rat` 十进制精确求和），返回物理量 `totals[]`、`byInstanceType[]` 与 `clusters[]`（零定价、不含金额）。 |
 | `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理计量 Outbox**（`MeteringPage`，严格不含价格字段），支持 `?from=&to=&metric=&page_size=&page_token=`；覆盖 `gpu-hour`、`cpu-hour`、`storage-gib-hour`、`sandbox-second` 与 `gateway-hour`。 |
 | `GET /v1/workspaces/{ws}/usagerecords` | `WORKSPACE_VIEWER+` 读 / 系统或管理员写 | 查看空间内原始不可变 `UsageRecord` CRD 明细（含 `status.phase`/`conditions`）。 |
@@ -153,7 +152,7 @@
 
 | 方法与路由 | 权限级别 | 功能说明与专用 `:action` |
 | :--- | :--- | :--- |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、零配置自动推导默认镜像/规格/资源池、`ondemand` 默认队列、系统盘及 `sharedVolume`/`cloudDisk`/`publicData`/`pvc` 统一卷挂载且 `kind` 可省略自动探测）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`（省略 `resourcePool` 时清空原池限制由控制器跨池自动匹配）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、零配置自动推导默认镜像/规格/资源池、`ondemand` 默认队列、`systemDisk` 持久盘、`sshPublicKeys` 实例公钥热更新及基于 `claimName` 的原生 PVC 挂载）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`（省略 `resourcePool` 时清空原池限制由控制器跨池自动匹配）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobs` | `MEMBER+` 写 / `VIEWER+` 读 | 管理分布式 `TrainJob`（`DDP`/`Torchrun`/`MPI`/`Ray`、`preemptible` Spot、`maxRetries` 坏节点排除）；<br>动作：`:logs`、`POST .../{name}:exec`（进指定 rank 执行一条命令，`{"command":[...],"rank":N}` → `{stdout,stderr,exitCode,truncated}`，无 TTY/stdin）、`:stop`、`:suspend`、`:start`、`:resume`。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobgroups` | `MEMBER+` 写 / `VIEWER+` 读 | 管理批量超参实验组 `TrainJobGroup`（`Sequential|Parallel` 失败策略、`maxParallelism` 成员滑窗、`sweep` 笛卡尔积）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/benchmarksuites` | `MEMBER+` 写 / `VIEWER+` 读 | 管理千卡压测套件 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom`、`ladder[]`、`preemptible`）；`custom` 的启动器由调用方以 `command`/`args` 提供（argv，不经 shell），缺失或与具名 pattern 混用时套件在创建子作业之前即以 `MissingCommand`/`CommandNotAllowed` 置 `Failed`。 |
@@ -199,7 +198,7 @@ Content-Type: application/json
 
 ### 3.2 创建 `DevBox` 与固化镜像（`:commitImage`）
 
-> 极简创建只需 `{ "name": "qwen-dev-01" }`；`image`、`resourcePool`、`instanceType`、`queue` 与 `volumes[].kind` 均可按需省略，由控制器自动解析并在 `status` 中写回实际生效值。
+> 极简创建只需 `{ "name": "qwen-dev-01" }`；`image`、`resourcePool`、`instanceType` 与 `queue` 均可按需省略，由控制器自动解析并在 `status` 中写回实际生效值；`volumes[]` 直接引用同空间 PVC `claimName`。
 
 ```http
 POST /v1/workspaces/team-nlp/devboxes
@@ -214,12 +213,15 @@ Content-Type: application/json
   "resourcePool": "h800-rdma",
   "instanceType": "gpu-h800-1x",
   "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
-  "systemDiskGiB": 100,
+  "systemDisk": {
+    "sizeGiB": 100
+  },
   "idleShutdownMinutes": 60,
+  "sshPublicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"],
   "extraPorts": [8888, 6006],
   "volumes": [
     {
-      "name": "shared-lustre",
+      "claimName": "kp-sharedvolume-shared-lustre",
       "mountPath": "/workspace/shared",
       "readOnly": false
     }
@@ -389,7 +391,7 @@ Content-Type: application/json
 
 | 边缘数据面通道 | 当前实现形态 | 鉴权与数据流特征 |
 | :--- | :--- | :--- |
-| **SSH 网关（`SSHGateway` + `SSHRoute`）** | 共享或工作空间独占网关服务（端口池映射），通过 `pkg/sshacl`（`acl.json`）在连接层执行源 IP 门禁 | 支持 `externalTrafficPolicy: Local`、`PROXY protocol v1/v2` 与独占 `loadBalancerSourceRanges`；`SSHKey` 自动同步至开发机 `authorized_keys`。 |
+| **SSH 网关（`SSHGateway` + `SSHRoute`）** | 共享或工作空间独占网关服务（端口池映射），通过 `pkg/sshacl`（`acl.json`）在连接层执行源 IP 门禁 | 支持 `externalTrafficPolicy: Local`、`PROXY protocol v1/v2` 与独占 `loadBalancerSourceRanges`；开发机内建 SSH 服务读取实例 `spec.sshPublicKeys`。 |
 | **L7 HTTP/HTTPS 网关（`HTTPGateway` + `GatewayRoute`）** | Kubernetes Gateway API（`Gateway` / `HTTPRoute`）+ 可选 Envoy Gateway `SecurityPolicy`/`ClientTrafficPolicy` | 支持 `authMode: none \| workspace-member \| sts-jwt`（经 `/v1/auth/verify` 或离线 JWKS）、源 IP CIDR ACL 与 `trustedProxyHops`。 |
 | **文件代理（`kp-fileagent`）** | 常驻静态 Deployment（`replicas: 1`，`charts/kp-cluster/templates/fileagent.yaml`），经 `/v1/workspaces/{ws}/volumes/{vol}/fs/{ls,cat,put}`（及 `/v1/volumes/{vol}/fs/{ls,cat,put}`）代理 | 内部暴露 `/volumes/{volume}/{ls,cat,put}`（`POST` / `PUT`），由 `pkg/volumeio` 实施路径穿越、符号链接逃逸与大小上限检查。 |
 | **安全沙箱执行（`SandboxClaim`）** | `POST .../sandboxclaims/{claim}:exec\|:upload`、`GET ...:download` | CAS 领用温池内 gVisor/Kata 容器执行不可信命令与文件传输，用完即销毁。 |

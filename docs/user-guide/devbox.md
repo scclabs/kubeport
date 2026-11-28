@@ -6,7 +6,7 @@
 
 ## 1. 最简使用流：零配置创建与 SSH 自动唤醒连接
 
-当管理员已为集群配置默认 `ClusterImage`、工作空间已绑定 `ResourcePool` 与 SSH 公钥时，只需指定开发机名称即可创建：
+当管理员已为集群配置默认 `ClusterImage` 且工作空间已绑定 `ResourcePool` 时，只需指定开发机名称即可创建（`kpctl devbox create` 会自动加载本机 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub` 写入 `spec.sshPublicKeys`）：
 
 ```console
 # 1. 仅传名称即可创建并等待就绪（自动选择推荐基础镜像、最小兼容规格与资源池）
@@ -40,37 +40,40 @@ $ kpctl cluster capacity -w team-nlp
 
 ---
 
-## 3. 按规格创建（逻辑池自动路由）与统一挂载存储卷（`-v`）
+## 3. 按规格创建（逻辑池自动路由）与原生 PVC 存储卷挂载（`-v`）
 
 日常使用只需指定 `-t <instanceType>`，无需关心底层物理资源池名称（默认自动接入工作空间的 `ondemand` 逻辑队列）；仅在使用专属独占池或自定义子队列时，才需额外指定 `-p` / `--queue`：
 
 ```console
-# 推荐：仅指定规格 (-t)、基础镜像、系统盘容量及存储卷，由逻辑池自动路由物理资源
+# 推荐：仅指定规格 (-t)、基础镜像、系统盘配额及原生 PVC 挂载，由逻辑池自动路由物理资源
 $ kpctl --workspace team-nlp devbox create qwen-dev \
     -t gpu-h800-1x \
     --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
     --system-disk-gib 100 \
     --idle-shutdown 60 \
-    -v shared-lustre:/workspace/shared \
-    -v scratch-disk:/mnt/scratch \
-    -v imagenet-1k:/data/imagenet:ro \
+    -v kp-sharedvolume-shared-lustre:/workspace/shared \
+    -v kp-clouddisk-scratch-disk:/mnt/scratch \
+    -v kp-publicdata-imagenet-1k:/data/imagenet:ro \
     --wait
 
-# 可选逃生舱：当租户包了独占资源池或使用自定义按需子队列时，可显式追加 -p / --queue
+# 可选：自定义系统盘 StorageClass、禁用 /workspace 持久化，或显式传公钥文件
 $ kpctl --workspace team-nlp devbox create qwen-vip \
     -p team-nlp-h800-ded \
     --queue ondemand \
-    -t gpu-h800-8x
+    -t gpu-h800-8x \
+    --system-disk-storage-class fast-nvme \
+    --ssh-key-file ~/.ssh/id_ed25519.pub
 ```
 
-### 卷参数说明
+### 卷与系统盘/SSH 参数说明
 
 | 参数 | 语义与格式 | 说明 |
 | :--- | :--- | :--- |
-| `-v`, `--volume` | `NAME[:MOUNT_PATH[:ro]]` | **自动识别卷类型**：控制器按 `SharedVolume → CloudDisk → PublicData → PVC` 顺序自动匹配；省略挂载路径时默认挂在 `/mnt/<NAME>`。 |
-| `--shared-volume` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载工作空间授权的共享并行存储（RWX）。 |
-| `--cloud-disk` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载独占块云盘 `CloudDisk`（RWO）。 |
-| `--pvc` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载工作空间内标准 `PersistentVolumeClaim`。 |
+| `-v`, `--volume`, `--pvc` | `CLAIM_NAME[:MOUNT_PATH[:ro]]` | 挂载同工作空间下的 Kubernetes `PersistentVolumeClaim`（共享盘 `kp-sharedvolume-<name>`、云盘 `kp-clouddisk-<name>`、公共数据 `kp-publicdata-<name>` 或自建 PVC）；省略路径时按平台注解或 `/mnt/<claim>` 挂载。 |
+| `--system-disk-gib` | `int32` | 系统盘初始大小（GiB，写入 `spec.systemDisk.sizeGiB`），创建后仅允许单向扩容。 |
+| `--system-disk-storage-class` | `string` | 系统盘 `StorageClass`（写入 `spec.systemDisk.storageClassName`），创建后不可变更；留空使用集群默认值。 |
+| `--no-persist-workspace` | `bool` | 关闭 `/workspace` 独立持久化子路径（设 `spec.systemDisk.persistWorkspace: false`）。 |
+| `--ssh-key`, `--ssh-key-file`, `--no-default-ssh-key` | `string` / `path` / `bool` | 指定授权的 OpenSSH 公钥（写入 `spec.sshPublicKeys`）；均省略时默认读取 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub`。 |
 
 ### 等价 `kp-apiserver` REST API 调用
 
@@ -87,7 +90,7 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Content-Type: application/json" \
   -d '{ "name": "mybox" }'
 
-# 按规格创建并挂载存储卷（不传 resourcePool，走默认逻辑池与按需队列；volumes 省略 kind 时自动识别）
+# 按规格创建并配置系统盘、SSH 公钥与原生 PVC 挂载（不传 resourcePool，走默认逻辑池与按需队列）
 curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Authorization: Bearer ${KP_TOKEN}" \
   -H "Idempotency-Key: devbox-qwen-dev-001" \
@@ -96,11 +99,14 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
     "name": "qwen-dev",
     "instanceType": "gpu-h800-1x",
     "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
-    "systemDiskGiB": 100,
+    "systemDisk": {
+      "sizeGiB": 100
+    },
     "idleShutdownMinutes": 60,
+    "sshPublicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"],
     "volumes": [
-      { "name": "shared-lustre", "mountPath": "/workspace/shared" },
-      { "kind": "cloudDisk", "name": "scratch-disk", "mountPath": "/mnt/scratch" }
+      { "claimName": "kp-sharedvolume-shared-lustre", "mountPath": "/workspace/shared" },
+      { "claimName": "kp-clouddisk-scratch-disk", "mountPath": "/mnt/scratch" }
     ]
   }'
 ```

@@ -26,7 +26,7 @@ import (
 
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{
-	"Workspace", "ResourcePool", "InstanceType", "SSHKey",
+	"Workspace", "ResourcePool", "InstanceType",
 }
 
 // Register installs the workspace controllers on mgr.
@@ -50,9 +50,6 @@ func Register(mgr ctrl.Manager) error {
 	}
 	if err := (&NodeHardwareProbeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("instancetype hardware probe controller: %w", err)
-	}
-	if err := (&SSHKeyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("sshkey controller: %w", err)
 	}
 	return nil
 }

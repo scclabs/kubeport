@@ -126,10 +126,10 @@ describe("buildManifest", () => {
     values.image = "pytorch:24.10";
     values.resourcePool = "gpu-a100";
     values.instanceType = "a100-1";
-    values.systemDiskGiB = "120";
+    values["systemDisk.sizeGiB"] = "120";
     const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
     const spec = (manifest as { spec: Record<string, unknown> }).spec;
-    expect(spec.systemDiskGiB).toBe(120);
+    expect((spec.systemDisk as Record<string, unknown>).sizeGiB).toBe(120);
   });
 
   it("writes a true boolean and omits a false one that defaults to false", () => {
@@ -392,7 +392,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     const gwGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "gateway");
     expect(gwGroup).toBeDefined();
     expect(gwGroup?.category).toBe("network");
-    expect(gwGroup?.tabs).toEqual(["sshgateways", "sshroutes", "sshkeys"]);
+    expect(gwGroup?.tabs).toEqual(["sshgateways", "sshroutes"]);
 
     const gwRouteGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "httpgateway");
     expect(gwRouteGroup).toBeDefined();
@@ -402,7 +402,6 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     for (const id of [
       "sshgateways",
       "sshroutes",
-      "sshkeys",
       "httpgateways",
       "gatewayroutes",
       "networkaccesspolicies",
@@ -413,7 +412,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
   });
 
   it("builds GatewayRoute API payloads (Gateway API only), shows shared gateway and resourcepool tabs", () => {
-    expect(RESOURCES.length).toBe(31);
+    expect(RESOURCES.length).toBe(30);
     const def = RESOURCES.find((r) => r.id === "gatewayroutes")!;
     const values = valuesFor(def);
     values.targetKind = "infer";

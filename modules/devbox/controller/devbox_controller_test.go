@@ -36,7 +36,6 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
-	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
@@ -52,7 +51,6 @@ func testScheme(t *testing.T) *runtime.Scheme {
 		devboxv1alpha1.AddToScheme,
 		workspacev1alpha1.AddToScheme,
 		imagev1alpha1.AddToScheme,
-		storagev1alpha1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
@@ -82,11 +80,13 @@ func newPlatformDevBox() *devboxv1alpha1.DevBox {
 			UID:       "uid-box-1",
 		},
 		Spec: devboxv1alpha1.DevBoxSpec{
-			Workspace:     "acme",
-			Image:         "ubuntu:24.04",
-			ResourcePool:  "cpu-aux",
-			InstanceType:  "cpu-2c4g",
-			SystemDiskGiB: 100,
+			Workspace:    "acme",
+			Image:        "ubuntu:24.04",
+			ResourcePool: "cpu-aux",
+			InstanceType: "cpu-2c4g",
+			SystemDisk: &devboxv1alpha1.SystemDiskSpec{
+				SizeGiB: 100,
+			},
 		},
 	}
 }
@@ -152,13 +152,9 @@ func TestReconcileLifecycleRunningPausedAndDiskGrow(t *testing.T) {
 	db := newPlatformDevBox()
 	k1 := newTestPubKey(t)
 	k2 := newTestPubKey(t)
-	authSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DevBoxAuthorizedKeysSecret, Namespace: "acme"},
-		Data:       map[string][]byte{devboxpack.SSHAuthorizedKeysDataKey: []byte(k1 + "\n")},
-	}
-	db.Spec.SSHPublicKeys = []string{k2}
+	db.Spec.SSHPublicKeys = []string{k1, k2}
 
-	objs := append(substrateObjects(), db, authSecret)
+	objs := append(substrateObjects(), db)
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&devboxv1alpha1.DevBox{}).
@@ -229,7 +225,7 @@ func TestReconcileLifecycleRunningPausedAndDiskGrow(t *testing.T) {
 	}
 
 	// 4. Grow system disk -> PVC request expands without recreating Pod.
-	gotDB.Spec.SystemDiskGiB = 200
+	gotDB.Spec.SystemDisk = &devboxv1alpha1.SystemDiskSpec{SizeGiB: 200}
 	if err := c.Update(ctx, &gotDB); err != nil {
 		t.Fatal(err)
 	}
@@ -381,36 +377,43 @@ func TestReconcileLogicalQueueAndSpotRejection(t *testing.T) {
 	}
 }
 
-func TestReconcileUnifiedVolumesAndInvalidRejection(t *testing.T) {
+func TestReconcileNativePVCVolumesAndPlatformGuards(t *testing.T) {
 	ctx := context.Background()
 	s := testScheme(t)
 
-	sv := &storagev1alpha1.SharedVolume{
-		ObjectMeta: metav1.ObjectMeta{Name: "team-fs"},
-		Spec: storagev1alpha1.SharedVolumeSpec{
-			DisplayName:      "Team FS",
-			Backend:          storagev1alpha1.BackendLustre,
-			StorageClassName: "lustre",
-			MountPath:        "/mnt/shared",
-			SubPathTemplate:  "{workspace}",
+	svPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kp-sharedvolume-team-fs",
+			Namespace: "acme",
+			Annotations: map[string]string{
+				wellknown.AnnotationVolumeDefaultMountPath: "/mnt/shared",
+				wellknown.AnnotationVolumeSubPathPrefix:    "acme",
+			},
 		},
 	}
-	pd := &storagev1alpha1.PublicData{
-		ObjectMeta: metav1.ObjectMeta{Name: "imagenet"},
-		Spec:       storagev1alpha1.PublicDataSpec{DisplayName: "ImageNet", Kind: "raw", Source: "s3://imagenet", MountPath: "/mnt/public/imagenet"},
+	pdPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kp-publicdata-imagenet",
+			Namespace: "acme",
+		},
 	}
 	dbGood := newPlatformDevBox()
 	dbGood.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
-		{Name: "team-fs"},
-		{Kind: "publicData", Name: "imagenet"},
+		{ClaimName: "kp-sharedvolume-team-fs"},
+		{ClaimName: "kp-publicdata-imagenet", MountPath: "/mnt/public/imagenet"},
 	}
 	dbBad := newPlatformDevBox()
 	dbBad.Name = "box-bad"
 	dbBad.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
-		{Kind: "pvc", Name: "kp-sharedvolume-team-fs"},
+		{ClaimName: devboxpack.SystemDiskClaimName(dbBad)},
+	}
+	dbPending := newPlatformDevBox()
+	dbPending.Name = "box-pending-sv"
+	dbPending.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
+		{ClaimName: "kp-sharedvolume-unprojected"},
 	}
 
-	objs := append(substrateObjects(), sv, pd, dbGood, dbBad)
+	objs := append(substrateObjects(), svPVC, pdPVC, dbGood, dbBad, dbPending)
 	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&devboxv1alpha1.DevBox{}).WithObjects(objs...).Build()
 	r := &DevBoxReconciler{Client: c}
 
@@ -431,7 +434,7 @@ func TestReconcileUnifiedVolumesAndInvalidRejection(t *testing.T) {
 		}
 	}
 	if !foundSV || !foundPD {
-		t.Fatalf("expected auto-resolved sharedVolume and publicData mounts, got %+v", pod.Spec.Containers[0].VolumeMounts)
+		t.Fatalf("expected projected sharedVolume and forced-RO publicData mounts, got %+v", pod.Spec.Containers[0].VolumeMounts)
 	}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dbBad)}); err != nil {
@@ -442,7 +445,18 @@ func TestReconcileUnifiedVolumesAndInvalidRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if gotBad.Status.Phase != wellknown.PhaseFailed {
-		t.Fatalf("expected PhaseFailed on spoofed kp-sharedvolume-* PVC, got %s", gotBad.Status.Phase)
+		t.Fatalf("expected PhaseFailed on self system disk PVC mount, got %s", gotBad.Status.Phase)
+	}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dbPending)}); err != nil {
+		t.Fatalf("reconcile dbPending: %v", err)
+	}
+	var gotPending devboxv1alpha1.DevBox
+	if err := c.Get(ctx, client.ObjectKeyFromObject(dbPending), &gotPending); err != nil {
+		t.Fatal(err)
+	}
+	if gotPending.Status.Phase != wellknown.PhasePending {
+		t.Fatalf("expected PhasePending on missing kp-sharedvolume-* PVC, got %s", gotPending.Status.Phase)
 	}
 }
 
@@ -488,7 +502,10 @@ func TestReconcileStoragePoolsEnforcement(t *testing.T) {
 	ws.Spec.StoragePools = []string{"fast-nvme"}
 
 	db := newPlatformDevBox()
-	db.Spec.StorageClassName = "slow-nfs"
+	db.Spec.SystemDisk = &devboxv1alpha1.SystemDiskSpec{
+		SizeGiB:          100,
+		StorageClassName: "slow-nfs",
+	}
 	objs = append(objs, db)
 
 	c := fake.NewClientBuilder().
@@ -520,7 +537,7 @@ func TestReconcileStoragePoolsEnforcement(t *testing.T) {
 	}
 
 	// Switching storageClassName to an allowed pool unblocks reconciliation.
-	got.Spec.StorageClassName = "fast-nvme"
+	got.Spec.SystemDisk.StorageClassName = "fast-nvme"
 	if err := c.Update(ctx, &got); err != nil {
 		t.Fatal(err)
 	}

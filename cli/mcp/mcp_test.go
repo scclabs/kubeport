@@ -520,7 +520,7 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux"}}}` + "\n"
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","systemDisk":{"sizeGiB":120,"storageClassName":"fast-nvme"},"sshPublicKeys":["ssh-ed25519 AAAA alice@host"]}}}` + "\n"
 	var out bytes.Buffer
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
 	cmd := &cobra.Command{}
@@ -535,7 +535,9 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	if err := json.Unmarshal(seen[0].Body, &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	if payload["name"] != "box-1" || payload["instanceType"] != "cpu-2c4g" || payload["resourcePool"] != "cpu-aux" {
+	sd, _ := payload["systemDisk"].(map[string]any)
+	keys, _ := payload["sshPublicKeys"].([]any)
+	if payload["name"] != "box-1" || payload["instanceType"] != "cpu-2c4g" || payload["resourcePool"] != "cpu-aux" || sd["sizeGiB"] != float64(120) || len(keys) != 1 {
 		t.Fatalf("unexpected MCP devbox create payload: %s", seen[0].Body)
 	}
 }

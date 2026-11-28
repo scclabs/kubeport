@@ -14,7 +14,7 @@
 ```text
 modules/devbox/
   controller/
-    register.go               manager registration + RBAC/watches (Workspace, Secret, ResourcePool, InstanceType)
+    register.go               manager registration + RBAC/watches (Workspace, PVC, ResourcePool, InstanceType)
     devbox_controller.go      reconciler: smart defaults, queue/volume validation, PVC/Pod/Service sync, idle suspend
   pkg/
     devboxpack/               pure builders (SelectDefaultImage, SelectCompatiblePool, SelectDefaultInstanceType, ResolveVolumeMount, Pod, Service, SystemDiskPVC, PodSpecHash)
@@ -25,7 +25,7 @@ modules/devbox/
 
 ## Dependencies
 
-`apis/devbox`, `apis/image`, `apis/storage`, `apis/workspace`, `apis/wellknown`, `pkg/kubeutil`, Kubernetes core `Pod`/`Service`/`Secret`/`PersistentVolumeClaim` + `storage.k8s.io/v1` `VolumeAttachment`.
+`apis/devbox`, `apis/image`, `apis/workspace`, `apis/wellknown`, `pkg/kubeutil`, Kubernetes core `Pod`/`Service`/`Secret`/`PersistentVolumeClaim` + `storage.k8s.io/v1` `VolumeAttachment`.
 
 ## Contract
 
@@ -35,13 +35,13 @@ modules/devbox/
   - `instanceType` defaults via `devboxpack.SelectDefaultInstanceType` (smallest compatible CPU flavor);
   - `resourcePool` defaults via `devboxpack.SelectCompatiblePool` using workspace allowlists;
   - `queue` defaults to `wellknown.QueueOnDemand` (`"ondemand"`); `wellknown.QueueSpot` (`"spot"`) is rejected via `kubeutil.ValidateQueueAdmission`.
-- **Unified volume resolution (`volumes[]`):** Supports `sharedVolume`, `cloudDisk`, `publicData`, and `pvc`. When `kind` is omitted, the controller auto-detects in order: `SharedVolume` → `CloudDisk` → `PublicData` → user `PVC`. Explicit `kind: "pvc"` rejects `kp-sharedvolume-*` and `kp-publicdata-*` claims so physical isolation rules in `pkg/kubeutil` cannot be bypassed.
-- **Persistent system disk (`<devbox>-system` PVC, default `100GiB`, or `InstanceType.spec.systemDiskGiB`):** ReadWriteOnce PVC (grow-only; resize strictly monotonically increasing) mounted at `/mnt/.kp-rootdisk`:
+- **Native PVC volume mounts (`volumes[]`):** Each `DevBoxVolume` (`{claimName, mountPath?, subPath?, readOnly?}`) directly references a `PersistentVolumeClaim` in `db.Namespace` (`CloudDisk` `kp-clouddisk-*`, projected `SharedVolume` `kp-sharedvolume-*`, `PublicData` `kp-publicdata-*`, or user PVCs). Direct mounting of `<devbox>-system` is rejected; `kp-publicdata-*` forces `readOnly: true`; missing `kp-sharedvolume-*`/`kp-publicdata-*` PVCs wait in `Pending` (`VolumeNotFound`); and platform projection annotations (`storage.scclabs.dev/subpath-prefix`, `storage.scclabs.dev/read-only`, `storage.scclabs.dev/default-mount-path`) stamped by `modules/storage` are enforced automatically.
+- **Persistent system disk (`spec.systemDisk`, default `100GiB`, or `InstanceType.spec.systemDiskGiB`):** Groups `sizeGiB`, `storageClassName` (defaults to `KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS` when omitted, immutable once set via CEL), and `persistWorkspace` on the ReadWriteOnce `<devbox>-system` PVC (grow-only, monotonic size CEL rule) mounted at `/mnt/.kp-rootdisk`:
   - `upper/` — writable OverlayFS upperdir exported on `ImageBuild` `Snapshot` (`:commitImage`);
   - `work/` — OverlayFS workdir;
   - `etc-ssh/` — host keys persisted across container restarts;
-  - `workspace/` — mounted directly at `/workspace` (unless `persistWorkspace: false` or a user volume mounts `/workspace`) so user code stays out of `upper/` and survives image changes.
+  - `workspace/` — mounted directly at `/workspace` (unless `systemDisk.persistWorkspace: false` or a user volume mounts `/workspace`) so user code stays out of `upper/` and survives image changes.
 - **Data plane & lifecycle:**
   - `kp-devbox-init` attempts real OverlayFS + `chroot` when `CAP_SYS_ADMIN` succeeds and falls back to bind mounts on restricted runtimes.
-  - Embedded `sshhost` serves SFTP/shell/exec on port `22`, watching workspace secret `wellknown.DevBoxAuthorizedKeysSecret` (`kubeport-ssh-authorized-keys`) + `spec.sshPublicKeys` for hot-reloaded logins without restarting the pod, and recording `/run/kubeport/ssh-activity` for `idleShutdownMinutes` (default `30`, `0` disables).
+  - Embedded `sshhost` serves SFTP/shell/exec on port `22`, watching `<devbox>-hostkey` (built from `spec.sshPublicKeys`) for hot-reloaded logins without restarting the pod, and recording `/run/kubeport/ssh-activity` for `idleShutdownMinutes` (default `30`, `0` disables).
   - Node switches or cross-pool `:resize` mutations wait for conflicting RWO `VolumeAttachment` objects to detach before scheduling the replacement pod; omitting `resourcePool` in `:resize` clears `spec.resourcePool` (`null` merge patch) so the reconciler auto-selects a compatible pool for the new flavor.

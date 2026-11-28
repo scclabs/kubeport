@@ -219,19 +219,6 @@ func TestWorkspaceFinalizerCleansProjectedQueuesAndStatusSync(t *testing.T) {
 	}
 }
 
-func TestWorkspaceForSSHKeyMapsToWorkspace(t *testing.T) {
-	s := workspaceTestScheme(t)
-	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ws).Build()
-	r := &WorkspaceReconciler{Client: c}
-	reqs := r.workspaceForSSHKey(context.Background(), &workspacev1alpha1.SSHKey{
-		ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "acme"},
-	})
-	if len(reqs) != 1 || reqs[0].Name != "acme" {
-		t.Fatalf("workspaceForSSHKey = %+v, want [acme]", reqs)
-	}
-}
-
 func TestResourcePoolSyncsManagedTaintsWithFinalizer(t *testing.T) {
 	s := workspaceTestScheme(t)
 
@@ -325,41 +312,6 @@ func TestResourcePoolSyncsManagedTaintsWithFinalizer(t *testing.T) {
 	}
 	if err := c2.Get(t.Context(), types.NamespacedName{Name: pool.Name}, &livePool); err == nil {
 		t.Fatalf("expected pool to be deleted after cleanup, finalizers=%v", livePool.Finalizers)
-	}
-}
-
-func TestSSHKeyDefaultsAndValidation(t *testing.T) {
-	s := workspaceTestScheme(t)
-
-	// Verify SSHKey InvalidSpec short-circuit and spec default persistence before status patch.
-	emptyOwner := &workspacev1alpha1.SSHKey{
-		ObjectMeta: metav1.ObjectMeta{Name: "k-invalid", Namespace: "acme"},
-		Spec:       workspacev1alpha1.SSHKeySpec{PublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host"},
-	}
-	validKey := &workspacev1alpha1.SSHKey{
-		ObjectMeta: metav1.ObjectMeta{Name: "k-valid", Namespace: "acme"},
-		Spec: workspacev1alpha1.SSHKeySpec{
-			Owner:     "alice",
-			PublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl alice@laptop",
-		},
-	}
-	kc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(emptyOwner, validKey).WithObjects(emptyOwner, validKey).Build()
-	kr := &SSHKeyReconciler{Client: kc}
-	if _, err := kr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(emptyOwner)}); err != nil {
-		t.Fatal(err)
-	}
-	var gotInv workspacev1alpha1.SSHKey
-	_ = kc.Get(t.Context(), client.ObjectKeyFromObject(emptyOwner), &gotInv)
-	if gotInv.Status.Fingerprint != "" || gotInv.Spec.Type != "" {
-		t.Fatalf("empty owner SSHKey fell through: type=%q fp=%q", gotInv.Spec.Type, gotInv.Status.Fingerprint)
-	}
-	if _, err := kr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(validKey)}); err != nil {
-		t.Fatal(err)
-	}
-	var gotVal workspacev1alpha1.SSHKey
-	_ = kc.Get(t.Context(), client.ObjectKeyFromObject(validKey), &gotVal)
-	if gotVal.Spec.Type != "ssh-ed25519" || gotVal.Spec.Comment != "alice@laptop" || gotVal.Status.Fingerprint == "" {
-		t.Fatalf("valid SSHKey defaults/status missing: spec=%+v status=%+v", gotVal.Spec, gotVal.Status)
 	}
 }
 

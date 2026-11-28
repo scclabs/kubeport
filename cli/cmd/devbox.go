@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -55,22 +56,26 @@ func NewDevboxCommand(a *ui.Attributes) *cobra.Command {
 
 func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	var (
-		image         string
-		instanceType  string
-		pool          string
-		queue         string
-		workspace     string
-		systemDisk    int32
-		idleMinutes   int32
-		suspend       bool
-		volumeFlags   []string
-		pvcMounts     []string
-		sharedVolumes []string
-		cloudDisks    []string
+		image                  string
+		instanceType           string
+		pool                   string
+		queue                  string
+		workspace              string
+		systemDisk             int32
+		systemDiskStorageClass string
+		noPersistWorkspace     bool
+		idleMinutes            int32
+		suspend                bool
+		sshEnabled             bool
+		sshKeys                []string
+		sshKeyFiles            []string
+		noDefaultSSHKey        bool
+		volumeFlags            []string
+		pvcMounts              []string
 	)
 	c := &cobra.Command{
 		Use:   "create NAME",
-		Short: "Create a devbox (image, pool, flavor, and volumes auto-default when omitted)",
+		Short: "Create a devbox (image, pool, flavor, and system disk auto-default when omitted)",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := apiclient.NewClient(a)
@@ -84,9 +89,13 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if ws == "" {
 				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass --workspace or set KP_WORKSPACE"}
 			}
-			volumes, err := parseDevboxVolumes(volumeFlags, pvcMounts, sharedVolumes, cloudDisks)
+			volumes, err := parseDevboxVolumes(volumeFlags, pvcMounts)
 			if err != nil {
 				return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
+			}
+			resolvedKeys, err := resolveDevboxSSHKeys(sshKeys, sshKeyFiles, noDefaultSSHKey || !sshEnabled)
+			if err != nil {
+				return err
 			}
 			body := map[string]any{
 				"name":      args[0],
@@ -104,11 +113,27 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if queue != "" {
 				body["queue"] = queue
 			}
+			systemDiskObj := map[string]any{}
 			if systemDisk > 0 {
-				body["systemDiskGiB"] = systemDisk
+				systemDiskObj["sizeGiB"] = systemDisk
+			}
+			if sc := strings.TrimSpace(systemDiskStorageClass); sc != "" {
+				systemDiskObj["storageClassName"] = sc
+			}
+			if noPersistWorkspace {
+				systemDiskObj["persistWorkspace"] = false
+			}
+			if len(systemDiskObj) > 0 {
+				body["systemDisk"] = systemDiskObj
 			}
 			if cmd.Flags().Changed("idle-shutdown") {
 				body["idleShutdownMinutes"] = idleMinutes
+			}
+			if cmd.Flags().Changed("ssh-enabled") {
+				body["sshEnabled"] = sshEnabled
+			}
+			if len(resolvedKeys) > 0 {
+				body["sshPublicKeys"] = resolvedKeys
 			}
 			if suspend {
 				body["suspend"] = true
@@ -125,30 +150,84 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&queue, "queue", "", "workload queue (optional; defaults to ondemand, spot is rejected)")
 	c.Flags().StringVarP(&workspace, "workspace", "w", "", "tenant workspace")
 	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 0, "persistent system disk size in GiB (optional; defaults to 100)")
+	c.Flags().StringVar(&systemDiskStorageClass, "system-disk-storage-class", "", "StorageClass backing the persistent system disk PVC (optional; defaults to cluster config)")
+	c.Flags().BoolVar(&noPersistWorkspace, "no-persist-workspace", false, "do not mount system disk subPath workspace at /workspace")
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
-	c.Flags().StringArrayVarP(&volumeFlags, "volume", "v", nil, "mount a volume (kind auto-detected): NAME[:MOUNT_PATH[:ro]] (repeatable)")
-	c.Flags().StringArrayVar(&pvcMounts, "pvc", nil, "mount a PersistentVolumeClaim: NAME[:MOUNT_PATH[:ro]] (repeatable)")
-	c.Flags().StringArrayVar(&sharedVolumes, "shared-volume", nil, "mount a SharedVolume: NAME[:MOUNT_PATH[:ro]] (repeatable)")
-	c.Flags().StringArrayVar(&cloudDisks, "cloud-disk", nil, "mount a CloudDisk: NAME[:MOUNT_PATH[:ro]] (repeatable)")
+	c.Flags().BoolVar(&sshEnabled, "ssh-enabled", true, "enable built-in SSH server on port 22")
+	c.Flags().StringArrayVar(&sshKeys, "ssh-key", nil, "OpenSSH public key line authorized for this devbox (repeatable)")
+	c.Flags().StringArrayVar(&sshKeyFiles, "ssh-key-file", nil, "path to an OpenSSH .pub key file (repeatable)")
+	c.Flags().BoolVar(&noDefaultSSHKey, "no-default-ssh-key", false, "do not auto-load ~/.ssh/id_ed25519.pub or ~/.ssh/id_rsa.pub")
+	c.Flags().StringArrayVarP(&volumeFlags, "volume", "v", nil, "mount a PersistentVolumeClaim: CLAIM_NAME[:MOUNT_PATH[:ro]] (repeatable)")
+	c.Flags().StringArrayVar(&pvcMounts, "pvc", nil, "alias for --volume: CLAIM_NAME[:MOUNT_PATH[:ro]] (repeatable)")
 	return c
 }
 
-func parseDevboxVolumes(volumeFlags, pvcMounts, sharedVolumes, cloudDisks []string) ([]map[string]any, error) {
-	volumes := make([]map[string]any, 0, len(volumeFlags)+len(pvcMounts)+len(sharedVolumes)+len(cloudDisks))
-	groups := []struct {
+func resolveDevboxSSHKeys(inlineKeys, keyFiles []string, noDefault bool) ([]string, error) {
+	var collected []string
+	addLines := func(raw string) {
+		for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			collected = append(collected, trimmed)
+		}
+	}
+	for _, k := range inlineKeys {
+		addLines(k)
+	}
+	for _, path := range keyFiles {
+		p := strings.TrimSpace(path)
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p) // #nosec G304 -- user-supplied key path
+		if err != nil {
+			return nil, &ui.Error{Code: "READ_FAILED", Message: fmt.Sprintf("read SSH key file %q: %v", p, err)}
+		}
+		addLines(string(data))
+	}
+	if len(collected) == 0 && !noDefault {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			for _, rel := range []string{"id_ed25519.pub", "id_rsa.pub"} {
+				data, err := os.ReadFile(filepath.Join(home, ".ssh", rel)) // #nosec G304 -- standard default user key lookup
+				if err != nil {
+					continue
+				}
+				addLines(string(data))
+				if len(collected) > 0 {
+					break
+				}
+			}
+		}
+	}
+	if len(collected) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(collected))
+	seen := make(map[string]struct{}, len(collected))
+	for _, k := range collected {
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+func parseDevboxVolumes(volumeFlags, pvcMounts []string) ([]map[string]any, error) {
+	volumes := make([]map[string]any, 0, len(volumeFlags)+len(pvcMounts))
+	for _, g := range []struct {
 		flag  string
-		kind  string
 		specs []string
 	}{
-		{flag: "--volume", kind: "", specs: volumeFlags},
-		{flag: "--pvc", kind: "pvc", specs: pvcMounts},
-		{flag: "--shared-volume", kind: "sharedVolume", specs: sharedVolumes},
-		{flag: "--cloud-disk", kind: "cloudDisk", specs: cloudDisks},
-	}
-	for _, g := range groups {
+		{flag: "--volume", specs: volumeFlags},
+		{flag: "--pvc", specs: pvcMounts},
+	} {
 		for _, spec := range g.specs {
-			v, err := parseVolumeFlag(g.flag, g.kind, spec)
+			v, err := parseVolumeFlag(g.flag, spec)
 			if err != nil {
 				return nil, err
 			}
@@ -158,19 +237,15 @@ func parseDevboxVolumes(volumeFlags, pvcMounts, sharedVolumes, cloudDisks []stri
 	return volumes, nil
 }
 
-func parseVolumeFlag(flagName, kind, raw string) (map[string]any, error) {
+func parseVolumeFlag(flagName, raw string) (map[string]any, error) {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return nil, fmt.Errorf("%s requires NAME[:MOUNT_PATH[:ro]]", flagName)
+		return nil, fmt.Errorf("%s requires CLAIM_NAME[:MOUNT_PATH[:ro]]", flagName)
 	}
 	if len(parts) > 3 {
-		return nil, fmt.Errorf("invalid %s %q: expected NAME[:MOUNT_PATH[:ro]]", flagName, raw)
+		return nil, fmt.Errorf("invalid %s %q: expected CLAIM_NAME[:MOUNT_PATH[:ro]]", flagName, raw)
 	}
-	name := strings.TrimSpace(parts[0])
-	vol := map[string]any{"name": name}
-	if kind != "" {
-		vol["kind"] = kind
-	}
+	vol := map[string]any{"claimName": strings.TrimSpace(parts[0])}
 	if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
 		vol["mountPath"] = strings.TrimSpace(parts[1])
 	}

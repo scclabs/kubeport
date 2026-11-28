@@ -24,6 +24,8 @@ import (
 // kp-devbox-init (immutable image lower layer + persistent PVC upper/ layer),
 // while /workspace is mounted as a separate PVC subPath so code survives image
 // rebases and never bloats snapshot layers.
+// +kubebuilder:validation:XValidation:rule="((!has(self.systemDisk) || !has(self.systemDisk.storageClassName) || size(self.systemDisk.storageClassName) == 0) && (!has(oldSelf.systemDisk) || !has(oldSelf.systemDisk.storageClassName) || size(oldSelf.systemDisk.storageClassName) == 0)) || (has(self.systemDisk) && has(self.systemDisk.storageClassName) && has(oldSelf.systemDisk) && has(oldSelf.systemDisk.storageClassName) && self.systemDisk.storageClassName == oldSelf.systemDisk.storageClassName)",message="systemDisk.storageClassName is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.systemDisk) || !has(oldSelf.systemDisk.sizeGiB) || oldSelf.systemDisk.sizeGiB == 0 || (has(self.systemDisk) && has(self.systemDisk.sizeGiB) && self.systemDisk.sizeGiB >= oldSelf.systemDisk.sizeGiB)",message="systemDisk.sizeGiB may only grow"
 type DevBoxSpec struct {
 	// Workspace is the owning tenant workspace (defaults to metadata.namespace).
 	// +optional
@@ -46,23 +48,14 @@ type DevBoxSpec struct {
 	// Priority overrides the pod PriorityClassName (defaults to kp-devbox).
 	// +optional
 	Priority string `json:"priority,omitempty"`
-	// SystemDiskGiB sets the persistent OverlayFS system disk capacity in GiB
-	// (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
-	// +kubebuilder:validation:Minimum=0
+	// SystemDisk configures the persistent OverlayFS system disk PVC (<devbox>-system).
 	// +optional
-	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
-	// StorageClassName backs the persistent system disk PVC.
-	// +optional
-	StorageClassName string `json:"storageClassName,omitempty"`
-	// PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
-	// (defaults to true unless a user volume targets /workspace).
-	// +optional
-	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+	SystemDisk *SystemDiskSpec `json:"systemDisk,omitempty"`
 	// ShmRatio is the fraction of Memory given to /dev/shm (defaults to "0.5", floor 64Mi).
 	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
 	// +optional
 	ShmRatio string `json:"shmRatio,omitempty"`
-	// Volumes mounts workspace storage (sharedVolume, publicData, cloudDisk, pvc, or auto-resolved).
+	// Volumes mounts existing Kubernetes PersistentVolumeClaims in the same namespace.
 	// +optional
 	Volumes []DevBoxVolume `json:"volumes,omitempty"`
 	// Command overrides the image entrypoint.
@@ -80,8 +73,8 @@ type DevBoxSpec struct {
 	// SSHEnabled turns the built-in SSH server on or off (defaults to true on port 22).
 	// +optional
 	SSHEnabled *bool `json:"sshEnabled,omitempty"`
-	// SSHPublicKeys lists additional inline OpenSSH public keys permitted to log in
-	// alongside the workspace's synchronized kubeport-ssh-authorized-keys Secret.
+	// SSHPublicKeys lists OpenSSH public keys authorized to log into this DevBox
+	// (hot-reloaded into the instance secret without restarting the pod).
 	// +optional
 	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
 	// Suspend controls the runtime state of the box (true = pod deleted, disk retained).
@@ -94,22 +87,36 @@ type DevBoxSpec struct {
 	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
 }
 
-// DevBoxVolume mounts one workspace or cluster storage asset into a DevBox.
-type DevBoxVolume struct {
-	// Kind selects sharedVolume | publicData | cloudDisk | pvc; empty auto-resolves by name.
-	// +kubebuilder:validation:Enum="";sharedVolume;publicData;cloudDisk;pvc
+// SystemDiskSpec configures the persistent OverlayFS system disk PVC (<devbox>-system).
+type SystemDiskSpec struct {
+	// SizeGiB sets the persistent OverlayFS system disk capacity in GiB
+	// (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
-	Kind string `json:"kind,omitempty"`
-	// Name identifies the SharedVolume, PublicData, CloudDisk, or PVC.
+	SizeGiB int32 `json:"sizeGiB,omitempty"`
+	// StorageClassName optionally overrides the RWO block StorageClass backing the system disk PVC.
+	// Empty uses the operator default (KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS) or cluster default.
+	// Immutable after creation.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// PersistWorkspace mounts subPath "workspace" at /workspace outside OverlayFS upper/
+	// (defaults to true unless a user volume targets /workspace).
+	// +optional
+	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+}
+
+// DevBoxVolume mounts an existing Kubernetes PersistentVolumeClaim in the same namespace into a DevBox.
+type DevBoxVolume struct {
+	// ClaimName is the PersistentVolumeClaim name in the same namespace.
 	// +kubebuilder:validation:MinLength=1
-	Name string `json:"name"`
-	// MountPath is the absolute path inside the devbox (defaults to asset default or /mnt/<name>).
+	ClaimName string `json:"claimName"`
+	// MountPath is the absolute path inside the devbox (defaults to PVC default mount path or /mnt/<claimName>).
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SubPath mounts a relative sub directory inside the volume.
+	// SubPath mounts a relative subdirectory inside the PVC.
 	// +optional
 	SubPath string `json:"subPath,omitempty"`
-	// ReadOnly mounts the volume read-only (PublicData is always read-only).
+	// ReadOnly mounts the PVC read-only.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
 }

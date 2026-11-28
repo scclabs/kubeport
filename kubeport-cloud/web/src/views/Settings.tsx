@@ -8,14 +8,11 @@
  *     Volcengine MLP `/globalConfig`.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   authMethods,
-  createKind,
-  deleteKind,
   describe,
   isSession,
-  listFleetKind,
   login,
   logout,
   storeKey,
@@ -25,7 +22,6 @@ import {
   type AuthMethods,
   type VersionInfo,
 } from "../api";
-import { getPath, metaOf } from "../resources/definitions";
 import { navigate } from "../router";
 import type { ViewProps } from "../viewprops";
 import { Empty, Notice, PageHeader, Pill, SegmentedControl } from "../ui";
@@ -45,7 +41,7 @@ import { CloseIcon, CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, re
 
 const SSH_STORAGE = "kp.sshPublicKeys";
 
-function storedSSHKeys(): string[] {
+export function storedSSHKeys(): string[] {
   try {
     const raw = localStorage.getItem(SSH_STORAGE);
     if (!raw) {
@@ -474,7 +470,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
           <div className="stack" style={{ gap: 16 }}>
             <SignInCard id="cfg-signin" fleet={fleet} />
             <APIKeyCard id="cfg-apikey" fleet={fleet} />
-            <SSHKeyCard id="cfg-ssh" fleet={fleet} workspace={workspace} />
+            <SSHKeyCard id="cfg-ssh" workspace={workspace} />
             <PreferencesCard id="cfg-prefs" />
             <ExperimentalFeaturesCard id="cfg-experimental" />
             <APIServerCard id="cfg-gateway" fleet={fleet} />
@@ -867,7 +863,7 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   return (
     <section id={id} className="ve-config-card">
       <ConfigCardHeader
-        visualId="sshkeys"
+        visualId="gateway"
         title={t("settings.apiKeyCard")}
         configured={Boolean(value)}
         actions={
@@ -919,51 +915,19 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   );
 }
 
-interface RemoteSSHKey {
-  cluster: string;
-  region?: string;
-  name: string;
-  owner: string;
-  type: string;
-  publicKey: string;
-  comment: string;
-  fingerprint: string;
-}
-
 function SSHKeyCard({
   id,
-  fleet,
   workspace,
 }: {
   id: string;
-  fleet: ViewProps["fleet"];
   workspace: string;
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
-  const clusterOptions = useMemo(() => fleet.clusters ?? [], [fleet.clusters]);
-  const clusterReady = Boolean(fleet.cluster && workspace);
-  const canEditRemote =
-    !clusterReady || fleet.capabilities.isPlatformAdmin || Boolean(workspace);
 
   const [keys, setKeys] = useState<string[]>(() => storedSSHKeys());
-  const [remoteKeys, setRemoteKeys] = useState<RemoteSSHKey[]>([]);
-  const [loadingRemote, setLoadingRemote] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [targetCluster, setTargetCluster] = useState<string>(() =>
-    clusterOptions.length > 1 ? "__all__" : clusterOptions[0]?.name || "",
-  );
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (clusterOptions.length > 1 && !targetCluster) {
-      setTargetCluster("__all__");
-    } else if (clusterOptions.length === 1 && (!targetCluster || targetCluster === "__all__")) {
-      setTargetCluster(clusterOptions[0].name);
-    }
-  }, [clusterOptions, targetCluster]);
 
   useEffect(() => {
     const sync = (ev: StorageEvent) => {
@@ -975,47 +939,7 @@ function SSHKeyCard({
     return () => window.removeEventListener("storage", sync);
   }, []);
 
-  useEffect(() => {
-    if (!clusterReady) {
-      setRemoteKeys([]);
-      setLoadingRemote(false);
-      return;
-    }
-    let live = true;
-    setLoadingRemote(true);
-    listFleetKind("sshkeys", { workspace })
-      .then((res) => {
-        if (!live) return;
-        const parsed: RemoteSSHKey[] = (res.items ?? []).map((entry) => {
-          const item = entry.object;
-          const m = metaOf(item);
-          return {
-            cluster: entry.cluster,
-            region: entry.region,
-            name: m.name,
-            owner: String(getPath(item, "spec.owner") ?? ""),
-            type: String(getPath(item, "spec.type") ?? ""),
-            publicKey: String(getPath(item, "spec.publicKey") ?? ""),
-            comment: String(getPath(item, "spec.comment") ?? ""),
-            fingerprint: String(getPath(item, "status.fingerprint") ?? ""),
-          };
-        });
-        setRemoteKeys(parsed);
-        setError("");
-      })
-      .catch((err) => {
-        if (!live) return;
-        setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (live) setLoadingRemote(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [clusterReady, workspace, refreshTick]);
-
-  const add = async () => {
+  const add = () => {
     const key = draft.trim();
     if (!isValidSSHKey(key)) {
       setError(
@@ -1026,154 +950,37 @@ function SSHKeyCard({
       return;
     }
     setError("");
-    if (clusterReady) {
-      const parts = key.split(/\s+/);
-      const comment = parts.slice(2).join(" ");
-      const cleanPrefix =
-        (comment || "key")
-          .toLowerCase()
-          .replace(/[^a-z0-9-]+/g, "-")
-          .replace(/^-+|-+$/g, "")
-          .slice(0, 40) || "key";
-      const suffix = Date.now().toString(36);
-      const crName = `ssh-${cleanPrefix}-${suffix}`.slice(0, 63).replace(/-+$/g, "");
-      const needsExplicitOwner = fleet.capabilities.isPlatformAdmin;
-      const payload: Record<string, unknown> = {
-        name: crName,
-        publicKey: key,
-        ...(comment ? { comment } : {}),
-        ...(needsExplicitOwner
-          ? { owner: fleet.whoami?.user || fleet.whoami?.principal || "admin" }
-          : {}),
-      };
-      const targets =
-        targetCluster === "__all__" && clusterOptions.length > 0
-          ? clusterOptions.map((c) => c.name)
-          : targetCluster && targetCluster !== "__all__"
-            ? [targetCluster]
-            : [""];
-      setBusy(true);
-      try {
-        const results = await Promise.allSettled(
-          targets.map((cl) => createKind("sshkeys", payload, workspace, cl || undefined)),
-        );
-        const errs: string[] = [];
-        let okCount = 0;
-        results.forEach((res, idx) => {
-          if (res.status === "fulfilled") {
-            okCount++;
-          } else {
-            const label = targets[idx] || "default";
-            errs.push(`${label}: ${res.reason instanceof Error ? res.reason.message : String(res.reason)}`);
-          }
-        });
-        if (okCount > 0) {
-          setDraft("");
-          setRefreshTick((n) => n + 1);
-          notify(
-            zh ? `已创建 SSH 公钥 ${crName}` : `Created SSH key ${crName}`,
-            errs.length > 0 ? "info" : "success",
-          );
-        }
-        if (errs.length > 0) {
-          setError(errs.join(" · "));
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
     const next = keys.includes(key) ? keys : [...keys, key];
     setKeys(next);
     storeSSHKeys(next);
     setDraft("");
-  };
-
-  const removeRemote = async (crName: string, cluster?: string) => {
-    if (!workspace) return;
-    setError("");
-    setBusy(true);
-    try {
-      await deleteKind("sshkeys", crName, workspace, cluster || undefined);
-      setRefreshTick((n) => n + 1);
-      notify(
-        zh ? `已移除 SSH 公钥 ${crName}` : `Removed SSH key ${crName}`,
-        "info",
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    notify(zh ? "已保存个人 SSH 公钥至当前浏览器" : "Saved personal SSH public key to browser", "success");
   };
 
   const remove = (key: string) => {
     const next = keys.filter((k) => k !== key);
     setKeys(next);
     storeSSHKeys(next);
+    notify(zh ? "已移除本地 SSH 公钥" : "Removed personal SSH key", "info");
   };
-
-  const stanza = JSON.stringify(
-    {
-      apiVersion: "workspace.scclabs.dev/v1alpha1",
-      kind: "SSHKey",
-      spec: {
-        workspace: workspace || "<workspace>",
-        owner: fleet.whoami?.user || "<username>",
-        publicKey: keys[0] ?? "ssh-ed25519 AAAA...",
-      },
-    },
-    null,
-    2,
-  );
-  const configured = clusterReady ? remoteKeys.length > 0 : keys.length > 0;
 
   return (
     <section id={id} className="ve-config-card">
       <ConfigCardHeader
         visualId="gateway"
         title={t("settings.sshCard")}
-        configured={configured}
+        configured={keys.length > 0}
         actions={
           <button
             type="button"
             className="btn primary btn-sm"
-            disabled={busy || !canEditRemote}
-            onClick={() => {
-              void add();
-            }}
+            onClick={add}
           >
-            {busy ? (zh ? "提交中…" : "Saving…") : t("settings.sshAddBtn")}
+            {t("settings.sshAddBtn")}
           </button>
         }
       />
       <div className="ve-config-card-body stack" style={{ gap: 12 }}>
-        {clusterReady && clusterOptions.length > 1 ? (
-          <div className="field">
-            <label htmlFor="ssh-cluster">{zh ? "下发目标集群" : "Target cluster"}</label>
-            <select
-              id="ssh-cluster"
-              value={targetCluster}
-              disabled={busy || !canEditRemote}
-              onChange={(ev) => setTargetCluster(ev.target.value)}
-            >
-              <option value="__all__">
-                {zh
-                  ? `全部启用集群 (${clusterOptions.length})`
-                  : `All enabled clusters (${clusterOptions.length})`}
-              </option>
-              {clusterOptions.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.region ? `[${c.region}] ` : ""}
-                  {c.displayName ? `${c.displayName} (${c.name})` : c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
         <div className="field">
           <label htmlFor="ssh-key">{t("settings.sshAddLabel")}</label>
           <input
@@ -1182,13 +989,12 @@ function SSHKeyCard({
             placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… you@laptop"
             aria-label={t("settings.sshCard")}
             value={draft}
-            disabled={busy || !canEditRemote}
             autoComplete="off"
             spellCheck={false}
             onChange={(ev) => setDraft(ev.target.value)}
             onKeyDown={(ev) => {
-              if (ev.key === "Enter" && canEditRemote && !busy) {
-                void add();
+              if (ev.key === "Enter") {
+                add();
               }
             }}
           />
@@ -1199,64 +1005,7 @@ function SSHKeyCard({
           ) : null}
         </div>
 
-        {clusterReady ? (
-          loadingRemote && remoteKeys.length === 0 ? (
-            <div className="muted">{zh ? "正在加载工作空间 SSH 公钥…" : "Loading workspace SSH keys…"}</div>
-          ) : remoteKeys.length > 0 ? (
-            <>
-              <div className="ve-table-box">
-                <table className="mac-table">
-                  <thead>
-                    <tr>
-                      <th>{t("common.name")}</th>
-                      <th>{zh ? "所属集群" : "Cluster"}</th>
-                      <th>{zh ? "所属账号" : "Owner"}</th>
-                      <th>{zh ? "公钥" : "SSH Key"}</th>
-                      <th className="ve-col-actions">{t("common.actions")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {remoteKeys.map((item) => {
-                      const pub = item.publicKey.trim();
-                      const parts = pub.split(/\s+/);
-                      const algo = item.type || parts[0] || "ssh";
-                      return (
-                        <tr key={`${item.cluster}/${item.name}`}>
-                          <td className="mono">{item.name}</td>
-                          <td className="mono">{item.cluster || "—"}</td>
-                          <td className="mono">{item.owner || "—"}</td>
-                          <td className="mono">
-                            {algo} …{pub.slice(-24)}
-                            {item.comment ? <span className="muted"> ({item.comment})</span> : null}
-                          </td>
-                          <td className="ve-col-actions">
-                            <button
-                              type="button"
-                              className="ve-link-action danger"
-                              disabled={busy || !canEditRemote}
-                              onClick={() => {
-                                void removeRemote(item.name, item.cluster);
-                              }}
-                            >
-                              {t("settings.sshRemoveBtn")}
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <p className="muted settings-help" style={{ marginTop: 0 }}>
-                {zh
-                  ? `已同步至工作空间「${workspace}」的 SSHKey 资源，将自动注入开发机与网关 authorized_keys。`
-                  : `Synced with SSHKey resources in workspace "${workspace}" for DevBox & gateway authorized_keys.`}
-              </p>
-            </>
-          ) : (
-            <Empty flat title={t("empty.noData")} body={t("settings.sshEmpty")} />
-          )
-        ) : keys.length > 0 ? (
+        {keys.length > 0 ? (
           <>
             <div className="ve-table-box">
               <table className="mac-table">
@@ -1293,7 +1042,6 @@ function SSHKeyCard({
             <p className="muted settings-help" style={{ marginTop: 0 }}>
               {t("settings.sshFootnote", { ws: workspace || "—" })}
             </p>
-            <pre className="mono code-block">{stanza}</pre>
           </>
         ) : (
           <Empty flat title={t("empty.noData")} body={t("settings.sshEmpty")} />

@@ -37,25 +37,6 @@ func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
 	}
 }
 
-// AuthorizedKeysSecret builds the workspace key secret in the tenant namespace
-// from all registered SSHKey objects in that namespace.
-func AuthorizedKeysSecret(ws *workspacev1alpha1.Workspace, namespace string, registered []workspacev1alpha1.SSHKey) *corev1.Secret {
-	keys := KeyLines(registered)
-	body := ""
-	for _, k := range keys {
-		body += k + "\n"
-	}
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      wellknown.DevBoxAuthorizedKeysSecret,
-			Namespace: namespace,
-			Labels:    NamespaceLabels(ws),
-		},
-		Type:       corev1.SecretTypeOpaque,
-		StringData: map[string]string{"authorized_keys": body},
-	}
-}
-
 // QuotaName is the ResourceQuota object name inside the tenant namespace.
 const QuotaName = "kp-tenant-quota"
 

@@ -1,8 +1,8 @@
 # 工作空间与统一算力调度模块架构设计（`modules/workspace`）
 
-- **API Group / Version**：`workspace.scclabs.dev/v1alpha1`（4 个 CRD：`Workspace`、`ResourcePool`、`InstanceType`、`SSHKey`）
+- **API Group / Version**：`workspace.scclabs.dev/v1alpha1`（3 个 CRD：`Workspace`、`ResourcePool`、`InstanceType`）
 - **核心设计第一性原理**：**集群层专注确定性物理与 Kueue 逻辑资源投影（零用户账号/定价/包节点物理绑定）；以单一 `Workspace` 为唯一租户隔离边界，以 `ResourcePool` 表达物理节点归属、供给分层与昼夜潮汐生命周期，以 `InstanceType` 表达离散硬件规格向量与单节点可启动槽位（`Startable`），并通过内建 `CohortProjectionReconciler` 自动投影集群唯一根 Kueue `Cohort`（`root-gpu-pool`）实现保底配额承诺、N+1 热备扣减与跨空间弹性借用。**
-- **底层生态协同**：Kubernetes Namespace / `ResourceQuota` / `NetworkPolicy`、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（`ClusterQueue` / `LocalQueue` / `ResourceFlavor` / `Cohort`，支持 `v1beta1` 与 `v1beta2` 运行时协商）、Node Taints & Labels、OpenSSH AuthorizedKeys Secret
+- **底层生态协同**：Kubernetes Namespace / `ResourceQuota` / `NetworkPolicy`、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（`ClusterQueue` / `LocalQueue` / `ResourceFlavor` / `Cohort`，支持 `v1beta1` 与 `v1beta2` 运行时协商）、Node Taints & Labels
 
 ---
 
@@ -10,23 +10,21 @@
 
 ```text
 apis/workspace/v1alpha1/
-  types.go                        # Workspace, ResourcePool, InstanceType, SSHKey 及 Embedded Quotas / Network / Availability Spec
+  types.go                        # Workspace, ResourcePool, InstanceType 及 Embedded Quotas / Network / Availability Spec
 modules/workspace/
   AGENTS.md                       # 模块契约与依赖边界
   pkg/
     capacity/capacity.go          # N+1 热备安全不变量校验、离散可启动数 Startable 计算、Cohort / Workspace 队列规格推导
     tenancy/
-      tenancy.go                  # Namespace / ResourceQuota / kp-ws-baseline-ingress NetworkPolicy / AuthorizedKeys 渲染
+      tenancy.go                  # Namespace / ResourceQuota / kp-ws-baseline-ingress NetworkPolicy 渲染
       kueue.go                    # Kueue API 版本探测与 ResourceFlavor / Cohort / ClusterQueue / LocalQueue 投影
-      sshkey.go                   # OpenSSH 公钥解析、指纹计算与格式校验
   controller/
     register.go                   # 注册五个 Reconciler，维持五级标准 PriorityClass
-    workspace_controller.go       # WorkspaceReconciler: 隔离命名空间、配额、基线策略、SSHKey、ondemand/spot/subQueues 投影
+    workspace_controller.go       # WorkspaceReconciler: 隔离命名空间、配额、基线策略、ondemand/spot/subQueues 投影
     cohort_controller.go          # CohortProjectionReconciler: 聚合并投影唯一根 Kueue Cohort (root-gpu-pool) 与 ResourceFlavor
     resourcepool_controller.go    # ResourcePoolReconciler: 物理节点纳管、独占 Taint 同步、N+1 热备与 Tidal 潮汐状态机
     instancetype_controller.go    # InstanceTypeReconciler: 硬件规格校验与状态发布
     hardware_probe.go             # NodeHardwareProbeReconciler: 自动探测同构节点合成 elastic-* ResourcePool 与 InstanceType
-    sshkey_controller.go          # SSHKeyReconciler: 校验公钥指纹并通知 WorkspaceReconciler 热更新 Secret
 ```
 
 ---
@@ -42,8 +40,6 @@ modules/workspace/
 3. **基准入站隔离与出站网络策略（`spec.network`）**：
    - 默认生成 `kp-ws-baseline-ingress` Kubernetes `NetworkPolicy` 阻断跨工作空间 Pod 东西向互访（除非显式设置 `spec.network.isolateCrossWorkspace: false`），同时放行同空间通信、`kubeport-system` 控制面与授权网关；
    - `spec.network` 声明出站模式（`AllowAll` / `Allowlist` / `Blocklist` / `DenyAll`）、CIDR/域名黑白名单及网关访问模式（`Shared` / `Dedicated`），由 `modules/gateway` 联合编译为 Cilium / NetworkPolicy 规则与网关 ACL。
-4. **工作空间 SSH 公钥聚合（`SSHKey`）**：
-   - 团队成员在 `{workspace}` 下提交 `SSHKey` 对象后，`SSHKeyReconciler` 计算并写入 SHA-256 指纹，`WorkspaceReconciler` 将其汇总写入工作空间 Secret `kubeport-ssh-authorized-keys`（`wellknown.DevBoxAuthorizedKeysSecret`），供所有 `DevBox` 热重载免密登录。
 
 ---
 

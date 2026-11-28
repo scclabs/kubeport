@@ -103,7 +103,6 @@ required markers as JSON.
 		cmd.NewConfigCommand(attrs),
 		cmd.NewClusterCommand(attrs),
 		cmd.NewWorkspaceCommand(attrs),
-		cmd.NewSSHKeyCommand(attrs),
 		cmd.NewGatewayCommand(attrs),
 		cmd.NewImageCommand(attrs),
 		cmd.NewStorageCommand(attrs),

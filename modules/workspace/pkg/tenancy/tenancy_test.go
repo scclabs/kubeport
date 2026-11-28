@@ -26,8 +26,6 @@ import (
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
-const testEd25519PubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-
 func testWorkspace() *workspacev1alpha1.Workspace {
 	return &workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
@@ -35,25 +33,6 @@ func testWorkspace() *workspacev1alpha1.Workspace {
 			DisplayName: "ACME",
 			Quota:       workspacev1alpha1.WorkspaceQuota{MaxPods: 10, MaxStorageGiB: 2},
 		},
-	}
-}
-
-func TestNormalizeAuthorizedKeyRejectsUnsafeInputs(t *testing.T) {
-	if _, err := NormalizeAuthorizedKey(`command="/bin/sh" ` + testEd25519PubKey); err == nil {
-		t.Fatal("must reject authorized_keys options")
-	}
-	if _, err := NormalizeAuthorizedKey("ssh-rsa AAAAone"); err == nil {
-		t.Fatal("must reject malformed/truncated RSA key")
-	}
-	if _, err := NormalizeAuthorizedKey(testEd25519PubKey + "\n" + testEd25519PubKey); err == nil {
-		t.Fatal("must reject multi-line keys")
-	}
-	got := KeyLines([]workspacev1alpha1.SSHKey{
-		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "zhangsan", PublicKey: testEd25519PubKey + " zhangsan@laptop"}},
-		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "zhangsan", PublicKey: `command="/bin/id" ` + testEd25519PubKey}},
-	})
-	if len(got) != 1 || got[0] != testEd25519PubKey {
-		t.Fatalf("KeyLines leaked unsafe key: %v", got)
 	}
 }
 

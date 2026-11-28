@@ -111,7 +111,7 @@ Two credentials resolve to the same `*identity.Principal`:
 and optional `workspace` membership for edge GatewayRoute forward-auth.
 
 `GET /v1/whoami` returns the caller's `principal` string (`user@keyID`, or
-`user` when qualified), which `kpctl sshkey add` uses as the default `spec.owner`.
+`user` when qualified).
 
 `GET /v1/openapi.json` describes the semantic API in OpenAPI 3.1.
 It is generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind

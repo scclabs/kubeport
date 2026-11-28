@@ -125,8 +125,6 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "green", glyph: <CloudNodeGlyph /> };
     case "instancetypes":
       return { color: "green", glyph: <SlidersGlyph /> };
-    case "sshkeys":
-      return { color: "gray", glyph: <KeyGlyph /> };
     case "network":
     case "networkaccesspolicies":
       return { color: "blue", glyph: <ShieldCheckGlyph /> };
@@ -380,15 +378,6 @@ function SlidersGlyph() {
       <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
       <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
       <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
-    </svg>
-  );
-}
-
-function KeyGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-      <circle cx="5.5" cy="8" r="2.6" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M8.1 8H14M11.6 8v2.4M13.6 8v1.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }

@@ -29,6 +29,7 @@ var Kinds = []string{"DevBox"}
 // Register installs every controller owned by the devbox module on mgr.
 func Register(mgr ctrl.Manager) error {
 	devboxpack.SetInitImage(os.Getenv("KP_DEVBOX_INIT_IMAGE"))
+	devboxpack.SetDefaultSystemDiskStorageClass(os.Getenv("KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS"))
 	if err := (&DevBoxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register DevBox: %w", err)
 	}

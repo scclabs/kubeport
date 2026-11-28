@@ -1390,7 +1390,6 @@ var fleetAllowedKinds = map[string]bool{
 	"workspaces":            true,
 	"resourcepools":         true,
 	"instancetypes":         true,
-	"sshkeys":               true,
 	"devboxes":              true,
 	"trainjobs":             true,
 	"trainjobgroups":        true,

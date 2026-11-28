@@ -126,7 +126,7 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 - **Idempotency.** Create paths honour the `kubeport.scclabs.dev/idempotency-key`
   annotation and `Idempotency-Key` HTTP header (24h in-memory cache in `kp-apiserver`),
   so an agent may retry a `kpctl` call after a timeout.
-- **Fixed secret names** (`ImagePullSecretName`, `DevBoxAuthorizedKeysSecret`, …) live
+- **Fixed secret names** (`ImagePullSecretName`, `GatewaySSHACLSecretName`, …) live
   in `apis/wellknown`. Read the constant; never retype the string.
 - **Never prompt in agent mode.** `KP_AGENT=1` means no y/N, no colour, JSON output,
   structured errors on stderr: `{"code","message","hint","retryable"}`.

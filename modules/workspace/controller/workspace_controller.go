@@ -49,9 +49,9 @@ import (
 // projects its logical Kueue ClusterQueue / LocalQueue lanes.
 //
 // A Workspace is a promise about physical isolation: create it and the tenant
-// gets a namespace, an authorized_keys secret from its SSHKey objects, a
-// ResourceQuota, a default east-west isolation NetworkPolicy, and projected
-// Kueue ClusterQueues + LocalQueues ("ondemand", "spot", and any subQueues).
+// gets a namespace, a ResourceQuota, a default east-west isolation
+// NetworkPolicy, and projected Kueue ClusterQueues + LocalQueues ("ondemand",
+// "spot", and any subQueues).
 type WorkspaceReconciler struct {
 	client.Client
 	RESTMapper           meta.RESTMapper
@@ -61,7 +61,6 @@ type WorkspaceReconciler struct {
 // condition types this reconciler owns.
 const (
 	condNamespace = "NamespaceReady"
-	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
 	condNetPol    = "NetworkIsolationReady"
 	condQueues    = "QueuesProjected"
@@ -85,7 +84,6 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
-		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForGPUPod)).
 		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
@@ -103,12 +101,6 @@ func (r *WorkspaceReconciler) allWorkspaces(ctx context.Context, _ client.Object
 		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
 	return reqs
-}
-
-// workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
-// tenant authorized_keys secret is rebuilt immediately.
-func (r *WorkspaceReconciler) workspaceForSSHKey(ctx context.Context, obj client.Object) []reconcile.Request {
-	return r.workspaceForNamespace(ctx, obj.GetNamespace())
 }
 
 func (r *WorkspaceReconciler) workspaceForGPUPod(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -180,13 +172,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-
-	if err := r.ensureAuthorizedKeys(ctx, &ws, ns); err != nil {
-		r.setCondition(&ws, condKeys, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		_ = r.writeStatus(ctx, &ws, base)
-		return ctrl.Result{}, err
-	}
-	r.setCondition(&ws, condKeys, metav1.ConditionTrue, "Applied", "authorized_keys secret is current")
 
 	if err := r.ensureQuota(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condQuota, metav1.ConditionFalse, "ApplyFailed", err.Error())
@@ -443,40 +428,6 @@ func (r *WorkspaceReconciler) ensureBaselineNetworkPolicy(ctx context.Context, w
 		}
 	}
 	return true, nil
-}
-
-// ensureAuthorizedKeys keeps the tenant key secret in step with all registered
-// SSHKey objects in the workspace namespace.
-func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	var keys workspacev1alpha1.SSHKeyList
-	if err := r.List(ctx, &keys, client.InNamespace(ns)); err != nil {
-		return fmt.Errorf("list ssh keys in %s: %w", ns, err)
-	}
-	desired := tenancy.AuthorizedKeysSecret(ws, ns, keys.Items)
-	var cur corev1.Secret
-	key := client.ObjectKey{Namespace: ns, Name: desired.Name}
-	err := r.Get(ctx, key, &cur)
-	switch {
-	case apierrors.IsNotFound(err):
-		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
-			return fmt.Errorf("own secret: %w", err)
-		}
-		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create secret %s/%s: %w", ns, desired.Name, err)
-		}
-		return nil
-	case err != nil:
-		return fmt.Errorf("get secret %s/%s: %w", ns, desired.Name, err)
-	}
-	want := desired.StringData["authorized_keys"]
-	if string(cur.Data["authorized_keys"]) == want {
-		return nil
-	}
-	cur.Data = map[string][]byte{"authorized_keys": []byte(want)}
-	if err := r.Update(ctx, &cur); err != nil {
-		return fmt.Errorf("update secret %s/%s: %w", ns, cur.Name, err)
-	}
-	return nil
 }
 
 // ensureQuota creates the namespace quota when the spec declares caps, and

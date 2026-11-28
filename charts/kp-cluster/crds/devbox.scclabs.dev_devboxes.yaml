@@ -110,11 +110,6 @@ spec:
                 description: InstanceType names the compute flavor (optional; defaults
                   to the smallest compatible CPU flavor).
                 type: string
-              persistWorkspace:
-                description: |-
-                  PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
-                  (defaults to true unless a user volume targets /workspace).
-                type: boolean
               priority:
                 description: Priority overrides the pod PriorityClassName (defaults
                   to kp-devbox).
@@ -138,61 +133,63 @@ spec:
                 type: boolean
               sshPublicKeys:
                 description: |-
-                  SSHPublicKeys lists additional inline OpenSSH public keys permitted to log in
-                  alongside the workspace's synchronized kubeport-ssh-authorized-keys Secret.
+                  SSHPublicKeys lists OpenSSH public keys authorized to log into this DevBox
+                  (hot-reloaded into the instance secret without restarting the pod).
                 items:
                   type: string
                 type: array
-              storageClassName:
-                description: StorageClassName backs the persistent system disk PVC.
-                type: string
               suspend:
                 description: Suspend controls the runtime state of the box (true =
                   pod deleted, disk retained).
                 type: boolean
-              systemDiskGiB:
-                description: |-
-                  SystemDiskGiB sets the persistent OverlayFS system disk capacity in GiB
-                  (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
-                format: int32
-                minimum: 0
-                type: integer
+              systemDisk:
+                description: SystemDisk configures the persistent OverlayFS system
+                  disk PVC (<devbox>-system).
+                properties:
+                  persistWorkspace:
+                    description: |-
+                      PersistWorkspace mounts subPath "workspace" at /workspace outside OverlayFS upper/
+                      (defaults to true unless a user volume targets /workspace).
+                    type: boolean
+                  sizeGiB:
+                    description: |-
+                      SizeGiB sets the persistent OverlayFS system disk capacity in GiB
+                      (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  storageClassName:
+                    description: |-
+                      StorageClassName optionally overrides the RWO block StorageClass backing the system disk PVC.
+                      Empty uses the operator default (KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS) or cluster default.
+                      Immutable after creation.
+                    type: string
+                type: object
               volumes:
-                description: Volumes mounts workspace storage (sharedVolume, publicData,
-                  cloudDisk, pvc, or auto-resolved).
+                description: Volumes mounts existing Kubernetes PersistentVolumeClaims
+                  in the same namespace.
                 items:
-                  description: DevBoxVolume mounts one workspace or cluster storage
-                    asset into a DevBox.
+                  description: DevBoxVolume mounts an existing Kubernetes PersistentVolumeClaim
+                    in the same namespace into a DevBox.
                   properties:
-                    kind:
-                      description: Kind selects sharedVolume | publicData | cloudDisk
-                        | pvc; empty auto-resolves by name.
-                      enum:
-                      - ""
-                      - sharedVolume
-                      - publicData
-                      - cloudDisk
-                      - pvc
+                    claimName:
+                      description: ClaimName is the PersistentVolumeClaim name in
+                        the same namespace.
+                      minLength: 1
                       type: string
                     mountPath:
                       description: MountPath is the absolute path inside the devbox
-                        (defaults to asset default or /mnt/<name>).
-                      type: string
-                    name:
-                      description: Name identifies the SharedVolume, PublicData, CloudDisk,
-                        or PVC.
-                      minLength: 1
+                        (defaults to PVC default mount path or /mnt/<claimName>).
                       type: string
                     readOnly:
-                      description: ReadOnly mounts the volume read-only (PublicData
-                        is always read-only).
+                      description: ReadOnly mounts the PVC read-only.
                       type: boolean
                     subPath:
-                      description: SubPath mounts a relative sub directory inside
-                        the volume.
+                      description: SubPath mounts a relative subdirectory inside the
+                        PVC.
                       type: string
                   required:
-                  - name
+                  - claimName
                   type: object
                 type: array
               workspace:
@@ -200,6 +197,18 @@ spec:
                   metadata.namespace).
                 type: string
             type: object
+            x-kubernetes-validations:
+            - message: systemDisk.storageClassName is immutable after creation
+              rule: ((!has(self.systemDisk) || !has(self.systemDisk.storageClassName)
+                || size(self.systemDisk.storageClassName) == 0) && (!has(oldSelf.systemDisk)
+                || !has(oldSelf.systemDisk.storageClassName) || size(oldSelf.systemDisk.storageClassName)
+                == 0)) || (has(self.systemDisk) && has(self.systemDisk.storageClassName)
+                && has(oldSelf.systemDisk) && has(oldSelf.systemDisk.storageClassName)
+                && self.systemDisk.storageClassName == oldSelf.systemDisk.storageClassName)
+            - message: systemDisk.sizeGiB may only grow
+              rule: '!has(oldSelf.systemDisk) || !has(oldSelf.systemDisk.sizeGiB)
+                || oldSelf.systemDisk.sizeGiB == 0 || (has(self.systemDisk) && has(self.systemDisk.sizeGiB)
+                && self.systemDisk.sizeGiB >= oldSelf.systemDisk.sizeGiB)'
           status:
             description: DevBoxStatus is the observed devbox lifecycle.
             properties:

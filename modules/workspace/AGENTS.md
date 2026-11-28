@@ -1,6 +1,6 @@
 # workspace module
 
-**Owner scope:** Physical Tenancy. A Workspace is the physical isolation unit: it owns a namespace, a Kueue queue tree, quota, network isolation, and SSH public key aggregation.
+**Owner scope:** Physical Tenancy. A Workspace is the physical isolation unit: it owns a namespace, a Kueue queue tree, quota, and network isolation.
 
 ## Boundary rules
 
@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, InstanceType, SSHKey.
+- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, InstanceType.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -21,23 +21,6 @@ modules/workspace/
   AGENTS.md     this file
 ```
 
-## SSH keys
-
-`SSHKey` is a user's public key registered once (through `kpctl sshkey add`,
-which hits `kp-apiserver`) and injected everywhere that person works. The flow is:
-
-1. `SSHKeyReconciler` parses the line (`pkg/tenancy.ParseSSHKey`) and publishes
-   `status.fingerprint` in OpenSSH `SHA256:` form plus a `Parsed` condition. A
-   key sshd would silently ignore is rejected here, not at login time.
-2. `WorkspaceReconciler.ensureAuthorizedKeys` lists all registered `SSHKey`
-   objects in the workspace namespace and builds `authorized_keys` from
-   `tenancy.KeyLines(ws, keys)`.
-
-User and workspace membership/RBAC live in the upstream control plane
-(`kubeport-cloud`); removing a user's SSH access deletes their `SSHKey` CR from
-the workspace namespace, and the next reconcile removes it from
-`DevBoxAuthorizedKeysSecret`, which DevBox already mounts.
-
 ## Dependencies
 
 apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBoxes); Kueue ClusterQueue/LocalQueue/ResourceFlavor (API version resolved at runtime against the cluster, see `tenancy.ResolveVersions`); the namespace it creates
@@ -45,7 +28,7 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
 ## Contract
 
 - Owns `Workspace`, `ResourcePool`, `InstanceType` (and its `WorkspaceQuota`,
-  `WorkspaceNetworkSpec`, taint and toleration structs), `SSHKey`.
+  `WorkspaceNetworkSpec`, taint and toleration structs).
 - `Workspace` is the single physical isolation unit:
   it carries `computeQuotas`, `spotQuota`, and optional custom `subQueues` which
   `WorkspaceReconciler` projects directly into Kueue `ClusterQueue` / `LocalQueue`

@@ -70,16 +70,14 @@ apiserver/
 | `instanceType` | `string` | 计算规格 `InstanceType`；留空时自动选择当前兼容的最小 CPU 规格。 |
 | `queue` | `string` | Kueue `LocalQueue`；留空时自动注入托管默认队列 `ondemand`（**明确拒绝 `spot` 队列**）。 |
 | `priority` | `string` | 可选调度优先级 `PriorityClassName`（默认为平台 `kp-devbox`）。 |
-| `systemDiskGiB` | `int32` | 持久系统盘容量（GiB）；默认继承 `InstanceType.spec.systemDiskGiB` 或 `100GiB` 下限创建，仅支持单向在线扩容。 |
-| `storageClassName` | `string` | 系统盘 PVC 使用的 `StorageClass`（可选，默认使用集群默认类）。 |
-| `persistWorkspace` | `*bool` | 是否将系统盘 `workspace/` 子目录持久化挂载至 `/workspace`（默认 `true`）。 |
+| `systemDisk` | `*SystemDiskSpec` | 持久系统盘配置：`{sizeGiB?, storageClassName?, persistWorkspace?}`。`sizeGiB` 默认继承 `InstanceType.spec.systemDiskGiB` 或 `100GiB`，通过 CRD CEL 规则限制仅可单向扩容；`storageClassName` 留空时回退为集群默认值 `KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS`，创建后不可修改（CEL 校验）；`persistWorkspace` 默认 `true`，将 `workspace/` 挂入 `/workspace`。 |
 | `shmRatio` | `string` | `/dev/shm` 占节点申请内存比例（默认 `0.5`，下限 `64Mi`）。 |
-| `volumes` | `[]DevBoxVolume` | 挂载卷列表：`{kind?, name, mountPath?, subPath?, readOnly?}`；`kind` 可省略自动探测。 |
+| `volumes` | `[]DevBoxVolume` | 挂载同命名空间 PVC：`{claimName, mountPath?, subPath?, readOnly?}`。 |
 | `command` / `args` | `[]string` | 容器启动命令与参数覆盖（默认运行持久化休眠与内置 SSH 守护）。 |
 | `env` | `map[string]string` | 自定义环境变量；同时会过滤敏感系统变量前缀。 |
 | `extraPorts` | `[]int32` | 额外通过工作空间 `Service` 暴露的调试端口（如 `8888` Jupyter、`6006` TensorBoard）。 |
 | `sshEnabled` | `*bool` | 是否启用内置 SSH 服务端（端口 `22`，默认 `true`）。 |
-| `sshPublicKeys` | `[]string` | 实例级追加的 OpenSSH 公钥列表，与工作空间统一密钥 Secret 合并生效。 |
+| `sshPublicKeys` | `[]string` | 实例级 OpenSSH 公钥列表，直接写入 `<devbox>-hostkey` Secret 并支持在线热更新。 |
 | `suspend` | `*bool` | 休眠开关；设为 `true` 时销毁计算 Pod 并保留 `<devbox>-system` PVC。 |
 | `idleShutdownMinutes` | `*int32` | 无 SSH/活跃连接超时自动休眠分钟数（默认 `30`，设为 `0` 关闭自动休眠）。 |
 
@@ -117,12 +115,15 @@ apiserver/
      - 默认保持 `resourcePool` 为空（推荐），`kp-apiserver` 以 MergePatch 将 `spec.resourcePool` 置为 `null`（清空原池限制），由控制器与逻辑队列按新规格自动路由目标节点（例如从 CPU 规格无缝切换至 `gpu-h800-1x`，且 `<devbox>-system` 持久盘与 `/workspace` 完整保留）；
      - 若在高级选项显式传入 `resourcePool`，则直接更新 `spec.instanceType` 与 `spec.resourcePool`。
 
-### 3.2 统一卷挂载模型（`volumes[]`）
+### 3.2 原生 PVC 卷挂载模型与平台隔离守卫（`volumes[]`）
 
-`DevBoxVolume` 统一使用 `{kind, name, mountPath, subPath, readOnly}`：
-- **支持类型**：`sharedVolume`、`cloudDisk`、`publicData`、`pvc`；默认挂载点为 `/mnt/<name>`（显式 `mountPath` 优先）。
-- **自动类型识别**：当省略 `kind` 时，控制器依次查询同工作空间/集群是否存在同名 `SharedVolume` → `CloudDisk` → `PublicData` → 用户 `PVC`，实现 `kpctl devbox create box -v my-data:/data` 的单参体验。
-- **物理与租户隔离守卫**：`devboxpack.ResolveVolumeMount` 与控制器联合校验 `Workspace` 边界；若显式传入 `kind: "pvc"` 尝试直接挂载平台受管前缀 `kp-sharedvolume-*` 或 `kp-publicdata-*` 的底层 PVC，将被立刻拒绝并写入失败 Condition。
+`DevBoxVolume` 直接面向 Kubernetes 原生 `PersistentVolumeClaim`：`{claimName, mountPath?, subPath?, readOnly?}`（`modules/devbox` 不依赖 `apis/storage` CRD）：
+- **平台卷与用户卷统一挂载**：云盘 `kp-clouddisk-<name>`、工作空间投影共享卷 `kp-sharedvolume-<name>`、公共只读数据 `kp-publicdata-<name>` 以及用户自定义 PVC 均按 `claimName` 挂载；默认挂载点为 `/mnt/<sanitized-claimName>`（或平台 PVC 注解中的默认路径，显式 `mountPath` 优先）。
+- **物理与租户隔离守卫**：
+  - 禁止直接挂载当前开发机自身的系统盘 PVC（`<devbox>-system`）；
+  - `kp-publicdata-*` 前缀强制 `readOnly: true`；
+  - 当挂载 `kp-sharedvolume-*` 或 `kp-publicdata-*` 但对应 PVC 尚未由存储控制器投影就绪时，`DevBox` 保持 `Pending`（`VolumeNotFound`）等待投影，不会跳过策略直接拉起；
+  - 若 PVC 携带存储控制器同步的平台注解 `storage.scclabs.dev/{subpath-prefix,read-only,default-mount-path}`，控制器强制叠加租户 `subPath` 前缀、只读保护与默认挂载点。
 
 ### 3.3 `<devbox>-system` 持久化系统盘与 OverlayFS（`kp-devbox-init`）
 
@@ -130,14 +131,14 @@ apiserver/
 - `upper/`：容器根文件系统可写增量层（`apt`/`pip`/`conda` 等环境安装均落在此处）；
 - `work/`：Linux OverlayFS 内核工作目录；
 - `etc-ssh/`：持久化 SSH Host Keys，跨重建保持主机指纹不变；
-- `workspace/`：当 `spec.persistWorkspace != false` 且用户未显式覆盖 `/workspace` 时，作为 `/workspace` 挂载进主容器，将个人代码仓库与操作系统包安装目录分离——升级/更换 `spec.image` 时保留代码目录，同时便于增量层保持干净。
+- `workspace/`：当 `spec.systemDisk.persistWorkspace != false` 且用户未显式覆盖 `/workspace` 时，作为 `/workspace` 挂载进主容器，将个人代码仓库与操作系统包安装目录分离——升级/更换 `spec.image` 时保留代码目录，同时便于增量层保持干净。
 
 容器启动时由镜像预置或注入的 `kp-devbox-init` 挂载 `overlay`（优先完整 `chroot`，若运行时无 `CAP_SYS_ADMIN` 权限则安全降级为关键目录 bind-mount 策略），确保单容器重启、跨节点重建、停机再起和跨池改配后运行环境一致。
 
 ### 3.4 内置 SSH 网关（`sshhost`）、公钥热更新与 RWO 迁移防护
 
 1. **内置 Golang SSH 服务端（`:22`）**：不依赖基础镜像内置 `sshd` 即可工作；支持标准 Shell、PTY、Port Forwarding、SFTP（供 VS Code / Cursor Remote-SSH 直连）。
-2. **公钥热更新（Zero-Restart Sync）**：控制器合并渲染工作空间密钥 Secret `kubeport-ssh-authorized-keys` 与实例 `spec.sshPublicKeys` 到实例级 AuthorizedKeys Secret 挂载目录；`sshhost` 实时读取更新，工作空间成员新登记公钥后无需重启开发机即可生效。
+2. **实例级公钥热更新（Zero-Restart Sync）**：控制器直接校验、去重并渲染实例 `spec.sshPublicKeys` 写入 `<devbox>-hostkey` Secret；`sshhost` 实时读取更新，修改 `DevBox.spec.sshPublicKeys` 后无需重启开发机即可生效。
 3. **跨节点重建 RWO `VolumeAttachment` 等待**：停机/改配或节点驱逐后重新调度 Pod 时，控制器检查集群中是否仍残留旧节点的 `VolumeAttachment`（防止 CSI 多节点同时挂载同一块盘卡死 `Multi-Attach error`），待底层块存储解绑完成后再放行创建新 Pod。
 4. **空闲自动休眠**：`sshhost` 将活跃连接心跳写入 `/run/kubeport/ssh-activity`；控制器依据 Pod 状态与活跃时间戳更新 `status.lastActiveAt`，超时超过 `spec.idleShutdownMinutes`（默认 30 分钟）后自动设置 `spec.suspend: true` 释放 GPU/CPU 算力与配额。
 

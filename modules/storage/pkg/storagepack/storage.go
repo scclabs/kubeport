@@ -19,6 +19,7 @@ package storagepack
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -143,6 +144,26 @@ func SharedVolumeClaim(sv *storagev1alpha1.SharedVolume, workspace string) *core
 	if sv.Spec.Backend == storagev1alpha1.BackendLocal {
 		accessMode = corev1.ReadWriteOnce
 	}
+	var annotations map[string]string
+	setAnn := func(k, v string) {
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[k] = v
+	}
+	if sv.Spec.ReadOnly {
+		setAnn(wellknown.AnnotationVolumeReadOnly, "true")
+	}
+	if mp := strings.TrimSpace(sv.Spec.MountPath); mp != "" {
+		setAnn(wellknown.AnnotationVolumeDefaultMountPath, mp)
+	}
+	if tpl := strings.TrimSpace(sv.Spec.SubPathTemplate); tpl != "" {
+		prefix := strings.ReplaceAll(tpl, "{workspace}", wellknown.SanitizeName(workspace))
+		prefix = strings.TrimLeft(path.Clean("/"+prefix), "/")
+		if prefix != "" {
+			setAnn(wellknown.AnnotationVolumeSubPathPrefix, prefix)
+		}
+	}
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ClaimName("sharedVolume", sv.Name),
@@ -152,6 +173,7 @@ func SharedVolumeClaim(sv *storagev1alpha1.SharedVolume, workspace string) *core
 				"app.kubernetes.io/managed-by":      "kubeport",
 				"kubeport.scclabs.dev/sharedvolume": sv.Name,
 			},
+			Annotations: annotations,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{accessMode},

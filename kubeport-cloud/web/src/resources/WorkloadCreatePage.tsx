@@ -36,6 +36,7 @@ import { notify } from "../toast";
 import { Notice, Pill } from "../ui";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet } from "../viewprops";
+import { storedSSHKeys } from "../views/Settings";
 import {
   buildCheckpointSpec,
   formatFlavorAvailability,
@@ -252,8 +253,10 @@ export function WorkloadCreatePage({
 
   // DevBox specific
   const [systemDiskGiB, setSystemDiskGiB] = useState("100");
+  const [systemDiskStorageClass, setSystemDiskStorageClass] = useState("");
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
   const [sshEnabled, setSshEnabled] = useState(true);
+  const [sshKeysText, setSshKeysText] = useState(() => storedSSHKeys().join("\n"));
   const [extraPortsText, setExtraPortsText] = useState("8888");
   const [suspend, setSuspend] = useState(false);
 
@@ -702,23 +705,42 @@ export function WorkloadCreatePage({
 
     const cleanVolumes = volumes
       .filter((v) => v.name.trim())
-      .map((v) => ({
-        kind: v.kind,
-        name: v.name.trim(),
-        ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
-        ...(v.subPath.trim() ? { subPath: v.subPath.trim() } : {}),
-        ...(v.readOnly ? { readOnly: true } : {}),
-      }));
+      .map((v) =>
+        kindId === "devboxes"
+          ? {
+              claimName: v.name.trim(),
+              ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
+              ...(v.subPath.trim() ? { subPath: v.subPath.trim() } : {}),
+              ...(v.readOnly ? { readOnly: true } : {}),
+            }
+          : {
+              kind: v.kind,
+              name: v.name.trim(),
+              ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
+              ...(v.subPath.trim() ? { subPath: v.subPath.trim() } : {}),
+              ...(v.readOnly ? { readOnly: true } : {}),
+            },
+      );
     if (cleanVolumes.length > 0) {
       payload.volumes = cleanVolumes;
     }
 
     if (kindId === "devboxes") {
       const disk = Number(systemDiskGiB);
-      if (Number.isFinite(disk) && disk > 0) payload.systemDiskGiB = disk;
+      const systemDiskObj: Record<string, unknown> = {};
+      if (Number.isFinite(disk) && disk > 0) systemDiskObj.sizeGiB = disk;
+      if (systemDiskStorageClass.trim()) systemDiskObj.storageClassName = systemDiskStorageClass.trim();
+      if (Object.keys(systemDiskObj).length > 0) payload.systemDisk = systemDiskObj;
       const idle = Number(idleShutdownMinutes);
       if (Number.isFinite(idle) && idle >= 0) payload.idleShutdownMinutes = idle;
       payload.sshEnabled = sshEnabled;
+      if (sshEnabled) {
+        const keys = sshKeysText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("#"));
+        if (keys.length > 0) payload.sshPublicKeys = keys;
+      }
       if (suspend) payload.suspend = true;
       const ports = extraPortsText
         .split(",")
@@ -843,7 +865,39 @@ export function WorkloadCreatePage({
 
   const volumeKindOptions = VOLUME_KINDS_BY_WORKLOAD[kindId];
 
+  const devboxClaimSuggestions = useMemo(() => {
+    const sanitize = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    const out: string[] = [];
+    for (const n of storageCatalog.clouddisks ?? []) {
+      if (n) out.push(`kp-clouddisk-${sanitize(n)}`);
+    }
+    for (const n of storageCatalog.sharedvolumes ?? []) {
+      if (n) out.push(`kp-sharedvolume-${sanitize(n)}`);
+    }
+    for (const n of storageCatalog.publicdata ?? []) {
+      if (n) out.push(`kp-publicdata-${sanitize(n)}`);
+    }
+    return out;
+  }, [storageCatalog]);
+
   const addVolumeRow = () => {
+    if (kindId === "devboxes") {
+      setVolumes((prev) => [
+        ...prev,
+        {
+          kind: "pvc",
+          name: "",
+          mountPath: "",
+          subPath: "",
+          readOnly: false,
+        },
+      ]);
+      return;
+    }
     const first = volumeKindOptions[0];
     setVolumes((prev) => [
       ...prev,
@@ -898,7 +952,8 @@ export function WorkloadCreatePage({
       items.push({ label: zh ? "规格" : "Flavor", value: `${instanceType}${gpuTag}` });
     }
     if (kindId === "devboxes") {
-      items.push({ label: zh ? "系统盘" : "System Disk", value: `${systemDiskGiB || "50"} GiB` });
+      const scTag = systemDiskStorageClass.trim() ? ` (${systemDiskStorageClass.trim()})` : "";
+      items.push({ label: zh ? "系统盘" : "System Disk", value: `${systemDiskGiB || "100"} GiB${scTag}` });
       items.push({
         label: zh ? "闲置关机" : "Idle",
         value: Number(idleShutdownMinutes) > 0 ? `${idleShutdownMinutes}m` : zh ? "不关机" : "Never",
@@ -925,6 +980,7 @@ export function WorkloadCreatePage({
     selectedFlavorObj,
     kindId,
     systemDiskGiB,
+    systemDiskStorageClass,
     idleShutdownMinutes,
     framework,
     workers,
@@ -1322,11 +1378,18 @@ export function WorkloadCreatePage({
         </div>
       ) : (
         <div className="ve-subtable-wrap">
+          {kindId === "devboxes" && devboxClaimSuggestions.length > 0 ? (
+            <datalist id="devbox-pvc-suggestions">
+              {devboxClaimSuggestions.map((claim) => (
+                <option key={claim} value={claim} />
+              ))}
+            </datalist>
+          ) : null}
           <table className="ve-subtable">
             <thead>
               <tr>
-                <th>{zh ? "卷类型" : "Kind"}</th>
-                <th>{zh ? "存储名称" : "Name"}</th>
+                {kindId !== "devboxes" ? <th>{zh ? "卷类型" : "Kind"}</th> : null}
+                <th>{kindId === "devboxes" ? (zh ? "PVC 声明名称 (claimName)" : "PVC Claim Name") : (zh ? "存储名称" : "Name")}</th>
                 <th>{zh ? "挂载路径（可选）" : "Mount Path"}</th>
                 <th>{zh ? "子路径（可选）" : "SubPath"}</th>
                 <th>{zh ? "只读" : "RO"}</th>
@@ -1339,33 +1402,48 @@ export function WorkloadCreatePage({
                 const opts = kindMeta?.lookupKey ? storageCatalog[kindMeta.lookupKey] ?? [] : [];
                 return (
                   <tr key={idx}>
+                    {kindId !== "devboxes" ? (
+                      <td>
+                        <select
+                          value={row.kind}
+                          onChange={(e) => {
+                            const nextKind = e.target.value;
+                            const nextMeta = volumeKindOptions.find((o) => o.kind === nextKind);
+                            const nextOpts = nextMeta?.lookupKey
+                              ? storageCatalog[nextMeta.lookupKey] ?? []
+                              : [];
+                            setVolumes((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, kind: nextKind, name: nextOpts[0] ?? "" }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        >
+                          {volumeKindOptions.map((o) => (
+                            <option key={o.kind} value={o.kind}>
+                              {zh ? o.zh : o.en}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    ) : null}
                     <td>
-                      <select
-                        value={row.kind}
-                        onChange={(e) => {
-                          const nextKind = e.target.value;
-                          const nextMeta = volumeKindOptions.find((o) => o.kind === nextKind);
-                          const nextOpts = nextMeta?.lookupKey
-                            ? storageCatalog[nextMeta.lookupKey] ?? []
-                            : [];
-                          setVolumes((prev) =>
-                            prev.map((item, i) =>
-                              i === idx
-                                ? { ...item, kind: nextKind, name: nextOpts[0] ?? "" }
-                                : item,
-                            ),
-                          );
-                        }}
-                      >
-                        {volumeKindOptions.map((o) => (
-                          <option key={o.kind} value={o.kind}>
-                            {zh ? o.zh : o.en}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      {opts.length > 0 ? (
+                      {kindId === "devboxes" ? (
+                        <input
+                          type="text"
+                          className="mono"
+                          list={devboxClaimSuggestions.length > 0 ? "devbox-pvc-suggestions" : undefined}
+                          value={row.name}
+                          placeholder="kp-clouddisk-... / kp-sharedvolume-... / my-pvc"
+                          onChange={(e) =>
+                            setVolumes((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
+                            )
+                          }
+                        />
+                      ) : opts.length > 0 ? (
                         <select
                           value={row.name}
                           onChange={(e) =>
@@ -1710,7 +1788,7 @@ export function WorkloadCreatePage({
                 </h3>
                 <div className="ve-form-row">
                   <div className="ve-form-label">{zh ? "SSH 接入" : "SSH Access"}</div>
-                  <div className="ve-form-control">
+                  <div className="ve-form-control stack" style={{ gap: 8 }}>
                     <label className="ve-check-label">
                       <input
                         type="checkbox"
@@ -1719,10 +1797,28 @@ export function WorkloadCreatePage({
                       />
                       <span>
                         {zh
-                          ? "开启 SSH 网关直连（自动热同步当前工作空间已登记的 SSH 公钥）"
-                          : "Enable SSH gateway (auto-syncs workspace SSH public keys)"}
+                          ? "开启内置 SSH 直连（通过下方填入的实例公钥认证，支持热更新无需重启）"
+                          : "Enable built-in SSH access (authenticates with per-DevBox public keys below; hot-reloads)"}
                       </span>
                     </label>
+                    {sshEnabled ? (
+                      <>
+                        <textarea
+                          className="mono"
+                          rows={3}
+                          value={sshKeysText}
+                          disabled={submitMutation.pending}
+                          spellCheck={false}
+                          placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… you@laptop"
+                          onChange={(e) => setSshKeysText(e.target.value)}
+                        />
+                        <div className="field-hint">
+                          {zh
+                            ? "每行一个 OpenSSH 公钥（写入 spec.sshPublicKeys）；默认自动填入「系统设置」中保存的个人公钥。"
+                            : "One OpenSSH public key per line (written to spec.sshPublicKeys); prefilled from your saved personal keys in Settings."}
+                        </div>
+                      </>
+                    ) : null}
                   </div>
                 </div>
 
@@ -1800,6 +1896,24 @@ export function WorkloadCreatePage({
                 {showAdvanced ? (
                   <>
                     {renderPoolAndQueueSelector()}
+                    <div className="ve-form-row">
+                      <div className="ve-form-label">{zh ? "系统盘 StorageClass" : "System Disk StorageClass"}</div>
+                      <div className="ve-form-control">
+                        <input
+                          type="text"
+                          className="ve-input-md mono"
+                          value={systemDiskStorageClass}
+                          disabled={submitMutation.pending}
+                          placeholder={zh ? "可选，留空使用集群默认类" : "Optional; defaults to cluster config"}
+                          onChange={(e) => setSystemDiskStorageClass(e.target.value)}
+                        />
+                        <div className="field-hint">
+                          {zh
+                            ? "对应 spec.systemDisk.storageClassName，创建后不可修改。"
+                            : "Written to spec.systemDisk.storageClassName; immutable after creation."}
+                        </div>
+                      </div>
+                    </div>
                     {renderEnvEditor()}
                     <div className="ve-form-row">
                       <div className="ve-form-label">{zh ? "调度优先级" : "Priority Class"}</div>

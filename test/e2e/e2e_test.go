@@ -149,10 +149,6 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	// so a change that keeps phase=Runnning while dropping one is still
 	// caught. These are the objects the chart's ClusterRole must permit
 	// writing — the check envtest structurally cannot make.
-	var keys corev1.Secret
-	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.DevBoxAuthorizedKeysSecret}, &keys); err != nil {
-		t.Fatalf("authorized-keys secret: %v", err)
-	}
 	var quota corev1.ResourceQuota
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: tenantQuotaName}, &quota); err != nil {
 		t.Fatalf("tenant resourcequota: %v", err)

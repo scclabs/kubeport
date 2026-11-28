@@ -32,7 +32,7 @@ type WorkspaceSpec struct {
 	// +optional
 	Quota WorkspaceQuota `json:"quota,omitempty"`
 	// StoragePools declares which Kubernetes StorageClassNames the workspace may
-	// use across CloudDisk, SharedVolume, and DevBox.spec.storageClassName (empty = all).
+	// use across CloudDisk, SharedVolume, and DevBox.spec.systemDisk.storageClassName (empty = all).
 	// +optional
 	StoragePools []string `json:"storagePools,omitempty"`
 	// Suspend freezes every workload in the workspace (pods=0) without deleting
@@ -208,7 +208,7 @@ type WorkspaceStatus struct {
 	// hardware family key (e.g. "h800-rdma", "h100").
 	// +optional
 	AllocatedGPUs map[string]int32 `json:"allocatedGPUs,omitempty"`
-	// Conditions describe readiness of the namespace, authorized_keys, quota, network isolation, and Kueue queues.
+	// Conditions describe readiness of the namespace, quota, network isolation, and Kueue queues.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -573,67 +573,5 @@ func init() {
 		&Workspace{}, &WorkspaceList{},
 		&ResourcePool{}, &ResourcePoolList{},
 		&InstanceType{}, &InstanceTypeList{},
-		&SSHKey{}, &SSHKeyList{},
 	)
-}
-
-// SSHKey is a user's public key registered once via kp-apiserver and injected into
-// workloads running in the workspace, without re-uploading it.
-//
-// The workspace module aggregates all SSHKey objects in the workspace's
-// namespace into the tenant's authorized_keys secret, which DevBox already mounts.
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=sk,categories=kubeport
-// +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
-// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
-// +kubebuilder:printcolumn:name="Fingerprint",type=string,JSONPath=`.status.fingerprint`
-type SSHKey struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   SSHKeySpec   `json:"spec,omitempty"`
-	Status SSHKeyStatus `json:"status,omitempty"`
-}
-
-// SSHKeySpec is the key material and its owner.
-type SSHKeySpec struct {
-	// Owner identifies the user or key owner label, e.g. "alice@acme".
-	Owner string `json:"owner"`
-	// Type is the key algorithm. It is derived when omitted and validated
-	// against the public key's own prefix, so a mismatch is rejected rather
-	// than silently stored.
-	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521;sk-ssh-ed25519@openssh.com;sk-ecdsa-sha2-nistp256@openssh.com
-	// +optional
-	Type string `json:"type,omitempty"`
-	// PublicKey is one authorized_keys line, e.g. "ssh-ed25519 AAAA... user@host".
-	PublicKey string `json:"publicKey"`
-	// Comment is the optional trailing comment, kept for display.
-	// +optional
-	Comment string `json:"comment,omitempty"`
-}
-
-// SSHKeyStatus is the observed fingerprint.
-type SSHKeyStatus struct {
-	// Fingerprint is the SHA-256 fingerprint in OpenSSH form (SHA256:...).
-	// +optional
-	Fingerprint string `json:"fingerprint,omitempty"`
-	// Conditions report whether the key parsed and whether its declared type
-	// matches the key body.
-	// +optional
-	// +listType=map
-	// +listMapKey=type
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// ObservedGeneration is the last reconciled generation.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// SSHKeyList is the list wire form.
-type SSHKeyList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []SSHKey `json:"items"`
 }

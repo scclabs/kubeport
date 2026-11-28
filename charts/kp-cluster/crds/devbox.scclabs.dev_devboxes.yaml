@@ -69,6 +69,71 @@ spec:
               while /workspace is mounted as a separate PVC subPath so code survives image
               rebases and never bloats snapshot layers.
             properties:
+              access:
+                description: Access configures built-in SSH and named exposed TCP/HTTP/gRPC
+                  ports.
+                properties:
+                  ports:
+                    description: Ports exposes additional named ports through the
+                      devbox Service.
+                    items:
+                      description: DevBoxPort defines one named port exposed through
+                        the DevBox Service.
+                      properties:
+                        name:
+                          description: Name identifies the exposed port (DNS-1123
+                            label, max 15 chars).
+                          maxLength: 15
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        port:
+                          description: Port is the container and Service port number.
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        protocol:
+                          default: HTTP
+                          description: Protocol is the application protocol (HTTP
+                            or GRPC; defaults to HTTP).
+                          enum:
+                          - HTTP
+                          - GRPC
+                          type: string
+                      required:
+                      - name
+                      - port
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: port name ssh is reserved
+                      rule: self.all(p, p.name != 'ssh')
+                    - message: port numbers must be unique
+                      rule: self.all(p, self.filter(q, q.port == p.port).size() ==
+                        1)
+                  ssh:
+                    description: SSH configures the built-in SSH server.
+                    properties:
+                      enabled:
+                        description: Enabled turns the built-in SSH server on or off
+                          (defaults to true on port 22).
+                        type: boolean
+                      publicKeys:
+                        description: |-
+                          PublicKeys lists OpenSSH public keys authorized to log into this DevBox
+                          (hot-reloaded into the instance secret without restarting the pod).
+                        items:
+                          type: string
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
+                type: object
               args:
                 description: Args appends to the entrypoint arguments.
                 items:
@@ -81,27 +146,20 @@ spec:
                 type: array
               displayName:
                 description: DisplayName is the console label.
+                maxLength: 128
                 type: string
               env:
                 additionalProperties:
                   type: string
-                description: Env is the environment for the container entrypoint and
-                  SSH sessions.
+                description: |-
+                  Env is the environment for the container entrypoint and SSH sessions.
+                  KP_* and KUBEPORT_* variable prefixes are reserved.
+                maxProperties: 128
                 type: object
-              extraPorts:
-                description: ExtraPorts exposes additional TCP ports through the devbox
-                  Service (Jupyter, TensorBoard...).
-                items:
-                  format: int32
-                  type: integer
-                type: array
-              idleShutdownMinutes:
-                default: 30
-                description: IdleShutdownMinutes suspends the box after this much
-                  inactivity (0 = never).
-                format: int32
-                minimum: 0
-                type: integer
+                x-kubernetes-validations:
+                - message: spec.env must not override reserved KP_* or KUBEPORT_*
+                    variables
+                  rule: self.all(k, !k.startsWith('KP_') && !k.startsWith('KUBEPORT_'))
               image:
                 description: Image is the container image reference (optional; defaults
                   to the cluster default devbox ClusterImage).
@@ -110,6 +168,23 @@ spec:
                 description: InstanceType names the compute flavor (optional; defaults
                   to the smallest compatible CPU flavor).
                 type: string
+              lifecycle:
+                description: Lifecycle configures idle auto-shutdown and maximum continuous
+                  runtime limits.
+                properties:
+                  idleShutdownMinutes:
+                    description: IdleShutdownMinutes suspends the box after this much
+                      inactivity (defaults to 30; 0 disables).
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxRuntimeHours:
+                    description: MaxRuntimeHours suspends the box after running continuously
+                      for this many hours (0 = unlimited).
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
               priority:
                 description: Priority overrides the pod PriorityClassName (defaults
                   to kp-devbox).
@@ -127,17 +202,6 @@ spec:
                   (defaults to "0.5", floor 64Mi).
                 pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
                 type: string
-              sshEnabled:
-                description: SSHEnabled turns the built-in SSH server on or off (defaults
-                  to true on port 22).
-                type: boolean
-              sshPublicKeys:
-                description: |-
-                  SSHPublicKeys lists OpenSSH public keys authorized to log into this DevBox
-                  (hot-reloaded into the instance secret without restarting the pod).
-                items:
-                  type: string
-                type: array
               suspend:
                 description: Suspend controls the runtime state of the box (true =
                   pod deleted, disk retained).
@@ -151,6 +215,13 @@ spec:
                       PersistWorkspace mounts subPath "workspace" at /workspace outside OverlayFS upper/
                       (defaults to true unless a user volume targets /workspace).
                     type: boolean
+                  retentionDaysAfterStop:
+                    description: |-
+                      RetentionDaysAfterStop automatically deletes the paused DevBox and its system disk
+                      after this many days stopped (0 disables automatic release).
+                    format: int32
+                    minimum: 0
+                    type: integer
                   sizeGiB:
                     description: |-
                       SizeGiB sets the persistent OverlayFS system disk capacity in GiB
@@ -191,6 +262,7 @@ spec:
                   required:
                   - claimName
                   type: object
+                maxItems: 32
                 type: array
               workspace:
                 description: Workspace is the owning tenant workspace (defaults to
@@ -281,6 +353,21 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              endpoints:
+                description: Endpoints holds the ssh:// and named port service URLs
+                  for this DevBox.
+                properties:
+                  ports:
+                    additionalProperties:
+                      type: string
+                    description: Ports maps each exposed spec.access.ports[] name
+                      to its http:// or grpc:// URL.
+                    type: object
+                  ssh:
+                    description: SSH is the ssh:// endpoint URL when built-in SSH
+                      is enabled.
+                    type: string
+                type: object
               instanceType:
                 description: InstanceType is the effective compute flavor resolved
                   by the controller.
@@ -288,6 +375,10 @@ spec:
               lastActiveAt:
                 description: LastActiveAt drives idle auto-shutdown.
                 format: date-time
+                type: string
+              message:
+                description: Message summarizes the current lifecycle state or failure
+                  reason.
                 type: string
               nodeName:
                 description: NodeName is the scheduled node.
@@ -297,7 +388,8 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending | Starting | Running | Paused | Failed.
+                description: Phase is Pending | Starting | Running | Stopping | Paused
+                  | Failed.
                 type: string
               podName:
                 description: PodName is the running pod.
@@ -310,6 +402,11 @@ spec:
                 description: Queue is the effective Kueue LocalQueue bound to this
                   DevBox.
                 type: string
+              rebaseCount:
+                description: RebaseCount counts completed image rebase operations
+                  triggered via annotation.
+                format: int32
+                type: integer
               resourcePool:
                 description: ResourcePool is the effective resource pool resolved
                   by the controller.
@@ -318,6 +415,10 @@ spec:
                 description: RootDiskPVC is the generated persistent system disk PVC
                   name.
                 type: string
+              scheduledReleaseTime:
+                description: ScheduledReleaseTime records StoppedAt + systemDisk.retentionDaysAfterStop.
+                format: date-time
+                type: string
               sshHost:
                 description: SSHHost / SSHPort are the service coordinates for `kpctl
                   devbox ssh`.
@@ -325,6 +426,26 @@ spec:
               sshPort:
                 format: int32
                 type: integer
+              startedAt:
+                description: StartedAt records when the current active session first
+                  became Running.
+                format: date-time
+                type: string
+              startingStep:
+                description: StartingStep reports granular progress while Phase is
+                  Starting.
+                enum:
+                - ""
+                - AllocatingResources
+                - MountingStorage
+                - PullingImage
+                - StartingContainers
+                type: string
+              stoppedAt:
+                description: StoppedAt records when the DevBox entered Paused (pod
+                  removed).
+                format: date-time
+                type: string
               systemDiskUsedGiB:
                 description: SystemDiskUsedGiB is the provisioned system disk size.
                 format: int32

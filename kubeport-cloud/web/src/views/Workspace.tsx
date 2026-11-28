@@ -1090,8 +1090,8 @@ function WorkspaceDetail({
               </div>
               <p className="muted settings-help" style={{ marginTop: 0, marginBottom: 12 }}>
                 {zh
-                  ? "成员授权归属平台 IAM 用户管理（users.workspaces），开发机免密 SSH 公钥按实例在 DevBox spec.sshPublicKeys 上直接配置。"
-                  : "Workspace access is managed through Cloud IAM Users, and DevBox SSH public keys are configured directly per DevBox (spec.sshPublicKeys)."}
+                  ? "成员授权归属平台 IAM 用户管理（users.workspaces），开发机免密 SSH 公钥按实例在 DevBox spec.access.ssh.publicKeys 上直接配置。"
+                  : "Workspace access is managed through Cloud IAM Users, and DevBox SSH public keys are configured directly per DevBox (spec.access.ssh.publicKeys)."}
               </p>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                 {caps.canManageUsers ? (

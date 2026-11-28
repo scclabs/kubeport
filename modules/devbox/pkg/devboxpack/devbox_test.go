@@ -399,7 +399,9 @@ func TestEffectiveSystemDiskStorageClassAndSize(t *testing.T) {
 
 func TestPodLabelsAndServicePorts(t *testing.T) {
 	db := baseDevBox()
-	db.Spec.ExtraPorts = []int32{8888, 22, 8888}
+	db.Spec.Access = &devboxv1alpha1.DevBoxAccess{
+		Ports: []devboxv1alpha1.DevBoxPort{{Name: "jupyter", Port: 8888, Protocol: "HTTP"}},
+	}
 	in := baseInput()
 	in.EffectiveQueue = "dev-q"
 
@@ -425,7 +427,8 @@ func TestIdleDeadlineAndSuspension(t *testing.T) {
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	db := baseDevBox()
 	db.CreationTimestamp = metav1.NewTime(now.Add(-45 * time.Minute))
-	db.Spec.IdleShutdownMinutes = 30
+	var thirty int32 = 30
+	db.Spec.Lifecycle = &devboxv1alpha1.DevBoxLifecycle{IdleShutdownMinutes: &thirty}
 	if !RequireSuspended(db, now) {
 		t.Fatal("expected expired idle deadline to require suspension")
 	}
@@ -435,7 +438,8 @@ func TestIdleDeadlineAndSuspension(t *testing.T) {
 		t.Fatal("recent activity should keep DevBox running")
 	}
 
-	db.Spec.IdleShutdownMinutes = 0
+	var zero int32
+	db.Spec.Lifecycle = &devboxv1alpha1.DevBoxLifecycle{IdleShutdownMinutes: &zero}
 	db.Status.LastActiveAt = kubeutil.PtrTo(metav1.NewTime(now.Add(-5 * time.Hour)))
 	if RequireSuspended(db, now) {
 		t.Fatal("idleShutdownMinutes=0 should never auto-suspend")

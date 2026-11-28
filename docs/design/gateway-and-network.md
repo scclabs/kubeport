@@ -65,7 +65,7 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
 | :--- | :--- | :--- |
 | **推理服务外部高并发访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*` | 边缘网关通过 `SecurityPolicy`（`jwt`）本地缓存 `GET /v1/.well-known/jwks.json`，**零中心库依赖离线验签** 15 分钟 Ed25519 STS JWT；支持自动 Canary 双 Service 权重切分、可选 GAIE `InferencePool` 后端路由、A/B Header 匹配与 `RequestMirror` 影子流量，并通过 Envoy `BackendTrafficPolicy`（限流/熔断/重试/LB）及 `timeouts.request: 0s` 支撑 SSE 流式长超时 |
 | **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘通过 `SecurityPolicy`（`extAuth`）调用 `kp-apiserver` 的 `GET/POST /v1/auth/verify?workspace={ws}`（支持 API Key、会话令牌与 STS JWT 校验及工作空间成员权限验证），仅具备该 `Workspace` 成员角色的用户可访问 |
-| **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 通过 `GatewayRoute`（`authMode: sts-jwt|api-key`）配合 `SecurityPolicy` 实现客户端 IP ACL + 身份认证（`api-key` 模式经 `/v1/auth/verify` 兼容 API Key、会话令牌与 STS JWT），并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
+| **开发机交互式端口预览与 Web 终端** (`DevBox.spec.access.ports`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 通过 `GatewayRoute`（`authMode: sts-jwt|api-key`）配合 `SecurityPolicy` 实现客户端 IP ACL + 身份认证（`api-key` 模式经 `/v1/auth/verify` 兼容 API Key、会话令牌与 STS JWT），并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
 
 > **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway 与 Envoy/Gateway API 推理网关均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签（会话/API Key 场景可按需调用轻量无状态 `/v1/auth/verify`），大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
 

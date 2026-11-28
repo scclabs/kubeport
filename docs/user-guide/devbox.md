@@ -6,7 +6,7 @@
 
 ## 1. 最简使用流：零配置创建与 SSH 自动唤醒连接
 
-当管理员已为集群配置默认 `ClusterImage` 且工作空间已绑定 `ResourcePool` 时，只需指定开发机名称即可创建（`kpctl devbox create` 会自动加载本机 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub` 写入 `spec.sshPublicKeys`）：
+当管理员已为集群配置默认 `ClusterImage` 且工作空间已绑定 `ResourcePool` 时，只需指定开发机名称即可创建（`kpctl devbox create` 会自动加载本机 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub` 写入 `spec.access.ssh.publicKeys`）：
 
 ```console
 # 1. 仅传名称即可创建并等待就绪（自动选择推荐基础镜像、最小兼容规格与资源池）
@@ -73,7 +73,10 @@ $ kpctl --workspace team-nlp devbox create qwen-vip \
 | `--system-disk-gib` | `int32` | 系统盘初始大小（GiB，写入 `spec.systemDisk.sizeGiB`），创建后仅允许单向扩容。 |
 | `--system-disk-storage-class` | `string` | 系统盘 `StorageClass`（写入 `spec.systemDisk.storageClassName`），创建后不可变更；留空使用集群默认值。 |
 | `--no-persist-workspace` | `bool` | 关闭 `/workspace` 独立持久化子路径（设 `spec.systemDisk.persistWorkspace: false`）。 |
-| `--ssh-key`, `--ssh-key-file`, `--no-default-ssh-key` | `string` / `path` / `bool` | 指定授权的 OpenSSH 公钥（写入 `spec.sshPublicKeys`）；均省略时默认读取 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub`。 |
+| `--retention-days` | `int32` | 停机后系统盘自动释放天数（写入 `spec.systemDisk.retentionDaysAfterStop`，默认 `0` 永久保留）。 |
+| `--port` | `NAME:PORT[/HTTP\|GRPC]` | 暴露具名服务端口（可重复，写入 `spec.access.ports[]`）。 |
+| `--max-runtime-hours` | `int32` | 单次连续运行小时上限，超时自动挂起（写入 `spec.lifecycle.maxRuntimeHours`，默认 `0` 不限）。 |
+| `--ssh-key`, `--ssh-key-file`, `--no-default-ssh-key` | `string` / `path` / `bool` | 指定授权的 OpenSSH 公钥（写入 `spec.access.ssh.publicKeys`）；均省略时默认读取 `~/.ssh/id_ed25519.pub` 或 `~/.ssh/id_rsa.pub`。 |
 
 ### 等价 `kp-apiserver` REST API 调用
 
@@ -90,7 +93,7 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Content-Type: application/json" \
   -d '{ "name": "mybox" }'
 
-# 按规格创建并配置系统盘、SSH 公钥与原生 PVC 挂载（不传 resourcePool，走默认逻辑池与按需队列）
+# 按规格创建并配置系统盘、访问端口与生命周期策略（不传 resourcePool，走默认逻辑池与按需队列）
 curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Authorization: Bearer ${KP_TOKEN}" \
   -H "Idempotency-Key: devbox-qwen-dev-001" \
@@ -102,8 +105,17 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
     "systemDisk": {
       "sizeGiB": 100
     },
-    "idleShutdownMinutes": 60,
-    "sshPublicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"],
+    "access": {
+      "ssh": {
+        "publicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"]
+      },
+      "ports": [
+        { "name": "jupyter", "port": 8888, "protocol": "HTTP" }
+      ]
+    },
+    "lifecycle": {
+      "idleShutdownMinutes": 60
+    },
     "volumes": [
       { "claimName": "kp-sharedvolume-shared-lustre", "mountPath": "/workspace/shared" },
       { "claimName": "kp-clouddisk-scratch-disk", "mountPath": "/mnt/scratch" }

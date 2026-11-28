@@ -228,16 +228,16 @@ func MCPTools() []Tool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workspace":     map[string]any{"type": "string"},
-					"name":          map[string]any{"type": "string"},
-					"image":         map[string]any{"type": "string"},
-					"instanceType":  map[string]any{"type": "string"},
-					"resourcePool":  map[string]any{"type": "string"},
-					"queue":         map[string]any{"type": "string"},
-					"systemDisk":    map[string]any{"type": "object", "description": "optional system disk config {sizeGiB, storageClassName, persistWorkspace}"},
-					"sshEnabled":    map[string]any{"type": "boolean"},
-					"sshPublicKeys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"volumes":       map[string]any{"type": "array"},
+					"workspace":    map[string]any{"type": "string"},
+					"name":         map[string]any{"type": "string"},
+					"image":        map[string]any{"type": "string"},
+					"instanceType": map[string]any{"type": "string"},
+					"resourcePool": map[string]any{"type": "string"},
+					"queue":        map[string]any{"type": "string"},
+					"systemDisk":   map[string]any{"type": "object", "description": "optional system disk config {sizeGiB, storageClassName, persistWorkspace, retentionDaysAfterStop}"},
+					"access":       map[string]any{"type": "object", "description": "optional access config {ssh: {enabled, publicKeys}, ports: [{name, port, protocol}]}"},
+					"lifecycle":    map[string]any{"type": "object", "description": "optional lifecycle limits {idleShutdownMinutes, maxRuntimeHours}"},
+					"volumes":      map[string]any{"type": "array"},
 				},
 				"required": []string{"name"},
 			},
@@ -519,7 +519,7 @@ func MCPTools() []Tool {
 // devboxCreateFields is the devbox create payload kp-apiserver accepts, mirroring
 // the kp_devbox_create schema. Listing it once keeps the schema and the body
 // from drifting apart.
-var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "queue", "systemDisk", "sshEnabled", "sshPublicKeys", "volumes"}
+var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "queue", "systemDisk", "access", "lifecycle", "volumes"}
 
 // createBody completes a create payload with the two fields kp-apiserver's route
 // requires and an agent should not have to supply.

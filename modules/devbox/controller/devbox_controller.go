@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -231,6 +232,12 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if volPending != "" {
 		return r.pendingSpec(ctx, &db, base, condVolumes, "VolumeNotFound", volPending)
 	}
+	if err := devboxpack.ValidateEnv(&db); err != nil {
+		return r.failSpec(ctx, &db, base, condPod, "InvalidEnv", err.Error())
+	}
+	if err := devboxpack.ValidateAccess(&db); err != nil {
+		return r.failSpec(ctx, &db, base, condPod, "InvalidAccess", err.Error())
+	}
 	if _, _, _, err := devboxpack.ComputeResources(&db, itSpec); err != nil {
 		return r.failSpec(ctx, &db, base, condPod, "InvalidResources", err.Error())
 	}
@@ -288,6 +295,11 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	now := r.now()
+	if !devboxpack.IsSuspended(&db) && (db.Status.Phase == wellknown.PhasePaused || db.Status.Phase == wellknown.PhaseStopping || db.Status.StoppedAt != nil) {
+		db.Status.StoppedAt = nil
+		db.Status.ScheduledReleaseTime = nil
+		db.Status.LastActiveAt = kubeutil.PtrTo(metav1.NewTime(now))
+	}
 	if devboxpack.RequireSuspended(&db, now) {
 		return r.reconcileSuspended(ctx, &db, base, now)
 	}
@@ -493,6 +505,8 @@ func (r *DevBoxReconciler) resolveVolumes(ctx context.Context, db *devboxv1alpha
 
 func (r *DevBoxReconciler) failSpec(ctx context.Context, db, base *devboxv1alpha1.DevBox, condType, reason, message string) (ctrl.Result, error) {
 	db.Status.Phase = wellknown.PhaseFailed
+	db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+	db.Status.Message = message
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condType,
 		Status:             metav1.ConditionFalse,
@@ -508,6 +522,8 @@ func (r *DevBoxReconciler) failSpec(ctx context.Context, db, base *devboxv1alpha
 
 func (r *DevBoxReconciler) pendingSpec(ctx context.Context, db, base *devboxv1alpha1.DevBox, condType, reason, message string) (ctrl.Result, error) {
 	db.Status.Phase = wellknown.PhasePending
+	db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+	db.Status.Message = message
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condType,
 		Status:             metav1.ConditionFalse,
@@ -573,7 +589,7 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 		return nil
 	}
 
-	authBytes, err := devboxpack.AuthorizedKeysData(db.Spec.SSHPublicKeys)
+	authBytes, err := devboxpack.AuthorizedKeysData(devboxpack.SSHPublicKeys(db))
 	if err != nil {
 		return err
 	}
@@ -637,72 +653,128 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 }
 
 func (r *DevBoxReconciler) reconcileWorkspaceSuspended(ctx context.Context, db, base *devboxv1alpha1.DevBox) (ctrl.Result, error) {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
-		return ctrl.Result{}, fmt.Errorf("delete workspace-suspended pod: %w", err)
-	}
-	db.Status.Phase = wellknown.PhasePaused
-	db.Status.PodName = ""
-	db.Status.NodeName = ""
-	db.Status.SSHHost = ""
-	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
-		Type:               condPaused,
-		Status:             metav1.ConditionTrue,
-		Reason:             "WorkspaceSuspended",
-		Message:            "workspace is suspended; pod removed and system disk retained",
-		ObservedGeneration: db.Generation,
-	})
-	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
-		Type:               condPod,
-		Status:             metav1.ConditionFalse,
-		Reason:             "WorkspaceSuspended",
-		Message:            "pod removed while workspace is suspended",
-		ObservedGeneration: db.Generation,
-	})
-	if err := r.writeStatus(ctx, db, base); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	return r.finishSuspendTransition(
+		ctx, db, base, r.now(),
+		"WorkspaceSuspended", "workspace is suspended; pod removed and system disk retained",
+		"WorkspaceSuspended", "pod removed while workspace is suspended",
+	)
 }
 
 func (r *DevBoxReconciler) reconcileSuspended(ctx context.Context, db, base *devboxv1alpha1.DevBox, now time.Time) (ctrl.Result, error) {
-	if !devboxpack.IsSuspended(db) {
-		if expired, _ := devboxpack.IdleDeadline(db, now); expired {
-			patchRaw := []byte(`{"spec":{"suspend":true},"metadata":{"annotations":{"` + wellknown.AnnotationSuspendReason + `":"IdleTimeout"}}}`)
-			if err := r.Patch(ctx, db, client.RawPatch(types.MergePatchType, patchRaw)); err != nil {
-				return ctrl.Result{}, fmt.Errorf("persist idle suspend: %w", err)
+	if !devboxpack.IsSuspended(db) && devboxpack.RequireSuspended(db, now) {
+		reason := "IdleTimeout"
+		if maxExpired, _ := devboxpack.MaxRuntimeDeadline(db, now); maxExpired {
+			reason = "MaxRuntimeExceeded"
+		}
+		patchRaw := []byte(`{"spec":{"suspend":true},"metadata":{"annotations":{"` + wellknown.AnnotationSuspendReason + `":"` + reason + `"}}}`)
+		if err := r.Patch(ctx, db, client.RawPatch(types.MergePatchType, patchRaw)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("persist idle suspend: %w", err)
+		}
+		base = db.DeepCopy()
+	}
+	return r.finishSuspendTransition(
+		ctx, db, base, now,
+		"Suspended", "devbox is suspended; system disk PVC retained",
+		"Suspended", "pod removed while suspended",
+	)
+}
+
+func (r *DevBoxReconciler) finishSuspendTransition(
+	ctx context.Context,
+	db, base *devboxv1alpha1.DevBox,
+	now time.Time,
+	pausedReason, pausedMsg, podReason, podMsg string,
+) (ctrl.Result, error) {
+	var cur corev1.Pod
+	err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: db.Name}, &cur)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("get pod %s: %w", db.Name, err)
+	}
+	if err == nil {
+		if cur.DeletionTimestamp.IsZero() {
+			if dErr := r.Delete(ctx, &cur); dErr != nil && !apierrors.IsNotFound(dErr) {
+				return ctrl.Result{}, fmt.Errorf("delete suspended pod %s: %w", db.Name, dErr)
 			}
-			base = db.DeepCopy()
+		}
+		var still corev1.Pod
+		checkErr := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: db.Name}, &still)
+		if checkErr == nil {
+			db.Status.Phase = wellknown.PhaseStopping
+			db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+			db.Status.Message = "waiting for pod termination"
+			db.Status.SSHHost = ""
+			db.Status.SSHPort = 0
+			db.Status.Endpoints = nil
+			kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+				Type:               condPaused,
+				Status:             metav1.ConditionFalse,
+				Reason:             "Stopping",
+				Message:            "waiting for devbox pod to terminate",
+				ObservedGeneration: db.Generation,
+			})
+			kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+				Type:               condPod,
+				Status:             metav1.ConditionFalse,
+				Reason:             "Stopping",
+				Message:            "pod is terminating",
+				ObservedGeneration: db.Generation,
+			})
+			if wErr := r.writeStatus(ctx, db, base); wErr != nil {
+				return ctrl.Result{}, wErr
+			}
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		} else if !apierrors.IsNotFound(checkErr) {
+			return ctrl.Result{}, fmt.Errorf("check pod %s: %w", db.Name, checkErr)
 		}
 	}
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
-		return ctrl.Result{}, fmt.Errorf("delete suspended pod: %w", err)
-	}
-
 	db.Status.Phase = wellknown.PhasePaused
+	db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+	db.Status.Message = pausedMsg
+	db.Status.StartedAt = nil
 	db.Status.PodName = ""
+	db.Status.PodSpecHash = ""
 	db.Status.NodeName = ""
+	db.Status.ActiveImage = ""
+	db.Status.ActiveImageDigest = ""
 	db.Status.SSHHost = ""
+	db.Status.SSHPort = 0
+	db.Status.Endpoints = nil
+	if db.Status.StoppedAt == nil {
+		db.Status.StoppedAt = kubeutil.PtrTo(metav1.NewTime(now))
+	}
+	var res ctrl.Result
+	if days := devboxpack.RetentionDaysAfterStop(db); days > 0 {
+		releaseAt := db.Status.StoppedAt.Add(time.Duration(days) * 24 * time.Hour)
+		db.Status.ScheduledReleaseTime = kubeutil.PtrTo(metav1.NewTime(releaseAt))
+		if !now.Before(releaseAt) {
+			if dErr := r.Delete(ctx, db); dErr != nil && !apierrors.IsNotFound(dErr) {
+				return ctrl.Result{}, fmt.Errorf("release expired devbox %s: %w", db.Name, dErr)
+			}
+			return ctrl.Result{}, nil
+		}
+		res = ctrl.Result{RequeueAfter: releaseAt.Sub(now)}
+	} else {
+		db.Status.ScheduledReleaseTime = nil
+	}
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condPaused,
 		Status:             metav1.ConditionTrue,
-		Reason:             "Suspended",
-		Message:            "devbox is suspended; system disk PVC retained",
+		Reason:             pausedReason,
+		Message:            pausedMsg,
 		ObservedGeneration: db.Generation,
 	})
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condPod,
 		Status:             metav1.ConditionFalse,
-		Reason:             "Suspended",
-		Message:            "pod removed while suspended",
+		Reason:             podReason,
+		Message:            podMsg,
 		ObservedGeneration: db.Generation,
 	})
-	if err := r.writeStatus(ctx, db, base); err != nil {
-		return ctrl.Result{}, err
+	if wErr := r.writeStatus(ctx, db, base); wErr != nil {
+		return ctrl.Result{}, wErr
 	}
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
 func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1.DevBox, in *devboxpack.BuildInput) error {
@@ -718,7 +790,7 @@ func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1
 	if err != nil {
 		return fmt.Errorf("get service %s: %w", desired.Name, err)
 	}
-	if !maps.Equal(cur.Spec.Selector, desired.Spec.Selector) || !slices.Equal(cur.Spec.Ports, desired.Spec.Ports) || !maps.Equal(cur.Labels, desired.Labels) {
+	if !maps.Equal(cur.Spec.Selector, desired.Spec.Selector) || !equality.Semantic.DeepEqual(cur.Spec.Ports, desired.Spec.Ports) || !maps.Equal(cur.Labels, desired.Labels) {
 		cur.Labels = desired.Labels
 		cur.Spec.Selector = desired.Spec.Selector
 		cur.Spec.Ports = desired.Spec.Ports
@@ -741,15 +813,20 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 	err = r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
 	switch {
 	case apierrors.IsNotFound(err):
+		db.Status.StoppedAt = nil
+		db.Status.ScheduledReleaseTime = nil
 		if wait, waitNode, aErr := r.systemDiskAttachedElsewhere(ctx, pvc); aErr == nil && wait {
+			msg := fmt.Sprintf("waiting for RWO VolumeAttachment on node %s to detach", waitNode)
 			kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 				Type:               condPod,
 				Status:             metav1.ConditionFalse,
 				Reason:             "WaitingForVolumeDetach",
-				Message:            fmt.Sprintf("waiting for RWO VolumeAttachment on node %s to detach", waitNode),
+				Message:            msg,
 				ObservedGeneration: db.Generation,
 			})
 			db.Status.Phase = wellknown.PhaseStarting
+			db.Status.StartingStep = devboxv1alpha1.StartingStepMountingStorage
+			db.Status.Message = msg
 			return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
 		}
 		if cErr := r.Create(ctx, desired); cErr != nil && !apierrors.IsAlreadyExists(cErr) {
@@ -757,6 +834,7 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 		}
 		if in != nil && in.Rebase {
 			patchRaw := []byte(`{"metadata":{"annotations":{"` + devboxpack.AnnotationRebase + `":null}}}`)
+			db.Status.RebaseCount++
 			if uErr := r.Patch(ctx, &devboxv1alpha1.DevBox{
 				ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace},
 			}, client.RawPatch(types.MergePatchType, patchRaw)); uErr != nil && !apierrors.IsConflict(uErr) {
@@ -764,6 +842,8 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 			}
 		}
 		db.Status.Phase = wellknown.PhaseStarting
+		db.Status.StartingStep = devboxv1alpha1.StartingStepAllocatingResources
+		db.Status.Message = "creating devbox pod"
 		db.Status.PodName = desired.Name
 		db.Status.PodSpecHash = wantHash
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
@@ -781,6 +861,8 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 
 	if !cur.DeletionTimestamp.IsZero() {
 		db.Status.Phase = wellknown.PhaseStarting
+		db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+		db.Status.Message = "waiting for old pod termination"
 		db.Status.PodName = cur.Name
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 			Type:               condPod,
@@ -793,11 +875,13 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 	}
 
 	curHash := cur.Annotations[wellknown.AnnotationPodSpecHash]
-	if curHash != wantHash || kubeutil.PodTerminated(&cur) {
+	if (in != nil && in.Rebase) || curHash != wantHash || kubeutil.PodTerminated(&cur) {
 		if dErr := kubeutil.DeleteIfExists(ctx, r.Client, &cur); dErr != nil {
 			return ctrl.Result{}, fmt.Errorf("recreate drifted/terminated pod %s: %w", cur.Name, dErr)
 		}
 		db.Status.Phase = wellknown.PhaseStarting
+		db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+		db.Status.Message = "recreating devbox pod after spec change or exit"
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 			Type:               condPod,
 			Status:             metav1.ConditionFalse,
@@ -814,16 +898,25 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 	if digest := extractContainerDigest(&cur); digest != "" {
 		db.Status.ActiveImageDigest = digest
 	}
+	svcHost := fmt.Sprintf("%s.%s.svc.cluster.local", db.Name, db.Namespace)
+	db.Status.Endpoints = devboxpack.BuildEndpoints(db, svcHost)
 	if devboxpack.SSHEnabled(db) {
 		db.Status.SSHPort = devboxpack.SSHPort()
-		db.Status.SSHHost = fmt.Sprintf("%s.%s.svc.cluster.local", db.Name, db.Namespace)
+		db.Status.SSHHost = svcHost
 	} else {
 		db.Status.SSHPort = 0
 		db.Status.SSHHost = ""
 	}
+	db.Status.StoppedAt = nil
+	db.Status.ScheduledReleaseTime = nil
 
 	if kubeutil.PodReady(&cur) {
 		db.Status.Phase = wellknown.PhaseRunning
+		db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+		db.Status.Message = "devbox pod is running and ready"
+		if db.Status.StartedAt == nil {
+			db.Status.StartedAt = kubeutil.PtrTo(metav1.NewTime(now))
+		}
 		if db.Status.LastActiveAt == nil {
 			db.Status.LastActiveAt = kubeutil.PtrTo(metav1.NewTime(now))
 		}
@@ -839,16 +932,33 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 			Message:            "devbox pod is running and ready",
 			ObservedGeneration: db.Generation,
 		})
-		if db.Spec.IdleShutdownMinutes > 0 {
+		var nextWait time.Duration
+		if devboxpack.IdleShutdownMinutes(db) > 0 {
 			_, deadline := devboxpack.IdleDeadline(db, now)
-			wait := max(min(time.Until(deadline), RequeueWhileRunning), time.Second)
-			return ctrl.Result{RequeueAfter: wait}, nil
+			w := max(deadline.Sub(now), time.Second)
+			if nextWait == 0 || w < nextWait {
+				nextWait = w
+			}
+		}
+		if devboxpack.MaxRuntimeHours(db) > 0 {
+			_, deadline := devboxpack.MaxRuntimeDeadline(db, now)
+			if !deadline.IsZero() {
+				w := max(deadline.Sub(now), time.Second)
+				if nextWait == 0 || w < nextWait {
+					nextWait = w
+				}
+			}
+		}
+		if nextWait > 0 {
+			return ctrl.Result{RequeueAfter: min(nextWait, RequeueWhileRunning)}, nil
 		}
 		return ctrl.Result{}, nil
 	}
 
 	if cur.Status.Phase == corev1.PodFailed {
 		db.Status.Phase = wellknown.PhaseFailed
+		db.Status.StartingStep = devboxv1alpha1.StartingStepNone
+		db.Status.Message = cur.Status.Message
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 			Type:               condPod,
 			Status:             metav1.ConditionFalse,
@@ -860,6 +970,9 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 	}
 
 	db.Status.Phase = wellknown.PhaseStarting
+	step := devboxpack.DeriveStartingStep(&cur)
+	db.Status.StartingStep = step
+	db.Status.Message = fmt.Sprintf("pod %s is %s (%s)", cur.Name, cur.Status.Phase, step)
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condPod,
 		Status:             metav1.ConditionFalse,

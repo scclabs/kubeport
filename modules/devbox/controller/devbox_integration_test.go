@@ -94,6 +94,12 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 				SizeGiB:          100,
 				StorageClassName: "fast-nvme",
 			},
+			Access: &devboxv1alpha1.DevBoxAccess{
+				Ports: []devboxv1alpha1.DevBoxPort{
+					{Name: "web", Port: 8080, Protocol: "HTTP"},
+					{Name: "rpc", Port: 9090, Protocol: "GRPC"},
+				},
+			},
 			Volumes: []devboxv1alpha1.DevBoxVolume{{
 				ClaimName: "team-data",
 				MountPath: "/data",
@@ -106,6 +112,7 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 		t.Fatalf("create DevBox: %v", err)
 	}
 
+	var svc corev1.Service
 	testenv.WaitFor(ctx, t, 15*time.Second, func(ctx context.Context) (bool, error) {
 		var pod corev1.Pod
 		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: "int-box"}, &pod); err != nil {
@@ -128,12 +135,18 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 			}
 			return false, err
 		}
-		var svc corev1.Service
 		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: "int-box"}, &svc); err != nil {
 			if apierrors.IsNotFound(err) {
 				return false, nil
 			}
 			return false, err
+		}
+		var latest devboxv1alpha1.DevBox
+		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: "int-box"}, &latest); err != nil {
+			return false, err
+		}
+		if latest.Status.Endpoints == nil || latest.Status.Endpoints.Ports["web"] == "" || latest.Status.Endpoints.Ports["rpc"] == "" {
+			return false, nil
 		}
 		if len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Name != devboxpack.InitContainerName {
 			return false, nil
@@ -141,7 +154,13 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 		return true, nil
 	})
 
-	// CEL validation: storageClassName is immutable and sizeGiB cannot shrink.
+	if len(svc.Spec.Ports) != 3 || svc.Spec.Ports[0].Name != "ssh" ||
+		svc.Spec.Ports[1].Name != "web" || svc.Spec.Ports[1].AppProtocol == nil || *svc.Spec.Ports[1].AppProtocol != "http" ||
+		svc.Spec.Ports[2].Name != "rpc" || svc.Spec.Ports[2].AppProtocol == nil || *svc.Spec.Ports[2].AppProtocol != "kubernetes.io/h2c" {
+		t.Fatalf("unexpected service ports: %+v", svc.Spec.Ports)
+	}
+
+	// CEL validation: storageClassName is immutable, sizeGiB cannot shrink, env blocks KP_*/KUBEPORT_*, and ports enforce unique numbers + no 'ssh' name.
 	var cur devboxv1alpha1.DevBox
 	if err := env.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: "int-box"}, &cur); err != nil {
 		t.Fatalf("get int-box for CEL check: %v", err)
@@ -155,6 +174,21 @@ func TestDevBoxIntegrationLifecycle(t *testing.T) {
 	shrunk.Spec.SystemDisk.SizeGiB = 50
 	if err := env.Client.Update(ctx, shrunk); err == nil {
 		t.Fatalf("expected CEL validation error when shrinking systemDisk.sizeGiB")
+	}
+	reservedEnv := cur.DeepCopy()
+	reservedEnv.Spec.Env = map[string]string{"KP_FOO": "bar"}
+	if err := env.Client.Update(ctx, reservedEnv); err == nil {
+		t.Fatalf("expected CEL validation error for reserved KP_ env var")
+	}
+	reservedPortName := cur.DeepCopy()
+	reservedPortName.Spec.Access.Ports = []devboxv1alpha1.DevBoxPort{{Name: "ssh", Port: 2222}}
+	if err := env.Client.Update(ctx, reservedPortName); err == nil {
+		t.Fatalf("expected CEL validation error for reserved port name ssh")
+	}
+	dupPort := cur.DeepCopy()
+	dupPort.Spec.Access.Ports = []devboxv1alpha1.DevBoxPort{{Name: "a", Port: 8080}, {Name: "b", Port: 8080}}
+	if err := env.Client.Update(ctx, dupPort); err == nil {
+		t.Fatalf("expected CEL validation error for duplicate port numbers")
 	}
 	grown := cur.DeepCopy()
 	grown.Spec.SystemDisk.SizeGiB = 200

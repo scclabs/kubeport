@@ -516,6 +516,10 @@ export const RESOURCES: ResourceDef[] = [
           if (boolVal(o, "spec.suspend") || phaseOf(o).toLowerCase() === "paused") {
             return "suspended";
           }
+          const epSSH = str(o, "status.endpoints.ssh");
+          if (epSSH !== "—") {
+            return epSSH;
+          }
           const host = str(o, "status.sshHost");
           const port = getPath(o, "status.sshPort");
           if (host !== "—") {
@@ -540,9 +544,11 @@ export const RESOURCES: ResourceDef[] = [
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes" },
       { path: "systemDisk.sizeGiB", label: "System disk GiB", type: "number", defaultValue: 100 },
       { path: "systemDisk.storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
-      { path: "idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", defaultValue: 30 },
-      { path: "sshEnabled", label: "Enable SSH", type: "boolean", defaultValue: true },
-      { path: "sshPublicKeys", label: "SSH public keys", type: "csv", placeholder: "ssh-ed25519 AAAA... you@host" },
+      { path: "systemDisk.retentionDaysAfterStop", label: "Retention days", type: "number", defaultValue: 0 },
+      { path: "lifecycle.idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", defaultValue: 30 },
+      { path: "lifecycle.maxRuntimeHours", label: "Max runtime (h)", type: "number", defaultValue: 0 },
+      { path: "access.ssh.enabled", label: "Enable SSH", type: "boolean", defaultValue: true },
+      { path: "access.ssh.publicKeys", label: "SSH public keys", type: "csv", placeholder: "ssh-ed25519 AAAA... you@host" },
       { path: "suspend", label: "Start suspended", type: "boolean", defaultValue: false },
     ],
     actions: [

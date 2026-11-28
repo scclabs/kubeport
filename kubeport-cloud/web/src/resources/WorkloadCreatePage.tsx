@@ -10,7 +10,7 @@
  *     real-time per-flavor inventory (`startable` & `freeGPU` from `/inventory`).
  *   - Dynamic storage volume mounts (`volumes[]`) and environment variables (`env`).
  *   - Workload-specific Volcengine MLP UX:
- *       * DevBox: persistent system disk presets, SSH status, extraPorts presets,
+ *       * DevBox: persistent system disk presets, SSH status, named access.ports presets,
  *         idle auto-shutdown presets, BuildKit & CPUSet toggles.
  *       * TrainJob: left anchor rail, shell/torchrun command editor with presets,
  *         framework + workers + RDMA, checkpoint persistence & fault-tolerance retries.
@@ -251,13 +251,32 @@ export function WorkloadCreatePage({
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+type DevBoxPortRow = {
+  id: string;
+  name: string;
+  port: string;
+  protocol: "HTTP" | "GRPC";
+};
+
+const DEVBOX_PORT_PRESETS: Array<{ name: string; port: number; protocol: "HTTP" | "GRPC"; label: string }> = [
+  { name: "jupyter", port: 8888, protocol: "HTTP", label: "8888 · Jupyter" },
+  { name: "tensorboard", port: 6006, protocol: "HTTP", label: "6006 · TensorBoard" },
+  { name: "web", port: 8080, protocol: "HTTP", label: "8080 · Web" },
+  { name: "vscode", port: 8443, protocol: "HTTP", label: "8443 · VS Code" },
+  { name: "grpc", port: 9090, protocol: "GRPC", label: "9090 · gRPC" },
+];
+
   // DevBox specific
   const [systemDiskGiB, setSystemDiskGiB] = useState("100");
   const [systemDiskStorageClass, setSystemDiskStorageClass] = useState("");
+  const [retentionDaysAfterStop, setRetentionDaysAfterStop] = useState("");
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
+  const [maxRuntimeHours, setMaxRuntimeHours] = useState("");
   const [sshEnabled, setSshEnabled] = useState(true);
   const [sshKeysText, setSshKeysText] = useState(() => storedSSHKeys().join("\n"));
-  const [extraPortsText, setExtraPortsText] = useState("8888");
+  const [devboxPorts, setDevboxPorts] = useState<DevBoxPortRow[]>([
+    { id: "p-init-1", name: "jupyter", port: "8888", protocol: "HTTP" },
+  ]);
   const [suspend, setSuspend] = useState(false);
 
   // TrainJob specific
@@ -730,23 +749,59 @@ export function WorkloadCreatePage({
       const systemDiskObj: Record<string, unknown> = {};
       if (Number.isFinite(disk) && disk > 0) systemDiskObj.sizeGiB = disk;
       if (systemDiskStorageClass.trim()) systemDiskObj.storageClassName = systemDiskStorageClass.trim();
+      const retention = retentionDaysAfterStop.trim() ? Number(retentionDaysAfterStop) : 0;
+      if (Number.isInteger(retention) && retention > 0) systemDiskObj.retentionDaysAfterStop = retention;
       if (Object.keys(systemDiskObj).length > 0) payload.systemDisk = systemDiskObj;
+
+      const lifecycleObj: Record<string, unknown> = {};
       const idle = Number(idleShutdownMinutes);
-      if (Number.isFinite(idle) && idle >= 0) payload.idleShutdownMinutes = idle;
-      payload.sshEnabled = sshEnabled;
+      if (Number.isFinite(idle) && idle >= 0) lifecycleObj.idleShutdownMinutes = idle;
+      const maxHrs = maxRuntimeHours.trim() ? Number(maxRuntimeHours) : 0;
+      if (Number.isInteger(maxHrs) && maxHrs > 0) lifecycleObj.maxRuntimeHours = maxHrs;
+      if (Object.keys(lifecycleObj).length > 0) payload.lifecycle = lifecycleObj;
+
+      const sshObj: Record<string, unknown> = { enabled: sshEnabled };
       if (sshEnabled) {
         const keys = sshKeysText
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith("#"));
-        if (keys.length > 0) payload.sshPublicKeys = keys;
+        if (keys.length > 0) sshObj.publicKeys = keys;
       }
+      const cleanPorts: Array<{ name: string; port: number; protocol: "HTTP" | "GRPC" }> = [];
+      for (const row of devboxPorts) {
+        const name = row.name.trim().toLowerCase();
+        const portNum = Number(row.port.trim());
+        if (!name && !row.port.trim()) continue;
+        if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 15 || name === "ssh") {
+          return {
+            error: zh
+              ? `端口名称 "${row.name}" 无效（需 1-15 位小写字母/数字/连字符，且不能为 ssh）。`
+              : `Invalid port name "${row.name}" (1-15 lowercase alphanumeric/'-' chars, 'ssh' reserved).`,
+          };
+        }
+        if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+          return {
+            error: zh ? `端口号 "${row.port}" 必须在 1 到 65535 之间。` : `Port "${row.port}" must be 1..65535.`,
+          };
+        }
+        if (sshEnabled && portNum === 22) {
+          return {
+            error: zh ? "启用 SSH 时端口 22 已被内置 SSH 占用。" : "Port 22 conflicts with built-in SSH while SSH is enabled.",
+          };
+        }
+        if (cleanPorts.some((p) => p.name === name || p.port === portNum)) {
+          return {
+            error: zh ? `端口名称或端口号重复：${name}:${portNum}。` : `Duplicate port name or number: ${name}:${portNum}.`,
+          };
+        }
+        cleanPorts.push({ name, port: portNum, protocol: row.protocol });
+      }
+      payload.access = {
+        ssh: sshObj,
+        ...(cleanPorts.length > 0 ? { ports: cleanPorts } : {}),
+      };
       if (suspend) payload.suspend = true;
-      const ports = extraPortsText
-        .split(",")
-        .map((s) => Number(s.trim()))
-        .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
-      if (ports.length > 0) payload.extraPorts = ports;
     } else if (kindId === "trainjobs") {
       payload.framework = framework;
       const w = Number(workers);
@@ -911,13 +966,22 @@ export function WorkloadCreatePage({
     ]);
   };
 
-  const toggleExtraPort = (p: number) => {
-    const current = extraPortsText
-      .split(",")
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
-    const next = current.includes(p) ? current.filter((x) => x !== p) : [...current, p];
-    setExtraPortsText(next.join(", "));
+  const toggleDevboxPort = (preset: { name: string; port: number; protocol: "HTTP" | "GRPC" }) => {
+    setDevboxPorts((prev) => {
+      const exists = prev.some((r) => Number(r.port.trim()) === preset.port);
+      if (exists) {
+        return prev.filter((r) => Number(r.port.trim()) !== preset.port);
+      }
+      return [
+        ...prev,
+        {
+          id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: preset.name,
+          port: String(preset.port),
+          protocol: preset.protocol,
+        },
+      ];
+    });
   };
 
   const applyInferPreset = (presetKey: keyof typeof INFER_PRESETS) => {
@@ -954,10 +1018,20 @@ export function WorkloadCreatePage({
     if (kindId === "devboxes") {
       const scTag = systemDiskStorageClass.trim() ? ` (${systemDiskStorageClass.trim()})` : "";
       items.push({ label: zh ? "系统盘" : "System Disk", value: `${systemDiskGiB || "100"} GiB${scTag}` });
+      if (Number(retentionDaysAfterStop) > 0) {
+        items.push({ label: zh ? "停机保留" : "Retention", value: `${retentionDaysAfterStop}d` });
+      }
       items.push({
         label: zh ? "闲置关机" : "Idle",
         value: Number(idleShutdownMinutes) > 0 ? `${idleShutdownMinutes}m` : zh ? "不关机" : "Never",
       });
+      if (Number(maxRuntimeHours) > 0) {
+        items.push({ label: zh ? "最长运行" : "Max Runtime", value: `${maxRuntimeHours}h` });
+      }
+      const activePorts = devboxPorts.filter((p) => p.name.trim() && Number(p.port.trim()) > 0);
+      if (activePorts.length > 0) {
+        items.push({ label: zh ? "端口" : "Ports", value: `${activePorts.length}` });
+      }
     } else if (kindId === "trainjobs") {
       items.push({ label: zh ? "框架" : "Framework", value: `${framework} × ${workers || "1"}` });
       if (rdma) items.push({ label: "RDMA", value: zh ? "开启" : "On" });
@@ -982,6 +1056,9 @@ export function WorkloadCreatePage({
     systemDiskGiB,
     systemDiskStorageClass,
     idleShutdownMinutes,
+    maxRuntimeHours,
+    retentionDaysAfterStop,
+    devboxPorts,
     framework,
     workers,
     rdma,
@@ -1814,8 +1891,8 @@ export function WorkloadCreatePage({
                         />
                         <div className="field-hint">
                           {zh
-                            ? "每行一个 OpenSSH 公钥（写入 spec.sshPublicKeys）；默认自动填入「系统设置」中保存的个人公钥。"
-                            : "One OpenSSH public key per line (written to spec.sshPublicKeys); prefilled from your saved personal keys in Settings."}
+                            ? "每行一个 OpenSSH 公钥（写入 spec.access.ssh.publicKeys）；默认自动填入「系统设置」中保存的个人公钥。"
+                            : "One OpenSSH public key per line (written to spec.access.ssh.publicKeys); prefilled from your saved personal keys in Settings."}
                         </div>
                       </>
                     ) : null}
@@ -1826,34 +1903,93 @@ export function WorkloadCreatePage({
                   <div className="ve-form-label">{zh ? "开放端口" : "Exposed Ports"}</div>
                   <div className="ve-form-control">
                     <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                      {[
-                        { p: 8888, label: "Jupyter (8888)" },
-                        { p: 6006, label: "TensorBoard (6006)" },
-                        { p: 10000, label: "WebIDE (10000)" },
-                      ].map((item) => {
-                        const active = extraPortsText
-                          .split(",")
-                          .map((s) => Number(s.trim()))
-                          .includes(item.p);
+                      {DEVBOX_PORT_PRESETS.map((item) => {
+                        const active = devboxPorts.some((r) => Number(r.port.trim()) === item.port);
                         return (
                           <button
-                            key={item.p}
+                            key={item.name}
                             type="button"
                             className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
-                            onClick={() => toggleExtraPort(item.p)}
+                            onClick={() => toggleDevboxPort(item)}
                           >
                             {item.label}
                           </button>
                         );
                       })}
+                      <button
+                        type="button"
+                        className="ve-chip-btn"
+                        onClick={() =>
+                          setDevboxPorts((prev) => [
+                            ...prev,
+                            {
+                              id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                              name: "",
+                              port: "",
+                              protocol: "HTTP",
+                            },
+                          ])
+                        }
+                      >
+                        {zh ? "+ 添加端口" : "+ Add Port"}
+                      </button>
                     </div>
-                    <input
-                      type="text"
-                      className="ve-input-md mono"
-                      value={extraPortsText}
-                      placeholder="8888, 6006"
-                      onChange={(e) => setExtraPortsText(e.target.value)}
-                    />
+                    {devboxPorts.map((row) => (
+                      <div key={row.id} className="row" style={{ gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+                        <input
+                          type="text"
+                          className="ve-input-sm mono"
+                          style={{ width: 120 }}
+                          value={row.name}
+                          placeholder="web"
+                          onChange={(e) =>
+                            setDevboxPorts((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r)),
+                            )
+                          }
+                        />
+                        <input
+                          type="number"
+                          className="ve-input-sm mono"
+                          style={{ width: 96 }}
+                          value={row.port}
+                          min={1}
+                          max={65535}
+                          placeholder="8080"
+                          onChange={(e) =>
+                            setDevboxPorts((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, port: e.target.value } : r)),
+                            )
+                          }
+                        />
+                        <select
+                          className="ve-input-sm"
+                          value={row.protocol}
+                          onChange={(e) =>
+                            setDevboxPorts((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, protocol: e.target.value as "HTTP" | "GRPC" } : r,
+                              ),
+                            )
+                          }
+                        >
+                          <option value="HTTP">HTTP</option>
+                          <option value="GRPC">GRPC</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setDevboxPorts((prev) => prev.filter((r) => r.id !== row.id))}
+                        >
+                          {zh ? "移除" : "Remove"}
+                        </button>
+                      </div>
+                    ))}
+                    <div className="field-hint">
+                      {zh
+                        ? "写入 spec.access.ports[]（命名、端口 1-65535 均唯一，ssh 为保留名）。"
+                        : "Written to spec.access.ports[] (unique name & port; 'ssh' reserved)."}
+                    </div>
                   </div>
                 </div>
 
@@ -1871,10 +2007,48 @@ export function WorkloadCreatePage({
                       <option value="240">{zh ? "240 分钟无活跃自动关机" : "240 minutes idle"}</option>
                       <option value="0">{zh ? "不自动关机" : "Never auto-shutdown"}</option>
                     </select>
-                      <div className="field-hint">
+                    <div className="field-hint">
                       {zh
                         ? "超时自动关机释放 GPU/CPU 算力与队列配额，系统盘与挂载卷数据完整保留。"
                         : "Releases compute quota on idle timeout while preserving disk and volume data."}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="ve-form-row">
+                  <div className="ve-form-label">{zh ? "最长连续运行（小时）" : "Max Runtime (Hours)"}</div>
+                  <div className="ve-form-control">
+                    <input
+                      type="number"
+                      className="ve-input-sm mono"
+                      min={0}
+                      value={maxRuntimeHours}
+                      placeholder={zh ? "留空或 0 表示不限制" : "0 or empty = unlimited"}
+                      onChange={(e) => setMaxRuntimeHours(e.target.value)}
+                    />
+                    <div className="field-hint">
+                      {zh
+                        ? "对应 spec.lifecycle.maxRuntimeHours，超过上限自动挂起。"
+                        : "Written to spec.lifecycle.maxRuntimeHours; auto-suspends after continuous runtime."}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="ve-form-row">
+                  <div className="ve-form-label">{zh ? "停机系统盘保留天数" : "Retention After Stop (Days)"}</div>
+                  <div className="ve-form-control">
+                    <input
+                      type="number"
+                      className="ve-input-sm mono"
+                      min={0}
+                      value={retentionDaysAfterStop}
+                      placeholder={zh ? "留空或 0 表示永久保留" : "0 or empty = retain forever"}
+                      onChange={(e) => setRetentionDaysAfterStop(e.target.value)}
+                    />
+                    <div className="field-hint">
+                      {zh
+                        ? "对应 spec.systemDisk.retentionDaysAfterStop；到期后自动释放停机开发机及其系统盘。"
+                        : "Written to spec.systemDisk.retentionDaysAfterStop; auto-deletes stopped box and system disk."}
                     </div>
                   </div>
                 </div>

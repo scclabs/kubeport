@@ -339,6 +339,7 @@ const (
 	PhasePending   Phase = "Pending"
 	PhaseStarting  Phase = "Starting"
 	PhaseRunning   Phase = "Running"
+	PhaseStopping  Phase = "Stopping"
 	PhasePaused    Phase = "Paused"
 	PhaseStopped   Phase = "Stopped"
 	PhaseSucceeded Phase = "Succeeded"

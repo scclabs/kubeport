@@ -91,7 +91,7 @@ func TestDevboxZeroConfigCreateAndVolumeShorthand(t *testing.T) {
 	if body["name"] != "quick-box" || body["workspace"] != "acme" {
 		t.Fatalf("unexpected create body: %#v", body)
 	}
-	for _, omitted := range []string{"image", "instanceType", "resourcePool", "queue", "systemDisk", "systemDiskGiB", "idleShutdownMinutes", "sshPublicKeys", "sshEnabled"} {
+	for _, omitted := range []string{"image", "instanceType", "resourcePool", "queue", "systemDisk", "access", "lifecycle", "systemDiskGiB", "idleShutdownMinutes", "sshPublicKeys", "sshEnabled"} {
 		if _, set := body[omitted]; set {
 			t.Fatalf("zero-config create should omit %s, got %#v", omitted, body)
 		}
@@ -135,24 +135,39 @@ func TestDevboxCreateSystemDiskAndSSHKeyResolution(t *testing.T) {
 
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
 
-	// 1. Default SSH key auto-detected + systemDisk flags emitted as nested systemDisk object.
+	// 1. Default SSH key auto-detected + systemDisk, access, lifecycle flags emitted as nested objects.
 	c1 := NewDevboxCommand(a)
 	c1.SetArgs([]string{
 		"create", "box-1",
 		"--system-disk-gib", "200",
 		"--system-disk-storage-class", "fast-nvme",
 		"--no-persist-workspace",
+		"--retention-days", "7",
+		"--port", "web:8080/HTTP",
+		"--port", "rpc:9090/GRPC",
+		"--idle-shutdown", "45",
+		"--max-runtime-hours", "12",
 	})
 	if err := c1.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("create box-1: %v", err)
 	}
 	sd, _ := bodies[0]["systemDisk"].(map[string]any)
-	if sd["sizeGiB"] != float64(200) || sd["storageClassName"] != "fast-nvme" || sd["persistWorkspace"] != false {
+	if sd["sizeGiB"] != float64(200) || sd["storageClassName"] != "fast-nvme" || sd["persistWorkspace"] != false || sd["retentionDaysAfterStop"] != float64(7) {
 		t.Fatalf("unexpected systemDisk: %#v", bodies[0]["systemDisk"])
 	}
-	keys0, _ := bodies[0]["sshPublicKeys"].([]any)
+	access0, _ := bodies[0]["access"].(map[string]any)
+	ssh0, _ := access0["ssh"].(map[string]any)
+	keys0, _ := ssh0["publicKeys"].([]any)
 	if len(keys0) != 1 || keys0[0] != defaultKey {
-		t.Fatalf("expected auto-detected default SSH key, got %#v", bodies[0]["sshPublicKeys"])
+		t.Fatalf("expected auto-detected default SSH key in access.ssh.publicKeys, got %#v", bodies[0]["access"])
+	}
+	ports0, _ := access0["ports"].([]any)
+	if len(ports0) != 2 {
+		t.Fatalf("expected 2 access.ports, got %#v", access0["ports"])
+	}
+	lc0, _ := bodies[0]["lifecycle"].(map[string]any)
+	if lc0["idleShutdownMinutes"] != float64(45) || lc0["maxRuntimeHours"] != float64(12) {
+		t.Fatalf("unexpected lifecycle: %#v", bodies[0]["lifecycle"])
 	}
 
 	// 2. --no-default-ssh-key suppresses ~/.ssh auto-detection.
@@ -161,8 +176,8 @@ func TestDevboxCreateSystemDiskAndSSHKeyResolution(t *testing.T) {
 	if err := c2.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("create box-2: %v", err)
 	}
-	if _, hasKeys := bodies[1]["sshPublicKeys"]; hasKeys {
-		t.Fatalf("expected --no-default-ssh-key to omit sshPublicKeys, got %#v", bodies[1]["sshPublicKeys"])
+	if _, hasAccess := bodies[1]["access"]; hasAccess {
+		t.Fatalf("expected --no-default-ssh-key to omit access, got %#v", bodies[1]["access"])
 	}
 
 	// 3. Explicit --ssh-key + --ssh-key-file deduplicate and override ~/.ssh fallback.
@@ -172,9 +187,11 @@ func TestDevboxCreateSystemDiskAndSSHKeyResolution(t *testing.T) {
 	if err := c3.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("create box-3: %v", err)
 	}
-	keys2, _ := bodies[2]["sshPublicKeys"].([]any)
+	access2, _ := bodies[2]["access"].(map[string]any)
+	ssh2, _ := access2["ssh"].(map[string]any)
+	keys2, _ := ssh2["publicKeys"].([]any)
 	if len(keys2) != 2 || keys2[0] != inlineKey || keys2[1] != fileKey {
-		t.Fatalf("expected [inlineKey, fileKey], got %#v", bodies[2]["sshPublicKeys"])
+		t.Fatalf("expected [inlineKey, fileKey] in access.ssh.publicKeys, got %#v", bodies[2]["access"])
 	}
 }
 
@@ -224,5 +241,18 @@ func TestDevboxSSHAutoWake(t *testing.T) {
 	}
 	if !resumed.Load() {
 		t.Fatal("expected devbox ssh to call :resume")
+	}
+}
+
+func TestExtractDevboxSSHEndpointFallback(t *testing.T) {
+	var info devboxSSHInfo
+	info.Status.Phase = "Running"
+	info.Status.Endpoints = &struct {
+		SSH string `json:"ssh"`
+	}{SSH: "ssh://gw.example.com:2222"}
+
+	phase, host, port := extractDevboxSSH(&info)
+	if phase != "Running" || host != "gw.example.com" || port != 2222 {
+		t.Fatalf("extractDevboxSSH = (%q, %q, %d), want (Running, gw.example.com, 2222)", phase, host, port)
 	}
 }

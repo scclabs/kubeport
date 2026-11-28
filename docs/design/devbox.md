@@ -22,7 +22,7 @@ flowchart LR
     Ctrl --> |"1. 智能默认值 & 队列校验"| Resolve["ClusterImage / Workspace / ResourcePool / InstanceType / pkg/kubeutil"]
     Ctrl --> |"2. 持久系统盘 (upper, work, etc-ssh, workspace)"| PVC["PVC: {name}-system (RWO)"]
     Ctrl --> |"3. 统一挂载解析 (自动识别 SharedVolume/CloudDisk/PublicData/PVC)"| Pod["Pod (kp-devbox-init + sshhost :22)"]
-    Ctrl --> |"4. 同步SSH连接坐标"| Svc["Service + status.sshHost/sshPort"]
+    Ctrl --> |"4. 同步SSH与端口坐标"| Svc["Service (ssh + access.ports) + status.endpoints / status.sshHost"]
     PVC --> |"upper/ 增量快照"| Img["ImageBuild (mode: Snapshot via :commitImage)"]
 ```
 
@@ -64,35 +64,37 @@ apiserver/
 | 字段 | 类型 | 默认值 / 说明 |
 | :--- | :--- | :--- |
 | `workspace` | `string` | 所属租户工作空间；为空时回退为 `metadata.namespace` 对应工作空间。 |
-| `displayName` | `string` | 展示名称（可选）。 |
+| `displayName` | `string` | 展示名称（可选，最长 `128` 字符）。 |
 | `image` | `string` | 基础容器镜像；留空时由控制器选择推荐/默认 `ClusterImage`。 |
 | `resourcePool` | `string` | 目标 `ResourcePool`；留空时由控制器按工作空间白名单与规格自动匹配兼容资源池。 |
 | `instanceType` | `string` | 计算规格 `InstanceType`；留空时自动选择当前兼容的最小 CPU 规格。 |
 | `queue` | `string` | Kueue `LocalQueue`；留空时自动注入托管默认队列 `ondemand`（**明确拒绝 `spot` 队列**）。 |
 | `priority` | `string` | 可选调度优先级 `PriorityClassName`（默认为平台 `kp-devbox`）。 |
-| `systemDisk` | `*SystemDiskSpec` | 持久系统盘配置：`{sizeGiB?, storageClassName?, persistWorkspace?}`。`sizeGiB` 默认继承 `InstanceType.spec.systemDiskGiB` 或 `100GiB`，通过 CRD CEL 规则限制仅可单向扩容；`storageClassName` 留空时回退为集群默认值 `KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS`，创建后不可修改（CEL 校验）；`persistWorkspace` 默认 `true`，将 `workspace/` 挂入 `/workspace`。 |
+| `systemDisk` | `*SystemDiskSpec` | 持久系统盘配置：`{sizeGiB?, storageClassName?, persistWorkspace?, retentionDaysAfterStop?}`。`sizeGiB` 默认继承 `InstanceType.spec.systemDiskGiB` 或 `100GiB`，通过 CRD CEL 规则限制仅可单向扩容；`storageClassName` 留空时回退为集群默认值 `KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS`，创建后不可修改（CEL 校验）；`persistWorkspace` 默认 `true`；`retentionDaysAfterStop` 默认 `0`（不自动释放），设为正数时在停机到期后自动删除开发机与系统盘。 |
 | `shmRatio` | `string` | `/dev/shm` 占节点申请内存比例（默认 `0.5`，下限 `64Mi`）。 |
-| `volumes` | `[]DevBoxVolume` | 挂载同命名空间 PVC：`{claimName, mountPath?, subPath?, readOnly?}`。 |
+| `volumes` | `[]DevBoxVolume` | 挂载同命名空间 PVC：`{claimName, mountPath?, subPath?, readOnly?}`（最多 `32` 项）。 |
 | `command` / `args` | `[]string` | 容器启动命令与参数覆盖（默认运行持久化休眠与内置 SSH 守护）。 |
-| `env` | `map[string]string` | 自定义环境变量；同时会过滤敏感系统变量前缀。 |
-| `extraPorts` | `[]int32` | 额外通过工作空间 `Service` 暴露的调试端口（如 `8888` Jupyter、`6006` TensorBoard）。 |
-| `sshEnabled` | `*bool` | 是否启用内置 SSH 服务端（端口 `22`，默认 `true`）。 |
-| `sshPublicKeys` | `[]string` | 实例级 OpenSSH 公钥列表，直接写入 `<devbox>-hostkey` Secret 并支持在线热更新。 |
+| `env` | `map[string]string` | 自定义环境变量（最多 `128` 项）；通过 CRD CEL 与控制器禁止覆盖 `KP_*` / `KUBEPORT_*` 系统保留前缀。 |
+| `access` | `*DevBoxAccess` | 交互访问配置：`ssh`（`{enabled?, publicKeys?}`，内置 `:22` 开关默认 `true`、实例级 OpenSSH 公钥支持在线热更新）与具名暴露端口 `ports[]`（`{name, port, protocol?: HTTP|GRPC}`，最多 `16` 项；CEL 强制端口名遵循 DNS-1123、禁止保留名 `ssh`、端口号与名称均唯一；Service `appProtocol` 分别映射为 `http` / `kubernetes.io/h2c`）。 |
+| `lifecycle` | `*DevBoxLifecycle` | 生命周期策略：`idleShutdownMinutes`（无活跃自动休眠分钟数，省略默认 `30`，设为 `0` 关闭）与 `maxRuntimeHours`（单次连续运行小时上限，`0` 为不限）。 |
 | `suspend` | `*bool` | 休眠开关；设为 `true` 时销毁计算 Pod 并保留 `<devbox>-system` PVC。 |
-| `idleShutdownMinutes` | `*int32` | 无 SSH/活跃连接超时自动休眠分钟数（默认 `30`，设为 `0` 关闭自动休眠）。 |
 
 ### 2.2 `DevBoxStatus` 可观测状态字段
 
 | 字段 | 说明 |
 | :--- | :--- |
-| `phase` | 生命周期阶段：`Pending` / `Starting` / `Running` / `Paused` / `Failed`。 |
+| `phase` | 生命周期阶段：`Pending` / `Starting` / `Running` / `Stopping` / `Paused` / `Failed`。 |
+| `startingStep` / `message` | `Starting` 阶段细分步骤（`AllocatingResources` / `MountingStorage` / `PullingImage` / `StartingContainers`）与当前状态/失败原因摘要。 |
 | `activeImage` / `activeImageDigest` | 当前实际运行容器镜像引用与不可变 OCI Digest。 |
+| `rebaseCount` | 通过 Rebase 注解触发并完成的基础镜像层重置次数。 |
 | `resourcePool` / `instanceType` / `queue` | 控制器实际解析并落盘的资源池、规格与队列（便于零配置创建或跨池改配后直观查询）。 |
 | `podName` / `nodeName` / `podSpecHash` | 当前受管 `Pod`、调度节点名与 `PodSpec` 哈希摘要。 |
 | `rootDiskPVC` / `systemDiskUsedGiB` | 系统盘 PVC 名称及已分配容量。 |
-| `sshHost` / `sshPort` | `kpctl devbox ssh` 与 Web 控制台展示的 SSH 连接入口坐标。 |
+| `sshHost` / `sshPort` | `kpctl devbox ssh` 与 Web 控制台兼容展示的 SSH 服务坐标。 |
+| `endpoints` | 结构化集群内访问入口：`{ssh: "ssh://...", ports: {<name>: "http://...|grpc://..."}}`。 |
+| `startedAt` / `stoppedAt` / `scheduledReleaseTime` | 当前运行时段开始 `Running` 时间、最近进入 `Paused` 时间以及停机系统盘计划自动释放时间。 |
 | `lastActiveAt` | 最近一次检测到的 SSH 活跃时间（用于闲置自动关机判断）。 |
-| `conditions` / `observedGeneration` | 标准 K8s Conditions（如 `Ready`、`VolumeReady`、`InvalidVolume`、`SpotQueueRejected` 等）与最新已调谐代数。 |
+| `conditions` / `observedGeneration` | 标准 K8s Conditions（如 `PodReady`、`DiskReady`、`VolumesReady`、`SSHKeysReady`、`Paused`）与最新已调谐代数。 |
 
 ---
 
@@ -138,9 +140,9 @@ apiserver/
 ### 3.4 内置 SSH 网关（`sshhost`）、公钥热更新与 RWO 迁移防护
 
 1. **内置 Golang SSH 服务端（`:22`）**：不依赖基础镜像内置 `sshd` 即可工作；支持标准 Shell、PTY、Port Forwarding、SFTP（供 VS Code / Cursor Remote-SSH 直连）。
-2. **实例级公钥热更新（Zero-Restart Sync）**：控制器直接校验、去重并渲染实例 `spec.sshPublicKeys` 写入 `<devbox>-hostkey` Secret；`sshhost` 实时读取更新，修改 `DevBox.spec.sshPublicKeys` 后无需重启开发机即可生效。
+2. **实例级公钥热更新（Zero-Restart Sync）**：控制器直接校验、去重并渲染实例 `spec.access.ssh.publicKeys` 写入 `<devbox>-hostkey` Secret；`sshhost` 实时读取更新，修改 `DevBox.spec.access.ssh.publicKeys` 后无需重启开发机即可生效。
 3. **跨节点重建 RWO `VolumeAttachment` 等待**：停机/改配或节点驱逐后重新调度 Pod 时，控制器检查集群中是否仍残留旧节点的 `VolumeAttachment`（防止 CSI 多节点同时挂载同一块盘卡死 `Multi-Attach error`），待底层块存储解绑完成后再放行创建新 Pod。
-4. **空闲自动休眠**：`sshhost` 将活跃连接心跳写入 `/run/kubeport/ssh-activity`；控制器依据 Pod 状态与活跃时间戳更新 `status.lastActiveAt`，超时超过 `spec.idleShutdownMinutes`（默认 30 分钟）后自动设置 `spec.suspend: true` 释放 GPU/CPU 算力与配额。
+4. **空闲休眠、最长运行限制与停机释放**：`sshhost` 将活跃连接心跳写入 `/run/kubeport/ssh-activity`；控制器结合 `status.lastActiveAt` 与 `status.startedAt` 分别检查 `spec.lifecycle.idleShutdownMinutes`（默认 `30` 分钟）与 `spec.lifecycle.maxRuntimeHours`（`0` 为不限），超限后自动置 `spec.suspend: true` 并经由 `Stopping` 过渡至 `Paused` 释放算力与配额；若配置了正数 `spec.systemDisk.retentionDaysAfterStop`，则在 `status.scheduledReleaseTime` 到期后自动清理开发机及其系统盘 PVC。
 
 ### 3.5 免 Dockerfile 增量层镜像固化（`:commitImage`）
 

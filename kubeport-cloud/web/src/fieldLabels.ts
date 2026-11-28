@@ -112,6 +112,7 @@ const BASE_ZH: Record<string, string> = {
   "Max pods": "最大 Pod 数",
   "Max pool size": "资源池大小上限",
   "Max retries": "最大重试次数",
+  "Max runtime (h)": "最长连续运行时间（小时）",
   "Max storage GiB": "存储容量上限（GiB）",
   "Max workspaces": "工作空间数量上限",
   "Memory": "内存",

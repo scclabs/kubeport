@@ -520,7 +520,7 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","systemDisk":{"sizeGiB":120,"storageClassName":"fast-nvme"},"sshPublicKeys":["ssh-ed25519 AAAA alice@host"]}}}` + "\n"
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","systemDisk":{"sizeGiB":120,"storageClassName":"fast-nvme","retentionDaysAfterStop":7},"access":{"ssh":{"publicKeys":["ssh-ed25519 AAAA alice@host"]},"ports":[{"name":"web","port":8080,"protocol":"HTTP"}]},"lifecycle":{"idleShutdownMinutes":45,"maxRuntimeHours":24}}}}` + "\n"
 	var out bytes.Buffer
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
 	cmd := &cobra.Command{}
@@ -536,8 +536,11 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
 	sd, _ := payload["systemDisk"].(map[string]any)
-	keys, _ := payload["sshPublicKeys"].([]any)
-	if payload["name"] != "box-1" || payload["instanceType"] != "cpu-2c4g" || payload["resourcePool"] != "cpu-aux" || sd["sizeGiB"] != float64(120) || len(keys) != 1 {
+	access, _ := payload["access"].(map[string]any)
+	sshCfg, _ := access["ssh"].(map[string]any)
+	keys, _ := sshCfg["publicKeys"].([]any)
+	lc, _ := payload["lifecycle"].(map[string]any)
+	if payload["name"] != "box-1" || payload["instanceType"] != "cpu-2c4g" || payload["resourcePool"] != "cpu-aux" || sd["sizeGiB"] != float64(120) || sd["retentionDaysAfterStop"] != float64(7) || len(keys) != 1 || lc["maxRuntimeHours"] != float64(24) {
 		t.Fatalf("unexpected MCP devbox create payload: %s", seen[0].Body)
 	}
 }

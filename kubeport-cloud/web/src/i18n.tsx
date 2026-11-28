@@ -831,12 +831,12 @@ const MESSAGES = {
   "settings.sshAddBtn": { zh: "添加公钥", en: "Add Key" },
   "settings.sshRemoveBtn": { zh: "移除", en: "Remove" },
   "settings.sshEmpty": {
-    zh: "暂未添加 SSH 公钥。保存于当前浏览器的公钥会在创建 DevBox 时自动预填到 sshPublicKeys。",
-    en: "No personal SSH public keys saved yet. Keys stored in this browser auto-prefill spec.sshPublicKeys when creating a DevBox.",
+    zh: "暂未添加 SSH 公钥。保存于当前浏览器的公钥会在创建 DevBox 时自动预填到 access.ssh.publicKeys。",
+    en: "No personal SSH public keys saved yet. Keys stored in this browser auto-prefill spec.access.ssh.publicKeys when creating a DevBox.",
   },
   "settings.sshFootnote": {
-    zh: "当前工作空间：{ws}。公钥保存在当前浏览器的 localStorage 中，创建 DevBox 时会自动预填到 spec.sshPublicKeys，不再依赖集群工作空间级汇总。",
-    en: "Workspace: {ws}. Saved in browser localStorage and automatically prefilled into DevBox spec.sshPublicKeys on creation.",
+    zh: "当前工作空间：{ws}。公钥保存在当前浏览器的 localStorage 中，创建 DevBox 时会自动预填到 spec.access.ssh.publicKeys，不再依赖集群工作空间级汇总。",
+    en: "Workspace: {ws}. Saved in browser localStorage and automatically prefilled into DevBox spec.access.ssh.publicKeys on creation.",
   },
   "settings.cliCard": { zh: "命令行工具 (kpctl) 快速接入", en: "CLI Tool (kpctl) Quick Setup" },
   "settings.gatewayCard": { zh: "API Server 连接状态", en: "API Server Status" },

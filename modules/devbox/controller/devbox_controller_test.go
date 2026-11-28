@@ -152,7 +152,11 @@ func TestReconcileLifecycleRunningPausedAndDiskGrow(t *testing.T) {
 	db := newPlatformDevBox()
 	k1 := newTestPubKey(t)
 	k2 := newTestPubKey(t)
-	db.Spec.SSHPublicKeys = []string{k1, k2}
+	db.Spec.Access = &devboxv1alpha1.DevBoxAccess{
+		SSH: &devboxv1alpha1.DevBoxSSHAccess{
+			PublicKeys: []string{k1, k2},
+		},
+	}
 
 	objs := append(substrateObjects(), db)
 	c := fake.NewClientBuilder().

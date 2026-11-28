@@ -138,11 +138,11 @@ describe("buildManifest", () => {
     values.image = "pytorch:24.10";
     values.resourcePool = "gpu-a100";
     values.instanceType = "a100-1";
-    values.sshEnabled = true;
+    values["access.ssh.enabled"] = true;
     values.suspend = false;
     const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
     const spec = (manifest as { spec: Record<string, unknown> }).spec;
-    expect(spec.sshEnabled).toBe(true);
+    expect((spec.access as { ssh?: { enabled?: boolean } })?.ssh?.enabled).toBe(true);
     // Not sent, so the CRD default decides — false must not be spelled out.
     expect(spec.suspend).toBeUndefined();
   });
@@ -153,10 +153,10 @@ describe("buildManifest", () => {
     values.image = "pytorch:24.10";
     values.resourcePool = "gpu-a100";
     values.instanceType = "a100-1";
-    values.sshEnabled = false;
+    values["access.ssh.enabled"] = false;
     const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
     const spec = (manifest as { spec: Record<string, unknown> }).spec;
-    expect(spec.sshEnabled).toBe(false);
+    expect((spec.access as { ssh?: { enabled?: boolean } })?.ssh?.enabled).toBe(false);
   });
 
   it("omits BenchmarkSuite rdma unless the operator asks for the fabric", () => {

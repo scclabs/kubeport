@@ -78,8 +78,12 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
       "instanceType": "gpu-h800-1x",
       "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
       "systemDisk": { "sizeGiB": 100 },
-      "idleShutdownMinutes": 60,
-      "sshPublicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"],
+      "access": {
+        "ssh": {
+          "publicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"]
+        }
+      },
+      "lifecycle": { "idleShutdownMinutes": 60 },
       "volumes": [
         { "claimName": "kp-sharedvolume-shared-lustre", "mountPath": "/workspace/shared" }
       ]

@@ -64,12 +64,15 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 		systemDisk             int32
 		systemDiskStorageClass string
 		noPersistWorkspace     bool
+		retentionDays          int32
 		idleMinutes            int32
+		maxRuntimeHours        int32
 		suspend                bool
 		sshEnabled             bool
 		sshKeys                []string
 		sshKeyFiles            []string
 		noDefaultSSHKey        bool
+		portFlags              []string
 		volumeFlags            []string
 		pvcMounts              []string
 	)
@@ -90,6 +93,10 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass --workspace or set KP_WORKSPACE"}
 			}
 			volumes, err := parseDevboxVolumes(volumeFlags, pvcMounts)
+			if err != nil {
+				return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
+			}
+			ports, err := parseDevboxPortFlags(portFlags)
 			if err != nil {
 				return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
 			}
@@ -123,17 +130,38 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if noPersistWorkspace {
 				systemDiskObj["persistWorkspace"] = false
 			}
+			if cmd.Flags().Changed("retention-days") && retentionDays >= 0 {
+				systemDiskObj["retentionDaysAfterStop"] = retentionDays
+			}
 			if len(systemDiskObj) > 0 {
 				body["systemDisk"] = systemDiskObj
 			}
-			if cmd.Flags().Changed("idle-shutdown") {
-				body["idleShutdownMinutes"] = idleMinutes
-			}
+			accessObj := map[string]any{}
+			sshObj := map[string]any{}
 			if cmd.Flags().Changed("ssh-enabled") {
-				body["sshEnabled"] = sshEnabled
+				sshObj["enabled"] = sshEnabled
 			}
 			if len(resolvedKeys) > 0 {
-				body["sshPublicKeys"] = resolvedKeys
+				sshObj["publicKeys"] = resolvedKeys
+			}
+			if len(sshObj) > 0 {
+				accessObj["ssh"] = sshObj
+			}
+			if len(ports) > 0 {
+				accessObj["ports"] = ports
+			}
+			if len(accessObj) > 0 {
+				body["access"] = accessObj
+			}
+			lifecycleObj := map[string]any{}
+			if cmd.Flags().Changed("idle-shutdown") {
+				lifecycleObj["idleShutdownMinutes"] = idleMinutes
+			}
+			if cmd.Flags().Changed("max-runtime-hours") && maxRuntimeHours >= 0 {
+				lifecycleObj["maxRuntimeHours"] = maxRuntimeHours
+			}
+			if len(lifecycleObj) > 0 {
+				body["lifecycle"] = lifecycleObj
 			}
 			if suspend {
 				body["suspend"] = true
@@ -152,15 +180,55 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 0, "persistent system disk size in GiB (optional; defaults to 100)")
 	c.Flags().StringVar(&systemDiskStorageClass, "system-disk-storage-class", "", "StorageClass backing the persistent system disk PVC (optional; defaults to cluster config)")
 	c.Flags().BoolVar(&noPersistWorkspace, "no-persist-workspace", false, "do not mount system disk subPath workspace at /workspace")
+	c.Flags().Int32Var(&retentionDays, "retention-days", 0, "auto-delete paused box and system disk after this many days stopped (0 = never)")
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
+	c.Flags().Int32Var(&maxRuntimeHours, "max-runtime-hours", 0, "auto-suspend after running continuously for this many hours (0 = unlimited)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
 	c.Flags().BoolVar(&sshEnabled, "ssh-enabled", true, "enable built-in SSH server on port 22")
 	c.Flags().StringArrayVar(&sshKeys, "ssh-key", nil, "OpenSSH public key line authorized for this devbox (repeatable)")
 	c.Flags().StringArrayVar(&sshKeyFiles, "ssh-key-file", nil, "path to an OpenSSH .pub key file (repeatable)")
 	c.Flags().BoolVar(&noDefaultSSHKey, "no-default-ssh-key", false, "do not auto-load ~/.ssh/id_ed25519.pub or ~/.ssh/id_rsa.pub")
+	c.Flags().StringArrayVar(&portFlags, "port", nil, "expose named port: NAME:PORT[/HTTP|GRPC] (repeatable)")
 	c.Flags().StringArrayVarP(&volumeFlags, "volume", "v", nil, "mount a PersistentVolumeClaim: CLAIM_NAME[:MOUNT_PATH[:ro]] (repeatable)")
 	c.Flags().StringArrayVar(&pvcMounts, "pvc", nil, "alias for --volume: CLAIM_NAME[:MOUNT_PATH[:ro]] (repeatable)")
 	return c
+}
+
+func parseDevboxPortFlags(flags []string) ([]map[string]any, error) {
+	if len(flags) == 0 {
+		return nil, nil
+	}
+	out := make([]map[string]any, 0, len(flags))
+	for _, raw := range flags {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return nil, fmt.Errorf("invalid --port %q: want NAME:PORT[/HTTP|GRPC]", raw)
+		}
+		proto := ""
+		if slash := strings.IndexByte(s, '/'); slash >= 0 {
+			proto = strings.ToUpper(strings.TrimSpace(s[slash+1:]))
+			s = s[:slash]
+			if proto != "HTTP" && proto != "GRPC" {
+				return nil, fmt.Errorf("invalid --port %q: protocol must be HTTP or GRPC", raw)
+			}
+		}
+		name, portStr, ok := strings.Cut(s, ":")
+		name = strings.TrimSpace(name)
+		portStr = strings.TrimSpace(portStr)
+		if !ok || name == "" || portStr == "" {
+			return nil, fmt.Errorf("invalid --port %q: want NAME:PORT[/HTTP|GRPC]", raw)
+		}
+		pNum, err := strconv.Atoi(portStr)
+		if err != nil || pNum < 1 || pNum > 65535 {
+			return nil, fmt.Errorf("invalid --port %q: port must be between 1 and 65535", raw)
+		}
+		entry := map[string]any{"name": name, "port": pNum}
+		if proto != "" {
+			entry["protocol"] = proto
+		}
+		out = append(out, entry)
+	}
+	return out, nil
 }
 
 func resolveDevboxSSHKeys(inlineKeys, keyFiles []string, noDefault bool) ([]string, error) {
@@ -341,9 +409,12 @@ type devboxSSHInfo struct {
 		Suspend *bool `json:"suspend"`
 	} `json:"spec"`
 	Status struct {
-		Phase   string `json:"phase"`
-		SSHHost string `json:"sshHost"`
-		SSHPort int32  `json:"sshPort"`
+		Phase     string `json:"phase"`
+		SSHHost   string `json:"sshHost"`
+		SSHPort   int32  `json:"sshPort"`
+		Endpoints *struct {
+			SSH string `json:"ssh"`
+		} `json:"endpoints"`
 	} `json:"status"`
 }
 
@@ -359,6 +430,14 @@ func extractDevboxSSH(info *devboxSSHInfo) (phase, host string, port int32) {
 	port = info.Status.SSHPort
 	if port == 0 {
 		port = info.SSHPort
+	}
+	if host == "" && info.Status.Endpoints != nil && info.Status.Endpoints.SSH != "" {
+		if u, err := url.Parse(info.Status.Endpoints.SSH); err == nil {
+			host = u.Hostname()
+			if p, pErr := strconv.Atoi(u.Port()); pErr == nil && p > 0 {
+				port = int32(p)
+			}
+		}
 	}
 	return phase, host, port
 }

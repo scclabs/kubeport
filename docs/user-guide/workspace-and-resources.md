@@ -70,9 +70,9 @@ spec:
 $ kpctl --workspace team-nlp workspace queues
 ```
 
-## 4. 开发机 SSH 公钥授权（`DevBox.spec.sshPublicKeys`）
+## 4. 开发机 SSH 公钥授权（`DevBox.spec.access.ssh.publicKeys`）
 
-KubePort 采用实例级免密授权模型，开发者在创建或更新 `DevBox` 时直接通过 `spec.sshPublicKeys`（或通过 `kpctl devbox create --ssh-key` / `--ssh-key-file` / 默认读取 `~/.ssh/id_ed25519.pub`）声明受信任的 OpenSSH 公钥：
+KubePort 采用实例级免密授权模型，开发者在创建或更新 `DevBox` 时直接通过 `spec.access.ssh.publicKeys`（或通过 `kpctl devbox create --ssh-key` / `--ssh-key-file` / 默认读取 `~/.ssh/id_ed25519.pub`）声明受信任的 OpenSSH 公钥：
 
 ```console
 # 默认自动加载 ~/.ssh/id_ed25519.pub（或 ~/.ssh/id_rsa.pub）；也可显式传入文件

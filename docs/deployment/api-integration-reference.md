@@ -152,7 +152,7 @@
 
 | 方法与路由 | 权限级别 | 功能说明与专用 `:action` |
 | :--- | :--- | :--- |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、零配置自动推导默认镜像/规格/资源池、`ondemand` 默认队列、`systemDisk` 持久盘、`sshPublicKeys` 实例公钥热更新及基于 `claimName` 的原生 PVC 挂载）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`（省略 `resourcePool` 时清空原池限制由控制器跨池自动匹配）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、零配置自动推导默认镜像/规格/资源池、`ondemand` 默认队列、`systemDisk` 持久盘、`access.{ssh,ports}` 实例公钥热更新与具名端口、`lifecycle` 闲置/运行时长控制及基于 `claimName` 的原生 PVC 挂载）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`（省略 `resourcePool` 时清空原池限制由控制器跨池自动匹配）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobs` | `MEMBER+` 写 / `VIEWER+` 读 | 管理分布式 `TrainJob`（`DDP`/`Torchrun`/`MPI`/`Ray`、`preemptible` Spot、`maxRetries` 坏节点排除）；<br>动作：`:logs`、`POST .../{name}:exec`（进指定 rank 执行一条命令，`{"command":[...],"rank":N}` → `{stdout,stderr,exitCode,truncated}`，无 TTY/stdin）、`:stop`、`:suspend`、`:start`、`:resume`。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobgroups` | `MEMBER+` 写 / `VIEWER+` 读 | 管理批量超参实验组 `TrainJobGroup`（`Sequential|Parallel` 失败策略、`maxParallelism` 成员滑窗、`sweep` 笛卡尔积）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/benchmarksuites` | `MEMBER+` 写 / `VIEWER+` 读 | 管理千卡压测套件 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom`、`ladder[]`、`preemptible`）；`custom` 的启动器由调用方以 `command`/`args` 提供（argv，不经 shell），缺失或与具名 pattern 混用时套件在创建子作业之前即以 `MissingCommand`/`CommandNotAllowed` 置 `Failed`。 |
@@ -216,9 +216,19 @@ Content-Type: application/json
   "systemDisk": {
     "sizeGiB": 100
   },
-  "idleShutdownMinutes": 60,
-  "sshPublicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"],
-  "extraPorts": [8888, 6006],
+  "access": {
+    "ssh": {
+      "publicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"]
+    },
+    "ports": [
+      { "name": "jupyter", "port": 8888, "protocol": "HTTP" },
+      { "name": "tensorboard", "port": 6006, "protocol": "HTTP" }
+    ]
+  },
+  "lifecycle": {
+    "idleShutdownMinutes": 60,
+    "maxRuntimeHours": 24
+  },
   "volumes": [
     {
       "claimName": "kp-sharedvolume-shared-lustre",
@@ -391,7 +401,7 @@ Content-Type: application/json
 
 | 边缘数据面通道 | 当前实现形态 | 鉴权与数据流特征 |
 | :--- | :--- | :--- |
-| **SSH 网关（`SSHGateway` + `SSHRoute`）** | 共享或工作空间独占网关服务（端口池映射），通过 `pkg/sshacl`（`acl.json`）在连接层执行源 IP 门禁 | 支持 `externalTrafficPolicy: Local`、`PROXY protocol v1/v2` 与独占 `loadBalancerSourceRanges`；开发机内建 SSH 服务读取实例 `spec.sshPublicKeys`。 |
+| **SSH 网关（`SSHGateway` + `SSHRoute`）** | 共享或工作空间独占网关服务（端口池映射），通过 `pkg/sshacl`（`acl.json`）在连接层执行源 IP 门禁 | 支持 `externalTrafficPolicy: Local`、`PROXY protocol v1/v2` 与独占 `loadBalancerSourceRanges`；开发机内建 SSH 服务读取实例 `spec.access.ssh.publicKeys`。 |
 | **L7 HTTP/HTTPS 网关（`HTTPGateway` + `GatewayRoute`）** | Kubernetes Gateway API（`Gateway` / `HTTPRoute`）+ 可选 Envoy Gateway `SecurityPolicy`/`ClientTrafficPolicy` | 支持 `authMode: none \| workspace-member \| sts-jwt`（经 `/v1/auth/verify` 或离线 JWKS）、源 IP CIDR ACL 与 `trustedProxyHops`。 |
 | **文件代理（`kp-fileagent`）** | 常驻静态 Deployment（`replicas: 1`，`charts/kp-cluster/templates/fileagent.yaml`），经 `/v1/workspaces/{ws}/volumes/{vol}/fs/{ls,cat,put}`（及 `/v1/volumes/{vol}/fs/{ls,cat,put}`）代理 | 内部暴露 `/volumes/{volume}/{ls,cat,put}`（`POST` / `PUT`），由 `pkg/volumeio` 实施路径穿越、符号链接逃逸与大小上限检查。 |
 | **安全沙箱执行（`SandboxClaim`）** | `POST .../sandboxclaims/{claim}:exec\|:upload`、`GET ...:download` | CAS 领用温池内 gVisor/Kata 容器执行不可信命令与文件传输，用完即销毁。 |

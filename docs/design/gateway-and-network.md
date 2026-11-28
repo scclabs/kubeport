@@ -104,7 +104,7 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
   - 当集群安装了 [Envoy AI Gateway](https://aigateway.envoyproxy.io/) CRD（`aigateway.envoyproxy.io/v1alpha1/{AIGatewayRoute,AIServiceBackend}`）时，`GatewayRouteReconciler` 自动生成/维护 `AIServiceBackend` 与 `AIGatewayRoute`（支持多模型规则与加权/优先级后端、Prompt Cache / LLM Schema 适配），并在 `status.aiGatewayMode` 回写 `envoy-ai-gateway`；
   - 若集群仅安装标准 Kubernetes Gateway API / Envoy Gateway（无 Envoy AI Gateway CRD），控制器优雅降级渲染标准 `HTTPRoute` + `BackendTrafficPolicy`（`status.aiGatewayMode: standard-fallback`，条件记录 `AIGatewayReady`），确保无侵入升级。
 - **Token 级流控**：`spec.aiGateway.tokenRateLimit` 编译为 `BackendTrafficPolicy` 的 RPM（按请求计数）与 TPM（基于 `x-ai-token-cost` Token Cost 规则 + `0s` 流式长连接超时）策略。
-- **物理计量 vs 商业 Token 计费边界**：集群内部 `modules/metering` 的 `UsageRecord` CRD **仅保留低频物理资源切片（如 `gpu-hour`、`gateway-hour`）**，严禁高频按请求写 etcd；商业高频按 Token 计价、OpenAI `/ai/v1/*` 统一数据面、`kp_ai_*` 密钥预算以及与钱包的批结算全部收敛于 [`kubeport-cloud/`](../../kubeport-cloud/docs/ai-gateway.md)。
+- **物理计量 vs 商业 Token 计费边界**：集群内部 `modules/metering` 的 `UsageRecord` CRD **仅保留低频物理资源切片（如 `gpu-hour`、`gateway-hour`）**，严禁高频按请求写 etcd；商业高频按 Token 计价、OpenAI `/ai/v1/*` 统一数据面、`kp_ai_*` 密钥预算以及与钱包的批结算全部收敛于 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/ai-gateway.md)。
 
 ## 4. 在线文件传输引擎（`cmd/kp-fileagent` & `pkg/volumeio`）
 

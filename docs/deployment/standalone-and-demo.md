@@ -2,7 +2,7 @@
 
 本指南面向**部署 KubePort 云原生 AI 算力底座并将其统一 REST API 对接至内部研发团队、垂直 SaaS 或上层业务平台**的架构师与运维团队。
 
-KubePort 采用**极简无状态单集群一体化部署**：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`，**零外部数据库、零反向隧道**即可开箱获得完整的 11 个自治 Operator（31 个 CRD）、Google AIP `/v1` REST API（OpenAPI 3.1）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、内置零构建 `/` & `/docs` **Cluster & OpenAPI Inspector**、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权及 `kpctl` / MCP 接入。若需多集群统一入口、账号体系、工作空间钱包、包节点订购与完整 React Web 控制台，可按需搭配部署子项目 [**`kubeport-cloud/`**](../../kubeport-cloud/README.md)。
+KubePort 采用**极简无状态单集群一体化部署**：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`，**零外部数据库、零反向隧道**即可开箱获得完整的 11 个自治 Operator（31 个 CRD）、Google AIP `/v1` REST API（OpenAPI 3.1）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、内置零构建 `/` & `/docs` **Cluster & OpenAPI Inspector**、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权及 `kpctl` / MCP 接入。若需多集群统一入口、账号体系、工作空间钱包、包节点订购与完整 React Web 控制台，可按需搭配部署独立仓库 [**`scclabs/kubeport-cloud`**](https://github.com/scclabs/kubeport-cloud)。
 
 > 若您正在准备单集群的底层 GPU/RDMA 驱动、存储 CSI、Cilium、Kueue 调度组件及 `charts/kp-cluster` 算力底座安装细节，请参阅 [部署指南（二）：单集群基础设施环境准备与 `charts/kp-cluster` 算力底座部署指南](./operator-integration.md)。
 
@@ -121,7 +121,7 @@ kpctl --context prod devbox list     # 单次命令切换至 prod 上下文
 - **身份、认证与元数据**：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET\|POST /v1/auth/verify`、`GET /.well-known/jwks.json`、`POST /v1/sts/token`（支持 `kubeport-cloud` 经 Trusted JWKS 签发的 60s 委派 JWT）；
 - **集群概览与离散容量**：`GET /v1/overview`、`GET /v1/inventory`；
 - **工作空间、网关与全量资源编排**：`GET\|POST /v1/workspaces`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`GET\|POST /v1/workspaces/{workspace}/{collection}`、`GET\|DELETE /v1/workspaces/{workspace}/{collection}/{name}`（声明式变更请调用 **`POST /v1/apply`** Server-Side Apply；支持 `sshgateways`/`httpgateways`/`sshroutes`/`gatewayroutes`/`networkaccesspolicies`、`resourcepools` 及全部 31 个 CRD 集合）及状态动作（`:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:commitImage`、`:exec`、`:enable`、`:disable`）；
-- **纯物理计量流水查询**：`GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{workspace}/metering`、`GET /v1/workspaces/{workspace}/meteringRecords`（严格零定价，支持 `?from=&to=&metric=&page_size=&page_token=` 与 `externalLabels` 透传；商业计费/钱包/用户管理详见 [`kubeport-cloud/`](../../kubeport-cloud/README.md)）。
+- **纯物理计量流水查询**：`GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{workspace}/metering`、`GET /v1/workspaces/{workspace}/meteringRecords`（严格零定价，支持 `?from=&to=&metric=&page_size=&page_token=` 与 `externalLabels` 透传；商业计费/钱包/用户管理详见 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)）。
 
 ---
 

@@ -13,7 +13,7 @@ helm upgrade --install kp charts/kp-cluster \
   --set api.keysSecret=kp-api-keys
 ```
 
-Customize `api.rbac.allowedAPIGroups` in `values.yaml` to match the CRD API groups installed in your cluster (defaults include `workspace.wutz.dev`, `devpilot.wutz.dev`, `sshgateway.wutz.dev`, `fileserver.wutz.dev`, `metering.wutz.dev`, `trainpilot.wutz.dev`, `imagebuild.wutz.dev`, `modeldock.wutz.dev`, `inferpilot.wutz.dev`, `volumetrash.wutz.dev`, `kueue.x-k8s.io`, `leaderworkerset.x-k8s.io`, `gateway.networking.k8s.io`, `apps`, `batch`).
+Customize `api.rbac.allowedAPIGroups` in `values.yaml` to match the CRD API groups installed in your cluster (defaults include `workspace.wutz.dev`, `devpilot.wutz.dev`, `sshgateway.wutz.dev`, `fileserver.wutz.dev`, `metering.wutz.dev`, `trainpilot.wutz.dev`, `imagebuild.wutz.dev`, `modeldock.wutz.dev`, `inferpilot.wutz.dev`, `volumetrash.wutz.dev`, `kueue.x-k8s.io`, `leaderworkerset.x-k8s.io`, `gateway.networking.k8s.io`, `apps`, `batch`). See [Subprojects & Open-Source Ecosystem](../architecture/ecosystem.md) for repository links and component roles.
 
 Local development mode against a kubeconfig context:
 

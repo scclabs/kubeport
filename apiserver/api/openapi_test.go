@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 // TestEveryKindIsDocumented is the property the generated document exists
@@ -285,6 +286,107 @@ func TestOpenAPITagGroupsAndExamples(t *testing.T) {
 		}
 		if ks["example"] == nil {
 			t.Errorf("%s schema missing example", k.Kind)
+		}
+	}
+}
+
+func TestCreateAndPatchSchemasOmitContextEnvelope(t *testing.T) {
+	doc := Build()
+	paths := doc["paths"].(map[string]any)
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		entry, _ := schema.Lookup(k.Kind)
+		v1Base := "/v1/" + k.Plural
+		if k.Namespaced {
+			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
+		}
+
+		// POST collection must reference <Kind>CreateRequest.
+		createSchemaRef := paths[v1Base].(map[string]any)["post"].(map[string]any)["requestBody"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["$ref"]
+		wantCreateRef := "#/components/schemas/" + k.Kind + "CreateRequest"
+		if createSchemaRef != wantCreateRef {
+			t.Fatalf("%s POST requestBody schema = %v, want %s", k.Kind, createSchemaRef, wantCreateRef)
+		}
+		createSchema, ok := schemas[k.Kind+"CreateRequest"].(map[string]any)
+		if !ok {
+			t.Fatalf("%sCreateRequest schema missing", k.Kind)
+		}
+		createProps := createSchema["properties"].(map[string]any)
+		if _, hasName := createProps["name"]; !hasName {
+			t.Errorf("%sCreateRequest missing name property", k.Kind)
+		}
+		forbiddenCreate := []string{"metadata", "apiVersion"}
+		if _, hasSpecKind := entry.Spec["kind"]; !hasSpecKind {
+			forbiddenCreate = append(forbiddenCreate, "kind")
+		}
+		if k.Namespaced || entry.Spec["namespace"].Type == "" {
+			forbiddenCreate = append(forbiddenCreate, "namespace")
+		}
+		for _, forbidden := range forbiddenCreate {
+			if _, has := createProps[forbidden]; has {
+				t.Errorf("%sCreateRequest properties must not contain %q", k.Kind, forbidden)
+			}
+		}
+		createEx, _ := createSchema["example"].(map[string]any)
+		if createEx == nil || createEx["name"] == "" {
+			t.Errorf("%sCreateRequest example missing name: %+v", k.Kind, createSchema["example"])
+		}
+		for _, forbidden := range forbiddenCreate {
+			if _, has := createEx[forbidden]; has {
+				t.Errorf("%sCreateRequest example must not contain %q: %+v", k.Kind, forbidden, createEx)
+			}
+		}
+		if k.Namespaced {
+			if _, hasWS := createProps["workspace"]; hasWS {
+				t.Errorf("%sCreateRequest properties must not contain context-bound workspace", k.Kind)
+			}
+			if _, hasWS := createEx["workspace"]; hasWS {
+				t.Errorf("%sCreateRequest example must not contain context-bound workspace: %+v", k.Kind, createEx)
+			}
+			if reqList, _ := createSchema["required"].([]string); len(reqList) > 0 {
+				for _, rf := range reqList {
+					if rf == "workspace" {
+						t.Errorf("%sCreateRequest required list must not include workspace", k.Kind)
+					}
+				}
+			}
+		}
+
+		// PATCH item must reference <Kind>PatchRequest.
+		patchSchemaRef := paths[v1Base+"/{name}"].(map[string]any)["patch"].(map[string]any)["requestBody"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["$ref"]
+		wantPatchRef := "#/components/schemas/" + k.Kind + "PatchRequest"
+		if patchSchemaRef != wantPatchRef {
+			t.Fatalf("%s PATCH requestBody schema = %v, want %s", k.Kind, patchSchemaRef, wantPatchRef)
+		}
+		patchSchema, ok := schemas[k.Kind+"PatchRequest"].(map[string]any)
+		if !ok {
+			t.Fatalf("%sPatchRequest schema missing", k.Kind)
+		}
+		patchProps := patchSchema["properties"].(map[string]any)
+		if metaObj, hasMeta := patchProps["metadata"].(map[string]any); hasMeta {
+			metaProps := metaObj["properties"].(map[string]any)
+			for _, forbidden := range []string{"name", "namespace"} {
+				if _, has := metaProps[forbidden]; has {
+					t.Errorf("%sPatchRequest.metadata must not allow %q", k.Kind, forbidden)
+				}
+			}
+		}
+		if k.Namespaced {
+			patchSpecProps := patchProps["spec"].(map[string]any)["properties"].(map[string]any)
+			if _, hasWS := patchSpecProps["workspace"]; hasWS {
+				t.Errorf("%sPatchRequest.spec must not expose workspace", k.Kind)
+			}
+		}
+		patchEx, _ := patchSchema["example"].(map[string]any)
+		if _, hasMeta := patchEx["metadata"]; hasMeta {
+			t.Errorf("%sPatchRequest example must not include metadata: %+v", k.Kind, patchEx)
+		}
+		if exSpec, _ := patchEx["spec"].(map[string]any); k.Namespaced && exSpec != nil {
+			if _, hasWS := exSpec["workspace"]; hasWS {
+				t.Errorf("%sPatchRequest.example.spec must not include workspace: %+v", k.Kind, patchEx)
+			}
 		}
 	}
 }

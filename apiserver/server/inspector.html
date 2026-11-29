@@ -2568,7 +2568,7 @@ function renderDetailSubtab() {
 
     const hasBody = !!ep.requestBody || ['POST', 'PUT', 'PATCH'].includes(ep.method);
     const jsonSchema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
-    const defaultBody = jsonSchema ? JSON.stringify(exampleFromSchema(jsonSchema), null, 2) : '';
+    const defaultBody = jsonSchema ? JSON.stringify(exampleForEndpoint(ep, jsonSchema), null, 2) : '';
     const lastResp = state.epResponses.get(ep.id);
 
     host.innerHTML = `
@@ -2771,13 +2771,43 @@ function pickActionChip(idx, action) {
   }
 }
 
+function activeEndpointWorkspace(ep) {
+  if (ep && ep.parameters) {
+    const inputs = document.querySelectorAll('.ep-param-in');
+    for (const inp of inputs) {
+      const idx = Number(inp.getAttribute('data-p-idx'));
+      const p = ep.parameters[idx];
+      if (p && (p.name === 'workspace' || p.name === 'X-Kubeport-Workspace') && inp.value.trim()) {
+        return inp.value.trim();
+      }
+    }
+  }
+  return store.ws || (state.workspaces[0] && state.workspaces[0].name) || '';
+}
+
+function exampleForEndpoint(ep, schema) {
+  const base = exampleFromSchema(schema);
+  if (base === null || base === undefined) return base;
+  const ex = JSON.parse(JSON.stringify(base));
+  const ws = activeEndpointWorkspace(ep);
+  if (ws) {
+    if (ep && ep.path === '/v1/apply' && ex && typeof ex.manifest === 'string') {
+      ex.manifest = ex.manifest.replace(/(\bnamespace:\s*)default\b/, `$1${ws}`);
+    }
+    if (ex && typeof ex === 'object' && typeof ex.workspace === 'string' && ex.workspace === 'default') {
+      ex.workspace = ws;
+    }
+  }
+  return ex;
+}
+
 function fillBodyExample() {
   const ep = state.epById.get(state.selectedEpId);
   const el = document.getElementById('ep-try-body');
   if (!ep || !el) return;
   const schema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
   if (schema) {
-    el.value = JSON.stringify(exampleFromSchema(schema), null, 2);
+    el.value = JSON.stringify(exampleForEndpoint(ep, schema), null, 2);
     validateTryBody();
   }
 }

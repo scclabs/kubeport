@@ -394,3 +394,49 @@ func TestDevBoxDirectCreateResizeAndQueueValidation(t *testing.T) {
 		t.Fatalf("expected commitImage to inherit status.activeImage, got %v", ibSpec["baseImage"])
 	}
 }
+
+func TestCreateFlatBodyStripsNamespaceAndFillsWorkspace(t *testing.T) {
+	var created map[string]any
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/workspaces/team-a" {
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-a"}}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/apis/train.scclabs.dev/v1alpha1/namespaces/team-a/trainjobs" {
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Errorf("decode created trainjob: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(created)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer kube.Close()
+
+	s := newStandaloneTestServer(t, kube.URL)
+	handler := server.New(s.Routes(), s.log).Handler()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/trainjobs",
+		strings.NewReader(`{"name":"tj-flat","namespace":"default","framework":"Torchrun","image":"pytorch:2.5","workers":2,"instanceType":"cpu-2c4g"}`))
+	req.Header.Set("Authorization", "Bearer "+testSecret)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST trainjob = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	meta, _ := created["metadata"].(map[string]any)
+	if meta["name"] != "tj-flat" || meta["namespace"] != "team-a" {
+		t.Fatalf("unexpected metadata: %+v", meta)
+	}
+	spec, _ := created["spec"].(map[string]any)
+	if spec["workspace"] != "team-a" {
+		t.Fatalf("expected auto-filled spec.workspace=team-a, got %+v", spec)
+	}
+	if _, leakedNS := spec["namespace"]; leakedNS {
+		t.Fatalf("flat namespace must not leak into spec.namespace, got %+v", spec)
+	}
+}

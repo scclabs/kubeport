@@ -1,16 +1,16 @@
-# KubePort Documentation
+# KubePort 文档索引
 
-Documentation for the stateless `kp-apiserver` API gateway, `kpctl` CLI / MCP server, and `charts/kp-cluster` Helm chart:
+本目录包含无状态 `kp-apiserver` API 网关、`kpctl` CLI / MCP 客户端以及 `charts/kp-cluster` Helm Chart 的全部架构、设计与操作指南：
 
-- Architecture
-  - [Overview](./architecture/overview.md)
-  - [Subprojects & Open-Source Ecosystem](./architecture/ecosystem.md)
-  - [Security & Authorization Model](./architecture/security-and-admission.md)
-- Design
-  - [API Server, Discovery, & Clients (`apiserver` & `cli`)](./design/apiserver-and-clients.md)
-- Deployment & Integration
-  - [Single-Cluster Deployment Guide](./deployment/standalone-and-demo.md)
-  - [REST API Integration Reference (`/v1`)](./deployment/api-integration-reference.md)
-- User Guide
-  - [Quickstart (`kpctl` & MCP)](./user-guide/quickstart.md)
-  - [Logs, Exec & Diagnostics](./user-guide/observability-and-diagnostics.md)
+- 架构设计
+  - [系统架构总览](./architecture/overview.md)
+  - [子项目与开源生态目录](./architecture/ecosystem.md)
+  - [安全与鉴权模型](./architecture/security-and-admission.md)
+- 详细设计
+  - [API Server、动态发现与客户端设计（`apiserver` & `cli`）](./design/apiserver-and-clients.md)
+- 部署与集成
+  - [单集群部署指南](./deployment/standalone-and-demo.md)
+  - [REST API 集成参考（`/v1`）](./deployment/api-integration-reference.md)
+- 用户指南
+  - [快速上手（`kpctl` & MCP）](./user-guide/quickstart.md)
+  - [日志、容器执行与诊断](./user-guide/observability-and-diagnostics.md)

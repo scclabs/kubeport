@@ -1,15 +1,15 @@
-# Logs, Exec & Diagnostics
+# 日志、容器执行与诊断
 
-`kpctl` and `kp-apiserver` support diagnostics on both raw `Pod`s and higher-level CRDs (`DevBox`, `TrainTask`, `InferenceService`, etc.):
+`kpctl` 与 `kp-apiserver` 支持直接对裸 `Pod` 以及更高层级 CRD（如 `DevBox`、`TrainTask`、`InferenceService` 等）执行日志跟踪与容器内命令执行：
 
-- **Logs**:
+- **日志流（`:logs`）**：
   ```bash
   kpctl logs pod/worker-0 -n team-a --tail 200 --previous
   kpctl logs devbox/my-box -n team-a --follow
   ```
-- **Non-interactive Exec**:
+- **非交互式命令执行（`:exec`）**：
   ```bash
   kpctl exec pod/worker-0 -n team-a -- nvidia-smi
-  kpctl exec trainjob/run-1 -n team-a --rank 0 -- ps aux
+  kpctl exec traintask/run-1 -n team-a --rank 0 -- ps aux
   ```
-- **Server Resolution**: `kp-apiserver` automatically traverses up to 2 levels of Kubernetes `ownerReferences` and standard rank/job labels to locate target Pods cleanly.
+- **服务端解析机制**：`kp-apiserver` 自动沿 Kubernetes `ownerReferences` 最多向下溯源 2 层，并结合标准 Rank/Workload 标签精确匹配目标 Pod。

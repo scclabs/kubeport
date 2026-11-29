@@ -17,7 +17,7 @@
   - 内置 STDIO MCP Server（`kpctl mcp serve`），暴露 `kp_kinds`、`kp_schema`、`kp_list`、`kp_get`、`kp_apply`、`kp_delete`、`kp_action`、`kp_logs`、`kp_exec` 共 9 个标准化工具。
 - **解耦的自治 Operator 生态**：
   - 所有核心集群能力由独立仓库中的自治 Operator（`workspace`、`devpilot`、`sshgateway`、`fileserver`、`kubemeter`、`trainpilot`、`imagebuild`、`modeldock`、`inferpilot`、`volumetrash`）在集群内独立调谐各自 `*.wutz.dev/v1alpha1` CRD，并由 `kp-apiserver` 自动发现暴露。
-  - 多集群联邦聚合、统一商业 IAM、工作空间钱包与计费结算以及 React 管理控制台位于独立仓库 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)。
+  - 多集群联邦聚合、统一商业 IAM、工作空间钱包与计费结算以及 React 管理控制台位于独立私有仓库 `scclabs/kubeport-cloud`。
 
 ## 子项目与开源生态
 
@@ -27,7 +27,7 @@
 
 | 子项目 / 组件 | 仓库链接 | API Group / 角色 | 用途说明 |
 | --- | --- | --- | --- |
-| `kubeport-cloud` | [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud) | 多集群控制面 | 多集群联邦聚合、统一 IAM 与 Ed25519 JWKS 委派、工作空间钱包/扣费、GPU 配额订购、AI Gateway 与 Web 控制台 |
+| `kubeport-cloud` | `scclabs/kubeport-cloud`（私有仓库） | 多集群控制面 | 多集群联邦聚合、统一 IAM 与 Ed25519 JWKS 委派、工作空间钱包/扣费、GPU 配额订购、AI Gateway 与 Web 控制台 |
 | `workspace` | [`wutz/workspace`](https://github.com/wutz/workspace) | `workspace.wutz.dev/v1alpha1` | 多租户命名空间编排、`ResourceQuota`/`LimitRange`、Cilium/`NetworkPolicy` 隔离、Kueue 队列、共享 RWX 存储与公共数据集 |
 | `devpilot` | [`wutz/devpilot`](https://github.com/wutz/devpilot) | `devpilot.wutz.dev/v1alpha1` | 交互式容器开发环境（`DevBox`/`Environment`/`DevImage`），支持停止时 containerd 快照固化、PVC `subPath` 持久化与基础镜像重基 |
 | `sshgateway` | [`wutz/sshgateway`](https://github.com/wutz/sshgateway) | `sshgateway.wutz.dev/v1alpha1` | 基于 [`sshpiper`](https://github.com/tg123/sshpiper) 的多租户 SSH 反向代理网关，支持公钥路由、源 IP CIDR ACL 与真实客户端 IP 透传 |

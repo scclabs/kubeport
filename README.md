@@ -66,7 +66,7 @@ helm template kp charts/kp-cluster -n kubeport-system >/dev/null
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.1 \
+  --version 0.2.2 \
   --namespace kubeport-system --create-namespace \
   --set api.clusterName=local \
   --set api.keysSecret=kp-api-keys \

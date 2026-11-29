@@ -20,48 +20,12 @@
 package cmd
 
 import (
-	"context"
-	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/kubeport/cli/ui"
 )
-
-// waitFor polls a predicate until it holds or the timeout elapses.
-//
-// It exists so agents never hand-roll `sleep`/`while` Bash loops: --wait is
-// the supported, bounded way to block on a terminal state.
-func waitFor(ctx context.Context, timeout time.Duration, describe string, probe func(context.Context) (done bool, state any, err error)) (any, error) {
-	deadline := time.Now().Add(timeout)
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-
-	interval := 500 * time.Millisecond
-	for {
-		done, state, err := probe(ctx)
-		if err != nil {
-			return state, err
-		}
-		if done {
-			return state, nil
-		}
-		select {
-		case <-ctx.Done():
-			return state, &ui.Error{
-				Code:    "WAIT_TIMEOUT",
-				Message: fmt.Sprintf("timed out waiting for %s after %s", describe, timeout),
-				Hint:    "increase --timeout or check `kpctl` against the cluster directly",
-			}
-		case <-time.After(interval):
-		}
-		if interval < 3*time.Second {
-			interval *= 2
-		}
-	}
-}
 
 // emit renders v with the active output format.
 func emit(a *ui.Attributes, v any) error {

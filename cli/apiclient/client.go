@@ -24,6 +24,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	stdpath "path"
 	"strings"
 	"time"
 
@@ -34,6 +36,7 @@ import (
 type Client struct {
 	ServerURL string
 	APIKey    string
+	Namespace string
 	Workspace string
 	// IdempotencyKey is sent as Idempotency-Key, which kp-apiserver honors for
 	// 24h replay protection and records as an annotation on creates/applies.
@@ -52,7 +55,7 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 	if _, _, err := a.ResolveContext(cfg); err != nil {
 		return nil, err
 	}
-	serverURL, apiKey, workspace := a.Effective(cfg)
+	serverURL, apiKey, namespace := a.Effective(cfg)
 	if serverURL == "" {
 		return nil, &ui.Error{
 			Code:    "NO_SERVER_URL",
@@ -63,14 +66,105 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 	return &Client{
 		ServerURL:      strings.TrimRight(serverURL, "/"),
 		APIKey:         apiKey,
-		Workspace:      workspace,
+		Namespace:      namespace,
+		Workspace:      namespace,
 		IdempotencyKey: a.IdempotencyKey,
 		http:           &http.Client{Timeout: 60 * time.Second},
 	}, nil
 }
 
+// TargetNamespace returns the client's effective target namespace.
+func (c *Client) TargetNamespace() string {
+	if c == nil {
+		return ""
+	}
+	if c.Namespace != "" {
+		return c.Namespace
+	}
+	return c.Workspace
+}
+
+// URLPrefix returns `/v1/namespaces/<ns>` when a namespace is active, else `/v1`.
+func (c *Client) URLPrefix() string {
+	if ns := c.TargetNamespace(); ns != "" {
+		return "/v1/namespaces/" + url.PathEscape(ns)
+	}
+	return "/v1"
+}
+
+// NamespacedPath builds `/v1/namespaces/<ns>/<segments...>` when namespaced is true
+// and a target namespace is configured, or `/v1/<segments...>` otherwise.
+func (c *Client) NamespacedPath(namespaced bool, segments ...string) string {
+	clean := make([]string, 0, len(segments))
+	for _, s := range segments {
+		if s == "" {
+			continue
+		}
+		clean = append(clean, url.PathEscape(s))
+	}
+	base := "/v1"
+	if namespaced {
+		base = c.URLPrefix()
+	}
+	if len(clean) == 0 {
+		return base
+	}
+	return base + "/" + stdpath.Join(clean...)
+}
+
+// DoRaw sends raw bytes (such as application/yaml) and decodes JSON into out.
+func (c *Client) DoRaw(ctx context.Context, method, reqPath string, rawBody []byte, contentType string, out any) error {
+	var reader io.Reader
+	if rawBody != nil {
+		reader = bytes.NewReader(rawBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.ServerURL+reqPath, reader)
+	if err != nil {
+		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
+	}
+	req.Header.Set("Accept", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	c.decorate(req)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return &ui.Error{
+			Code:      "SERVER_UNREACHABLE",
+			Message:   err.Error(),
+			Hint:      "check VPN / DNS for " + c.ServerURL,
+			Retryable: true,
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
+	}
+	if resp.StatusCode >= 300 {
+		var apiErr ui.Error
+		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Code != "" {
+			return &apiErr
+		}
+		return &ui.Error{
+			Code:      "HTTP_" + strings.ReplaceAll(resp.Status, " ", "_"),
+			Message:   strings.TrimSpace(string(raw)),
+			Retryable: resp.StatusCode >= 500,
+		}
+	}
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return &ui.Error{Code: "DECODE_FAILED", Message: err.Error()}
+	}
+	return nil
+}
+
 // Do performs one API call, decoding into out and mapping failures to *ui.Error.
-func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+func (c *Client) Do(ctx context.Context, method, reqPath string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -80,7 +174,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		reader = bytes.NewReader(raw)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.ServerURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, c.ServerURL+reqPath, reader)
 	if err != nil {
 		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
 	}
@@ -127,23 +221,23 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 }
 
 // Get is a convenience wrapper for GET requests.
-func (c *Client) Get(ctx context.Context, path string, out any) error {
-	return c.Do(ctx, http.MethodGet, path, nil, out)
+func (c *Client) Get(ctx context.Context, reqPath string, out any) error {
+	return c.Do(ctx, http.MethodGet, reqPath, nil, out)
 }
 
 // Post is a convenience wrapper for POST requests.
-func (c *Client) Post(ctx context.Context, path string, body, out any) error {
-	return c.Do(ctx, http.MethodPost, path, body, out)
+func (c *Client) Post(ctx context.Context, reqPath string, body, out any) error {
+	return c.Do(ctx, http.MethodPost, reqPath, body, out)
 }
 
 // Patch is a convenience wrapper for PATCH requests.
-func (c *Client) Patch(ctx context.Context, path string, body, out any) error {
-	return c.Do(ctx, http.MethodPatch, path, body, out)
+func (c *Client) Patch(ctx context.Context, reqPath string, body, out any) error {
+	return c.Do(ctx, http.MethodPatch, reqPath, body, out)
 }
 
 // Delete is a convenience wrapper for DELETE requests.
-func (c *Client) Delete(ctx context.Context, path string, out any) error {
-	return c.Do(ctx, http.MethodDelete, path, nil, out)
+func (c *Client) Delete(ctx context.Context, reqPath string, out any) error {
+	return c.Do(ctx, http.MethodDelete, reqPath, nil, out)
 }
 
 // Stream performs a request whose response is consumed as a byte stream.
@@ -153,8 +247,8 @@ func (c *Client) Delete(ctx context.Context, path string, out any) error {
 // arrives, never through the client's heap. The caller closes the response.
 // The http.Client carries no timeout for the same reason — a long download is
 // progress, not a hang — so cancellation comes from ctx.
-func (c *Client) Stream(ctx context.Context, method, path string, body io.Reader, contentType string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.ServerURL+path, body)
+func (c *Client) Stream(ctx context.Context, method, reqPath string, body io.Reader, contentType string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.ServerURL+reqPath, body)
 	if err != nil {
 		return nil, &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
 	}
@@ -195,8 +289,9 @@ func (c *Client) decorate(req *http.Request) {
 	if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
-	if c.Workspace != "" {
-		req.Header.Set("X-Kubeport-Workspace", c.Workspace)
+	if ns := c.TargetNamespace(); ns != "" {
+		req.Header.Set("X-Kubeport-Namespace", ns)
+		req.Header.Set("X-Kubeport-Workspace", ns)
 	}
 	if c.IdempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", c.IdempotencyKey)

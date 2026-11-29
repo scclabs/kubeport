@@ -16,19 +16,24 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/apiserver"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 func main() {
 	var (
+		kubeconfig         = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
 		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
 		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
 		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
@@ -39,6 +44,7 @@ func main() {
 		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
 		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
 		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		allowRawPods       = flag.Bool("allow-raw-pods", envBoolOr("KP_APISERVER_ALLOW_RAW_PODS", false), "allow POST/PATCH/DELETE on core v1 Pods (reads, :logs, and :exec remain enabled)")
 		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
 		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
@@ -54,9 +60,12 @@ func main() {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log)
-	ctrl.SetLogger(zap.New(zap.UseDevMode(*debug), zap.WriteTo(os.Stderr)))
 
-	cfg := ctrl.GetConfigOrDie()
+	cfg, err := loadKubeConfig(*kubeconfig)
+	if err != nil {
+		log.Error("unable to load kubernetes config", "err", err)
+		os.Exit(1)
+	}
 
 	// STS signing key accepts either inline PEM (from an env Secret) or a file path.
 	var stsSigningKey []byte
@@ -85,6 +94,7 @@ func main() {
 		KeysFile:           *keysFile,
 		ConsoleURL:         *externalURL,
 		AllowAnonymous:     *anon,
+		AllowRawPods:       *allowRawPods,
 		STSSigningKey:      stsSigningKey,
 		BrandName:          *brandName,
 		CLIBinary:          *cliBinary,
@@ -95,13 +105,39 @@ func main() {
 		log.Error("unable to build apiserver", "err", err)
 		os.Exit(1)
 	}
-	log.Info("starting kp-apiserver", "version", apiserver.Version, "cluster", *clusterName)
-	err = s.Start(ctrl.SetupSignalHandler())
+	log.Info("starting kp-apiserver",
+		"version", versionOrFallback(),
+		"commit", version.Commit,
+		"buildDate", version.BuildDate,
+		"cluster", *clusterName,
+	)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = s.Start(ctx)
+	stop()
 	_ = s.Close()
 	if err != nil {
 		log.Error("apiserver exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+func versionOrFallback() string {
+	if version.Version != "" && version.Version != "dev" {
+		return version.Version
+	}
+	return apiserver.Version
+}
+
+func loadKubeConfig(kubeconfig string) (*rest.Config, error) {
+	if strings.TrimSpace(kubeconfig) != "" {
+		return clientcmd.BuildConfigFromFlags("", kubeconfig)
+	}
+	if cfg, err := rest.InClusterConfig(); err == nil {
+		return cfg, nil
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 }
 
 func envOr(key, fallback string) string {

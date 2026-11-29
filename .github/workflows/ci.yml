@@ -1,21 +1,5 @@
-# Continuous integration: prove the tree is buildable, testable, lint-clean and
-# within its own architecture rules before anything is published.
-#
-# Three go-side tiers, each in its own job so they fail independently and the
-# fast ones finish first:
-#
-#   go / apis / lint         compile, unit tests, generated-file drift, arch
-#                            firewall. No cluster.
-#   integration              envtest: a real kube-apiserver+etcd with the CRDs
-#                            the chart ships. Cluster, but no kubelet and no
-#                            RBAC enforcement — hence the tier below.
-#   e2e                      kind + Helm + the operator image built from this
-#                            commit + fixtures, asserted on status. This is the
-#                            only tier that sees the chart's ClusterRole.
-#
-# The three test tiers are selected by build tags (see the Makefile), not by
-# t.Skip, so "unit" cannot silently start running a control plane and
-# "integration" cannot silently select nothing.
+# Continuous integration: prove stateless kp-apiserver, kpctl, and charts/kp-cluster
+# build, pass unit/boundary tests, lint cleanly, and render valid Helm manifests.
 name: ci
 
 on:
@@ -25,11 +9,6 @@ on:
 permissions:
   contents: read
 
-# Every module path here is github.com/scclabs/*, which the public proxy does
-# not serve. Without this, a step that resolves the module graph from scratch —
-# a fresh cache, a `go install`, the release build — reaches proxy.golang.org
-# and 404s. The repo is go-gettable only through its own module path, so this
-# is the same setting consumers are told to use.
 env:
   GOPRIVATE: github.com/scclabs/*
 
@@ -48,51 +27,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # The bz1 runner image has no make; GitHub-hosted images do, so the
-      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
       - name: install make
         run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
-      - name: vet
-        run: make vet
-      - name: generate and verify
-        # `make verify` re-runs controller-gen and fails on any diff, which is
-        # the same check as the old inline block but with the Makefile's list
-        # of controller-gen-owned paths, so it cannot drift from `make
-        # generate`'s output set.
+      - name: verify
         run: make verify
-      - name: unit tests
-        run: make test
-      - name: architecture boundary
-        run: go test ./test/boundary -run . -v
-
-  # The API module is published for external SDKs, so it must build, test and
-  # vet on its own — from inside apis/, not through the root module's ./...
-  # which stops at the nested go.mod. Its dependency graph is kept small on
-  # purpose: an SDK should get CRD types, not controller-runtime.
-  apis:
-    runs-on: bz1
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: apis
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: apis/go.mod
-          cache: false
-      - name: vet
-        run: go vet ./...
       - name: build
-        run: go build ./...
-      - name: test
-        run: go test ./...
-      - name: no controller-runtime
-        run: |
-          if go list -deps ./... | grep -E 'sigs\.k8s\.io/controller-runtime|k8s\.io/client-go'; then
-            echo "apis must not depend on controller-runtime or client-go"
-            exit 1
-          fi
+        run: make build
+      - name: unit and boundary tests
+        run: make test
 
   lint:
     runs-on: bz1
@@ -103,169 +45,25 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # The bz1 runner image has no make; GitHub-hosted images do, so the
-      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
       - name: install make
         run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
-      # Puts golangci-lint on PATH without running it.
-      #
-      # v7 is required, not preferred: the action's v6 refuses a v2.x release
-      # ("invalid version string", since v2 binaries changed the version
-      # scheme), and the config here is a v2 one. Pinning the action below the
-      # linter is how a green local `make lint` and a red CI job diverge.
       - uses: golangci/golangci-lint-action@v7
         with:
           version: v2.13.1
           install-mode: binary
           skip-cache: true
-      # `make lint` is two passes: the root module, then apis/, because a
-      # nested module is invisible to a `./...` sweep from above it. The
-      # build-tags in .golangci.yml make it cover the integration and e2e
-      # files too, which are otherwise not compiled during lint at all.
       - name: lint
         run: make lint
 
-  # envtest: reconciler + real apiserver + the chart's CRDs, no kubelet.
-  # Catches everything except RBAC (envtest's identity is cluster-admin) and
-  # anything that needs a scheduler — those are the e2e job's reason to exist.
-  integration:
+  helm:
     runs-on: bz1
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-      # The bz1 runner image has no make; GitHub-hosted images do, so the
-      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
-      - name: install make
-        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
-      # CRDs come from charts/kp-cluster/crds, which `make test-integration`
-      # regenerates first, so the suite always loads the manifests this commit
-      # would ship rather than a stale copy.
-      - name: integration (envtest)
-        run: make test-integration
-      # A skipped test is reported as `ok`. Assert that the control plane
-      # actually started: testenv.Start skips, rather than fails, when
-      # KUBEBUILDER_ASSETS is unusable, so without this check a broken asset
-      # download would look like a green suite that ran nothing. Scoped to this
-      # package's tests so an unrelated SKIP elsewhere cannot satisfy it.
-      - name: assert the control plane actually ran
-        run: |
-          set -o pipefail
-          # Absolute paths: setup-envtest echoes --bin-dir back verbatim, and go
-          # test runs each binary from the package directory, so a relative
-          # asset path that works at the repo root fails inside ./modules/...
-          KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.34.1 --bin-dir "$GITHUB_WORKSPACE/bin" -p path)" \
-            go test -tags=integration -count=1 -v ./modules/workspace/controller 2>&1 | tee /tmp/integration.log
-          grep -q -- '--- PASS: TestWorkspaceMaterializesTenant' /tmp/integration.log
-          if grep -q -- '--- SKIP' /tmp/integration.log; then
-            echo "integration tests skipped: KUBEBUILDER_ASSETS was not usable"
-            exit 1
-          fi
-
-  # kind inside the runner: the chart, the image and the RBAC rules together.
-  # This is the only job that can catch a missing rule in the chart's
-  # ClusterRole — the failure mode that leaves a Workspace in Pending forever
-  # while envtest, whose identity is cluster-admin, reports green.
-  e2e:
-    name: e2e (kind)
-    runs-on: bz1
-    # Deliberately tight. A chart change that breaks reconciliation fails in
-    # minutes; a job that hangs waiting on a pod should fail at the timeout,
-    # not hold a runner for the default six hours.
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
-      # bz1 runners have no kubectl (ubuntu-latest does). The driver and the
-      # diagnostics below both call it, so install it explicitly.
-      - uses: azure/setup-kubectl@v4
-        with:
-          version: v1.34.1
-      # The cluster is created here, not inside the driver, so "cluster did
-      # not come up" is its own step with its own log. The driver then treats
-      # it as an external cluster: it installs the chart and deletes nothing.
-      - name: create kind cluster
-        uses: helm/kind-action@v1
-        with:
-          version: v0.27.0
-          cluster_name: kubeport-e2e
-          # A control plane plus three tenant workers. The control plane runs
-          # the platform; the workers exist to run tenant pods. A single-node
-          # cluster has no core left to hand out once the API server,
-          # kube-system, local-path and the operator are placed, so the
-          # fixture's 1-core flavor never schedules — and since a full-core pod
-          # never shares a two-core node with a second one, the loop's three
-          # resident tenant pods (devbox, training worker, serving replica)
-          # need a node each. The file carries the reasoning and the label the
-          # fixture's InstanceType selects on.
-          config: hack/e2e/kind-config.yaml
-      - name: point the driver at it
-        run: echo "KP_E2E_KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
-      # hack/e2e/run.sh owns the budget and exits 0 with a SKIP line when the
-      # remaining time cannot cover a phase. The Go test's own budget is set
-      # from what is left, so the two cannot disagree.
-      - name: e2e
-        env:
-          E2E_BUDGET: 12m
-          # kind shares the runner's docker daemon, so `kind load` is needed.
-          IMAGE_LOAD: "1"
+      - name: lint and render kp-cluster chart
         run: |
-          set -o pipefail
-          hack/e2e/run.sh 2>&1 | tee /tmp/e2e.log
-      # Everything below is written to one file and uploaded, because the
-      # runner is destroyed with the cluster: a diagnostic that only reaches
-      # the step log is gone the moment the job scrolls past. The restart
-      # reason is the field that matters — a bare RESTARTS count says a
-      # process died without saying whether the kubelet killed it (OOMKilled,
-      # probe failure) or it exited on its own, and the operator's own log
-      # says what it was doing when that happened.
-      - name: collect diagnostics
-        if: failure()
-        run: |
-          exec > >(tee /tmp/diagnostics.log) 2>&1
-          echo '--- pods ---'
-          kubectl -n kubeport-system get pods -o wide || true
-          echo '--- pod status (why it restarted) ---'
-          kubectl -n kubeport-system get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{range .status.containerStatuses[*]}  restarts={.restartCount} lastState={.lastState} state={.state}{"\n"}{end}{end}' || true
-          echo '--- operator log (current) ---'
-          kubectl -n kubeport-system logs -l app.kubernetes.io/name=kubeport --tail=200 --all-containers || true
-          echo '--- operator log (previous container) ---'
-          kubectl -n kubeport-system logs -l app.kubernetes.io/name=kubeport --tail=300 --all-containers --previous || true
-          echo '--- operator deployment ---'
-          kubectl -n kubeport-system describe deployment -l app.kubernetes.io/name=kubeport || true
-          echo '--- tenant objects ---'
-          kubectl get namespaces -l workspace.scclabs.dev/name || true
-          kubectl get clusterroles,rolebindings -A | grep -E 'kp-|e2e' || true
-          echo '--- workspaces ---'
-          kubectl get workspaces -o yaml || true
-          echo '--- devboxes ---'
-          # -A matters: the box lives in the tenant namespace, and a bare
-          # `kubectl get devboxes` reports "No resources found in default
-          # namespace", which reads like the object was never created.
-          kubectl get devboxes -A -o wide || true
-          echo '--- workload pod ---'
-          kubectl -n e2e get pod,svc,pvc,devbox -o wide || true
-          kubectl -n e2e describe pod -l app.kubernetes.io/name=devbox || true
-          echo '--- node capacity ---'
-          kubectl get nodes -o wide || true
-          kubectl describe nodes | grep -A6 'Allocated resources' || true
-          echo '--- events ---'
-          kubectl -n kubeport-system get events --sort-by=.lastTimestamp | tail -40 || true
-          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: e2e-logs
-          path: |
-            /tmp/e2e.log
-            /tmp/diagnostics.log
-          retention-days: 7
+          helm lint charts/kp-cluster
+          helm template kp charts/kp-cluster >/dev/null

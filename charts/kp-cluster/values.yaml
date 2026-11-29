@@ -12,121 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Deployment shape:
-#   split       two operators (control plane + workloads) — the production default
-#   allInOne    one process running every module — edge clusters and dev
-deploymentMode: split
-
 image:
   registry: ghcr.io/scclabs/kubeport
   tag: ""          # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
-  # Registry hosts the image helper must reach over plain HTTP. Empty by
-  # default, because the secure answer needs no decision: naming a host
-  # downgrades that host and nothing else. The case it exists for is a registry
-  # running inside the cluster, where the only certificate available would be
-  # one the helper has no way to trust.
-  # Optional override for the kp-devbox-init binary image used to assemble the
-  # DevBox OverlayFS root disk and built-in SSH host. Empty defaults to
-  # <registry>/kp-devbox-init:<tag>.
-  devboxInitImage: ""
-  # Optional override for the GeeseFS FUSE sidecar image used when InferService
-  # attaches ObjectMount volumes. Empty uses inferpack.DefaultGeeseFSImage.
-  geesefsImage: ""
-  plaintextRegistries: []
-
-# Per-module toggles. Disabling a module skips its installer; its CRDs stay
-# installed so that objects created elsewhere do not become orphans.
-#
-# Two spellings work and mean the same thing; the `train.enabled` form is the
-# one the install docs use:
-#   --set modules.train=false      this table
-#   --set train.enabled=false      a per-module block, which wins
-modules:
-  workspace: true
-  storage: true
-  catalog: true
-  image: true
-  metering: true
-  gateway: true
-  devbox: true
-  train: true
-  infer: true
-  rl: true
-  sandbox: true
-
-operator:
-  replicas: 1
-  leaderElect: true
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
-  metricsAddr: ":8081"
-  healthAddr: ":8082"
-
-# Unified Kueue logical quota & N+1 hot-spare scheduling defaults.
-scheduling:
-  hotSpareNodes: 1
-
-# Interactive DevBox controller defaults.
-devbox:
-  # Optional cluster default StorageClass for DevBox system disk PVCs when
-  # DevBox.spec.systemDisk.storageClassName is omitted.
-  systemDiskStorageClass: ""
-
-# Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
-#
-# One agent per workspace namespace, holding that workspace's storage claims.
-# The API server reaches it through the cluster's service proxy after authorizing
-# workspace membership in kp-apiserver.
-#
-# A namespace with no volumes still gets the Service: `storage ls` then answers
-# "volume not mounted here", which is a better error than a 404 from a service
-# that was never created.
-fileagent:
-  enabled: true
-  # Fixed: the API gateway builds this address, and apis/wellknown pins the same string.
-  serviceName: kp-fileagent
-  port: 8080
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 500m
-      memory: 256Mi
-  # Each entry is one workspace namespace and the claims to mount under /volumes.
-  #   - name: team-a
-  #     volumes:
-  #       - name: lustre
-  #         claim: team-a-lustre
-  #       - name: scratch
-  #         claim: team-a-scratch
-  #         readOnly: true
-  namespaces: []
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
 
 # Stateless single-cluster REST API server and embedded Inspector (kp-apiserver).
-# Exposes /v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
-# zero-build Cluster & OpenAPI 3.1 Inspector directly against the local
-# Kubernetes API server with zero external database.
-#
-# Quick single-cluster install:
-#   helm install kp charts/kp-cluster -n kubeport-system --create-namespace \
-#     --set api.enabled=true \
-#     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
+# Discovers cluster CRDs and OpenAPI v3 schemas dynamically and serves /v1/*
+# endpoints, Ed25519 STS + JWKS, kpctl, and the zero-build OpenAPI 3.1 Inspector
+# directly against kube-apiserver with zero external database.
 api:
-  enabled: false
+  enabled: true
   # Optional image tag override for kp-apiserver (defaults to image.tag).
   imageTag: ""
   # Default to 1 replica so ephemeral STS keys remain consistent when
@@ -134,13 +30,28 @@ api:
   # scaling api.replicas > 1.
   replicas: 1
   listenAddr: ":8080"
-  # Logical cluster name reported by /v1/version.
-  # Empty defaults to .Release.Name.
+  # Logical cluster name reported by /v1/overview. Empty defaults to .Release.Name.
   clusterName: ""
   displayName: ""
   region: ""
   # Set false for a headless API-only deployment (disables the embedded / and /docs inspector).
   enableConsole: true
+  # Set true to allow direct Pod create/patch/apply mutations through kp-apiserver.
+  allowRawPods: false
+  # Configurable non-secret, non-RBAC API groups exposed by dynamic CRD discovery
+  # and granted in kp-apiserver's ClusterRole.
+  rbac:
+    allowedAPIGroups:
+      - workspace.wutz.dev
+      - devpilot.wutz.dev
+      - sshgateway.wutz.dev
+      - fileserver.wutz.dev
+      - kubemeter.wutz.dev
+      - kueue.x-k8s.io
+      - leaderworkerset.x-k8s.io
+      - gateway.networking.k8s.io
+      - apps
+      - batch
   # Authentication Secret references.
   keysSecret: ""
   keysSecretKey: keys.yaml
@@ -173,10 +84,6 @@ api:
     limits:
       cpu: "1"
       memory: 512Mi
-
-serviceAccount:
-  create: true
-  name: ""
 
 podAnnotations: {}
 nodeSelector: {}

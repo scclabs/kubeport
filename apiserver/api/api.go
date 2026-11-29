@@ -42,12 +42,13 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
-// The two routing headers a caller may set instead of threading a query
-// parameter through every path.
+// Routing headers a caller may set instead of passing namespace/cluster in the path.
 const (
 	// HeaderCluster selects the target cluster.
 	HeaderCluster = "X-Kubeport-Cluster"
-	// HeaderWorkspace selects the tenant workspace.
+	// HeaderNamespace selects the target Kubernetes namespace.
+	HeaderNamespace = "X-Kubeport-Namespace"
+	// HeaderWorkspace is kept as a compatible fallback alias for HeaderNamespace.
 	HeaderWorkspace = "X-Kubeport-Workspace"
 )
 

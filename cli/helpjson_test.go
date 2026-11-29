@@ -100,27 +100,27 @@ func docOf(c *cobra.Command) *CommandDoc {
 	return &doc
 }
 
-// TestHelpJSONLeafCommand pins the answer to `kpctl sandbox claim --help-json`:
-// the nested path, the local flag types and defaults, and the global flags
+// TestHelpJSONLeafCommand pins the answer to `kpctl logs --help-json`:
+// the command path, the local flag types and defaults, and the global flags
 // every command inherits.
 func TestHelpJSONLeafCommand(t *testing.T) {
-	doc, err := captureHelpJSON(t, "sandbox", "claim", "--help-json")
+	doc, err := captureHelpJSON(t, "logs", "--help-json")
 	if err != nil && !errors.Is(err, errHelpJSON) {
 		t.Fatalf("execute: %v", err)
 	}
-	if doc.Path != "kpctl sandbox claim" || doc.Name != "claim" {
+	if doc.Path != "kpctl logs" || doc.Name != "logs" {
 		t.Errorf("path/name = %q/%q", doc.Path, doc.Name)
 	}
 	if !doc.Runnable {
-		t.Error("claim should report runnable")
+		t.Error("logs should report runnable")
 	}
 
-	ttl := findFlag(t, &doc, "ttl")
-	if ttl.Type != "int32" {
-		t.Errorf("ttl type = %q, want int32", ttl.Type)
+	tail := findFlag(t, &doc, "tail")
+	if tail.Type != "int64" {
+		t.Errorf("tail type = %q, want int64", tail.Type)
 	}
-	if n, ok := ttl.Default.(float64); !ok || n != 1800 {
-		t.Errorf("ttl default = %v (%T), want numeric 1800", ttl.Default, ttl.Default)
+	if n, ok := tail.Default.(float64); !ok || n != 0 {
+		t.Errorf("tail default = %v (%T), want numeric 0", tail.Default, tail.Default)
 	}
 
 	// A global flag must appear on the leaf too, marked as inherited, with a
@@ -146,24 +146,24 @@ func TestHelpJSONLeafCommand(t *testing.T) {
 
 // TestHelpJSONParentCommand covers a command that only groups subcommands:
 // it lists its children and is not runnable. It also covers the argument
-// form, `kpctl sandbox --help-json claim`.
+// form, `kpctl cluster --help-json status`.
 func TestHelpJSONParentCommand(t *testing.T) {
 	for _, args := range [][]string{
-		{"sandbox", "--help-json"},
-		{"sandbox", "--help-json", "claim"},
+		{"cluster", "--help-json"},
+		{"cluster", "--help-json", "status"},
 	} {
 		doc, err := captureHelpJSON(t, args...)
 		if err != nil && !errors.Is(err, errHelpJSON) {
 			t.Fatalf("%v: execute: %v", args, err)
 		}
-		if doc.Path != "kpctl sandbox claim" && doc.Path != "kpctl sandbox" {
+		if doc.Path != "kpctl cluster status" && doc.Path != "kpctl cluster" {
 			t.Errorf("%v: path = %q", args, doc.Path)
 		}
-		if doc.Path == "kpctl sandbox" {
+		if doc.Path == "kpctl cluster" {
 			if doc.Runnable {
-				t.Error("sandbox should not be runnable")
+				t.Error("cluster should not be runnable")
 			}
-			want := []string{"claim", "claims", "download", "exec", "get", "list", "logs", "release", "upload"}
+			want := []string{"list", "status", "version"}
 			if strings.Join(doc.Subcommands, ",") != strings.Join(want, ",") {
 				t.Errorf("subcommands = %v, want %v", doc.Subcommands, want)
 			}
@@ -172,17 +172,14 @@ func TestHelpJSONParentCommand(t *testing.T) {
 }
 
 // TestHelpJSONRequiredFlag covers cobra's MarkFlagRequired state and the
-// "(required)" marker the kpctl commands use in their help text.
+// "(required)" marker in help text.
 func TestHelpJSONRequiredFlag(t *testing.T) {
-	doc, err := captureHelpJSON(t, "sandbox", "claim", "--help-json")
+	doc, err := captureHelpJSON(t, "apply", "--help-json")
 	if err != nil && !errors.Is(err, errHelpJSON) {
 		t.Fatalf("execute: %v", err)
 	}
-	if f := findFlag(t, &doc, "pool"); !f.Required {
-		t.Error(`pool should be required: its help says "(required)"`)
-	}
-	if f := findFlag(t, &doc, "ttl"); f.Required {
-		t.Error("ttl should not be required")
+	if f := findFlag(t, &doc, "file"); !f.Required {
+		t.Error(`file should be required on kpctl apply`)
 	}
 
 	// MarkFlagRequired is the other source.

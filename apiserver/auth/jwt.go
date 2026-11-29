@@ -76,13 +76,15 @@ type jwtHeader struct {
 }
 
 type trustedClaims struct {
-	Iss string `json:"iss"`
-	Sub string `json:"sub"`
-	Aud any    `json:"aud,omitempty"`
-	Exp int64  `json:"exp"`
-	Nbf int64  `json:"nbf,omitempty"`
-	Iat int64  `json:"iat,omitempty"`
-	Jti string `json:"jti,omitempty"`
+	Iss        string   `json:"iss"`
+	Sub        string   `json:"sub"`
+	Aud        any      `json:"aud,omitempty"`
+	Exp        int64    `json:"exp"`
+	Nbf        int64    `json:"nbf,omitempty"`
+	Iat        int64    `json:"iat,omitempty"`
+	Jti        string   `json:"jti,omitempty"`
+	Namespaces []string `json:"namespaces,omitempty"`
+	Workspaces []string `json:"workspaces,omitempty"`
 }
 
 func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
@@ -177,7 +179,9 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
 	return &identity.Principal{
-		User: sub,
+		User:       sub,
+		Namespaces: claims.Namespaces,
+		Workspaces: claims.Workspaces,
 	}, nil
 }
 

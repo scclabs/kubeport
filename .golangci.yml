@@ -16,13 +16,6 @@ version: "2"
 
 run:
   timeout: 5m
-  # Without these, `make lint` silently skips every tagged file: golangci-lint
-  # builds packages under the default constraints, so the envtest suite and the
-  # e2e harness would never be linted at all. Listing the tags here means the
-  # lint gate covers all three test tiers, not only the one CI runs fastest.
-  build-tags:
-    - integration
-    - e2e
 
 linters:
   default: none
@@ -49,37 +42,30 @@ linters:
     - whitespace
 
   settings:
-    # The architectural firewall from the design, §2.2.
-    #
-    # A module is a unit of ownership: it may import apis/ (the shared
-    # contract) and pkg/ (stateless libraries), and nothing else. It may not
-    # import another module, because that turns "independent module" into
-    # "distributed monolith" — a change in train would then require
-    # re-testing rl.
     depguard:
       rules:
-        modules-isolation:
-          list-mode: lax
-          files:
-            - "modules/**"
-          deny:
-            - pkg: "github.com/scclabs/kubeport/apiserver"
-              desc: >-
-                modules must never import apiserver: operators run without the
-                API server present, and apiserver is the HTTP gateway, not a library
-            - pkg: "github.com/scclabs/kubeport/modules"
-              desc: >-
-                a module may not import another module. Share the contract
-                through apis/ and behaviour through pkg/ instead.
         apiserver-isolation:
           list-mode: lax
           files:
             - "apiserver/**"
           deny:
-            - pkg: "github.com/scclabs/kubeport/modules"
+            - pkg: "github.com/scclabs/kubeport/cli"
               desc: >-
-                apiserver talks to the Kubernetes API, it does not link module
-                reconcilers directly
+                apiserver is the stateless gateway and must never depend on kpctl CLI packages
+            - pkg: "sigs.k8s.io/controller-runtime"
+              desc: >-
+                kp-apiserver uses dynamic/client-go directly and does not link controller-runtime
+        pkg-isolation:
+          list-mode: lax
+          files:
+            - "pkg/**"
+          deny:
+            - pkg: "github.com/scclabs/kubeport/apiserver"
+              desc: >-
+                pkg libraries stay below apiserver
+            - pkg: "github.com/scclabs/kubeport/cli"
+              desc: >-
+                pkg libraries stay below cli
 
     forbidigo:
       forbid:

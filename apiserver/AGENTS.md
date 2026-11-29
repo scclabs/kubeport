@@ -1,186 +1,41 @@
 # apiserver — stateless single-cluster REST API server & inspector host
 
-`kp-apiserver` serves two complementary scenarios from one stateless
-single-cluster binary and one REST-only HTTP API (`/v1`),
-deployed directly inside a compute cluster (`charts/kp-cluster` with
-`api.enabled=true`) with zero external databases, zero API-server CRDs, and
-zero reverse tunnels:
+`kp-apiserver` is a stateless single-cluster REST API server deployed inside a
+Kubernetes cluster (`charts/kp-cluster`) with zero external database, zero
+embedded operators, and zero compile-time CRD dependencies:
 
-1. **Standalone single-cluster engineering & private deployments**: hosts an
-   embedded zero-build Cluster & OpenAPI 3.1 Inspector at `/` and `/docs`
-   (disable with `--enable-console=false`), unified `Workspace` isolation,
-   static API keys / Trusted JWKS JWTs, and raw physical metering.
-2. **Managed compute plane behind `kubeport-cloud`**: validates short-lived
-   delegated Bearer JWTs via `--trusted-jwks-url` / `--trusted-jwt-issuer`,
-   issues short-lived Ed25519 STS tokens, passes opaque `externalLabels`
-   through, and exposes cursor-paginated physical usage outbox endpoints
-   (`/v1/metering/records`, `/v1/workspaces/{ws}/meteringRecords`). Users,
-   wallets, pricing rules, paid GPU quota orders (`Workspace.spec.computeQuotas`), and multi-cluster fan-out live
-   in the separate `scclabs/kubeport-cloud` repository.
+1. **Dynamic CRD & OpenAPI v3 Discovery**: Discovers built-in core resources
+   (`Namespace`, `Pod`, `Service`, `PersistentVolumeClaim`, read-only `Event`)
+   and installed non-secret/non-RBAC CRDs with a 30s TTL + refresh-on-miss
+   cache, synthesizing `/v1/kinds` and `/v1/openapi.json` dynamically.
+2. **Fail-Closed AuthN + Namespace AuthZ**: Authenticates callers with static API
+   keys (`--keys-file`), Trusted JWKS Bearer JWTs (`--trusted-jwks-url` /
+   `--trusted-jwt-issuer`), or explicit `--allow-anonymous`. Restricts callers to
+   `identity.Principal.AllowedNamespaces()` (and verifies namespace existence).
+3. **Embedded Zero-Build Inspector**: Serves a single-file Cluster & OpenAPI 3.1
+   Inspector at `/` and `/docs` (disable with `--enable-console=false`).
 
-## Boundary
+## Boundaries
 
-`apiserver/` imports `apis/`, `pkg/` and `cli/ui`. It does **not** import
-`modules/`, and `modules/` do not import `apiserver/`. Both directions are
-enforced by `depguard` and `test/boundary`.
+`apiserver/` imports `pkg/` only (`apiserver/` must never import `cli/` or
+`sigs.k8s.io/controller-runtime`), enforced by `depguard` and `test/boundary`.
 
-That is not bookkeeping. The API server has no business logic of its own: a
-request becomes an API call on the local Kubernetes API server, and the
-cluster's controllers decide what happens. The moment `apiserver/` imported
-`modules/train`, it would start growing a second opinion about what a TrainJob
-means.
-
-## Contract
-
-- Emits zero API-server-owned CRDs: the local cluster is exposed directly (named by
-  `--cluster-name`, default `"local"`).
-- Authenticates inbound callers at the cluster boundary (API key or Trusted JWKS
-  JWT) and forwards requests to Kubernetes using its own least-privilege
-  ServiceAccount (no user/group impersonation or per-member Kubernetes RBAC;
-  multi-tenant authorization lives in `kubeport-cloud`).
-- Enforces physical workspace isolation (`spec.workspace` binding, server-managed
-  field stripping, `SharedVolume` access/readOnly bounds, `externalLabels` validation).
-- Emits the kind table and the OpenAPI document generated from it. A kind missing
-  from the table is invisible to `kpctl schema`, the console and MCP even though
-  the cluster serves it, which is why adding a kind is a change here too.
-- Zero external DB: holds an in-memory inventory informer cache (`inventory`)
-  and a 24-hour in-memory idempotency cache (`idempotency.go`).
-
-## Shape
+## Key Files
 
 ```
-apiserver.go      Config, Server, New, Start, local cluster synthesis, version probe
-idempotency.go    24h in-memory Idempotency-Key cache for POST /v1/*
-auth/             caller authentication: bearer token -> *identity.Principal (API key, Trusted JWKS JWT)
-inventory/        SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
-sts/              Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
-server/           the wire layer: REST-only route table (/v1, /.well-known/jwks.json), middleware chain, and embedded Cluster/OpenAPI Inspector (/, /docs).
-                  Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
-api/              the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
-v1.go             canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token (& /v1/iam:mintScopedToken), and Idempotency-Key middleware
-authverify.go     GET|POST /v1/auth/verify edge forward-auth check for GatewayRoute AuthModeWorkspaceMember
-devbox_commit.go  POST /v1/workspaces/{ws}/devboxes/{name}:commitImage (and :commit) -> ImageBuild CR
-routes.go         cluster/workspace overviews, /whoami, the kind-path adapters
-http_table.go     the endpoint table as data: one named function per URL, handed to server.New
-httpapi.go        handler adapters wired into http_table.go
-kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI, physical workspace guards
-apply.go          server-side apply (strips status/server metadata and binds target workspace)
-stream.go         pod log resolution and streaming
-exec.go           exec into a sandbox claim, or into one TrainJob rank resolved by job+rank labels
-stackdump.go      :dumpStacks -- concurrent per-rank stack sampling across a TrainJob's workers, grouped by stack
-sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :download)
-files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
-remote.go         per-caller scoped dynamic client over local rest.Config
-metering.go       exact-decimal (math/big.Rat) physical usage aggregations + raw meteringRecords outbox
-queries.go        shared read projections called by /v1 REST handlers
-serve.go          the build string
-inventory.go      the cache's lifecycle hooks and its two HTTP endpoints
+apiserver.go         Server wiring, dynamic client/discovery setup, graceful shutdown
+discovery.go         30s-TTL + refresh-on-miss CRD & OpenAPI v3 catalog builder
+namespace_scope.go   Fail-closed Principal namespace authorization & existence checks
+kindapi.go           Dynamic CRUD, label selectors, :suspend / :unsuspend / :scale actions
+apply.go             Multi-document YAML/JSON Server-Side Apply (with --allow-raw-pods guard)
+stream.go            Pod log streaming (generic 2-hop ownerReferences + label Pod lookup)
+exec.go              Non-interactive container exec (:exec)
+authverify.go        GET|POST /v1/auth/verify edge forward-auth endpoint
+v1.go                /v1/sts/token, /.well-known/jwks.json, Idempotency-Key cache
+http_table.go        Route table builder passed to server/
+queries.go           Cluster and namespace overview projections
+api/                 Response envelopes, error mapping, dynamic OpenAPI 3.1 generator
+auth/                Bearer API key & Trusted JWKS JWT verification
+sts/                 Ed25519 STS JWT issuer/verifier and JWKS endpoint
+server/              chi router, middleware, embedded inspector.html
 ```
-
-## REST-only external gateway
-
-External callers (`kpctl`, console, third-party SaaS platforms, CI) integrate
-exclusively with `kp-apiserver` over HTTP/JSON REST (`/v1/...` canonical Google
-AIP REST API).
-
-- **No ConnectRPC / gRPC / Protobuf**: external RPC protocols are intentionally
-  absent so there is only one wire contract to maintain and document.
-- **No external Kubernetes API passthrough**: `/k8s/clusters/*` and
-  `kpctl auth kubeconfig` are intentionally absent; the Kubernetes API server
-  and operators are internal execution planes only.
-- **Data-plane STS direct access**: `POST /v1/sts/token` mints short-lived
-  Ed25519 JWTs strictly bounded to the caller's authorized cluster/workspace;
-  edge gateways verify them offline against `GET /.well-known/jwks.json`.
-- **Single read projection**: shared queries live in `queries.go` so handlers
-  never answer the same question differently.
-
-## Authentication
-
-`auth.New` **fails closed**: with no `--keys-file`, no `--trusted-jwks-url`, and no
-explicit `--allow-anonymous`, building the API server returns an error instead of
-serving every caller as an unrestricted anonymous principal.
-
-Two credentials resolve to the same `*identity.Principal`:
-
-| Credential | Where it lives | Lifetime | Who uses it |
-| --- | --- | --- | --- |
-| API key `kp_sk_…` | the operator's keys file (`--keys-file`) | until rotated | agents, CI, scripts, standalone debugging |
-| Delegated JWT (`EdDSA`/`RS256`) | verified statelessly via `--trusted-jwks-url` | short-lived (minted by upstream IdP / `kubeport-cloud`) | upstream control planes, human users via `kubeport-cloud` |
-
-`GET|POST /v1/auth/verify` checks bearer tokens (API key, delegated JWT, or STS JWT)
-and optional `workspace` membership for edge GatewayRoute forward-auth.
-
-`GET /v1/whoami` returns the caller's `principal` string (`user@keyID`, or
-`user` when qualified).
-
-`GET /v1/openapi.json` describes the semantic API in OpenAPI 3.1.
-It is generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
-added to the table appears in the document with no second edit. The same
-catalog backs `kpctl schema` and the MCP tool descriptions — one copy, three
-readers.
-
-## Inventory cache
-
-`inventory` holds the two *inventory* kinds (`InstanceType`,
-`ResourcePool`) for the local cluster, so `/v1/inventory` and
-`kpctl cluster capacity` answer "what can start right now" from memory.
-
-Rules that keep it correct:
-
-- **Per-kind informer.** Subscribing two kinds means two informers, each with
-  its own store.
-- **Base identity.** Informers authenticate directly using the API server's
-  ServiceAccount configuration.
-- **Cold is not zero.** An unsynced cluster reports `synced: false`; a caller
-  must not read a `0` before the first list as "no capacity".
-- **apiserver may not import `modules/`.** So the cache reads objects as
-  `unstructured`.
-
-Workload listings (jobs, services, sandboxes) deliberately stay on the live
-path: a stale pod count is worse than a slow one.
-
-## Identity
-
-1. The caller presents `Authorization: Bearer kp_sk_...` or a Trusted JWKS JWT.
-2. `pkg/identity` hashes static API keys and compares in constant time (SHA-256),
-   and `apiserver/auth` verifies EdDSA/RS256 JWTs against `--trusted-jwks-url`.
-3. Upstream Kubernetes requests run directly under `kp-apiserver`'s least-privilege
-   ServiceAccount via `s.scope(...)`; multi-tenant RBAC and workspace role enforcement
-   live in `kubeport-cloud`.
-
-## Adding an endpoint
-
-The API server has one handler per *shape*, not per kind. To make a new CRD reachable:
-
-1. Add it to `pkg/kinds/kinds.go` — name, kind, group, plural, scope, aliases.
-2. Register its spec struct and kind metadata in `pkg/schema/schema.go` so
-   `/v1/openapi.json`, `kpctl schema`, and MCP expose its schema.
-3. All `/{kind}`, `/{kind}/{name}`, `/{kind}/{name}:{action}`, and
-   `/{kind}/{name}:logs` routes then resolve from the table automatically.
-
-## Errors
-
-Every failure is `{"code","message","hint","retryable"}` with a stable code.
-Codes `kpctl` and agents branch on (`apiserver/api/api.go`): `UNAUTHENTICATED`,
-`FORBIDDEN`, `NOT_FOUND`, `ALREADY_EXISTS`, `CONFLICT`, `IDEMPOTENCY_CONFLICT`,
-`BAD_REQUEST`, `INVALID`, `METHOD_NOT_ALLOWED`, `CLUSTER_REQUIRED`, `NO_CLUSTER`,
-`CLUSTER_BUSY`, `CLUSTER_ERROR`.
-
-## Testing
-
-`go test ./apiserver/...` for unit tests. The API server is tested through its
-HTTP surface with fake dynamic clients, because the interesting behavior is
-routing, physical isolation guards, idempotency, and projection, not reconciliation.
-
-### Local hot-reload development
-
-Two-layer live reload keeps both Go handlers and the embedded Inspector UI fast to iterate on:
-
-1. **Full Go + UI hot reload (`make dev-apiserver`)**:
-   - Uses [`.air.apiserver.toml`](../.air.apiserver.toml) to watch Go source under `cmd/kp-apiserver`, `apiserver`, `apis`, `pkg`, and `cli/ui` (rebuilding `./bin/air/kp-apiserver` and gracefully restarting on save).
-   - Passes `KP_APISERVER_INSPECTOR_FILE=apiserver/server/inspector.html` so edits to `inspector.html` take effect immediately on reload without waiting for a Go recompile or dropping in-memory state.
-   - Enables `/__dev/inspector-meta` so open `/` or `/docs` browser tabs auto-refresh when either `inspector.html` changes or the `air` process restarts.
-   - Override flags via `DEV_APISERVER_ARGS`, for example:
-     `make dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"`
-2. **UI-only zero-restart reload**:
-   - Run `go run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html ...` to serve and live-reload `inspector.html` directly from disk.

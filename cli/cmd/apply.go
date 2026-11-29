@@ -15,213 +15,212 @@
 package cmd
 
 import (
-	"encoding/json"
+	"context"
+	"fmt"
 	"io"
-	"net/url"
+	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
-	"github.com/scclabs/kubeport/pkg/version"
 )
 
-// loadManifest reads a JSON or YAML object from a file ("-" means stdin).
-//
-// YAML is converted to JSON first so one code path decodes both formats and
-// agents can emit either without a flag.
-func loadManifest(path string) (map[string]any, error) {
-	var raw []byte
-	var err error
-	if path == "" || path == "-" {
-		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 8<<20))
-	} else {
-		raw, err = os.ReadFile(path) // #nosec G304 -- user-supplied manifest path
-	}
-	if err != nil {
-		return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error()}
-	}
-	if len(raw) == 0 {
-		return nil, &ui.Error{
-			Code:    "EMPTY_MANIFEST",
-			Message: "manifest is empty",
-			Hint:    "pipe a JSON or YAML object, e.g. `kpctl train submit -f job.yaml`",
-		}
-	}
-
-	jsonRaw := raw
-	if !json.Valid(raw) {
-		converted, convErr := yaml.YAMLToJSON(raw)
-		if convErr != nil {
-			return nil, &ui.Error{Code: "INVALID_MANIFEST", Message: convErr.Error()}
-		}
-		jsonRaw = converted
-	}
-
-	var body map[string]any
-	if err := json.Unmarshal(jsonRaw, &body); err != nil {
-		return nil, &ui.Error{Code: "INVALID_MANIFEST", Message: err.Error()}
-	}
-	// Extract metadata.name (or top-level name) BEFORE unwrapping spec so a
-	// full Kubernetes-style manifest never loses its name.
-	var metaName string
-	if meta, ok := body["metadata"].(map[string]any); ok {
-		if name, ok := meta["name"].(string); ok {
-			metaName = name
-		}
-	}
-	if metaName == "" {
-		if name, ok := body["name"].(string); ok {
-			metaName = name
-		}
-	}
-	// Accept both a bare spec and a full Kubernetes-style object.
-	if spec, ok := body["spec"].(map[string]any); ok {
-		body = spec
-	}
-	delete(body, "apiVersion")
-	delete(body, "kind")
-	delete(body, "metadata")
-	if metaName != "" {
-		if _, exists := body["name"]; !exists {
-			body["name"] = metaName
-		}
-	}
-	return body, nil
-}
-
-// newManifestSubmit builds the submit command shared by rl and any future
-// module whose create payload is a manifest.
-func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Command {
-	var file string
-	c := &cobra.Command{
-		Use:   "submit [-f FILE]",
-		Short: short,
-		Args:  noArgs,
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			body, err := loadManifest(file)
-			if err != nil {
-				return err
-			}
-			return createAndMaybeWait(a, cmd, cl, "/v1/"+command+"jobs", body, kind)
-		}),
-	}
-	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
-	return c
-}
-
-// NewApplyCommand builds `kpctl apply`.
+// NewApplyCommand builds `kpctl apply -f <path|->`.
 func NewApplyCommand(a *ui.Attributes) *cobra.Command {
-	var file string
-	var dryRun bool
+	var files []string
 	c := &cobra.Command{
-		Use:   "apply [-f FILE]",
-		Short: "Declaratively apply kubeport resources",
-		Args:  noArgs,
+		Use:   "apply",
+		Short: "Server-side apply one or more Kubernetes YAML/JSON manifests",
+		Long: `Submit single- or multi-document YAML/JSON manifests to kp-apiserver's
+universal Server-Side Apply endpoint (/v1/apply or /v1/namespaces/{ns}/apply).`,
+		Args: noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
+			if len(files) == 0 {
+				return &ui.Error{
+					Code:    "MISSING_FILE",
+					Message: "-f / --file is required",
+					Hint:    "pass `-f manifest.yaml` or `-f -` for stdin",
+				}
+			}
+			var combined []byte
+			for _, fpath := range files {
+				var chunk []byte
+				var err error
+				if fpath == "-" {
+					chunk, err = io.ReadAll(io.LimitReader(cmd.InOrStdin(), 16<<20))
+				} else {
+					chunk, err = os.ReadFile(fpath)
+				}
+				if err != nil {
+					return &ui.Error{Code: "READ_FAILED", Message: fmt.Sprintf("read %s: %v", fpath, err)}
+				}
+				if len(combined) > 0 && !strings.HasSuffix(string(combined), "\n") {
+					combined = append(combined, '\n')
+				}
+				if len(combined) > 0 {
+					combined = append(combined, []byte("---\n")...)
+				}
+				combined = append(combined, chunk...)
+			}
+
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			raw, readErr := readAll(file)
-			if readErr != nil {
-				return readErr
+			reqPath := "/v1/apply"
+			if cl.TargetNamespace() != "" {
+				reqPath = cl.NamespacedPath(true, "apply")
 			}
-			var out any
-			// Idempotency-Key is sent by apiclient.Client when configured.
-			body := map[string]any{"manifest": string(raw)}
-			path := "/v1/apply"
-			if dryRun {
-				path += "?dryRun=true"
-			}
-			if err := cl.Post(cmd.Context(), path, body, &out); err != nil {
+
+			var out map[string]any
+			if err := cl.DoRaw(cmd.Context(), http.MethodPost, reqPath, combined, "application/yaml", &out); err != nil {
 				return err
+			}
+			if a.Wait {
+				waited, err := waitAppliedObjects(cmd.Context(), cl, a.Timeout.Duration, out)
+				if err != nil {
+					return err
+				}
+				if waited != nil {
+					out = waited
+				}
 			}
 			return emit(a, out)
 		}),
 	}
-	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
-	c.Flags().BoolVar(&dryRun, "dry-run", false, "validate and server-side dry-run without persisting changes")
+	c.Flags().StringSliceVarP(&files, "file", "f", nil, "manifest file path or - for stdin (required)")
+	_ = c.MarkFlagRequired("file")
 	return c
 }
 
-func readAll(path string) ([]byte, error) {
-	if path == "" || path == "-" {
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32<<20))
-		if err != nil {
-			return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error()}
+func waitAppliedObjects(ctx context.Context, cl *apiclient.Client, timeout time.Duration, applied map[string]any) (map[string]any, error) {
+	items, _ := applied["items"].([]any)
+	if len(items) == 0 {
+		// Single object response or unrecognized shape.
+		if meta, ok := applied["metadata"].(map[string]any); ok {
+			items = []any{applied}
+			_ = meta
+		} else {
+			return applied, nil
 		}
-		return raw, nil
 	}
-	raw, err := os.ReadFile(path) // #nosec G304 -- user-supplied manifest path
-	if err != nil {
-		return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error()}
+	deadline := time.Now().Add(timeout)
+	if timeout <= 0 {
+		deadline = time.Now().Add(ui.DefaultWaitTimeout)
 	}
-	return raw, nil
+	cat := fetchKindCatalog(ctx, cl)
+	results := make([]any, len(items))
+	copy(results, items)
+
+	for {
+		allDone := true
+		for i, raw := range results {
+			obj, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			phase := extractPhase(obj)
+			if isSuccessPhase(phase) {
+				continue
+			}
+			if isFailurePhase(phase) {
+				return nil, &ui.Error{
+					Code:    "APPLY_WAIT_FAILED",
+					Message: fmt.Sprintf("object reached terminal failure phase %q", phase),
+				}
+			}
+			kindStr, _ := obj["kind"].(string)
+			meta, _ := obj["metadata"].(map[string]any)
+			name, _ := meta["name"].(string)
+			ns, _ := meta["namespace"].(string)
+			if kindStr == "" || name == "" {
+				continue
+			}
+			k, found := cat.Lookup(kindStr)
+			if !found {
+				continue
+			}
+			path := "/v1/" + k.Plural + "/" + name
+			if k.Namespaced {
+				if ns == "" {
+					ns = cl.TargetNamespace()
+				}
+				if ns != "" {
+					path = "/v1/namespaces/" + ns + "/" + k.Plural + "/" + name
+				}
+			}
+			var latest map[string]any
+			if err := cl.Get(ctx, path, &latest); err == nil && latest != nil {
+				results[i] = latest
+				phase = extractPhase(latest)
+				if isFailurePhase(phase) {
+					return nil, &ui.Error{
+						Code:    "APPLY_WAIT_FAILED",
+						Message: fmt.Sprintf("%s %s entered phase %q", k.Kind, name, phase),
+					}
+				}
+				if !isSuccessPhase(phase) {
+					allDone = false
+				}
+			} else {
+				allDone = false
+			}
+		}
+		if allDone {
+			if _, hasItems := applied["items"]; !hasItems && len(results) == 1 {
+				if single, ok := results[0].(map[string]any); ok {
+					return single, nil
+				}
+			}
+			out := map[string]any{"items": results}
+			return out, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, &ui.Error{
+				Code:      "WAIT_TIMEOUT",
+				Message:   "timed out waiting for applied resources to become ready",
+				Retryable: true,
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
 }
 
-// NewGetCommand builds `kpctl get`.
-func NewGetCommand(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:   "get KIND [NAME]",
-		Short: "Query any kubeport resource",
-		Args:  cobra.RangeArgs(1, 2),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			path := "/v1/" + url.PathEscape(args[0])
-			if len(args) == 2 {
-				path += "/" + url.PathEscape(args[1])
-			}
-			var out any
-			if err := cl.Get(cmd.Context(), path, &out); err != nil {
-				return err
-			}
-			return emit(a, out)
-		}),
+func extractPhase(obj map[string]any) string {
+	st, _ := obj["status"].(map[string]any)
+	if st == nil {
+		return ""
+	}
+	for _, key := range []string{"phase", "state"} {
+		if s, _ := st[key].(string); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func isSuccessPhase(phase string) bool {
+	switch strings.ToLower(phase) {
+	case "running", "ready", "succeeded", "bound", "active", "available":
+		return true
+	default:
+		return false
 	}
 }
 
-// NewVersionCommand builds `kpctl version`.
-func NewVersionCommand(attrs ...*ui.Attributes) *cobra.Command {
-	var a *ui.Attributes
-	if len(attrs) > 0 {
-		a = attrs[0]
-	}
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Print the kpctl build version",
-		Args:  noArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			v := BuildVersion()
-			if a != nil && (a.Agent || (a.Output != "" && a.Output != "table")) {
-				return emit(a, map[string]any{
-					"version":   v,
-					"commit":    version.Commit,
-					"buildDate": version.BuildDate,
-				})
-			}
-			_, _ = os.Stdout.WriteString(v + "\n")
-			return nil
-		},
+func isFailurePhase(phase string) bool {
+	switch strings.ToLower(phase) {
+	case "failed", "error", "crashloopbackoff":
+		return true
+	default:
+		return false
 	}
 }
-
-// BuildVersion returns the effective binary version, preferring pkg/version.Version.
-func BuildVersion() string {
-	if version.Version != "" && version.Version != "dev" {
-		return version.Version
-	}
-	return Version
-}
-
-// Version is injected at build time with -ldflags (prefer pkg/version.Version).
-var Version = version.Version

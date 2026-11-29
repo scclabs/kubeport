@@ -138,6 +138,7 @@ func newConfigSetContext(a *ui.Attributes) *cobra.Command {
 	var (
 		serverURL string
 		apiKey    string
+		namespace string
 		workspace string
 		useNow    bool
 	)
@@ -169,8 +170,15 @@ or accounts (for example, dev and prod).`,
 			if cmd.Flags().Changed("api-key") {
 				entry.APIKey = apiKey
 			}
+			if cmd.Flags().Changed("namespace") {
+				entry.Namespace = namespace
+				entry.Workspace = namespace
+			}
 			if cmd.Flags().Changed("workspace") {
 				entry.Workspace = workspace
+				if !cmd.Flags().Changed("namespace") {
+					entry.Namespace = workspace
+				}
 			}
 			if useNow || cfg.CurrentContext == "" {
 				cfg.CurrentContext = name
@@ -178,18 +186,23 @@ or accounts (for example, dev and prod).`,
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
+			effNS := entry.Namespace
+			if effNS == "" {
+				effNS = entry.Workspace
+			}
 			return emit(a, contextItem{
 				Name:      name,
 				Current:   cfg.CurrentContext == name,
 				ServerURL: entry.Endpoint(),
-				Workspace: entry.Workspace,
+				Workspace: effNS,
 				HasAPIKey: entry.APIKey != "",
 			})
 		}),
 	}
 	c.Flags().StringVar(&serverURL, "server", "", "kp-apiserver base URL")
 	c.Flags().StringVar(&apiKey, "api-key", "", "API key (kp_sk_...)")
-	c.Flags().StringVar(&workspace, "workspace", "", "default workspace name for this context")
+	c.Flags().StringVarP(&namespace, "namespace", "n", "", "default namespace for this context")
+	c.Flags().StringVar(&workspace, "workspace", "", "alias for --namespace")
 	c.Flags().BoolVar(&useNow, "use", false, "also switch currentContext to this context")
 	return c
 }

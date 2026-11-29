@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>kubeport — Single-Cluster API &amp; Capacity Inspector</title>
+<title>kubeport — Single-Cluster API &amp; Resource Inspector</title>
 <style>
   :root {
     --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -1177,7 +1177,6 @@
       <button data-tab="overview" onclick="switchTab('overview', this)" data-i18n="nav.overview">Overview</button>
       <button data-tab="openapi" onclick="switchTab('openapi', this)" data-i18n="nav.openapi">OpenAPI</button>
       <button data-tab="workloads" onclick="switchTab('workloads', this)" data-i18n="nav.workloads">Resources</button>
-      <button data-tab="metering" onclick="switchTab('metering', this)" data-i18n="nav.metering">Metering</button>
       <button data-tab="apply" onclick="switchTab('apply', this)" data-i18n="nav.apply">Apply</button>
       <button data-tab="guide" onclick="switchTab('guide', this)" data-i18n="nav.guide">Guide</button>
     </nav>
@@ -1186,11 +1185,11 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <kbd>⌘K</kbd>
       </button>
-      <div class="ws-wrap" id="ws-picker" title="Active workspace (X-Kubeport-Workspace)">
+      <div class="ws-wrap" id="ws-picker" title="Active namespace (X-Kubeport-Namespace)">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
-        <input id="ws" placeholder="Workspace" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ws-menu" aria-autocomplete="list" />
-        <button type="button" class="ws-icon-btn" id="ws-clear" title="Clear workspace" style="display:none" onclick="selectWorkspace('')">✕</button>
-        <button type="button" class="ws-icon-btn ws-caret" id="ws-toggle" title="Select workspace" onclick="toggleWorkspaceMenu(event)">▾</button>
+        <input id="ws" placeholder="Namespace" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ws-menu" aria-autocomplete="list" />
+        <button type="button" class="ws-icon-btn" id="ws-clear" title="Clear namespace" style="display:none" onclick="selectWorkspace('')">✕</button>
+        <button type="button" class="ws-icon-btn ws-caret" id="ws-toggle" title="Select namespace" onclick="toggleWorkspaceMenu(event)">▾</button>
         <div class="ws-menu" id="ws-menu" role="listbox"></div>
       </div>
       <button id="auth-pill" class="hdr-btn" type="button" onclick="openAuthModal()">
@@ -1212,11 +1211,11 @@
     <div class="card">
       <div class="row between mb-12">
         <div>
-          <strong data-i18n="ov.invTitle">ResourcePools &amp; Startable Inventory</strong>
-          <div class="muted" style="font-size:12px" data-i18n="ov.invSub">Real discrete startable instance slots from the SharedInformer inventory cache (GET /v1/inventory).</div>
+          <strong data-i18n="ov.invTitle">Discovered API Groups &amp; Resources</strong>
+          <div class="muted" style="font-size:12px" data-i18n="ov.invSub">Built-in core kinds plus CustomResourceDefinitions discovered dynamically from the cluster (GET /v1/kinds).</div>
         </div>
         <div class="row">
-          <input id="inv-filter" placeholder="Filter pool, flavor, GPU..." oninput="renderInventory()" style="width:210px" />
+          <input id="inv-filter" placeholder="Filter group or kind..." oninput="renderInventory()" style="width:210px" />
           <button onclick="loadOverview()" data-i18n="btn.refresh">Refresh</button>
         </div>
       </div>
@@ -1224,15 +1223,14 @@
         <table>
           <thead>
             <tr>
-              <th data-i18n="ov.colPool">Pool</th>
-              <th data-i18n="ov.colFlavor">Flavor</th>
-              <th data-i18n="ov.colGpus">GPUs</th>
-              <th data-i18n="ov.colType">GPU Type</th>
-              <th data-i18n="ov.colFree">Free GPU</th>
-              <th data-i18n="ov.colStartable">Startable</th>
+              <th>Kind</th>
+              <th>API Group</th>
+              <th>Plural</th>
+              <th>Scope</th>
+              <th>Aliases</th>
             </tr>
           </thead>
-          <tbody id="inv-body"><tr><td colspan="6" class="muted">Loading...</td></tr></tbody>
+          <tbody id="inv-body"><tr><td colspan="5" class="muted">Loading...</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -1310,57 +1308,6 @@
     <div id="res-schema-panel" class="card" style="display:none"></div>
   </section>
 
-  <!-- Tab 4: Physical Metering -->
-  <section id="tab-metering" style="display:none">
-    <div class="card mb-16">
-      <div class="row between mb-12">
-        <div>
-          <strong data-i18n="met.title">Physical Usage Summary &amp; Outbox Records</strong>
-          <div class="muted" style="font-size:12px" data-i18n="met.sub">Exact-decimal physical usage totals (/v1/metering) and cursor-paginated outbox records (/v1/metering/records). Pricing-free.</div>
-        </div>
-        <div class="row" style="gap:5px">
-          <button class="xs ghost met-range-btn" id="met-r-24" onclick="setMeterRange(24, this)">24h</button>
-          <button class="xs ghost met-range-btn" id="met-r-168" onclick="setMeterRange(24*7, this)">7d</button>
-          <button class="xs ghost met-range-btn" id="met-r-720" onclick="setMeterRange(24*30, this)">30d</button>
-          <button class="xs ghost" onclick="setMeterRange(0, null)" data-i18n="btn.clear">Clear</button>
-        </div>
-      </div>
-      <div class="row mb-8">
-        <input id="met-ws" placeholder="workspace (optional)" style="width:170px" />
-        <input id="met-metric" placeholder="metric (e.g. gpu-hour)" style="width:165px" />
-        <input id="met-from" placeholder="from (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
-        <input id="met-to" placeholder="to (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
-        <select id="met-size" style="width:110px">
-          <option value="25">25 / page</option>
-          <option value="100" selected>100 / page</option>
-          <option value="500">500 / page</option>
-        </select>
-        <button class="primary" onclick="loadMetering('')" data-i18n="btn.query">Query</button>
-      </div>
-      <div id="met-ws-chips" class="row" style="gap:6px"></div>
-    </div>
-    <div class="grid" id="met-summary-cards"></div>
-    <div class="card mb-16" id="met-spec-card" style="display:none">
-      <div class="card-title" data-i18n="met.bySpec">Usage by InstanceType &amp; ResourcePool</div>
-      <div style="overflow-x:auto" id="met-spec-wrap"></div>
-    </div>
-    <div class="card mb-16">
-      <div class="row between mb-12">
-        <strong data-i18n="met.recordsTitle">Outbox Records</strong>
-        <div class="row">
-          <span class="pill" id="met-page-info">0 records</span>
-          <button class="sm" id="met-next-btn" onclick="loadMeteringNext()" style="display:none" data-i18n="met.nextPage">Next Page</button>
-        </div>
-      </div>
-      <div style="overflow-x:auto" id="met-records-wrap">
-        <div class="muted" data-i18n="met.clickQuery">Click Query to load metering usage and records.</div>
-      </div>
-    </div>
-    <details class="card">
-      <summary data-i18n="met.rawJson">Raw JSON Response</summary>
-      <pre id="metering-out" class="mt-12">{}</pre>
-    </details>
-  </section>
 
   <!-- Tab 5: Apply Manifest -->
   <section id="tab-apply" style="display:none">
@@ -1382,19 +1329,18 @@
         </div>
       </div>
       <div class="callout mb-12" data-i18n="app.hint">
-        Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted.
+        Namespaced resources automatically bind to the active namespace (X-Kubeport-Namespace) if metadata.namespace is omitted.
       </div>
-      <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: workspace.scclabs.dev/v1alpha1
-kind: ResourcePool
+      <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: v1
+kind: PersistentVolumeClaim
 metadata:
-  name: ondemand-demo
+  name: workspace-data
 spec:
-  displayName: On-Demand Demo Pool
-  provisioning: ondemand
-  gpuModel: h800
-  rdmaEnabled: true
-  nodeSelector:
-    kubeport.scclabs.dev/pool: ondemand-demo</textarea>
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi</textarea>
       <div class="row between mt-12 mb-8">
         <span class="pill" id="apply-status">ready</span>
       </div>
@@ -1495,8 +1441,8 @@ const I18N = {
     'btn.query': 'Query',
     'btn.clear': 'Clear',
     'btn.copy': 'Copy',
-    'ov.invTitle': 'ResourcePools & Startable Inventory',
-    'ov.invSub': 'Real discrete startable instance slots from the SharedInformer inventory cache (GET /v1/inventory).',
+    'ov.invTitle': 'Discovered API Groups & Resources',
+    'ov.invSub': 'Built-in core kinds plus CustomResourceDefinitions discovered live from Kubernetes.',
     'ov.colPool': 'Pool', 'ov.colFlavor': 'Flavor', 'ov.colGpus': 'GPUs', 'ov.colType': 'GPU Type', 'ov.colFree': 'Free GPU', 'ov.colStartable': 'Startable',
     'oa.expand': 'Expand', 'oa.collapse': 'Collapse',
     'oa.selectPrompt': 'Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.',
@@ -1511,7 +1457,7 @@ const I18N = {
     'met.clickQuery': 'Click Query to load metering usage and records.',
     'met.rawJson': 'Raw JSON Response',
     'app.sub': 'Strips status & server metadata fields, then applies YAML/JSON directly to the cluster.',
-    'app.hint': 'Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted.',
+    'app.hint': 'Namespaced resources automatically bind to the active namespace if metadata.namespace is omitted.',
     'app.dryRun': 'Dry Run',
     'app.submit': 'Apply Manifest',
     'auth.title': 'Authentication & Identity',
@@ -1531,8 +1477,8 @@ const I18N = {
     'btn.query': '查询',
     'btn.clear': '清空',
     'btn.copy': '复制',
-    'ov.invTitle': '资源池与实时可启动库存 (ResourcePools & Inventory)',
-    'ov.invSub': '来自 SharedInformer 内存缓存的离散可启动实例槽位（GET /v1/inventory）。',
+    'ov.invTitle': '集群动态发现资源与 API 组 (Discovery & Kinds)',
+    'ov.invSub': '内置核心 Kubernetes 资源与集群运行时动态发现的 CRD（GET /v1/kinds）。',
     'ov.colPool': '资源池', 'ov.colFlavor': '实例规格', 'ov.colGpus': '总 GPU', 'ov.colType': 'GPU 型号', 'ov.colFree': '空闲 GPU', 'ov.colStartable': '可启动槽位',
     'oa.expand': '全部展开', 'oa.collapse': '全部折叠',
     'oa.selectPrompt': '从左侧分类目录中选择任意 API 接口，即可查看参数/字段模型、生成 curl / kpctl / fetch 示例并发起实时调试请求。',
@@ -1547,7 +1493,7 @@ const I18N = {
     'met.clickQuery': '点击「查询」加载物理用量与 Outbox 明细。',
     'met.rawJson': '原始 JSON 响应',
     'app.sub': '自动剥离 status 与服务端元数据字段，直接向集群执行 Server-Side Apply。',
-    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Workspace。',
+    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Namespace。',
     'app.dryRun': '试运行 (Dry Run)',
     'app.submit': '提交 Apply',
     'auth.title': '认证凭证与当前身份',
@@ -1658,7 +1604,6 @@ function applyLang() {
   syncWorkspaceControls();
   renderWorkspaceMenu();
   renderOverviewWorkspaces();
-  renderMeterWorkspaceChips();
   renderGuide();
   if (state.selectedEpId) renderEndpointDetail();
 }
@@ -1730,7 +1675,7 @@ function syncWorkspaceControls() {
     if (document.activeElement !== wsEl || !state.wsFilterActive) {
       wsEl.value = store.ws;
     }
-    wsEl.placeholder = tr('Workspace', '工作空间');
+    wsEl.placeholder = tr('Namespace', '命名空间');
     wsEl.setAttribute('aria-expanded', state.wsMenuOpen ? 'true' : 'false');
   }
   if (clearBtn) {
@@ -1749,7 +1694,7 @@ function getWorkspaceMenuEntries() {
   if (!query) {
     entries.push({
       value: '',
-      label: tr('All workspaces', '全部工作空间'),
+      label: tr('All namespaces', '全部命名空间'),
       meta: tr('All', '全部'),
       all: true
     });
@@ -1785,7 +1730,7 @@ function renderWorkspaceMenu() {
     ? `HTTP ${esc(state.wsLoadError)}`
     : `${esc(state.workspaces.length)}`;
 
-  let html = `<div class="ws-menu-head"><span>${tr('Workspaces', '工作空间')}</span><span>${headStatus}</span></div>`;
+  let html = `<div class="ws-menu-head"><span>${tr('Namespaces', '命名空间')}</span><span>${headStatus}</span></div>`;
   html += entries.map((entry, idx) => {
     const isSel = entry.value === store.ws;
     const isHi = idx === state.wsHighlightIdx;
@@ -1809,13 +1754,13 @@ function renderWorkspaceMenu() {
   }).join('');
 
   if (state.wsLoadError === 401) {
-    html += `<div class="ws-menu-empty">${tr('Sign in to load workspaces from cluster.', '请先认证后再加载集群工作空间列表。')}</div>`;
+    html += `<div class="ws-menu-empty">${tr('Sign in to load namespaces from cluster.', '请先认证后再加载命名空间列表。')}</div>`;
   } else if (state.wsLoadError) {
-    html += `<div class="ws-menu-empty">${tr('Failed to load workspaces', '加载工作空间失败')} (HTTP ${esc(state.wsLoadError)})</div>`;
+    html += `<div class="ws-menu-empty">${tr('Failed to load namespaces', '加载命名空间失败')} (HTTP ${esc(state.wsLoadError)})</div>`;
   } else if (!state.workspaces.length) {
-    html += `<div class="ws-menu-empty">${tr('No workspaces found in cluster.', '集群中暂无工作空间。')}</div>`;
+    html += `<div class="ws-menu-empty">${tr('No namespaces found in cluster.', '集群中暂无命名空间。')}</div>`;
   } else if (state.wsFilterActive && !entries.some(e => !e.custom)) {
-    html += `<div class="ws-menu-empty">${tr('No matching workspace.', '无匹配工作空间。')}</div>`;
+    html += `<div class="ws-menu-empty">${tr('No matching namespace.', '无匹配命名空间。')}</div>`;
   }
   menu.innerHTML = html;
 }
@@ -1880,21 +1825,21 @@ function handleWorkspaceChange() {
   syncWorkspaceControls();
   renderWorkspaceMenu();
   renderOverviewWorkspaces();
-  renderMeterWorkspaceChips();
   loadOverview();
   renderGuide();
   if (state.selectedEpId) renderEndpointDetail();
   const wkTab = document.getElementById('tab-workloads');
   if (wkTab && wkTab.style.display !== 'none' && state.resourceMode === 'live') fetchKind();
-  const metTab = document.getElementById('tab-metering');
-  if (metTab && metTab.style.display !== 'none') loadMetering('');
 }
 
 async function api(path, opts = {}) {
   const { omitDefaultWorkspace, ...fetchOpts } = opts;
   const headers = Object.assign({}, fetchOpts.headers || {});
   if (store.token) headers['Authorization'] = 'Bearer ' + store.token;
-  if (store.ws && !omitDefaultWorkspace && !headers['X-Kubeport-Workspace']) headers['X-Kubeport-Workspace'] = store.ws;
+  if (store.ws && !omitDefaultWorkspace && !headers['X-Kubeport-Namespace']) {
+    headers['X-Kubeport-Namespace'] = store.ws;
+    headers['X-Kubeport-Workspace'] = store.ws;
+  }
   if (fetchOpts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
   const t0 = performance.now();
   const r = await fetch(path, Object.assign({}, fetchOpts, { headers }));
@@ -1983,7 +1928,7 @@ async function loadWhoami() {
   const [ver, who, wsList] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/workspaces')
+    api('/v1/namespaces')
   ]);
   if (ver.ok && ver.data) {
     state.clusterLabel = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.cluster || 'local') + ' · ' + (ver.data.version || 'dev');
@@ -2034,61 +1979,55 @@ function renderOverviewWorkspaces() {
     const title = w.displayName ? `${w.displayName} (${w.phase || 'Unknown'})` : (w.phase || w.name);
     chips.push(`<button type="button" class="ws-chip ${store.ws === w.name ? 'active' : ''}" data-ws-pick="${esc(w.name)}" title="${esc(title)}"><span class="ws-chip-dot ${dCls}"></span><span>${esc(w.name)}</span></button>`);
   }
-  host.innerHTML = `<span class="ws-strip-label">${tr('Workspaces', '工作空间')}</span>` + chips.join('');
+  host.innerHTML = `<span class="ws-strip-label">${tr('Namespaces', '命名空间')}</span>` + chips.join('');
 }
 
 async function loadOverview() {
-  const [ov, inv] = await Promise.all([api('/v1/overview'), api('/v1/inventory')]);
+  const ov = await api('/v1/overview');
   const hint = document.getElementById('overview-auth-hint');
-  if (ov.status === 401 || inv.status === 401) {
+  if (ov.status === 401) {
     hint.style.display = '';
-    hint.innerHTML = `<div class="row between"><span>${tr('Cluster overview and inventory require authentication. Click "Auth" in the top bar or configure --allow-anonymous for local dev.', '查看集群概览与库存需要认证。请点击右上角登录按钮输入凭证，或在本地开发时开启 --allow-anonymous。')}</span><button class="sm primary" onclick="openAuthModal()">${tr('Sign In / API Key', '登录 / 输入凭证')}</button></div>`;
+    hint.innerHTML = `<div class="row between"><span>${tr('Cluster overview requires authentication. Click "Auth" in the top bar or configure --allow-anonymous for local dev.', '查看集群概览需要认证。请点击右上角登录按钮输入凭证，或在本地开发时开启 --allow-anonymous。')}</span><button class="sm primary" onclick="openAuthModal()">${tr('Sign In / API Key', '登录 / 输入凭证')}</button></div>`;
   } else {
     hint.style.display = 'none';
   }
 
-  state.inventoryRows = (inv.ok && inv.data && Array.isArray(inv.data.availability)) ? inv.data.availability : [];
-  const totalFreeGPU = state.inventoryRows.reduce((s, r) => s + (r.freeGPU || 0), 0);
-  const totalStartable = state.inventoryRows.reduce((s, r) => s + (r.startable || 0), 0);
-
   const cards = document.getElementById('overview-cards');
   if (ov.ok && ov.data && ov.data.cluster) {
     const c = ov.data.cluster, p = ov.data.pods;
+    const nsCount = ov.data.namespaceCount != null ? ov.data.namespaceCount : '—';
+    const kindCount = ov.data.kindCount != null ? ov.data.kindCount : (state.kinds.length || '—');
+    const grpCount = ov.data.crdGroups ? Object.keys(ov.data.crdGroups).length : '—';
     cards.innerHTML =
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Cluster', '集群')}</div><span class="kpi-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg></span></div><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || c.name)} · ${esc(c.kubernetesVersion || 'k8s')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Phase & Region', '状态与区域')}</div><span class="kpi-icon" style="color:${c.ready ? 'var(--ok)' : 'var(--warn)'}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span></div><div class="stat" style="color:${c.ready ? 'var(--ok)' : 'var(--warn)'}">${esc(c.phase)}</div><div class="muted">region: ${esc(c.region || 'local')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Running Pods', '运行中 Pod')}</div><span class="kpi-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span></div><div class="stat">${p ? `${esc(p.running || 0)} / ${esc(p.total || 0)}` : '—'}</div><div class="muted">${p ? tr('running / total', '运行中 / 总数') : tr('Select a workspace to view pods', '选择 Workspace 查看 Pod 数')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Free GPU / Startable', '空闲 GPU / 可启动槽位')}</div><span class="kpi-icon" style="color:var(--accent-2)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span></div><div class="stat">${esc(totalFreeGPU)} <span class="muted" style="font-size:15px">/ ${esc(totalStartable)}</span></div><div class="muted">${inv.ok && inv.data ? (inv.data.synced ? tr('inventory cache synced', '库存缓存已同步') : tr('inventory syncing...', '库存缓存同步中...')) : 'HTTP ' + inv.status}</div></div>`;
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Cluster', '集群')}</div></div><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || c.name)} · ${esc(c.kubernetesVersion || 'k8s')}</div></div>` +
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Namespaces', '命名空间数')}</div></div><div class="stat">${esc(nsCount)}</div><div class="muted">${c.ready ? 'Ready' : esc(c.phase)} · region: ${esc(c.region || 'local')}</div></div>` +
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Running Pods', '运行中 Pod')}</div></div><div class="stat">${p ? `${esc(p.running || 0)} / ${esc(p.total || 0)}` : '—'}</div><div class="muted">${p ? tr('running / total', '运行中 / 总数') : tr('Select a namespace to view pods', '选择命名空间查看 Pod')}</div></div>` +
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Discovered Kinds', '动态发现资源')}</div></div><div class="stat">${esc(kindCount)} <span class="muted" style="font-size:15px">/ ${esc(grpCount)} ${tr('groups', '组')}</span></div><div class="muted">${tr('Built-in core + live CRDs', '核心资源 + 运行时 CRD')}</div></div>`;
   } else {
     cards.innerHTML = `<div class="card"><div class="card-title">${tr('Overview', '集群概览')}</div><pre>${highlightJSON(ov.data)}</pre></div>`;
   }
-  renderInventory(inv);
+  renderInventory();
 }
 
-function renderInventory(invRes) {
+function renderInventory() {
   const q = (document.getElementById('inv-filter').value || '').trim().toLowerCase();
   const tbody = document.getElementById('inv-body');
-  const rows = state.inventoryRows.filter(r =>
-    !q || (r.pool || '').toLowerCase().includes(q) || (r.flavor || '').toLowerCase().includes(q) || (r.gpuType || '').toLowerCase().includes(q)
+  const rows = (state.kinds || []).filter(k =>
+    !q || (k.kind || '').toLowerCase().includes(q) || (k.group || 'core/v1').toLowerCase().includes(q) || (k.plural || '').toLowerCase().includes(q)
   );
   if (rows.length) {
-    tbody.innerHTML = rows.map(r => {
-      const total = r.gpus || 0;
-      const free = r.freeGPU || 0;
-      const pct = total > 0 ? Math.min(100, Math.round((free / total) * 100)) : 0;
+    tbody.innerHTML = rows.map(k => {
+      const grp = k.group ? `${k.group}/${k.version}` : 'v1';
       return `<tr>
-        <td><b>${esc(r.pool)}</b></td>
-        <td><code class="inline">${esc(r.flavor)}</code></td>
-        <td>${esc(total)}</td>
-        <td>${esc(r.gpuType || '-')}</td>
-        <td><span class="row" style="gap:8px"><span style="font-family:var(--font-mono);min-width:24px">${esc(free)}</span><span class="bar-track"><span class="bar-fill" style="width:${pct}%"></span></span></span></td>
-        <td><span class="pill ${r.startable > 0 ? 'ok' : ''}">${esc(r.startable || 0)}</span></td>
+        <td><b>${esc(k.kind)}</b></td>
+        <td><code class="inline">${esc(grp)}</code></td>
+        <td>${esc(k.plural)}</td>
+        <td><span class="pill ${k.namespaced ? 'accent' : 'purple'}">${k.namespaced ? 'Namespaced' : 'Cluster'}</span></td>
+        <td class="muted">${esc((k.aliases || []).join(', ') || '-')}</td>
       </tr>`;
     }).join('');
   } else {
-    const msg = state.inventoryRows.length ? tr('No matching pools.', '无匹配的资源池或规格。')
-      : (invRes && !invRes.ok ? tr('Connect / sign in to view cluster inventory (HTTP ', '请先认证后查看库存 (HTTP ') + invRes.status + ')' : tr('No pools observed in cluster yet.', '集群中暂无 ResourcePool。'));
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">${esc(msg)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">${tr('No kinds loaded yet.', '尚未加载资源列表。')}</td></tr>`;
   }
 }
 
@@ -2777,7 +2716,7 @@ function activeEndpointWorkspace(ep) {
     for (const inp of inputs) {
       const idx = Number(inp.getAttribute('data-p-idx'));
       const p = ep.parameters[idx];
-      if (p && (p.name === 'workspace' || p.name === 'X-Kubeport-Workspace') && inp.value.trim()) {
+      if (p && (p.name === 'namespace' || p.name === 'workspace' || p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') && inp.value.trim()) {
         return inp.value.trim();
       }
     }
@@ -2824,10 +2763,9 @@ function formatTryBody() {
 }
 
 function acceptsWorkspaceHeader(ep) {
-  if (!ep || ep.path.includes('{workspace}')) return false;
-  if ((ep.parameters || []).some(p => p.in === 'header' && p.name === 'X-Kubeport-Workspace')) return true;
-  return ep.path === '/v1/apply' || ep.path === '/v1/overview' || ep.path === '/v1/auth/verify'
-    || ep.path === '/v1/metering' || ep.path === '/v1/metering/records';
+  if (!ep || ep.path.includes('{namespace}') || ep.path.includes('{workspace}')) return false;
+  if ((ep.parameters || []).some(p => p.in === 'header' && (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace'))) return true;
+  return ep.path === '/v1/apply' || ep.path === '/v1/overview' || ep.path === '/v1/auth/verify';
 }
 
 function buildResolvedRequest() {
@@ -2860,9 +2798,9 @@ function buildResolvedRequest() {
     });
   }
 
-  const hasWsHeaderInput = inputs.length > 0 && (ep.parameters || []).some(p => p.in === 'header' && p.name === 'X-Kubeport-Workspace');
-  if (store.ws && !headers['X-Kubeport-Workspace'] && !hasWsHeaderInput && !query.has('workspace') && acceptsWorkspaceHeader(ep)) {
-    headers['X-Kubeport-Workspace'] = store.ws;
+  const hasWsHeaderInput = inputs.length > 0 && (ep.parameters || []).some(p => p.in === 'header' && (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace'));
+  if (store.ws && !headers['X-Kubeport-Namespace'] && !hasWsHeaderInput && !query.has('namespace') && acceptsWorkspaceHeader(ep)) {
+    headers['X-Kubeport-Namespace'] = store.ws;
   }
   const qStr = query.toString();
   const url = qStr ? `${urlPath}?${qStr}` : urlPath;
@@ -3075,7 +3013,7 @@ async function fetchKind() {
   const backBtn = document.getElementById('kind-back-btn');
   if (backBtn) backBtn.style.display = name ? '' : 'none';
 
-  let path = (k.namespaced && ws) ? `/v1/workspaces/${encodeURIComponent(ws)}/${k.plural}` : `/v1/${k.plural}`;
+  let path = (k.namespaced && ws) ? `/v1/namespaces/${encodeURIComponent(ws)}/${k.plural}` : `/v1/${k.plural}`;
   if (name) path += '/' + encodeURIComponent(name);
   const q = new URLSearchParams();
   if (!name && view) q.set('view', view);
@@ -3116,107 +3054,6 @@ async function fetchKind() {
 function inspectKindItem(name) {
   document.getElementById('kind-name').value = name;
   fetchKind();
-}
-
-/* Metering Tab */
-function renderMeterWorkspaceChips() {
-  const host = document.getElementById('met-ws-chips');
-  if (!host) return;
-  if (!state.workspaces.length) { host.innerHTML = ''; return; }
-  const cur = (document.getElementById('met-ws') && document.getElementById('met-ws').value.trim()) || store.ws;
-  host.innerHTML = `<span class="muted" style="font-size:11.5px">${tr('Quick scope:', '快捷空间:')}</span>` +
-    [`<button type="button" class="xs ghost ${!cur ? 'active' : ''}" data-met-ws="">${tr('All', '全部')}</button>`]
-      .concat(state.workspaces.map(w => `<button type="button" class="xs ghost ${cur === w.name ? 'active' : ''}" data-met-ws="${esc(w.name)}">${esc(w.name)}</button>`))
-      .join('');
-}
-
-function setMeterRange(hours, btn) {
-  document.querySelectorAll('.met-range-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  const fromEl = document.getElementById('met-from');
-  const toEl = document.getElementById('met-to');
-  if (!hours) { fromEl.value = ''; toEl.value = ''; return; }
-  const now = new Date();
-  const start = new Date(now.getTime() - hours * 3600 * 1000);
-  fromEl.value = start.toISOString();
-  toEl.value = now.toISOString();
-}
-
-async function loadMetering(pageToken = '') {
-  renderMeterWorkspaceChips();
-  const ws = document.getElementById('met-ws').value.trim() || store.ws;
-  const metric = document.getElementById('met-metric').value.trim();
-  const from = document.getElementById('met-from').value.trim();
-  const to = document.getElementById('met-to').value.trim();
-  const size = document.getElementById('met-size').value;
-
-  const qSum = new URLSearchParams();
-  if (ws) qSum.set('workspace', ws);
-  if (from) qSum.set('from', from);
-  if (to) qSum.set('to', to);
-
-  const qRec = new URLSearchParams(qSum);
-  if (metric) qRec.set('metric', metric);
-  if (size) qRec.set('page_size', size);
-  if (pageToken) qRec.set('page_token', pageToken);
-
-  const sumPath = '/v1/metering' + (qSum.toString() ? '?' + qSum.toString() : '');
-  const recPath = '/v1/metering/records' + (qRec.toString() ? '?' + qRec.toString() : '');
-
-  const [sum, rec] = await Promise.all([api(sumPath), api(recPath)]);
-  document.getElementById('metering-out').innerHTML = highlightJSON({ summary: sum.data, records: rec.data });
-
-  const sumCards = document.getElementById('met-summary-cards');
-  const totals = (sum.ok && sum.data && sum.data.totals) ? sum.data.totals : [];
-  if (totals.length) {
-    sumCards.innerHTML = totals.map(t =>
-      `<div class="card"><div class="card-title">${esc(t.metric)}</div><div class="stat">${esc(t.quantity)}</div><div class="muted">${esc(t.records)} ${tr('records', '条记录')}</div></div>`
-    ).join('');
-  } else {
-    sumCards.innerHTML = `<div class="card"><div class="card-title">${tr('Summary Totals', '用量总览')}</div><div class="muted">${sum.ok ? tr('No usage totals in window.', '当前窗口内暂无用量汇总。') : ('HTTP ' + sum.status + ': ' + esc((sum.data && sum.data.message) || ''))}</div></div>`;
-  }
-
-  const bySpec = (sum.ok && sum.data && sum.data.byInstanceType) ? sum.data.byInstanceType : [];
-  const specCard = document.getElementById('met-spec-card');
-  if (bySpec.length) {
-    specCard.style.display = '';
-    document.getElementById('met-spec-wrap').innerHTML = `<table>
-      <thead><tr><th>InstanceType</th><th>ResourcePool</th><th>Metric</th><th>Quantity</th><th>Records</th></tr></thead>
-      <tbody>${bySpec.map(s => `<tr><td><code class="inline">${esc(s.instanceType || '-')}</code></td><td>${esc(s.resourcePool || '-')}</td><td>${esc(s.metric)}</td><td><b>${esc(s.quantity)}</b></td><td>${esc(s.records)}</td></tr>`).join('')}</tbody>
-    </table>`;
-  } else {
-    specCard.style.display = 'none';
-  }
-
-  const items = (rec.ok && rec.data && rec.data.items) ? rec.data.items : [];
-  state.meteringNextToken = (rec.ok && rec.data && rec.data.next_page_token) || '';
-  document.getElementById('met-next-btn').style.display = state.meteringNextToken ? '' : 'none';
-  document.getElementById('met-page-info').textContent = `${items.length} / ${(rec.data && rec.data.total_size) || items.length} ${tr('records', '条')}`;
-
-  const recWrap = document.getElementById('met-records-wrap');
-  if (items.length) {
-    recWrap.innerHTML = `<table>
-      <thead><tr><th>Workspace</th><th>Workload</th><th>InstanceType</th><th>Metric</th><th>Quantity</th><th>Window</th><th>External Labels</th></tr></thead>
-      <tbody>${items.map(it => {
-        const lbls = Object.entries(it.externalLabels || {}).map(([k, v]) => `<span class="scope-mini">${esc(k)}=${esc(v)}</span>`).join(' ');
-        return `<tr>
-          <td>${esc(it.workspace)}</td>
-          <td>${esc(it.workloadKind || '-')} <code class="inline">${esc((it.workloadName || it.id || '').slice(0, 24))}</code></td>
-          <td><code class="inline">${esc(it.instanceType || '-')}</code></td>
-          <td>${esc(it.metric)}</td>
-          <td><b>${esc(it.quantity)}</b></td>
-          <td class="muted" style="font-size:11px;font-family:var(--font-mono)">${esc(it.windowStart || '')} → ${esc(it.windowEnd || '')}</td>
-          <td>${lbls || '<span class="muted">-</span>'}</td>
-        </tr>`;
-      }).join('')}</tbody>
-    </table>`;
-  } else {
-    recWrap.innerHTML = `<div class="muted">${rec.ok ? tr('No metering records found.', '暂无原始计量记录。') : ('HTTP ' + rec.status)}</div>`;
-  }
-}
-
-function loadMeteringNext() {
-  if (state.meteringNextToken) loadMetering(state.meteringNextToken);
 }
 
 /* Apply Tab */
@@ -3310,7 +3147,6 @@ function buildCmdItems(q) {
     { id: 'overview', label: tr('Overview & Capacity', '集群概览与容量'), hint: 'Tab' },
     { id: 'openapi', label: tr('OpenAPI Explorer', 'OpenAPI 接口浏览器'), hint: 'Tab' },
     { id: 'workloads', label: tr('Resources & Schemas', '集群资源与 CRD 模型'), hint: 'Tab' },
-    { id: 'metering', label: tr('Physical Metering', '物理计量汇总'), hint: 'Tab' },
     { id: 'apply', label: tr('Apply Manifest', '声明式 Apply'), hint: 'Tab' },
     { id: 'guide', label: tr('Help & Guide', '开发手册与指南'), hint: 'Tab' }
   ];
@@ -3319,8 +3155,8 @@ function buildCmdItems(q) {
       items.push({ type: 'tab', value: t.id, title: t.label, meta: t.hint, badge: 'TAB' });
     }
   }
-  if (!q || 'all workspaces'.includes(q)) {
-    items.push({ type: 'ws', value: '', title: tr('All workspaces', '全部工作空间'), meta: 'Workspace', badge: 'WS' });
+  if (!q || 'all namespaces'.includes(q)) {
+    items.push({ type: 'ws', value: '', title: tr('All namespaces', '全部命名空间'), meta: 'Namespace', badge: 'NS' });
   }
   for (const w of state.workspaces) {
     if (!q || w.name.toLowerCase().includes(q) || (w.displayName || '').toLowerCase().includes(q)) {
@@ -3389,9 +3225,9 @@ function renderGuide() {
   const zh = state.lang === 'zh';
   const origin = location.origin;
   const ws = store.ws || 'default';
-  const recipe1 = `curl -s "${origin}/v1/inventory" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/workspaces/${ws}/devboxes" -H "Authorization: Bearer <TOKEN>"`;
-  const recipe2 = `curl -s -X POST "${origin}/v1/workspaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"registry.example.com/kubeport/pytorch:latest"}'`;
-  const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"workspace":"${ws}","audience":"ssh-gateway","scope":"ssh:connect","ttl_seconds":900}'`;
+  const recipe1 = `curl -s "${origin}/v1/kinds" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/namespaces/${ws}/pods" -H "Authorization: Bearer <TOKEN>"`;
+  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"ubuntu:24.04"}'`;
+  const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"namespace":"${ws}","audience":"fileserver","scope":"files:rw","ttl_seconds":900}'`;
   const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake dev-apiserver\n\n# Or custom flags:\nmake dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
   document.getElementById('guide-content').innerHTML = `
@@ -3418,13 +3254,13 @@ function renderGuide() {
         <table>
           <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>${zh ? '规范路径' : 'Canonical Path'}</th></tr></thead>
           <tbody>
-            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/workspaces/{ws}/{plural}</code></td></tr>
-            <tr><td>${zh ? 'Header 作用域集合' : 'Header-scoped'}</td><td><code class="inline">/v1/{plural}</code> + <code class="inline">X-Kubeport-Workspace</code></td></tr>
+            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/namespaces/{ns}/{plural}</code> · <code class="inline">/v1/workspaces/{ns}/{plural}</code></td></tr>
+            <tr><td>${zh ? 'Header 作用域集合' : 'Header-scoped'}</td><td><code class="inline">/v1/{plural}</code> + <code class="inline">X-Kubeport-Namespace</code></td></tr>
             <tr><td>${zh ? '集群级集合' : 'Cluster-scoped'}</td><td><code class="inline">/v1/{plural}</code></td></tr>
             <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
-            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET /v1/.../{name}/logs?follow=true</code></td></tr>
-            <tr><td>${zh ? '共享卷文件代理' : 'Volume Files'}</td><td><code class="inline">/v1/volumes/{vol}/fs/{ls,cat,put}</code> · <code class="inline">/v1/workspaces/{ws}/volumes/{vol}/fs/{action}</code></td></tr>
-            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=devbox|train|infer|rl|sandbox</code></td></tr>
+            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET /v1/.../{name}:logs?follow=true</code></td></tr>
+            <tr><td>${zh ? 'Pod 命令执行' : 'Exec'}</td><td><code class="inline">POST /v1/.../{name}:exec</code></td></tr>
+            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code></td></tr>
           </tbody>
         </table>
       </div>
@@ -3530,7 +3366,7 @@ function restoreEndpointFromHash() {
 function initInitialTab() {
   const h = (location.hash || '').replace(/^#/, '');
   const hashTab = h.split('/')[0];
-  const validTabs = new Set(['overview', 'openapi', 'workloads', 'metering', 'apply', 'guide']);
+  const validTabs = new Set(['overview', 'openapi', 'workloads', 'apply', 'guide']);
   let initial = validTabs.has(hashTab) ? hashTab : (location.pathname.startsWith('/docs') ? 'openapi' : 'overview');
   switchTab(initial, document.querySelector(`#main-nav button[data-tab="${initial}"]`), false);
 }
@@ -3546,13 +3382,6 @@ document.addEventListener('click', e => {
   if (histBtn) {
     const h = state.reqHistory[Number(histBtn.getAttribute('data-hist-idx'))];
     if (h) selectEndpoint(h.epId, true);
-    return;
-  }
-  const metWS = e.target.closest('[data-met-ws]');
-  if (metWS) {
-    const mEl = document.getElementById('met-ws');
-    if (mEl) mEl.value = metWS.getAttribute('data-met-ws') || '';
-    loadMetering('');
     return;
   }
   const wsParamBtn = e.target.closest('[data-ws-param-idx]');

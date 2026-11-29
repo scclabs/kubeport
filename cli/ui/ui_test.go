@@ -63,4 +63,17 @@ func TestRenderTableFormatsListEnvelopes(t *testing.T) {
 	if !strings.Contains(buf.String(), "No resources found.") {
 		t.Fatalf("expected empty table message, got %q", buf.String())
 	}
+
+	buf.Reset()
+	nsPayload := map[string]any{
+		"items": []map[string]any{
+			{"metadata": map[string]any{"name": "pod-a", "namespace": "team-a"}, "status": map[string]any{"phase": "Running"}},
+		},
+	}
+	if err := Render(&buf, "table", nsPayload); err != nil {
+		t.Fatalf("Render namespaced table: %v", err)
+	}
+	if !strings.Contains(buf.String(), "NAMESPACE") || !strings.Contains(buf.String(), "pod-a") {
+		t.Fatalf("expected NAMESPACE column for k8s object, got:\n%s", buf.String())
+	}
 }

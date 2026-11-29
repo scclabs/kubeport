@@ -13,19 +13,8 @@
 // limitations under the License.
 
 // Package apiserver implements KubePort's stateless single-cluster REST API
-// gateway, Ed25519 STS token issuer, in-memory capacity cache, and embedded
+// gateway, dynamic CRD/OpenAPI discovery, Ed25519 STS token issuer, and embedded
 // Cluster & OpenAPI 3.1 Inspector.
-//
-// Two rules shape the design:
-//
-//   - External callers talk exclusively to kp-apiserver over REST (never
-//     directly to the Kubernetes API server or operators). Writes execute
-//     against the local cluster using kp-apiserver's ServiceAccount after
-//     verifying the caller's bearer token or delegated JWT.
-//   - The API server never holds a workload module's business logic. It
-//     translates REST requests into declarative CRDs; the cluster reconcilers
-//     decide what happens. That is why `apiserver/` imports `apis/`, `pkg/`
-//     and nothing else.
 package apiserver
 
 import (
@@ -43,13 +32,17 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
-	"github.com/scclabs/kubeport/apiserver/inventory"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 const defaultClusterName = "local"
+
+// Version is the API server build, injected with -ldflags at release time.
+var Version = "dev"
 
 // Config configures the stateless single-cluster kp-apiserver process.
 type Config struct {
@@ -59,79 +52,69 @@ type Config struct {
 	ConsoleDir string
 	// InspectorFile points at an inspector.html file on disk for dev live-reload.
 	InspectorFile string
-	// DisableConsole disables serving the web console (including the embedded
-	// bundle), exposing only the REST API.
+	// DisableConsole disables serving the web console (including the embedded bundle).
 	DisableConsole bool
-	// DefaultTimeout bounds a single upstream request with no deadline of
-	// its own.
+	// DefaultTimeout bounds a single upstream request with no deadline of its own.
 	DefaultTimeout time.Duration
 	// KeysFile is the API key store. Empty with AllowAnonymous=false and no
-	// TrustedJWKSURL rejects every request, which is the safe default for a public endpoint.
+	// TrustedJWKSURL rejects every request.
 	KeysFile string
-	// AllowAnonymous admits requests without a token. Appropriate only on a
-	// private network or behind an authenticating ingress.
+	// AllowAnonymous admits requests without a token (private networks only).
 	AllowAnonymous bool
+	// AllowRawPods permits POST/PATCH/DELETE on core/v1 Pods (default false).
+	// Reads, :logs, and :exec on Pods are always enabled.
+	AllowRawPods bool
 	// ConsoleURL is the API server's external URL used as the STS JWT issuer.
 	ConsoleURL string
-	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS
-	// JWT issuance. Empty generates an ephemeral key pair at start-up.
+	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS JWT issuance.
 	STSSigningKey []byte
 	// ClusterName is the logical cluster identifier advertised by the gateway.
-	// Empty defaults to "local".
 	ClusterName string
 	// ClusterDisplayName is the human-readable cluster name shown by the console.
-	// Empty falls back to ClusterName.
 	ClusterDisplayName string
 	// ClusterRegion is an optional region label reported by the gateway.
 	ClusterRegion string
-	// LocalConfig is the Kubernetes REST config of the single cluster served
-	// by this gateway. Required.
+	// LocalConfig is the Kubernetes REST config of the single cluster served by this gateway.
 	LocalConfig *rest.Config
 	// BrandName overrides the platform brand name reported by /v1/version.
-	// Empty defaults to "kubeport".
 	BrandName string
 	// CLIBinary overrides the CLI command name referenced in API error hints.
-	// Empty defaults to "kpctl".
 	CLIBinary string
-	// TrustedJWKSURL enables stateless verification of upstream control-plane
-	// Bearer JWTs (for example kubeport-cloud identity delegation).
+	// TrustedJWKSURL enables stateless verification of upstream control-plane Bearer JWTs.
 	TrustedJWKSURL string
 	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
 	TrustedJWTIssuer string
+	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
+	Catalog *kinds.Catalog
+	// Schemas optionally pre-seeds OpenAPI/kpctl schemas (defaults to CoreSchemas).
+	Schemas *schema.Catalog
+	// Discovery optionally overrides Kubernetes API discovery (for tests).
+	Discovery discovery.DiscoveryInterface
 }
 
 // Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
-	cfg  Config
-	log  *slog.Logger
-	keys *auth.Store
-	sts  *sts.Issuer
-	idem *idempotencyCache
+	cfg     Config
+	log     *slog.Logger
+	keys    *auth.Store
+	sts     *sts.Issuer
+	idem    *idempotencyCache
+	kinds   *kinds.Catalog
+	schemas *schema.Catalog
 
-	// localCfg is the cloned base REST config used directly by kp-apiserver's
-	// own service account (no per-user Kubernetes impersonation).
-	localCfg *rest.Config
-	// localDyn overrides the dynamic client built from localCfg. Tests use it
-	// to point the non-impersonated control-plane reads and writes at a fake.
+	localCfg       *rest.Config
 	localDyn       dynamic.Interface
-	transportMu    sync.Mutex
-	localTR        http.RoundTripper
 	localVerMu     sync.RWMutex
 	localVer       string
 	localVerProbed bool
 
-	// inv is the in-memory inventory cache for ResourcePools, InstanceTypes, and Workspaces.
-	invMu  sync.Mutex
-	inv    *inventory.Cache
-	invGen map[string]uint64
+	discMu       sync.Mutex
+	disc         discovery.DiscoveryInterface
+	discSyncedAt time.Time
 }
 
 // New wires the stateless single-cluster API server against cfg.LocalConfig.
-//
-// Config is passed by value so callers build it in one literal and cannot
-// mutate a running server's configuration afterwards; the size is irrelevant at
-// process start.
-func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // see above
+func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // value copy prevents post-start mutation
 	if cfg.LocalConfig == nil {
 		return nil, errors.New("apiserver: LocalConfig is required")
 	}
@@ -162,8 +145,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		localCfg.Burst = 100
 	}
 
-	// Fail closed: apiserver/auth refuses to build without an identity store
-	// unless the operator said --allow-anonymous out loud.
 	keys, err := auth.New(&auth.Options{
 		KeysFile:         cfg.KeysFile,
 		AllowAnonymous:   cfg.AllowAnonymous,
@@ -179,15 +160,25 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		return nil, err
 	}
 
+	kindCat := cfg.Catalog
+	if kindCat == nil {
+		kindCat = kinds.NewCatalog()
+	}
+	schemaCat := cfg.Schemas
+	if schemaCat == nil {
+		schemaCat = schema.NewCatalog()
+	}
+
 	return &Server{
 		cfg:      cfg,
 		log:      log,
 		keys:     keys,
 		sts:      stsIssuer,
 		idem:     newIdempotencyCache(),
+		kinds:    kindCat,
+		schemas:  schemaCat,
 		localCfg: localCfg,
-		inv:      inventory.New(),
-		invGen:   map[string]uint64{},
+		disc:     cfg.Discovery,
 	}, nil
 }
 
@@ -202,7 +193,6 @@ func authPrincipalFromContext(ctx context.Context) (*identity.Principal, bool) {
 	return p, ok && p != nil
 }
 
-// authenticate resolves the caller's principal from the Authorization header.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	if cached, ok := authPrincipalFromContext(r.Context()); ok {
 		return cached, nil
@@ -210,12 +200,14 @@ func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	return s.keys.Authenticate(r)
 }
 
-// Start launches the REST API server and inventory cache, blocking until ctx is cancelled.
+// Start launches the REST API server, blocking until ctx is cancelled.
 func (s *Server) Start(ctx context.Context) error {
 	gateway := server.New(s.Routes(), s.log)
 
-	s.watchCluster(s.cfg.ClusterName, s.localCfg)
-	go s.refreshLocalVersion(ctx)
+	go func() {
+		s.refreshLocalVersion(ctx)
+		s.syncDiscovery(ctx, false)
+	}()
 
 	go func() {
 		<-ctx.Done()
@@ -226,21 +218,12 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}()
 
-	if s.cfg.InspectorFile != "" {
-		s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole, "inspectorFile", s.cfg.InspectorFile)
-	} else {
-		s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole)
-	}
+	s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole)
 	return gateway.Serve(s.cfg.ListenAddr)
 }
 
-// Close stops the inventory cache.
-func (s *Server) Close() error {
-	if s.inv != nil {
-		s.inv.Close()
-	}
-	return nil
-}
+// Close releases server resources.
+func (s *Server) Close() error { return nil }
 
 // STS exposes the API server's Ed25519 STS token issuer.
 func (s *Server) STS() *sts.Issuer { return s.sts }
@@ -262,20 +245,15 @@ func (s *Server) cliBinary() string {
 	return "kpctl"
 }
 
-// remote is the decided route to the local cluster.
 type remote struct {
 	cluster string
 	config  *rest.Config
 }
 
-// dial resolves the route to the local cluster, returning 404 if a different
-// cluster name was requested.
 func (s *Server) dial(_ context.Context, cluster string) (*remote, error) {
 	return s.localRemote(cluster)
 }
 
-// localRemote returns the route to the single local cluster, or 404 if the
-// caller explicitly addressed another cluster name.
 func (s *Server) localRemote(cluster string) (*remote, error) {
 	if cluster != "" && cluster != s.cfg.ClusterName {
 		return nil, api.NotFound(
@@ -286,7 +264,6 @@ func (s *Server) localRemote(cluster string) (*remote, error) {
 	return &remote{cluster: s.cfg.ClusterName, config: s.localCfg}, nil
 }
 
-// localClusterItem synthesizes the single ListItem describing this cluster.
 func (s *Server) localClusterItem(ctx context.Context) ListItem {
 	displayName := s.cfg.ClusterDisplayName
 	if displayName == "" {
@@ -331,16 +308,16 @@ func (s *Server) refreshLocalVersion(ctx context.Context) {
 		}
 	}
 	cs, err := discovery.NewDiscoveryClientForConfig(cfg)
-	var version string
+	var ver string
 	if err == nil {
 		if info, vErr := cs.ServerVersion(); vErr == nil && info != nil {
-			version = info.GitVersion
+			ver = info.GitVersion
 		}
 	}
 
 	s.localVerMu.Lock()
-	if version != "" {
-		s.localVer = version
+	if ver != "" {
+		s.localVer = ver
 	}
 	s.localVerProbed = true
 	s.localVerMu.Unlock()

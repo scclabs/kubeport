@@ -46,6 +46,7 @@ const (
 type TokenRequest struct {
 	Subject   string
 	Audience  string
+	Namespace string
 	Workspace string
 	Cluster   string
 	Scope     string
@@ -61,6 +62,7 @@ type Claims struct {
 	IssuedAt  int64  `json:"iat"`
 	ExpiresAt int64  `json:"exp"`
 	ID        string `json:"jti"`
+	Namespace string `json:"namespace,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	Cluster   string `json:"cluster,omitempty"`
 	Scope     string `json:"scope,omitempty"`
@@ -144,6 +146,14 @@ func (i *Issuer) Issue(req *TokenRequest) (*TokenResponse, error) {
 		"typ": "JWT",
 		"kid": i.kid,
 	}
+	ns := strings.TrimSpace(req.Namespace)
+	ws := strings.TrimSpace(req.Workspace)
+	if ns == "" {
+		ns = ws
+	}
+	if ws == "" {
+		ws = ns
+	}
 	claims := Claims{
 		Issuer:    i.issuer,
 		Subject:   req.Subject,
@@ -151,7 +161,8 @@ func (i *Issuer) Issue(req *TokenRequest) (*TokenResponse, error) {
 		IssuedAt:  now.Unix(),
 		ExpiresAt: exp.Unix(),
 		ID:        hex.EncodeToString(jtiBuf[:]),
-		Workspace: req.Workspace,
+		Namespace: ns,
+		Workspace: ws,
 		Cluster:   req.Cluster,
 		Scope:     req.Scope,
 		Resource:  req.Resource,

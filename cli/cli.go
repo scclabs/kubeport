@@ -57,19 +57,19 @@ func NewRoot(attrs *ui.Attributes) *cobra.Command {
 	var helpJSON bool
 	root := &cobra.Command{
 		Use:   "kpctl",
-		Short: "kubeport AI compute control client",
+		Short: "kubeport stateless Kubernetes & AI workload CLI",
 		Long: strings.TrimSpace(`
-kpctl drives a kubeport AI compute cluster from one endpoint (and switches
-between clusters with named contexts): tenant workspaces, images, storage,
-catalog, devboxes, training, inference, reinforcement learning and sandboxes.
+kpctl drives a Kubernetes cluster through kp-apiserver (and switches between
+clusters with named contexts) using dynamic CRD + OpenAPI v3 discovery for core
+objects and any installed AI/ML operators.
 
 Machine mode: every command accepts -o json|yaml|jsonl and honors KP_AGENT=1,
 which disables colour, spinners and every y/N prompt. Failures print a
 structured object on stderr: {"code","message","hint","retryable"}.
 
-Schema: 'kpctl schema KIND' prints a kind's JSON Schema, and any command
-accepts --help-json to print its exact flag types, defaults, enums and
-required markers as JSON.
+Schema: 'kpctl kinds' lists core and discovered CRDs, 'kpctl schema KIND' prints
+a kind's OpenAPI v3 schema and example manifest, and any command accepts
+--help-json to print its exact flag types, defaults, enums and required markers.
 `),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -89,7 +89,8 @@ required markers as JSON.
 	pf := root.PersistentFlags()
 	pf.StringVarP(&attrs.Output, "output", "o", "", "output format: json|yaml|jsonl|table")
 	pf.StringVar(&attrs.Context, "context", "", "named config context to use (overrides currentContext)")
-	pf.StringVar(&attrs.Workspace, "workspace", "", "target tenant workspace")
+	pf.StringVarP(&attrs.Namespace, "namespace", "n", "", "target Kubernetes namespace")
+	pf.StringVar(&attrs.Workspace, "workspace", "", "alias for --namespace")
 	pf.StringVar(&attrs.ServerURL, "server", "", "kp-apiserver base URL")
 	pf.StringVar(&attrs.APIKey, "api-key", "", "API key (kp_sk_...)")
 	pf.BoolVar(&attrs.Wait, "wait", false, "block until the resource reaches its terminal state")
@@ -102,19 +103,13 @@ required markers as JSON.
 		cmd.NewAuthCommand(attrs),
 		cmd.NewConfigCommand(attrs),
 		cmd.NewClusterCommand(attrs),
-		cmd.NewWorkspaceCommand(attrs),
-		cmd.NewGatewayCommand(attrs),
-		cmd.NewImageCommand(attrs),
-		cmd.NewStorageCommand(attrs),
-		cmd.NewCatalogCommand(attrs),
-		cmd.NewMeteringCommand(attrs),
-		cmd.NewDevboxCommand(attrs),
-		cmd.NewTrainCommand(attrs),
-		cmd.NewInferCommand(attrs),
-		cmd.NewRLCommand(attrs),
-		cmd.NewSandboxCommand(attrs),
-		cmd.NewApplyCommand(attrs),
 		cmd.NewGetCommand(attrs),
+		cmd.NewDescribeCommand(attrs),
+		cmd.NewDeleteCommand(attrs),
+		cmd.NewApplyCommand(attrs),
+		cmd.NewLogsCommand(attrs),
+		cmd.NewExecCommand(attrs),
+		NewKindsCommand(attrs),
 		NewSchemaCommand(attrs),
 		NewMCPCommand(attrs),
 		cmd.NewVersionCommand(attrs),

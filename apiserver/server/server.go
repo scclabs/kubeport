@@ -61,21 +61,12 @@ type Routes struct {
 	AuthVerify http.HandlerFunc
 
 	// Manifest apply and single-cluster views.
-	Apply     http.HandlerFunc
-	Overview  http.HandlerFunc
-	Inventory http.HandlerFunc
-
-	// Workspace and volume views.
-	WorkspaceOverview   http.HandlerFunc
-	V1WorkspaceCapacity http.HandlerFunc
-	ProxyVolumeFile     http.HandlerFunc
-	Metering            http.HandlerFunc
+	Apply             http.HandlerFunc
+	Overview          http.HandlerFunc
+	NamespaceOverview http.HandlerFunc
 
 	// Canonical Google AIP /v1 REST routes.
-	V1MeteringRecords     http.HandlerFunc
-	V1WorkspaceMetering   http.HandlerFunc
-	V1WorkspaceVolumeFile http.HandlerFunc
-	V1WorkspaceCollection http.HandlerFunc
+	V1NamespaceCollection http.HandlerFunc
 	V1Collection          http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
@@ -193,36 +184,18 @@ func (s *Server) router() http.Handler {
 		r.Post("/apply", rt.Apply)
 
 		r.Get("/overview", rt.Overview)
-		r.Get("/inventory", rt.Inventory)
-		r.Get("/metering", rt.Metering)
-		if rt.V1MeteringRecords != nil {
-			r.Get("/metering/records", rt.V1MeteringRecords)
-		}
 
-		// Volume file transfer. Named before /{collection} so "volumes" is not
-		// mistaken for a kind, and spelled as a sub-path because the action
-		// (ls, cat, put) changes the semantics of the same resource.
-		if rt.ProxyVolumeFile != nil {
-			r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
+		// Canonical namespace-scoped AIP collections and overview.
+		if rt.NamespaceOverview != nil {
+			r.Get("/namespaces/{namespace}/overview", rt.NamespaceOverview)
+			// Compatible 3+-segment workspace aliases forwarding to the namespace handlers.
+			r.Get("/workspaces/{workspace}/overview", rt.NamespaceOverview)
 		}
-
-		// Workspace-scoped AIP collections and views.
-		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
-		if rt.V1WorkspaceCapacity != nil {
-			r.Get("/workspaces/{workspace}/capacity", rt.V1WorkspaceCapacity)
-		}
-		if rt.V1WorkspaceMetering != nil {
-			r.Get("/workspaces/{workspace}/metering", rt.V1WorkspaceMetering)
-		}
-		if rt.V1MeteringRecords != nil {
-			r.Get("/workspaces/{workspace}/meteringRecords", rt.V1MeteringRecords)
-		}
-		if rt.V1WorkspaceVolumeFile != nil {
-			r.HandleFunc("/workspaces/{workspace}/volumes/{volume}/fs/{action}", rt.V1WorkspaceVolumeFile)
-		}
-		if rt.V1WorkspaceCollection != nil {
-			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
-			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1WorkspaceCollection)
+		if rt.V1NamespaceCollection != nil {
+			r.HandleFunc("/namespaces/{namespace}/{collection}", rt.V1NamespaceCollection)
+			r.HandleFunc("/namespaces/{namespace}/{collection}/*", rt.V1NamespaceCollection)
+			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1NamespaceCollection)
+			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1NamespaceCollection)
 		}
 
 		if rt.V1Collection != nil {

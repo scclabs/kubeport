@@ -17,21 +17,10 @@ package apiserver
 import (
 	"net/http"
 
-	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/server"
 )
 
-// Routes is the API server's endpoint table as data.
-//
-// The gateway package (apiserver/server) owns the mechanics — the router, the
-// middleware chain, the console host — and knows nothing about what any
-// endpoint does. This is where the two meet: one function per endpoint, named
-// after the URL it serves, so the table can be read as a contract.
-//
-// Why data and not a method on *Server with the router in it: package
-// apiserver must stay importable by cmd/kp-apiserver without pulling chi into
-// every consumer, and the table has to be inspectable and testable without a
-// running server.
+// Routes returns the API server's endpoint table as data.
 func (s *Server) Routes() server.Routes {
 	return server.Routes{
 		Health:     s.health,
@@ -40,24 +29,15 @@ func (s *Server) Routes() server.Routes {
 		STSToken:   s.stsToken,
 		Version:    s.version,
 		ListKinds:  s.listKinds,
-		OpenAPI:    api.Handler(),
+		OpenAPI:    http.HandlerFunc(s.serveOpenAPI),
 		Whoami:     s.whoami,
 		AuthVerify: s.authVerify,
 		Apply: func(w http.ResponseWriter, r *http.Request) {
 			s.withIdempotency(w, r, s.apply)
 		},
-		Overview:  s.overview,
-		Inventory: s.inventoryList,
-
-		WorkspaceOverview:   s.workspaceOverview,
-		V1WorkspaceCapacity: s.workspaceCapacity,
-		ProxyVolumeFile:     s.proxyVolumeFile,
-		Metering:            s.metering,
-
-		V1MeteringRecords:     s.meteringRecords,
-		V1WorkspaceMetering:   s.v1WorkspaceMetering,
-		V1WorkspaceVolumeFile: s.v1WorkspaceVolumeFile,
-		V1WorkspaceCollection: s.v1WorkspaceCollection,
+		Overview:              s.overview,
+		NamespaceOverview:     s.namespaceOverview,
+		V1NamespaceCollection: s.v1NamespaceCollection,
 		V1Collection:          s.v1Collection,
 
 		ConsoleDir:     s.cfg.ConsoleDir,

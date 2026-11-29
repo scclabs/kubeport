@@ -43,6 +43,7 @@ const DefaultWaitTimeout = 15 * time.Minute
 const (
 	EnvAPIKey    = "KP_API_KEY"
 	EnvServer    = "KP_SERVER"
+	EnvNamespace = "KP_NAMESPACE"
 	EnvWorkspace = "KP_WORKSPACE"
 	EnvContext   = "KP_CONTEXT"
 	EnvAgent     = "KP_AGENT"
@@ -55,7 +56,9 @@ type Attributes struct {
 	Output string
 	// Context overrides currentContext in ~/.kubeport/config.yaml.
 	Context string
-	// Workspace overrides the active workspace.
+	// Namespace overrides the active target Kubernetes namespace.
+	Namespace string
+	// Workspace is a legacy alias for Namespace.
 	Workspace string
 	// ServerURL overrides KP_SERVER and the config file.
 	ServerURL string
@@ -71,6 +74,17 @@ type Attributes struct {
 	Agent bool
 	// NoColor disables ANSI output.
 	NoColor bool
+}
+
+// TargetNamespace returns the explicit CLI namespace flag (or legacy workspace alias).
+func (a *Attributes) TargetNamespace() string {
+	if a == nil {
+		return ""
+	}
+	if a.Namespace != "" {
+		return a.Namespace
+	}
+	return a.Workspace
 }
 
 // Resolve freezes the effective mode before any command runs.
@@ -214,7 +228,7 @@ func renderTable(w io.Writer, v any) error {
 
 	rows := make([]map[string]any, 0, len(items))
 	extraKeysSet := map[string]struct{}{}
-	hasName, hasWS, hasPhase := false, false, false
+	hasName, hasScope, hasLegacyWS, hasPhase := false, false, false, false
 	skipExtra := map[string]bool{
 		"kind": true, "apiVersion": true, "metadata": true, "spec": true, "status": true,
 		"externalLabels": true, "conditions": true, "createdAt": true, "updatedAt": true,
@@ -231,8 +245,11 @@ func renderTable(w io.Writer, v any) error {
 		if tableFieldName(m) != "" {
 			hasName = true
 		}
+		if ws, _ := m["workspace"].(string); ws != "" {
+			hasLegacyWS = true
+		}
 		if tableFieldWorkspace(m) != "" {
-			hasWS = true
+			hasScope = true
 		}
 		if tableFieldPhase(m) != "" {
 			hasPhase = true
@@ -260,8 +277,12 @@ func renderTable(w io.Writer, v any) error {
 	if hasName {
 		headers = append(headers, "NAME")
 	}
-	if hasWS {
-		headers = append(headers, "WORKSPACE")
+	if hasScope {
+		if hasLegacyWS {
+			headers = append(headers, "WORKSPACE")
+		} else {
+			headers = append(headers, "NAMESPACE")
+		}
 	}
 	if hasPhase {
 		headers = append(headers, "PHASE")
@@ -284,7 +305,7 @@ func renderTable(w io.Writer, v any) error {
 		if hasName {
 			cols = append(cols, tableCellOrDash(tableFieldName(row)))
 		}
-		if hasWS {
+		if hasScope {
 			cols = append(cols, tableCellOrDash(tableFieldWorkspace(row)))
 		}
 		if hasPhase {

@@ -32,20 +32,18 @@ import (
 )
 
 const (
-	// headerStandardIdemKey is the Google AIP / IETF standard idempotency header.
 	headerStandardIdemKey = "Idempotency-Key"
 	idempotencyTTL        = 24 * time.Hour
 )
 
-// jwks answers GET /.well-known/jwks.json with the API server's public Ed25519
-// key set. Public by design so edge data-plane gateways verify STS JWTs offline.
+// jwks answers GET /.well-known/jwks.json with the API server's public Ed25519 JWKS.
 func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	writeJSON(w, http.StatusOK, s.sts.JWKS())
 }
 
 // stsToken answers POST /v1/sts/token, minting a short-lived Ed25519 JWT
-// strictly bounded to the caller's authorized cluster and workspace scope.
+// strictly bounded to the caller's authorized cluster and namespace scope.
 func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
@@ -54,6 +52,7 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Audience   string `json:"audience"`
 		Cluster    string `json:"cluster"`
+		Namespace  string `json:"namespace"`
 		Workspace  string `json:"workspace"`
 		Scope      string `json:"scope"`
 		Resource   string `json:"resource"`
@@ -78,18 +77,29 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	if body.Cluster == "" {
 		body.Cluster = s.cfg.ClusterName
 	}
-	if body.Workspace == "" {
-		body.Workspace = r.Header.Get(api.HeaderWorkspace)
+	ns := strings.TrimSpace(body.Namespace)
+	if ns == "" {
+		ns = strings.TrimSpace(body.Workspace)
+	}
+	if ns == "" {
+		ns = resolveRequestedNamespace(r)
 	}
 	if _, err := s.localRemote(body.Cluster); err != nil {
 		writeErr(w, err)
 		return
 	}
-	if body.Workspace != "" {
-		if err := s.requireWorkspaceExists(r.Context(), body.Cluster, body.Workspace); err != nil {
+	if ns != "" {
+		if !p.AllowsNamespace(ns) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
+			return
+		}
+		if err := s.requireNamespaceExists(r.Context(), body.Cluster, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
+	} else if !p.AllowsNamespace("*") {
+		writeErr(w, api.BadRequest("namespace is required for namespace-restricted credentials", "pass namespace in the STS request body or X-Kubeport-Namespace"))
+		return
 	}
 
 	var ttl time.Duration
@@ -99,7 +109,8 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.sts.Issue(&sts.TokenRequest{
 		Subject:   p.QualifiedUser(),
 		Audience:  body.Audience,
-		Workspace: body.Workspace,
+		Namespace: ns,
+		Workspace: ns,
 		Cluster:   body.Cluster,
 		Scope:     body.Scope,
 		Resource:  body.Resource,
@@ -112,31 +123,17 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// v1WorkspaceMetering answers GET /v1/workspaces/{workspace}/metering.
-func (s *Server) v1WorkspaceMetering(w http.ResponseWriter, r *http.Request) {
-	ws := chi.URLParam(r, "workspace")
-	if ws != "" {
-		r.Header.Set(api.HeaderWorkspace, ws)
-	}
-	s.metering(w, r)
-}
-
-// v1WorkspaceVolumeFile answers /v1/workspaces/{workspace}/volumes/{volume}/fs/{action}.
-func (s *Server) v1WorkspaceVolumeFile(w http.ResponseWriter, r *http.Request) {
-	ws := chi.URLParam(r, "workspace")
-	if ws != "" {
-		r.Header.Set(api.HeaderWorkspace, ws)
-	}
-	s.proxyVolumeFile(w, r)
-}
-
-// v1WorkspaceCollection serves canonical Google AIP workspace-scoped REST paths:
+// v1NamespaceCollection serves canonical namespace-scoped REST paths:
 //
-//	/v1/workspaces/{workspace}/{collection}[/{name}[:action]]
-func (s *Server) v1WorkspaceCollection(w http.ResponseWriter, r *http.Request) {
-	ws := chi.URLParam(r, "workspace")
-	if ws != "" {
-		r.Header.Set(api.HeaderWorkspace, ws)
+//	/v1/namespaces/{namespace}/{collection}[/{name}[:action]]
+//	/v1/workspaces/{workspace}/{collection}[/{name}[:action]]  (alias)
+func (s *Server) v1NamespaceCollection(w http.ResponseWriter, r *http.Request) {
+	ns := strings.TrimSpace(chi.URLParam(r, "namespace"))
+	if ns == "" {
+		ns = strings.TrimSpace(chi.URLParam(r, "workspace"))
+	}
+	if ns != "" {
+		r.Header.Set(api.HeaderNamespace, ns)
 	}
 	if cluster := r.URL.Query().Get("cluster"); cluster != "" && r.Header.Get(api.HeaderCluster) == "" {
 		r.Header.Set(api.HeaderCluster, cluster)
@@ -152,14 +149,17 @@ func (s *Server) v1WorkspaceCollection(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// v1Collection serves canonical Google AIP top-level collection REST paths:
+// v1Collection serves top-level collection REST paths:
 //
 //	/v1/{collection}[/{name}[:action]]
 func (s *Server) v1Collection(w http.ResponseWriter, r *http.Request) {
 	if cluster := r.URL.Query().Get("cluster"); cluster != "" && r.Header.Get(api.HeaderCluster) == "" {
 		r.Header.Set(api.HeaderCluster, cluster)
 	}
-	if ws := r.URL.Query().Get("workspace"); ws != "" && r.Header.Get(api.HeaderWorkspace) == "" {
+	if ns := r.URL.Query().Get("namespace"); ns != "" && r.Header.Get(api.HeaderNamespace) == "" {
+		r.Header.Set(api.HeaderNamespace, ns)
+	}
+	if ws := r.URL.Query().Get("workspace"); ws != "" && r.Header.Get(api.HeaderNamespace) == "" && r.Header.Get(api.HeaderWorkspace) == "" {
 		r.Header.Set(api.HeaderWorkspace, ws)
 	}
 	collection := chi.URLParam(r, "collection")
@@ -173,20 +173,14 @@ func (s *Server) v1Collection(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// isStreamingAction reports whether the path tail addresses an action that the
-// JSON idempotency cache must keep its hands off: :upload and :exec stream
-// bytes in or out, and :dumpStacks answers with what the cluster is doing *now*,
-// which a 24-hour replay of yesterday's hang would misreport.
 func isStreamingAction(tail string) bool {
 	tail = strings.Trim(tail, "/")
 	return strings.HasSuffix(tail, ":upload") ||
 		strings.HasSuffix(tail, ":exec") ||
-		strings.HasSuffix(tail, ":dumpStacks") ||
-		strings.HasSuffix(tail, ":recreateInstance")
+		strings.HasSuffix(tail, ":logs") ||
+		strings.HasSuffix(tail, ":dumpStacks")
 }
 
-// responseCapture buffers a small JSON handler response without pulling
-// net/http/httptest into production binaries.
 type responseCapture struct {
 	header http.Header
 	code   int
@@ -258,11 +252,8 @@ func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next ht
 	if cluster == "" {
 		cluster = r.URL.Query().Get("cluster")
 	}
-	ws := r.Header.Get(api.HeaderWorkspace)
-	if ws == "" {
-		ws = r.URL.Query().Get("workspace")
-	}
-	scope := p.QualifiedUser() + "|" + cluster + "|" + ws + "|" + r.Method + ":" + r.URL.Path
+	ns := resolveRequestedNamespace(r)
+	scope := p.QualifiedUser() + "|" + cluster + "|" + ns + "|" + r.Method + ":" + r.URL.Path
 
 	now := time.Now().UTC()
 	if existing, ok := s.idem.get(scope, idemKey, now); ok {

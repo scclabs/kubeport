@@ -48,14 +48,8 @@ func baseTestRoutes() Routes {
 		Whoami:                okHandler,
 		Apply:                 okHandler,
 		Overview:              okHandler,
-		Inventory:             okHandler,
-		WorkspaceOverview:     okHandler,
-		ProxyVolumeFile:       okHandler,
-		Metering:              okHandler,
-		V1MeteringRecords:     okHandler,
-		V1WorkspaceMetering:   okHandler,
-		V1WorkspaceVolumeFile: okHandler,
-		V1WorkspaceCollection: okHandler,
+		NamespaceOverview:     okHandler,
+		V1NamespaceCollection: okHandler,
 		V1Collection:          okHandler,
 	}
 }
@@ -76,7 +70,7 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 			t.Fatalf("GET %s missing expected inspector titles", p)
 		}
 		if !strings.Contains(body, `id="ws-picker"`) || !strings.Contains(body, `id="ws-menu"`) {
-			t.Fatalf("GET %s missing custom workspace picker markup", p)
+			t.Fatalf("GET %s missing custom namespace picker markup", p)
 		}
 		if !strings.Contains(body, `id="cmd-palette"`) || !strings.Contains(body, `id="toast-host"`) {
 			t.Fatalf("GET %s missing command palette or toast container", p)

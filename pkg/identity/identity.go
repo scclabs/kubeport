@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // Package identity resolves inbound kp-apiserver credentials (cluster API keys,
-// delegated JWTs, or anonymous dev mode) into a caller Principal for logging, STS
-// subject attribution, and metadata annotations.
+// delegated JWTs, or anonymous dev mode) into a caller Principal for logging,
+// namespace authorization, STS subject attribution, and metadata annotations.
 package identity
 
 import (
@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -35,12 +36,19 @@ type Principal struct {
 	// KeyID is an optional key tenant/group tag qualified onto User in
 	// QualifiedUser() when User does not already carry "@".
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
+	// Namespaces constrains which Kubernetes namespaces the caller may access.
+	// When omitted (nil) and Workspaces is also omitted, access is cluster-wide.
+	// Include "*" for explicit wildcard access. An explicit non-nil empty list
+	// denies all namespaced access (fail-closed).
+	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
+	// Workspaces is a legacy alias merged into AllowedNamespaces().
+	Workspaces []string `json:"workspaces,omitempty" yaml:"workspaces,omitempty"`
 }
 
 // Key is one stored API key. Only a hashed form is ever compared; the plain
 // key exists only in the client's hands.
 type Key struct {
-	Principal
+	Principal `yaml:",inline"`
 	// Hash is the SHA-256 of the secret, hex encoded.
 	Hash string `json:"hash" yaml:"hash"`
 }
@@ -126,4 +134,49 @@ func (p *Principal) QualifiedUser() string {
 		user += "@" + p.KeyID
 	}
 	return user
+}
+
+// AllowedNamespaces returns the deduplicated list of namespace patterns
+// configured on p (merging Namespaces and legacy Workspaces).
+func (p *Principal) AllowedNamespaces() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, list := range [][]string{p.Namespaces, p.Workspaces} {
+		for _, raw := range list {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// AllowsNamespace reports whether p is permitted to access namespace ns.
+// Cluster-scoped principals (with nil Namespaces and nil Workspaces) are allowed;
+// restricted principals fail closed unless ns is listed or "*" is present.
+func (p *Principal) AllowsNamespace(ns string) bool {
+	if ns == "" {
+		return true
+	}
+	if p == nil {
+		return false
+	}
+	if p.Namespaces == nil && p.Workspaces == nil {
+		return true
+	}
+	allowed := p.AllowedNamespaces()
+	if len(allowed) == 0 {
+		// Explicit non-nil empty list denies all namespace access (fail closed).
+		return false
+	}
+	return slices.Contains(allowed, "*") || slices.Contains(allowed, ns)
 }

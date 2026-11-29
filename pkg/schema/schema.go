@@ -12,35 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package schema is the machine-readable description of every kubeport kind.
-//
-// It lives in pkg/ rather than cli/ because three consumers need the same
-// answer: `kpctl schema` for an agent authoring a manifest, the MCP server for
-// its tool descriptions, and `kp-apiserver`'s OpenAPI document for anything speaking
-// HTTP. A second copy would drift, and the drift would reach the caller who is
-// least able to notice it.
+// Package schema turns Kubernetes OpenAPI v3 schemas and built-in core resource
+// definitions into machine-readable descriptions for kpctl schema and OpenAPI 3.1.
 package schema
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// SchemaEntry documents one kind for agents and --help-json consumers.
+// SchemaEntry documents one Kubernetes kind for agents, kpctl schema, and OpenAPI.
 type SchemaEntry struct {
-	// Kind, APIVersion and Scope let an agent emit a complete object.
-	Kind       string `json:"kind" yaml:"kind"`
-	APIVersion string `json:"apiVersion" yaml:"apiVersion"`
-	Scope      string `json:"scope" yaml:"scope"`
-	// Spec maps every settable field to its type and required marker.
-	Spec map[string]FieldDoc `json:"spec" yaml:"spec"`
-	// Example is a minimal valid object.
-	Example any `json:"example,omitempty" yaml:"example,omitempty"`
+	Kind        string              `json:"kind" yaml:"kind"`
+	APIVersion  string              `json:"apiVersion" yaml:"apiVersion"`
+	Group       string              `json:"group,omitempty" yaml:"group,omitempty"`
+	Version     string              `json:"version,omitempty" yaml:"version,omitempty"`
+	Plural      string              `json:"plural,omitempty" yaml:"plural,omitempty"`
+	Scope       string              `json:"scope" yaml:"scope"`
+	Description string              `json:"description,omitempty" yaml:"description,omitempty"`
+	Spec        map[string]FieldDoc `json:"spec" yaml:"spec"`
+	RawSchema   map[string]any      `json:"-" yaml:"-"`
+	BuiltIn     bool                `json:"builtIn,omitempty" yaml:"builtIn,omitempty"`
+	Example     any                 `json:"example,omitempty" yaml:"example,omitempty"`
 }
 
-// FieldDoc is one field's documentation row.
+// FieldDoc is one top-level spec field's documentation row.
 type FieldDoc struct {
 	Type     string   `json:"type" yaml:"type"`
 	Required bool     `json:"required,omitempty" yaml:"required,omitempty"`
@@ -48,239 +49,230 @@ type FieldDoc struct {
 	Note     string   `json:"note,omitempty" yaml:"note,omitempty"`
 }
 
-var catalog = map[string]SchemaEntry{
-	"devbox": {
-		Kind: "DevBox", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":    {Type: "string", Note: "owning tenant workspace (defaults to metadata.namespace)"},
-			"displayName":  {Type: "string"},
-			"image":        {Type: "string", Note: "container image reference (defaults to cluster default devbox ClusterImage)"},
-			"instanceType": {Type: "string", Note: "compute flavor (defaults to smallest compatible CPU InstanceType)"},
-			"resourcePool": {Type: "string", Note: "optional target ResourcePool (routed automatically via workspace queues when omitted)"},
-			"queue":        {Type: "string", Note: "optional Kueue LocalQueue (defaults to workspace ondemand queue; spot is rejected)"},
-			"priority":     {Type: "string", Note: "optional PriorityClassName override (defaults to kp-devbox)"},
-			"systemDisk":   {Type: "object", Note: "persistent OverlayFS system disk settings {sizeGiB?, storageClassName?, persistWorkspace?, retentionDaysAfterStop?}"},
-			"shmRatio":     {Type: "string", Note: "fraction of memory for /dev/shm (0..1, defaults to 0.5, floor 64Mi)"},
-			"volumes":      {Type: "[]object", Note: "native PVC mounts {claimName, mountPath?, subPath?, readOnly?}"},
-			"command":      {Type: "[]string"},
-			"args":         {Type: "[]string"},
-			"env":          {Type: "map[string]string", Note: "max 128 entries; KP_* and KUBEPORT_* prefixes reserved"},
-			"access":       {Type: "object", Note: "SSH & exposed named ports {ssh?: {enabled?, publicKeys?}, ports?: [{name, port, protocol?: HTTP|GRPC}]}"},
-			"lifecycle":    {Type: "object", Note: "auto-shutdown & runtime limits {idleShutdownMinutes?, maxRuntimeHours?}"},
-			"suspend":      {Type: "boolean"},
-		},
-		Example: map[string]any{
-			"apiVersion": "devbox.scclabs.dev/v1alpha1",
-			"kind":       "DevBox",
-			"metadata": map[string]any{
-				"name":      "example-devbox",
-				"namespace": "default",
+// CoreSchemas returns built-in schema documentation for the core Kubernetes kinds.
+func CoreSchemas() map[string]SchemaEntry {
+	return map[string]SchemaEntry{
+		"namespace": {
+			Kind:       "Namespace",
+			APIVersion: "v1",
+			Version:    "v1",
+			Plural:     "namespaces",
+			Scope:      "Cluster",
+			BuiltIn:    true,
+			Spec: map[string]FieldDoc{
+				"finalizers": {Type: "[]string", Note: "optional opaque finalizer names"},
 			},
-			"spec": map[string]any{
-				"workspace": "default",
-			},
-		},
-	},
-	"trainjob": {
-		Kind: "TrainJob", APIVersion: "train.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":                     {Type: "string", Required: true},
-			"displayName":                   {Type: "string"},
-			"framework":                     {Type: "string", Required: true, Enum: []string{"DDP", "MPI", "Ray", "Torchrun"}},
-			"image":                         {Type: "string", Required: true},
-			"resourcePool":                  {Type: "string", Required: true},
-			"queue":                         {Type: "string", Note: "optional Kueue LocalQueue (multi-node jobs emit Kueue PodGroup annotations)"},
-			"instanceType":                  {Type: "string", Required: true},
-			"priority":                      {Type: "string", Note: "optional PriorityClassName (typically infer > devbox > train)"},
-			"workers":                       {Type: "integer", Required: true, Note: "defaults to 1; 1..4096, larger values are refused at create"},
-			"command":                       {Type: "[]string", Required: true},
-			"args":                          {Type: "[]string"},
-			"env":                           {Type: "map[string]string"},
-			"rdma":                          {Type: "boolean", Note: "required for multi-node all-reduce"},
-			"suspend":                       {Type: "boolean"},
-			"volumes":                       {Type: "[]object"},
-			"checkpoint":                    {Type: "object"},
-			"maxRuntimeSeconds":             {Type: "integer"},
-			"maxRetries":                    {Type: "integer"},
-			"preemptible":                   {Type: "boolean", Note: "runs as opportunistic Spot workload (kp-spot-opportunistic priority, spot billing) on elastic or borrowable pools"},
-			"terminationGracePeriodSeconds": {Type: "integer", Note: "graceful SIGTERM checkpoint window (defaults to tidal pool gracePeriodSeconds on Tidal pools)"},
-		},
-	},
-	"inferservice": {
-		Kind: "InferService", APIVersion: "infer.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":        {Type: "string", Required: true},
-			"displayName":      {Type: "string"},
-			"image":            {Type: "string", Required: true},
-			"model":            {Type: "string", Note: "catalog Model name"},
-			"modelVersion":     {Type: "string", Note: "catalog ModelVersion name"},
-			"resourcePool":     {Type: "string", Required: true},
-			"queue":            {Type: "string", Note: "optional Kueue LocalQueue (supported for standalone pods and LeaderWorkerSet)"},
-			"instanceType":     {Type: "string", Required: true},
-			"priority":         {Type: "string", Note: "optional PriorityClassName (typically infer > devbox > train)"},
-			"replicas":         {Type: "integer", Required: true, Note: "0 stops billing"},
-			"distributed":      {Type: "object"},
-			"command":          {Type: "[]string"},
-			"args":             {Type: "[]string"},
-			"env":              {Type: "map[string]string"},
-			"port":             {Type: "integer"},
-			"ports":            {Type: "[]object"},
-			"servePath":        {Type: "string"},
-			"probes":           {Type: "object"},
-			"allowPreemptible": {Type: "boolean", Note: "opt in to Spot/preemptible resource pools"},
-			"autoscaling":      {Type: "object"},
-			"schedule":         {Type: "object"},
-			"rollout":          {Type: "object"},
-			"paused":           {Type: "boolean"},
-			"llmRouting":       {Type: "object", Note: "enable optional GAIE InferencePool + EPP semantic routing"},
-			"isolatedPods":     {Type: "[]string", Note: "pod names cordoned out of serving Services (serving=false) without restart"},
-			"volumes":          {Type: "[]object"},
-		},
-	},
-	"rljob": {
-		Kind: "RLJob", APIVersion: "rl.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":                     {Type: "string", Required: true},
-			"displayName":                   {Type: "string"},
-			"framework":                     {Type: "string", Required: true, Enum: []string{"verl", "openrlhf", "custom-ray"}},
-			"algorithm":                     {Type: "string", Enum: []string{"grpo", "ppo", "dpo", "agentic"}},
-			"rollout":                       {Type: "object", Required: true},
-			"environment":                   {Type: "object", Note: "{sandboxPool, concurrency, rewardServiceURL, maxStepsPerEpisode}"},
-			"trainer":                       {Type: "object", Required: true},
-			"sharedVolumeName":              {Type: "string"},
-			"datasetVersion":                {Type: "string"},
-			"modelVersion":                  {Type: "string"},
-			"maxRuntimeSeconds":             {Type: "integer"},
-			"suspend":                       {Type: "boolean"},
-			"preemptible":                   {Type: "boolean", Note: "runs as opportunistic Spot workload (kp-spot-opportunistic priority, spot billing) on elastic or borrowable pools"},
-			"queue":                         {Type: "string", Note: "optional Kueue LocalQueue absorbing this RL job's quota"},
-			"maxRetries":                    {Type: "integer", Note: "automatic failure retry budget (separate from preemption and tidal pauses)"},
-			"terminationGracePeriodSeconds": {Type: "integer", Note: "graceful SIGTERM checkpoint window on rollout/trainer pods"},
-		},
-		Example: map[string]any{
-			"apiVersion": "rl.scclabs.dev/v1alpha1",
-			"kind":       "RLJob",
-			"metadata":   map[string]any{"name": "example-rljob", "namespace": "default"},
-			"spec": map[string]any{
-				"workspace": "default",
-				"framework": "verl",
-				"algorithm": "grpo",
-				"rollout": map[string]any{
-					"image":        "registry.example.com/kubeport/vllm:latest",
-					"resourcePool": "default",
-					"instanceType": "example-instance",
-					"replicas":     1,
-				},
-				"trainer": map[string]any{
-					"image":        "registry.example.com/kubeport/verl:latest",
-					"resourcePool": "default",
-					"instanceType": "example-instance",
-					"nodes":        1,
+			Example: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Namespace",
+				"metadata": map[string]any{
+					"name": "team-a",
 				},
 			},
 		},
-	},
-	"sandboxpool": {
-		Kind: "SandboxPool", APIVersion: "sandbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":         {Type: "string"},
-			"displayName":       {Type: "string"},
-			"image":             {Type: "string", Required: true},
-			"runtimeClassName":  {Type: "string", Enum: []string{"gvisor", "kata", "runc-rootless"}},
-			"warmPoolSize":      {Type: "integer", Required: true},
-			"maxPoolSize":       {Type: "integer", Required: true},
-			"instanceType":      {Type: "string", Required: true},
-			"defaultTTLSeconds": {Type: "integer", Note: "defaults to 1800"},
-			"networkMode":       {Type: "string", Enum: []string{"none", "egress-allowlist", "egress-open"}},
-			"egressAllowlist":   {Type: "[]string"},
-			"resourcePool":      {Type: "string"},
-			"env":               {Type: "map[string]string"},
+		"persistentvolumeclaim": {
+			Kind:       "PersistentVolumeClaim",
+			APIVersion: "v1",
+			Version:    "v1",
+			Plural:     "persistentvolumeclaims",
+			Scope:      "Namespaced",
+			BuiltIn:    true,
+			Spec: map[string]FieldDoc{
+				"accessModes":      {Type: "[]string", Required: true, Enum: []string{"ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"}},
+				"resources":        {Type: "object", Required: true, Note: "storage request, e.g. {requests: {storage: \"100Gi\"}}"},
+				"storageClassName": {Type: "string"},
+				"volumeMode":       {Type: "string", Enum: []string{"Filesystem", "Block"}},
+			},
+			Example: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "PersistentVolumeClaim",
+				"metadata": map[string]any{
+					"name":      "data-pvc",
+					"namespace": "default",
+				},
+				"spec": map[string]any{
+					"accessModes": []string{"ReadWriteOnce"},
+					"resources":   map[string]any{"requests": map[string]any{"storage": "100Gi"}},
+				},
+			},
 		},
-	},
-	"sandboxclaim": {
-		Kind: "SandboxClaim", APIVersion: "sandbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"pool":       {Type: "string", Required: true},
-			"workspace":  {Type: "string", Required: true},
-			"ttlSeconds": {Type: "integer", Note: "0 falls back to the pool default"},
-			"env":        {Type: "map[string]string"},
-			"waitPolicy": {Type: "string", Enum: []string{"Immediate", "WaitForWarm"}},
-			"command":    {Type: "[]string"},
-			"released":   {Type: "boolean"},
+		"service": {
+			Kind:       "Service",
+			APIVersion: "v1",
+			Version:    "v1",
+			Plural:     "services",
+			Scope:      "Namespaced",
+			BuiltIn:    true,
+			Spec: map[string]FieldDoc{
+				"type":     {Type: "string", Enum: []string{"ClusterIP", "NodePort", "LoadBalancer"}},
+				"selector": {Type: "map[string]string"},
+				"ports":    {Type: "[]object", Required: true},
+			},
+			Example: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Service",
+				"metadata": map[string]any{
+					"name":      "example-svc",
+					"namespace": "default",
+				},
+				"spec": map[string]any{
+					"ports": []map[string]any{{"port": 80, "targetPort": 8080}},
+				},
+			},
 		},
-	},
-	"workspace": {
-		Kind: "Workspace", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
-		Spec: map[string]FieldDoc{
-			"displayName":   {Type: "string", Required: true},
-			"resourcePools": {Type: "[]string", Note: "shared physical ResourcePool allowlist for explicit spec.resourcePool or shared-devbox (empty = all shared pools)"},
-			"quota":         {Type: "object", Note: "{maxPods, maxStorageGiB, maxDedicatedGateways (0 unlimited, -1 disables)}"},
-			"storagePools":  {Type: "[]string", Note: "allowed StorageClassNames for CloudDisk, SharedVolume, and DevBox systemDisk.storageClassName (empty = all)"},
-			"suspend":       {Type: "boolean", Note: "freezes all workloads (pods=0) while preserving storage"},
-			"network":       {Type: "object", Note: "{egressMode (AllowAll|Allowlist|Blocklist|DenyAll), egressAllowCIDRs, egressAllowDomains, egressDenyCIDRs, isolateCrossWorkspace (default true), ingressAllowCIDRs, ingressDenyCIDRs, gatewayAccessMode (Shared|Dedicated)}"},
-			"computeQuotas": {Type: "[]object", Note: "logical GPU guarantees, borrowingLimit, and lendingLimit per (gpuModel, rdma)"},
-			"spotQuota":     {Type: "object", Note: "{enabled, allowTidal, allowIaaSSpot, borrowLimitByFlavor}"},
-			"subQueues":     {Type: "[]object", Note: "optional custom Kueue sub-queues {name, displayName?, queueClass (OnDemand|Spot), borrowLimitByFlavor?}"},
+		"pod": {
+			Kind:       "Pod",
+			APIVersion: "v1",
+			Version:    "v1",
+			Plural:     "pods",
+			Scope:      "Namespaced",
+			BuiltIn:    true,
+			Spec: map[string]FieldDoc{
+				"containers":    {Type: "[]object", Required: true},
+				"restartPolicy": {Type: "string", Enum: []string{"Always", "OnFailure", "Never"}},
+				"nodeSelector":  {Type: "map[string]string"},
+			},
+			Example: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Pod",
+				"metadata": map[string]any{
+					"name":      "example-pod",
+					"namespace": "default",
+				},
+				"spec": map[string]any{
+					"containers": []map[string]any{{"name": "app", "image": "busybox"}},
+				},
+			},
 		},
-	},
-	"instancetype": {
-		Kind: "InstanceType", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
-		Spec: map[string]FieldDoc{
-			"displayName":      {Type: "string"},
-			"cpu":              {Type: "integer", Required: true},
-			"memory":           {Type: "string", Required: true, Note: `quantity such as "64Gi"`},
-			"gpu":              {Type: "integer", Note: "omit for CPU-only flavors"},
-			"gpuType":          {Type: "string"},
-			"gpuMemoryGiB":     {Type: "integer"},
-			"ephemeralStorage": {Type: "string", Note: `quantity such as "100Gi"`},
-			"systemDiskGiB":    {Type: "integer"},
-			"rdma":             {Type: "boolean"},
-			"nodeSelector":     {Type: "map[string]string"},
-			"toleration":       {Type: "object"},
+		"event": {
+			Kind:       "Event",
+			APIVersion: "v1",
+			Version:    "v1",
+			Plural:     "events",
+			Scope:      "Namespaced",
+			BuiltIn:    true,
+			Spec: map[string]FieldDoc{
+				"reason":  {Type: "string"},
+				"message": {Type: "string"},
+				"type":    {Type: "string", Enum: []string{"Normal", "Warning"}},
+			},
+			Example: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Event",
+				"metadata": map[string]any{
+					"name":      "example-event",
+					"namespace": "default",
+				},
+			},
 		},
-	},
-	"clusterimage": {
-		Kind: "ClusterImage", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Cluster",
-		Spec: map[string]FieldDoc{
-			"displayName": {Type: "string", Required: true},
-			"image":       {Type: "string", Required: true},
-			"scopes":      {Type: "[]string", Enum: []string{"devbox", "train", "infer", "rl", "sandbox"}},
-			"category":    {Type: "string"},
-			"description": {Type: "string"},
-			"warmup":      {Type: "object", Note: "enabled pre-pulls the image on matching nodes"},
-		},
-	},
-	"imagebuild": {
-		Kind: "ImageBuild", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":      {Type: "string", Required: true},
-			"mode":           {Type: "string", Required: true, Enum: []string{"BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"}},
-			"targetImage":    {Type: "string", Required: true},
-			"baseImage":      {Type: "string"},
-			"buildScript":    {Type: "string"},
-			"buildContext":   {Type: "object"},
-			"sourceRef":      {Type: "string", Note: "devbox name for Snapshot / Commit modes"},
-			"platform":       {Type: "string"},
-			"timeoutSeconds": {Type: "integer"},
-		},
-	},
+	}
 }
 
-var schemaAliases = map[string]string{
-	"image": "clusterimage",
+// DefaultCoreCatalog holds built-in CoreSchemas for offline fallback and tests.
+var DefaultCoreCatalog = NewCatalog()
+
+// Catalog stores SchemaEntry records indexed by lowercase kind name.
+type Catalog struct {
+	mu      sync.RWMutex
+	entries map[string]SchemaEntry
 }
 
-// Known returns the sorted schema keys.
-func Known() []string {
-	out := make([]string, 0, len(catalog))
-	for k := range catalog {
+// NewCatalog initializes a schema Catalog with CoreSchemas and optional extras.
+func NewCatalog(extras ...SchemaEntry) *Catalog {
+	c := &Catalog{entries: CoreSchemas()}
+	for i := range extras {
+		c.Register(extras[i])
+	}
+	return c
+}
+
+// Register adds or updates a SchemaEntry in the catalog.
+//
+//nolint:gocritic // value parameter matches public catalog construction ergonomics
+func (c *Catalog) Register(entry SchemaEntry) {
+	key := strings.ToLower(strings.TrimSpace(entry.Kind))
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]SchemaEntry{}
+	}
+	if entry.Example == nil && len(entry.Spec) > 0 {
+		entry.Example = buildExampleFromEntry(&entry)
+	}
+	c.entries[key] = entry
+}
+
+// ReplaceDiscovered keeps BuiltIn entries and replaces dynamically discovered entries.
+func (c *Catalog) ReplaceDiscovered(entries []SchemaEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := map[string]SchemaEntry{}
+	for k := range c.entries {
+		v := c.entries[k]
+		if v.BuiltIn {
+			kept[k] = v
+		}
+	}
+	for i := range entries {
+		e := entries[i]
+		e.BuiltIn = false
+		if e.Example == nil && len(e.Spec) > 0 {
+			e.Example = buildExampleFromEntry(&e)
+		}
+		key := strings.ToLower(strings.TrimSpace(e.Kind))
+		if key != "" {
+			kept[key] = e
+		}
+	}
+	c.entries = kept
+}
+
+// Lookup looks up a schema by kind name or via a Kind Catalog resolution.
+func (c *Catalog) Lookup(kind string, kindCatalog *kinds.Catalog) (SchemaEntry, bool) {
+	if c == nil {
+		return DefaultCoreCatalog.Lookup(kind, kindCatalog)
+	}
+	key := strings.ToLower(strings.TrimSpace(kind))
+	if kindCatalog != nil {
+		if k, ok := kindCatalog.Lookup(kind); ok {
+			key = strings.ToLower(k.Kind)
+		}
+	}
+	c.mu.RLock()
+	e, ok := c.entries[key]
+	c.mu.RUnlock()
+	return e, ok
+}
+
+// Known returns all documented kind names in sorted order.
+func (c *Catalog) Known() []string {
+	if c == nil {
+		return DefaultCoreCatalog.Known()
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]string, 0, len(c.entries))
+	for k := range c.entries {
 		out = append(out, k)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// ExampleFor returns the minimal example of a kind, used by MCP tools and `kpctl schema --example`.
+// Lookup looks up a built-in core schema by kind name or alias.
+func Lookup(kind string) (SchemaEntry, bool) {
+	return DefaultCoreCatalog.Lookup(kind, kinds.DefaultCoreCatalog)
+}
+
+// Known returns sorted built-in core kind keys.
+func Known() []string {
+	return DefaultCoreCatalog.Known()
+}
+
+// ExampleFor returns the minimal example for a built-in kind.
 func ExampleFor(kind string) (any, bool) {
 	e, ok := Lookup(kind)
 	if !ok || e.Example == nil {
@@ -289,61 +281,146 @@ func ExampleFor(kind string) (any, bool) {
 	return e.Example, true
 }
 
-// Lookup returns the entry for a kind by its lowercase name, alias, or plural.
-func Lookup(kind string) (SchemaEntry, bool) {
-	key := strings.ToLower(strings.TrimSpace(kind))
-	if k, err := kinds.LookupKind(key); err == nil {
-		key = strings.ToLower(k.Kind)
-	} else if canonical, ok := schemaAliases[key]; ok {
-		key = canonical
+// FromOpenAPIv3Schema converts a discovered Kubernetes CRD OpenAPI v3 JSON schema
+// into a SchemaEntry with field docs and a minimal valid example.
+//
+//nolint:gocritic // value Kind matches caller loop & test ergonomics
+func FromOpenAPIv3Schema(k kinds.Kind, raw map[string]any) SchemaEntry {
+	scope := "Namespaced"
+	if !k.Namespaced || k.ClusterScoped {
+		scope = "Cluster"
 	}
-	e, ok := catalog[key]
-	return e, ok
+	entry := SchemaEntry{
+		Kind:       k.Kind,
+		APIVersion: k.APIVersion(),
+		Group:      k.Group,
+		Version:    k.Version,
+		Plural:     k.Plural,
+		Scope:      scope,
+		Spec:       map[string]FieldDoc{},
+		RawSchema:  raw,
+	}
+	if desc, ok := raw["description"].(string); ok {
+		entry.Description = desc
+	}
+	props, _ := raw["properties"].(map[string]any)
+	if specObj, ok := props["spec"].(map[string]any); ok {
+		reqSet := toStringSet(specObj["required"])
+		specProps, _ := specObj["properties"].(map[string]any)
+		for fieldName, rawProp := range specProps {
+			propMap, _ := rawProp.(map[string]any)
+			entry.Spec[fieldName] = fieldDocFromSchema(propMap, reqSet[fieldName])
+		}
+	}
+	entry.Example = buildExampleFromEntry(&entry)
+	return entry
 }
 
-// buildMinimalExample constructs a minimal valid manifest from a SchemaEntry's
-// required fields when no explicit Example was hand-written.
-func buildMinimalExample(e SchemaEntry) map[string]any {
-	spec := map[string]any{}
-	keys := make([]string, 0, len(e.Spec))
-	for k := range e.Spec {
-		keys = append(keys, k)
+func fieldDocFromSchema(prop map[string]any, required bool) FieldDoc {
+	doc := FieldDoc{Required: required}
+	if prop == nil {
+		doc.Type = "any"
+		return doc
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		doc := e.Spec[k]
-		if !doc.Required {
-			continue
+	typ, _ := prop["type"].(string)
+	switch typ {
+	case "array":
+		if items, ok := prop["items"].(map[string]any); ok {
+			if itType, ok := items["type"].(string); ok && itType != "" {
+				doc.Type = "[]" + itType
+			} else {
+				doc.Type = "[]any"
+			}
+		} else {
+			doc.Type = "[]any"
 		}
-		spec[k] = exampleValue(k, doc)
+	case "object":
+		if ap, ok := prop["additionalProperties"].(map[string]any); ok {
+			if valType, ok := ap["type"].(string); ok && valType != "" {
+				doc.Type = "map[string]" + valType
+			} else {
+				doc.Type = "object"
+			}
+		} else {
+			doc.Type = "object"
+		}
+	case "":
+		if prop["x-kubernetes-int-or-string"] == true {
+			doc.Type = "string|integer"
+		} else {
+			doc.Type = "any"
+		}
+	default:
+		doc.Type = typ
 	}
-	meta := map[string]any{"name": "example-" + strings.ToLower(e.Kind)}
+	if rawEnum, ok := prop["enum"].([]any); ok {
+		for _, ev := range rawEnum {
+			if s, ok := ev.(string); ok {
+				doc.Enum = append(doc.Enum, s)
+			}
+		}
+	}
+	if desc, ok := prop["description"].(string); ok && desc != "" {
+		doc.Note = strings.TrimSpace(strings.SplitN(desc, "\n", 2)[0])
+	}
+	return doc
+}
+
+func toStringSet(v any) map[string]bool {
+	out := map[string]bool{}
+	raw, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out[s] = true
+		}
+	}
+	return out
+}
+
+func buildExampleFromEntry(e *SchemaEntry) map[string]any {
+	meta := map[string]any{
+		"name": "example-" + strings.ToLower(e.Kind),
+	}
 	if e.Scope == "Namespaced" {
 		meta["namespace"] = "default"
 	}
-	return map[string]any{
+	spec := map[string]any{}
+	keys := make([]string, 0, len(e.Spec))
+	for k, doc := range e.Spec {
+		if doc.Required {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		spec[k] = exampleValue(k, e.Spec[k])
+	}
+	out := map[string]any{
 		"apiVersion": e.APIVersion,
 		"kind":       e.Kind,
 		"metadata":   meta,
-		"spec":       spec,
 	}
+	if len(spec) > 0 {
+		out["spec"] = spec
+	}
+	return out
 }
 
 func exampleValue(field string, doc FieldDoc) any {
 	if len(doc.Enum) > 0 {
-		if strings.HasPrefix(doc.Type, "[]") {
-			return []string{doc.Enum[0]}
-		}
 		return doc.Enum[0]
 	}
 	switch doc.Type {
-	case "integer":
+	case "integer", "number":
 		return 1
 	case "boolean":
 		return false
 	case "[]string":
 		if field == "command" {
-			return []string{"torchrun", "train.py"}
+			return []string{"sh", "-c", "echo ok"}
 		}
 		return []string{"example"}
 	case "[]integer":
@@ -357,64 +434,61 @@ func exampleValue(field string, doc FieldDoc) any {
 	case "map[string]integer":
 		return map[string]int{"key": 1}
 	default:
-		switch field {
-		case "workspace":
-			return "default"
-		case "memory":
-			return "64Gi"
-		case "size":
-			return "100Gi"
-		case "windowStart":
-			return "2026-01-01T00:00:00Z"
-		case "quantity":
-			return "1.0"
-		case "publicKey":
-			return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host"
-		case "image", "targetImage":
-			return "registry.example.com/kubeport/base:latest"
-		case "endpoint":
-			return "https://s3.example.com"
-		case "host":
-			return "gateway.example.com"
-		default:
-			return "example-" + field
+		if strings.Contains(field, "Image") || field == "image" {
+			return "ubuntu:24.04"
 		}
+		return "example-" + field
 	}
 }
 
-// SpecTypes maps a schema key to its spec struct name, so the catalog and the
-// API types can be checked against each other in one place. The boundary test
-// asserts every key here has a schema entry; keep the two in step.
-var SpecTypes = map[string]string{
-	"devbox":       "DevBoxSpec",
-	"trainjob":     "TrainJobSpec",
-	"inferservice": "InferServiceSpec",
-	"rljob":        "RLJobSpec",
-	"sandboxpool":  "SandboxPoolSpec",
-	"sandboxclaim": "SandboxClaimSpec",
-	"workspace":    "WorkspaceSpec",
-	"instancetype": "InstanceTypeSpec",
-	"clusterimage": "ClusterImageSpec",
-	"imagebuild":   "ImageBuildSpec",
+// OpenAPIProperty converts a FieldDoc to a JSON Schema 2020-12 property definition
+// for fallback OpenAPI 3.1 emission when no raw OpenAPI v3 schema is attached.
+func OpenAPIProperty(doc FieldDoc) map[string]any {
+	out := map[string]any{}
+	switch {
+	case doc.Type == "integer":
+		out["type"] = "integer"
+	case doc.Type == "number":
+		out["type"] = "number"
+	case doc.Type == "boolean":
+		out["type"] = "boolean"
+	case doc.Type == "object":
+		out["type"] = "object"
+	case strings.HasPrefix(doc.Type, "[]"):
+		elem := strings.TrimPrefix(doc.Type, "[]")
+		if elem == "" || elem == "any" {
+			elem = "string"
+		}
+		out["type"] = "array"
+		out["items"] = map[string]any{"type": elem}
+	case strings.HasPrefix(doc.Type, "map[string]"):
+		valType := strings.TrimPrefix(doc.Type, "map[string]")
+		if valType == "" || valType == "any" {
+			valType = "string"
+		}
+		out["type"] = "object"
+		out["additionalProperties"] = map[string]any{"type": valType}
+	default:
+		out["type"] = "string"
+	}
+	if len(doc.Enum) > 0 {
+		out["enum"] = slices.Clone(doc.Enum)
+	}
+	if doc.Note != "" {
+		out["description"] = doc.Note
+	}
+	return out
+}
 
-	"benchmarksuite":      "BenchmarkSuiteSpec",
-	"clouddisk":           "CloudDiskSpec",
-	"dataset":             "DatasetSpec",
-	"datasetversion":      "DatasetVersionSpec",
-	"gatewayroute":        "GatewayRouteSpec",
-	"httpgateway":         "HTTPGatewaySpec",
-	"imageregistry":       "ImageRegistrySpec",
-	"imagerepository":     "ImageRepositorySpec",
-	"model":               "ModelSpec",
-	"modelversion":        "ModelVersionSpec",
-	"networkaccesspolicy": "NetworkAccessPolicySpec",
-	"objectmount":         "ObjectMountSpec",
-	"publicdata":          "PublicDataSpec",
-	"resourcepool":        "ResourcePoolSpec",
-	"sandbox":             "SandboxSpec",
-	"sharedvolume":        "SharedVolumeSpec",
-	"sshgateway":          "SSHGatewaySpec",
-	"sshroute":            "SSHRouteSpec",
-	"trainjobgroup":       "TrainJobGroupSpec",
-	"usagerecord":         "UsageRecordSpec",
+// CloneEntry returns a copy of a SchemaEntry with cloned maps so callers can
+// mutate safely.
+func CloneEntry(e *SchemaEntry) SchemaEntry {
+	if e == nil {
+		return SchemaEntry{}
+	}
+	cp := *e
+	if cp.Spec != nil {
+		cp.Spec = maps.Clone(cp.Spec)
+	}
+	return cp
 }

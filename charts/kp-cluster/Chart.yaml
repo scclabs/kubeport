@@ -15,11 +15,13 @@
 apiVersion: v2
 name: kp-cluster
 description: |
-  Stateless single-cluster REST API server (kp-apiserver) and embedded
-  OpenAPI 3.1 Inspector with dynamic Kubernetes CRD discovery.
+  KubePort 单集群伞状 Helm Chart：包含无状态 REST API 网关（kp-apiserver）与
+  内嵌 OpenAPI 3.1 Inspector，并聚合全套 10 个可独立开关的云原生 AI 算力生态
+  Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
+  modelhub、metering、trainjob、infersvc）。
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 keywords:
   - kubernetes
   - apiserver
@@ -32,3 +34,46 @@ sources:
 maintainers:
   - name: scclabs
     url: https://github.com/scclabs
+annotations:
+  org.opencontainers.image.source: https://github.com/scclabs/kubeport
+dependencies:
+  - name: workspace
+    version: "0.6.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: workspace.enabled
+  - name: devbox
+    version: "0.4.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: devbox.enabled
+  - name: sshgw
+    version: "0.5.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: sshgw.enabled
+  - name: fileserver
+    version: "0.4.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: fileserver.enabled
+  - name: voltrash
+    version: "0.3.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: voltrash.enabled
+  - name: imgbuild
+    version: "0.3.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: imgbuild.enabled
+  - name: modelhub
+    version: "0.1.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: modelhub.enabled
+  - name: metering
+    version: "0.2.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: metering.enabled
+  - name: trainjob
+    version: "0.2.1"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: trainjob.enabled
+  - name: infersvc
+    version: "0.1.1"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: infersvc.enabled

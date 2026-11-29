@@ -97,6 +97,7 @@ images: ## Build local kp-apiserver container image.
 .PHONY: chart-cluster
 chart-cluster: ## Package the kp-cluster Helm chart into dist/.
 	@mkdir -p dist
+	helm dependency build charts/kp-cluster
 	helm package charts/kp-cluster --destination dist
 
 .PHONY: help

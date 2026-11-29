@@ -16,7 +16,7 @@ Rather than hardcoding or vendoring cluster operators, `kp-apiserver` **dynamica
   - First-class `-n`/`--namespace` targeting (`KP_NAMESPACE`), retaining `--workspace` / `KP_WORKSPACE` compatibility aliases.
   - Built-in STDIO MCP Server (`kpctl mcp serve`) exposing `kp_kinds`, `kp_schema`, `kp_list`, `kp_get`, `kp_apply`, `kp_delete`, `kp_action`, `kp_logs`, and `kp_exec`.
 - **Decoupled Operator Ecosystem**:
-  - Standalone operators (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`) live in separate repositories and expose standard `*.wutz.dev/v1alpha1` CRDs discovered automatically by `kp-apiserver`.
+  - Standalone operators (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`, `trainpilot`, `imagebuild`, `modeldock`, `inferpilot`, `volumetrash`) live in separate repositories and expose standard `*.wutz.dev/v1alpha1` CRDs discovered automatically by `kp-apiserver`.
   - Multi-cluster federation and commercial IAM/billing live in `scclabs/kubeport-cloud`.
 
 ## Quick Start

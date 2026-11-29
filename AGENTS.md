@@ -2,7 +2,7 @@
 
 kubeport is the stateless single-cluster REST API server (`kp-apiserver`), embedded zero-build OpenAPI 3.1 Inspector, and CLI/MCP client (`kpctl`) for cloud-native Kubernetes & AI compute clusters. It discovers core Kubernetes resources (`Namespace`, `Pod`, `Service`, `PersistentVolumeClaim`, read-only `Event`) and non-secret/non-RBAC CRDs dynamically at runtime via Kubernetes Discovery & OpenAPI v3 without bundling or importing cluster operators.
 
-Standalone operator subprojects (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`) live in their own repositories with independent `*.wutz.dev/v1alpha1` APIs; multi-cluster federation and commercial billing/IAM live in `scclabs/kubeport-cloud`.
+Standalone operator subprojects (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`, `trainpilot`, `imagebuild`, `modeldock`, `inferpilot`, `volumetrash`) live in their own repositories with independent `*.wutz.dev/v1alpha1` APIs; multi-cluster federation and commercial billing/IAM live in `scclabs/kubeport-cloud`.
 
 Module path `github.com/scclabs/kubeport` (Go 1.26).
 

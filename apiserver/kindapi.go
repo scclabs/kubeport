@@ -36,6 +36,7 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
+	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 // headerIdemKey carries the idempotency key kpctl sets. The routing headers
@@ -706,7 +707,7 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 	if _, hasSpec := doc["spec"]; !hasSpec {
 		spec := map[string]any{}
 		for k, v := range doc {
-			if k == "name" || k == "metadata" || k == "apiVersion" || k == "kind" || k == "status" || k == "externalLabels" {
+			if k == "name" || k == "namespace" || k == "metadata" || k == "apiVersion" || k == "kind" || k == "status" || k == "externalLabels" {
 				continue
 			}
 			spec[k] = v
@@ -714,6 +715,9 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		obj = &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
 		if n, ok := doc["name"].(string); ok {
 			obj.SetName(n)
+		}
+		if nsStr, ok := doc["namespace"].(string); ok && nsStr != "" && obj.GetNamespace() == "" {
+			obj.SetNamespace(nsStr)
 		}
 	}
 	if obj.GetName() == "" {
@@ -788,17 +792,23 @@ func sanitizeAndBindManifest(obj *unstructured.Unstructured, kind *kinds.Kind, t
 				)
 			}
 		}
+		if entry, ok := schema.Lookup(kind.Kind); ok {
+			if _, hasWS := entry.Spec["workspace"]; hasWS {
+				if spec == nil {
+					spec = map[string]any{}
+					obj.Object["spec"] = spec
+				}
+				if rawWS, _ := spec["workspace"].(string); strings.TrimSpace(rawWS) == "" {
+					spec["workspace"] = targetWS
+				}
+			}
+		}
 	}
 	if kind.Kind == "DevBox" {
 		spec, _ := obj.Object["spec"].(map[string]any)
 		if spec == nil {
 			spec = map[string]any{}
 			obj.Object["spec"] = spec
-		}
-		if targetWS != "" {
-			if rawWS, _ := spec["workspace"].(string); strings.TrimSpace(rawWS) == "" {
-				spec["workspace"] = targetWS
-			}
 		}
 		if enableBuild, _ := spec["enableContainerBuild"].(bool); enableBuild {
 			return api.BadRequest(

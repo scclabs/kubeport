@@ -17,6 +17,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
@@ -100,7 +101,7 @@ func Build() map[string]any {
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
 					"409": errorResponse("Conflict or Idempotency-Key payload mismatch."),
-				}, bodyRef(&k.Kind)),
+				}, createBodyRef(&k.Kind)),
 		}
 		v1DeleteParams := append([]any(nil), v1ItemParams...)
 		deleteResponses := map[string]any{
@@ -125,7 +126,7 @@ func Build() map[string]any {
 					"400": errorResponse("Invalid merge patch payload."),
 					"404": errorResponse("No such object."),
 					"409": errorResponse("Capacity, quota, or Idempotency-Key conflict."),
-				}, bodyRef(&k.Kind)),
+				}, patchBodyRef(&k.Kind)),
 			"delete": operationWithDesc(k.Kind, "v1 delete "+k.Plural, "Delete one "+k.Kind+" via the canonical /v1 REST API.",
 				"Delete one "+k.Kind+" object by metadata.name via the canonical /v1 AIP endpoint. Returns deleted=false with reason=NotFound when already absent.",
 				v1DeleteParams,
@@ -811,10 +812,24 @@ func componentSchemas() map[string]any {
 		if ok {
 			fields := map[string]any{}
 			specRequired := []string{}
+			createFields := map[string]any{
+				"name": map[string]any{"type": "string", "description": "resource name (DNS-1123 label; maps to metadata.name)"},
+			}
+			createRequired := []string{"name"}
+			patchSpecFields := map[string]any{}
 			for field, doc := range entry.Spec {
-				fields[field] = fieldSchema(doc)
+				fs := fieldSchema(doc)
+				fields[field] = fs
 				if doc.Required {
 					specRequired = append(specRequired, field)
+				}
+				if k.Namespaced && field == "workspace" {
+					continue
+				}
+				createFields[field] = fs
+				patchSpecFields[field] = fs
+				if doc.Required {
+					createRequired = append(createRequired, field)
 				}
 			}
 			specSchema := map[string]any{"type": "object", "properties": fields}
@@ -824,6 +839,49 @@ func componentSchemas() map[string]any {
 			}
 			props["spec"] = specSchema
 			required = append(required, "spec")
+
+			if len(createRequired) > 1 {
+				sort.Strings(createRequired[1:])
+			}
+			out[k.Kind+"CreateRequest"] = map[string]any{
+				"type":       "object",
+				"required":   createRequired,
+				"properties": createFields,
+				"example":    buildCreateExample(k, entry),
+			}
+			out[k.Kind+"PatchRequest"] = map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"metadata": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"labels":      map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+							"annotations": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+						},
+					},
+					"spec": map[string]any{
+						"type":       "object",
+						"properties": patchSpecFields,
+					},
+				},
+				"example": buildPatchExample(k, entry),
+			}
+		} else {
+			out[k.Kind+"CreateRequest"] = map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "resource name (DNS-1123 label; maps to metadata.name)"},
+				},
+				"example": map[string]any{"name": "example-" + strings.ToLower(k.Kind)},
+			}
+			out[k.Kind+"PatchRequest"] = map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"spec": map[string]any{"type": "object"},
+				},
+				"example": map[string]any{"spec": map[string]any{}},
+			}
 		}
 		kindSchema := map[string]any{"type": "object", "required": required, "properties": props}
 		if ok && entry.Example != nil {
@@ -910,8 +968,55 @@ func actionOperation(kind, id, summary, description string, params []any, respon
 	return op
 }
 
-func bodyRef(kind *string) map[string]any {
-	return map[string]any{"$ref": "#/components/schemas/" + *kind}
+func createBodyRef(kind *string) map[string]any {
+	return map[string]any{"$ref": "#/components/schemas/" + *kind + "CreateRequest"}
+}
+
+func patchBodyRef(kind *string) map[string]any {
+	return map[string]any{"$ref": "#/components/schemas/" + *kind + "PatchRequest"}
+}
+
+func buildCreateExample(k *kinds.Kind, entry schema.SchemaEntry) map[string]any {
+	exName := "example-" + strings.ToLower(k.Kind)
+	ex := map[string]any{"name": exName}
+	exMap, ok := entry.Example.(map[string]any)
+	if !ok {
+		return ex
+	}
+	if meta, _ := exMap["metadata"].(map[string]any); meta != nil {
+		if n, _ := meta["name"].(string); n != "" {
+			ex["name"] = n
+		}
+	}
+	if spec, _ := exMap["spec"].(map[string]any); spec != nil {
+		for fk, fv := range spec {
+			if k.Namespaced && fk == "workspace" {
+				continue
+			}
+			ex[fk] = fv
+		}
+	}
+	return ex
+}
+
+func buildPatchExample(k *kinds.Kind, entry schema.SchemaEntry) map[string]any {
+	patchSpec := map[string]any{}
+	if exMap, ok := entry.Example.(map[string]any); ok {
+		if spec, _ := exMap["spec"].(map[string]any); spec != nil {
+			for fk, fv := range spec {
+				if k.Namespaced && fk == "workspace" {
+					continue
+				}
+				patchSpec[fk] = fv
+			}
+		}
+	}
+	if len(patchSpec) == 0 {
+		if _, hasDisplayName := entry.Spec["displayName"]; hasDisplayName {
+			patchSpec["displayName"] = "Updated " + k.Kind
+		}
+	}
+	return map[string]any{"spec": patchSpec}
 }
 
 func jsonResponse(description string, body map[string]any) map[string]any {

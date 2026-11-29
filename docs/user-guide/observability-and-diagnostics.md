@@ -1,6 +1,6 @@
 # Logs, Exec & Diagnostics
 
-`kpctl` and `kp-apiserver` support diagnostics on both raw `Pod`s and higher-level CRDs (`DevBox`, `TrainJob`, `InferService`, etc.):
+`kpctl` and `kp-apiserver` support diagnostics on both raw `Pod`s and higher-level CRDs (`DevBox`, `TrainTask`, `InferenceService`, etc.):
 
 - **Logs**:
   ```bash

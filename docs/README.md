@@ -4,6 +4,7 @@ Documentation for the stateless `kp-apiserver` API gateway, `kpctl` CLI / MCP se
 
 - Architecture
   - [Overview](./architecture/overview.md)
+  - [Subprojects & Open-Source Ecosystem](./architecture/ecosystem.md)
   - [Security & Authorization Model](./architecture/security-and-admission.md)
 - Design
   - [API Server, Discovery, & Clients (`apiserver` & `cli`)](./design/apiserver-and-clients.md)

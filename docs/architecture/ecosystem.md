@@ -9,7 +9,7 @@ KubePort (`kp-apiserver` & `kpctl`) acts as a zero-database, stateless Kubernete
 | Repository | Scope | Purpose |
 | --- | --- | --- |
 | [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | Single-cluster API gateway, CLI & MCP | Stateless REST server (`kp-apiserver`), embedded zero-build OpenAPI 3.1 Inspector (`/` & `/docs`), Ed25519 STS + forward-auth (`/v1/auth/verify`), universal CLI & STDIO MCP server (`kpctl`), and cluster Helm chart (`charts/kp-cluster`). |
-| [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud) | Multi-cluster commercial control plane | Multi-cluster registration & reverse proxy over `kp-apiserver`, centralized IAM & Ed25519 JWKS delegation (`--trusted-jwks-url`), workspace wallets & incremental billing, GPU quota orders (`ResourcePoolOrder`), OpenAI-compatible AI Gateway (`/ai/v1`), and React web console. |
+| `scclabs/kubeport-cloud` (private) | Multi-cluster commercial control plane | Multi-cluster registration & reverse proxy over `kp-apiserver`, centralized IAM & Ed25519 JWKS delegation (`--trusted-jwks-url`), workspace wallets & incremental billing, GPU quota orders (`ResourcePoolOrder`), OpenAI-compatible AI Gateway (`/ai/v1`), and React web console. |
 
 ---
 

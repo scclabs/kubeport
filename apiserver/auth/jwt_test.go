@@ -63,9 +63,10 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 
 	now := time.Now()
 	validTok := signTestEdDSAJWT(t, priv, "cloud-k1", map[string]any{
-		"iss": "https://cloud.kubeport.dev",
-		"sub": "alice@acme",
-		"exp": now.Add(time.Minute).Unix(),
+		"iss":        "https://cloud.kubeport.dev",
+		"sub":        "alice@acme",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(time.Minute).Unix(),
 	})
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
@@ -76,6 +77,9 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	}
 	if p.User != "alice@acme" {
 		t.Fatalf("unexpected principal: %+v", p)
+	}
+	if !p.AllowsNamespace("team-a") || p.AllowsNamespace("team-b") {
+		t.Fatalf("unexpected namespace scope on JWT principal: %+v", p)
 	}
 
 	// Wrong issuer must be rejected.

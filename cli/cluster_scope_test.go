@@ -27,19 +27,30 @@ import (
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
-// TestWorkspaceFlagReachesEveryRequest pins that `--workspace` forwards
-// X-Kubeport-Workspace on every request in one invocation.
+// TestWorkspaceFlagReachesEveryRequest pins that `--workspace` and `-n/--namespace`
+// forward X-Kubeport-Workspace and X-Kubeport-Namespace headers and target `/v1/namespaces/<ns>/...`.
 func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 	var seen []string
+	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws := r.Header.Get("X-Kubeport-Workspace")
+		ns := r.Header.Get("X-Kubeport-Namespace")
 		if got := r.Header.Get("Authorization"); got != "Bearer kp_test" {
 			http.Error(w, `{"code":"UNAUTHENTICATED"}`, http.StatusUnauthorized)
 			return
 		}
+		if ws != ns {
+			http.Error(w, fmt.Sprintf(`{"code":"HEADER_MISMATCH","message":"workspace=%q namespace=%q"}`, ws, ns), http.StatusBadRequest)
+			return
+		}
 		seen = append(seen, ws)
+		paths = append(paths, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"items":[{"name":"%s-only","gpu":8}],"total":1}`, ws)
+		if r.URL.Path == "/v1/kinds" {
+			_, _ = io.WriteString(w, `{"items":[{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true}]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"items":[{"name":"%s-pod","namespace":%q}],"total":1}`, ws, ns)
 	}))
 	defer srv.Close()
 
@@ -47,15 +58,26 @@ func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 	// decide what this test is talking to.
 	t.Setenv(ui.EnvConfig, filepath.Join(t.TempDir(), "config.yaml"))
 
-	for _, ws := range []string{"team-a", "team-b"} {
+	for _, tc := range []struct {
+		flag string
+		ns   string
+	}{
+		{flag: "--workspace", ns: "team-a"},
+		{flag: "-n", ns: "team-b"},
+	} {
 		seen = nil
+		paths = nil
 		out := runKPCTL(t, srv.URL,
-			"workspace", "instancetypes", "--workspace", ws, "-o", "json")
-		if len(seen) == 0 || seen[0] != ws {
-			t.Fatalf("--workspace %s: server saw workspaces %v", ws, seen)
+			"get", "pods", tc.flag, tc.ns, "-o", "json")
+		if len(seen) < 2 || seen[0] != tc.ns || seen[1] != tc.ns {
+			t.Fatalf("%s %s: server saw namespaces %v", tc.flag, tc.ns, seen)
 		}
-		if !strings.Contains(out, ws+"-only") {
-			t.Fatalf("--workspace %s: output %q does not come from that workspace", ws, out)
+		wantPath := "/v1/namespaces/" + tc.ns + "/pods"
+		if paths[len(paths)-1] != wantPath {
+			t.Fatalf("%s %s: path = %q, want %q", tc.flag, tc.ns, paths[len(paths)-1], wantPath)
+		}
+		if !strings.Contains(out, tc.ns+"-pod") {
+			t.Fatalf("%s %s: output %q does not come from that namespace", tc.flag, tc.ns, out)
 		}
 	}
 }

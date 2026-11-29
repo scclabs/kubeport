@@ -15,18 +15,17 @@
 apiVersion: v2
 name: kp-cluster
 description: |
-  kubeport single-cluster AI compute control plane: CRDs, modular operators,
-  file agent, and optional stateless REST API server & web console (kp-apiserver).
+  Stateless single-cluster REST API server (kp-apiserver) and embedded
+  OpenAPI 3.1 Inspector with dynamic Kubernetes CRD discovery.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
 keywords:
   - kubernetes
+  - apiserver
+  - openapi
   - ai
-  - gpu
-  - training
-  - inference
-  - sandbox
+  - mcp
 home: https://github.com/scclabs/kubeport
 sources:
   - https://github.com/scclabs/kubeport

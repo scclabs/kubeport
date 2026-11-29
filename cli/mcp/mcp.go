@@ -13,17 +13,11 @@
 // limitations under the License.
 
 // Package mcp is the Model Context Protocol server `kpctl mcp serve` runs.
-//
-// It lives in its own package for the same reason pkg/schema does: the
-// protocol loop, the tool schemas and the calls behind them are one unit that
-// an MCP host depends on, and none of them needs the rest of the CLI. The
-// cobra wiring that starts it stays in cli/.
 package mcp
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,12 +27,13 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/cli/apiclient"
-	kpcli "github.com/scclabs/kubeport/cli/cmd"
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 // JSON-RPC 2.0 error codes used by the MCP surface.
@@ -49,9 +44,6 @@ const (
 	rpcInvalidParams  = -32602
 	rpcInternalError  = -32603
 )
-
-// JSON-RPC envelope types. MCP is request/notification based, so every
-// inbound message is routed by method and the id is echoed back.
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -105,7 +97,6 @@ func Serve(cmd *cobra.Command, a *ui.Attributes, r io.Reader, w io.Writer) error
 		}
 
 		resp := handleRPC(cmd, a, &req)
-		// Notifications (no id) never get a response.
 		if len(req.ID) != 0 {
 			_ = enc.Encode(resp)
 		}
@@ -126,7 +117,7 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 			"protocolVersion": "2025-06-18",
 			"serverInfo": map[string]string{
 				"name":    "kpctl",
-				"version": kpcli.BuildVersion(),
+				"version": version.Version,
 			},
 			"capabilities": map[string]any{
 				"tools": map[string]any{"listChanged": false},
@@ -167,9 +158,7 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 					payload["partial"] = result
 				}
 				return reply(map[string]any{
-					"content": []map[string]string{
-						{"type": "text", "text": mustJSON(payload)},
-					},
+					"content": []map[string]string{{"type": "text", "text": mustJSON(payload)}},
 					"isError": true,
 				}, nil)
 			}
@@ -178,16 +167,12 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 				payload["partial"] = result
 			}
 			return reply(map[string]any{
-				"content": []map[string]string{
-					{"type": "text", "text": mustJSON(payload)},
-				},
+				"content": []map[string]string{{"type": "text", "text": mustJSON(payload)}},
 				"isError": true,
 			}, nil)
 		}
 		return reply(map[string]any{
-			"content": []map[string]string{
-				{"type": "text", "text": mustJSON(result)},
-			},
+			"content": []map[string]string{{"type": "text", "text": mustJSON(result)}},
 			"isError": false,
 		}, nil)
 
@@ -196,678 +181,336 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 	}
 }
 
-// MCPTools is the tool catalogue exposed to MCP hosts.
-//
-// Descriptions state when to use each tool, because that is the text a host
-// model actually reads to choose one.
+// MCPTools returns the dynamic Kubernetes/kubeport MCP tool catalog.
 func MCPTools() []Tool {
 	return []Tool{
 		{
-			Name:        "kp_cluster_list",
-			Description: "Return the compute cluster's region, health, Kubernetes version, and enabled capabilities.",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		},
-		{
-			Name:        "kp_instancetype_list",
-			Description: "List InstanceType catalog specs (CPU, memory, GPU, RDMA). Use kp_inventory for live startable counts per pool.",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		},
-		{
-			Name:        "kp_inventory",
-			Description: "List live startable counts per ResourcePool and InstanceType from the cluster inventory cache, optionally filtered by resourcePool.",
+			Name:        "kp_kinds",
+			Description: "List built-in core Kubernetes kinds and dynamically discovered non-secret/non-RBAC CRDs available on kp-apiserver.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"resourcePool": map[string]any{"type": "string", "description": "optional ResourcePool name filter"},
+					"namespaced": map[string]any{"type": "boolean", "description": "optional filter for namespaced (true) or cluster-scoped (false) kinds"},
 				},
 			},
 		},
 		{
-			Name:        "kp_devbox_create",
-			Description: "Create an interactive GPU or CPU development machine with a persistent system disk. Only name is required; image, instanceType, resourcePool, queue (ondemand), and volumes default automatically.",
+			Name:        "kp_schema",
+			Description: "Return the OpenAPI v3 schema and minimal example manifest for a core or discovered CRD kind.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workspace":    map[string]any{"type": "string"},
-					"name":         map[string]any{"type": "string"},
-					"image":        map[string]any{"type": "string"},
-					"instanceType": map[string]any{"type": "string"},
-					"resourcePool": map[string]any{"type": "string"},
-					"queue":        map[string]any{"type": "string"},
-					"systemDisk":   map[string]any{"type": "object", "description": "optional system disk config {sizeGiB, storageClassName, persistWorkspace, retentionDaysAfterStop}"},
-					"access":       map[string]any{"type": "object", "description": "optional access config {ssh: {enabled, publicKeys}, ports: [{name, port, protocol}]}"},
-					"lifecycle":    map[string]any{"type": "object", "description": "optional lifecycle limits {idleShutdownMinutes, maxRuntimeHours}"},
-					"volumes":      map[string]any{"type": "array"},
+					"kind": map[string]any{"type": "string", "description": "Kind, singular, plural, or shortName (e.g. Pod, DevBox, trainjobs)"},
 				},
-				"required": []string{"name"},
-			},
-		},
-		{
-			Name:        "kp_train_submit",
-			Description: "Submit a distributed training job. Pass the TrainJob spec fields directly; the call waits for the acceptance response. The workspace and the object name are filled from the session unless the spec sets them.",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"spec": map[string]any{"type": "object"}},
-				"required":   []string{"spec"},
-			},
-		},
-		{
-			Name:        "kp_train_exec",
-			Description: "Run one command inside a single rank of a running TrainJob and return its stdout, stderr and exit code. The rank defaults to 0; the pod is resolved from the job name and the rank, so no pod name is needed. A non-zero exit code is the command's own result, not a failed call.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"job":       map[string]any{"type": "string"},
-					"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"rank":      map[string]any{"type": "integer", "default": 0, "description": "0-based rank to run in, below the job's spec.workers"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"job", "command"},
-			},
-		},
-		{
-			Name:        "kp_train_dump_stacks",
-			Description: "Collect one stack per worker rank of a running TrainJob in a single call and return the distinct stacks with the ranks that share each one. This is the read side of a hang: when a job produces no logs, the grouped stacks say which ranks agree and which one is holding the others up. With no command each rank is sampled with py-spy, which the image must provide; a command replaces the sampler and runs in every rank. A rank that times out is reported as a rank without a stack, so a partial answer is still a 200 -- read collected and failed rather than treating the call as all-or-nothing.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"job":            map[string]any{"type": "string"},
-					"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional sampler run in each rank; defaults to the built-in py-spy command"},
-					"ranks":          map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "ranks to collect; omit to collect every rank of the job"},
-					"timeoutSeconds": map[string]any{"type": "integer", "description": "per-rank time limit, default 15, maximum 300"},
-					"container":      map[string]any{"type": "string"},
-					"workspace":      map[string]any{"type": "string"},
-				},
-				"required": []string{"job"},
-			},
-		},
-		{
-			Name:        "kp_image_build",
-			Description: "Build, snapshot, or import a container image into the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":           map[string]any{"type": "string"},
-					"mode":           map[string]any{"type": "string", "enum": []string{"BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"}, "default": "BuildKit"},
-					"targetImage":    map[string]any{"type": "string", "description": "destination image reference (registry/repo:tag)"},
-					"baseImage":      map[string]any{"type": "string", "description": "base or source image reference"},
-					"buildScript":    map[string]any{"type": "string", "description": "shell script to layer onto baseImage in BaseImageScript mode"},
-					"buildContext":   map[string]any{"type": "object", "description": "ImageBuild buildContext ({type, gitURL, gitRef, dockerfile, inlineFiles})"},
-					"sourceRef":      map[string]any{"type": "string", "description": "source DevBox name for Snapshot mode"},
-					"platform":       map[string]any{"type": "string", "description": "target OCI platform (e.g. linux/amd64)"},
-					"timeoutSeconds": map[string]any{"type": "integer", "description": "build timeout in seconds"},
-					"workspace":      map[string]any{"type": "string"},
-				},
-				"required": []string{"targetImage"},
-			},
-		},
-		{
-			Name:        "kp_rl_submit",
-			Description: "Submit a reinforcement-learning job (rollout + trainer + environment roles). Pass the RLJob spec fields directly: framework, algorithm (grpo for group-relative policy optimization), rollout, trainer, and optionally environment with the claim from kp_sandbox_claim. The workspace and the object name are filled from the session unless the spec sets them.",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"spec": map[string]any{"type": "object"}},
-				"required":   []string{"spec"},
-			},
-		},
-		{
-			Name:        "kp_sandbox_claim",
-			Description: "Claim a warm isolated sandbox and return its exec endpoint. Prefer this over creating pods when an agent needs to run untrusted code. The claim is named after the request unless a name is given; the reply carries the name the exec call needs.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"pool":       map[string]any{"type": "string"},
-					"ttlSeconds": map[string]any{"type": "integer", "default": 1800},
-					"name":       map[string]any{"type": "string", "description": "optional claim name; defaults to one derived from the request"},
-					"workspace":  map[string]any{"type": "string"},
-				},
-				"required": []string{"pool"},
-			},
-		},
-		{
-			Name:        "kp_sandbox_exec",
-			Description: "Execute a command inside a claimed sandbox and return stdout, stderr and the exit code.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"claim":     map[string]any{"type": "string"},
-					"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"claim", "command"},
-			},
-		},
-		{
-			Name:        "kp_sandbox_release",
-			Description: "Release a claimed sandbox back to its pool.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"claim":     map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"claim"},
-			},
-		},
-		{
-			Name:        "kp_infer_instances",
-			Description: "List active serving pods and isolation/rollout metadata for an InferService.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service"},
-			},
-		},
-		{
-			Name:        "kp_infer_exec",
-			Description: "Run one command inside an InferService serving pod and return stdout, stderr, and exitCode.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"pod":       map[string]any{"type": "string"},
-					"replica":   map[string]any{"type": "integer"},
-					"role":      map[string]any{"type": "string"},
-					"canary":    map[string]any{"type": "boolean"},
-					"container": map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service", "command"},
-			},
-		},
-		{
-			Name:        "kp_infer_promote",
-			Description: "Promote a staged Canary or ManualBatch rollout on an InferService.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"revision":  map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service"},
-			},
-		},
-		{
-			Name:        "kp_infer_rollback",
-			Description: "Rollback an InferService to a prior ControllerRevision (or 'previous').",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"revision":  map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service"},
-			},
-		},
-		{
-			Name:        "kp_infer_isolate",
-			Description: "Cordon (isolated=true) or restore (isolated=false) one serving pod in an InferService without restarting it.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"pod":       map[string]any{"type": "string"},
-					"isolated":  map[string]any{"type": "boolean", "default": true},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service", "pod"},
-			},
-		},
-		{
-			Name:        "kp_infer_recreate",
-			Description: "Delete and recreate one unhealthy or stuck InferService pod by pod name or replica index.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"service":   map[string]any{"type": "string"},
-					"pod":       map[string]any{"type": "string"},
-					"replica":   map[string]any{"type": "integer"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"service"},
-			},
-		},
-		{
-			Name:        "kp_logs",
-			Description: "Fetch recent logs for a workload or build (devbox, trainjob, inferservice, rljob, sandbox, sandboxclaim, imagebuild).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"kind":      map[string]any{"type": "string", "enum": []string{"devbox", "trainjob", "inferservice", "rljob", "sandbox", "sandboxclaim", "imagebuild"}},
-					"name":      map[string]any{"type": "string"},
-					"tailLines": map[string]any{"type": "integer", "default": 200},
-					"pod":       map[string]any{"type": "string", "description": "optional pod selector (for inferservice)"},
-					"replica":   map[string]any{"type": "integer", "description": "optional replica index (for inferservice)"},
-					"role":      map[string]any{"type": "string", "description": "optional P/D role (for inferservice)"},
-					"canary":    map[string]any{"type": "boolean", "description": "optional canary filter (for inferservice)"},
-					"container": map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
-				},
-				"required": []string{"kind", "name"},
+				"required": []string{"kind"},
 			},
 		},
 		{
 			Name:        "kp_list",
-			Description: "List resources of any kubeport kind (use plural, singular, or alias name).",
+			Description: "List Kubernetes resources of a core or dynamically discovered CRD kind in a namespace or across all permitted namespaces.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind":          map[string]any{"type": "string"},
-					"workspace":     map[string]any{"type": "string"},
-					"labelSelector": map[string]any{"type": "string"},
-					"view":          map[string]any{"type": "string", "enum": []string{"summary", "full"}},
+					"namespace":     map[string]any{"type": "string", "description": "target Kubernetes namespace (defaults to active session namespace)"},
+					"allNamespaces": map[string]any{"type": "boolean", "description": "list across all permitted namespaces instead of scoping to one"},
+					"labelSelector": map[string]any{"type": "string", "description": "optional Kubernetes label selector"},
 				},
 				"required": []string{"kind"},
 			},
 		},
 		{
 			Name:        "kp_get",
-			Description: "Get one kubeport resource by kind and name.",
+			Description: "Fetch one Kubernetes resource by kind, name, and optional namespace.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind":      map[string]any{"type": "string"},
 					"name":      map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
+					"namespace": map[string]any{"type": "string"},
 				},
 				"required": []string{"kind", "name"},
 			},
 		},
 		{
 			Name:        "kp_apply",
-			Description: "Server-side apply one YAML or JSON resource manifest.",
+			Description: "Server-side apply one or more Kubernetes YAML/JSON manifests. Accepts either a raw multi-document YAML string in manifest or a single JSON object in object.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"manifest":  map[string]any{"type": "string", "description": "JSON or YAML manifest for any kubeport kind"},
-					"workspace": map[string]any{"type": "string"},
+					"manifest":       map[string]any{"type": "string", "description": "YAML or JSON manifest text (single or multi-doc)"},
+					"object":         map[string]any{"type": "object", "description": "single structured Kubernetes resource object"},
+					"namespace":      map[string]any{"type": "string"},
+					"idempotencyKey": map[string]any{"type": "string"},
 				},
-				"required": []string{"manifest"},
 			},
 		},
 		{
 			Name:        "kp_delete",
-			Description: "Delete one kubeport resource by kind and name.",
+			Description: "Delete one Kubernetes resource by kind and name.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind":      map[string]any{"type": "string"},
 					"name":      map[string]any{"type": "string"},
-					"workspace": map[string]any{"type": "string"},
+					"namespace": map[string]any{"type": "string"},
 				},
 				"required": []string{"kind", "name"},
 			},
 		},
 		{
-			Name:        "kp_schema",
-			Description: "Return the JSON Schema and a minimal example for a kubeport kind, so generated manifests are valid on the first attempt.",
+			Name:        "kp_action",
+			Description: "Invoke a standard lifecycle action on a resource: suspend, unsuspend, or scale.",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"kind": map[string]any{"type": "string"}},
-				"required":   []string{"kind"},
+				"type": "object",
+				"properties": map[string]any{
+					"kind":      map[string]any{"type": "string"},
+					"name":      map[string]any{"type": "string"},
+					"action":    map[string]any{"type": "string", "enum": []string{"suspend", "unsuspend", "scale"}},
+					"namespace": map[string]any{"type": "string"},
+					"replicas":  map[string]any{"type": "integer", "description": "target replica/worker count for scale action"},
+					"reason":    map[string]any{"type": "string", "description": "optional suspension reason"},
+				},
+				"required": []string{"kind", "name", "action"},
+			},
+		},
+		{
+			Name:        "kp_logs",
+			Description: "Read logs from a Pod or higher-level workload (resolved automatically via ownerReferences and labels).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":      map[string]any{"type": "string"},
+					"kind":      map[string]any{"type": "string", "default": "Pod"},
+					"namespace": map[string]any{"type": "string"},
+					"container": map[string]any{"type": "string"},
+					"tailLines": map[string]any{"type": "integer", "default": 200},
+					"previous":  map[string]any{"type": "boolean"},
+					"rank":      map[string]any{"type": "integer"},
+					"replica":   map[string]any{"type": "integer"},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
+			Name:        "kp_exec",
+			Description: "Execute a non-interactive command inside a Pod or higher-level workload container and return stdout, stderr, and exitCode.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":           map[string]any{"type": "string"},
+					"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"kind":           map[string]any{"type": "string", "default": "Pod"},
+					"namespace":      map[string]any{"type": "string"},
+					"container":      map[string]any{"type": "string"},
+					"timeoutSeconds": map[string]any{"type": "integer"},
+					"rank":           map[string]any{"type": "integer"},
+					"replica":        map[string]any{"type": "integer"},
+				},
+				"required": []string{"name", "command"},
 			},
 		},
 	}
 }
 
-// devboxCreateFields is the devbox create payload kp-apiserver accepts, mirroring
-// the kp_devbox_create schema. Listing it once keeps the schema and the body
-// from drifting apart.
-var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "queue", "systemDisk", "access", "lifecycle", "volumes"}
-
-// createBody completes a create payload with the two fields kp-apiserver's route
-// requires and an agent should not have to supply.
-//
-//   - metadata.name. kp-apiserver refuses a manifest without a name, and a claim or
-//     a job is named by the platform rather than by the model. Supplying one is
-//     allowed; omitting it derives one from the arguments, so a retried
-//     identical call converges on the object the first call created instead of
-//     submitting the work twice. That is the retry an agent performs after a
-//     timeout, and duplicating a job is worse than any name it could pick.
-//   - spec.workspace. Every namespaced kind in the contract requires it. The
-//     session already resolved the tenant, so the client states it once here
-//     instead of asking every model to echo it back — and a model that echoed a
-//     different one would have the call rejected by the server, or accept it and
-//     record the job against the wrong tenant.
-//
-// A body that already carries either field keeps it: the caller who named the
-// object means it.
-func createBody(prefix string, body map[string]any, workspace string) map[string]any {
-	if body == nil {
-		body = map[string]any{}
-	}
-	if workspace != "" {
-		if _, set := body["workspace"]; !set {
-			body["workspace"] = workspace
-		}
-	}
-	if n, ok := body["name"].(string); ok && n != "" {
-		return body
-	}
-	// encoding/json sorts map keys, so the digest is stable across calls and
-	// across processes.
-	raw, err := json.Marshal(body)
-	if err != nil {
-		raw = []byte(fmt.Sprint(body))
-	}
-	sum := sha256.Sum256(raw)
-	body["name"] = fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(sum[:4]))
-	return body
-}
-
-// specBody is the arguments object a submit tool posts as the kind's spec.
-func specBody(v any) map[string]any {
-	if m, ok := v.(map[string]any); ok {
-		return m
-	}
-	return map[string]any{}
-}
-
 func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMessage) (any, error) {
-	args := map[string]json.RawMessage{}
-	if len(raw) > 0 {
+	var args map[string]any
+	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: err.Error()}
 		}
 	}
-	str := func(key string) string {
-		var s string
-		_ = json.Unmarshal(args[key], &s)
-		return s
-	}
-	obj := func(key string) any {
-		var v any
-		_ = json.Unmarshal(args[key], &v)
-		return v
+	if args == nil {
+		args = map[string]any{}
 	}
 
-	// Offline tool: schema lookup does not require API server connectivity or config.
-	if name == "kp_schema" {
-		kind := str("kind")
-		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
-		// should not be told the kind does not exist.
-		entry, ok := schema.Lookup(kind)
-		if !ok {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(schema.Known())}
+	str := func(k string) string {
+		s, _ := args[k].(string)
+		return strings.TrimSpace(s)
+	}
+	reqStr := func(k string) (string, error) {
+		v := str(k)
+		if v == "" {
+			return "", &ui.Error{Code: "INVALID_PARAMS", Message: k + " is required"}
 		}
-		return entry, nil
+		return v, nil
 	}
 
-	// Tool calls inherit the session's transport by default.
-	callAttrs := *a
-	if w := str("workspace"); w != "" {
-		callAttrs.Workspace = w
+	nsOverride := str("namespace")
+	if nsOverride == "" {
+		nsOverride = str("workspace")
+	}
+	effAttrs := a
+	if nsOverride != "" || str("idempotencyKey") != "" {
+		cloned := *a
+		if nsOverride != "" {
+			cloned.Namespace = nsOverride
+			cloned.Workspace = nsOverride
+		}
+		if idk := str("idempotencyKey"); idk != "" {
+			cloned.IdempotencyKey = idk
+		}
+		effAttrs = &cloned
 	}
 
-	client, err := apiclient.NewClient(&callAttrs)
+	ctx := cmd.Context()
+
+	if name == "kp_schema" {
+		kindName, err := reqStr("kind")
+		if err != nil {
+			return nil, err
+		}
+		return callSchemaTool(ctx, effAttrs, kindName)
+	}
+
+	client, err := apiclient.NewClient(effAttrs)
 	if err != nil {
 		return nil, err
 	}
-	ctx := cmd.Context()
 
-	// Each branch fills `out` and returns it with the call's error, so the
-	// agent receives a partial payload alongside a *ui.Error on failure.
 	var out any
 	switch name {
-	case "kp_cluster_list":
-		err = client.Get(ctx, "/v1/overview", &out)
-	case "kp_instancetype_list":
-		err = client.Get(ctx, "/v1/instancetypes", &out)
-	case "kp_inventory":
-		path := "/v1/inventory"
-		pool := strings.TrimSpace(str("resourcePool"))
-		if pool == "" {
-			pool = strings.TrimSpace(str("pool"))
+	case "kp_kinds":
+		var resp struct {
+			Items []kinds.Kind `json:"items"`
 		}
-		if pool != "" {
-			path += "?resourcePool=" + url.QueryEscape(pool)
+		if err := client.Get(ctx, "/v1/kinds", &resp); err != nil {
+			return nil, err
 		}
-		err = client.Get(ctx, path, &out)
-	case "kp_devbox_create":
-		// Only the documented fields enter the body. Posting the whole
-		// arguments object smuggled `cluster` and `workspace` in as spec
-		// fields, which the API server then rejects as unknown.
-		body := map[string]any{}
-		for _, k := range devboxCreateFields {
-			if v := obj(k); v != nil {
-				body[k] = v
-			}
-		}
-		err = client.Post(ctx, "/v1/devboxes", createBody("devbox", body, client.Workspace), &out)
-	case "kp_image_build":
-		body := map[string]any{}
-		for _, k := range []string{"name", "mode", "targetImage", "baseImage", "buildScript", "buildContext", "sourceRef", "platform", "timeoutSeconds"} {
-			if v := obj(k); v != nil {
-				body[k] = v
-			}
-		}
-		// Backward-compatible mapping for callers passing legacy source/dockerfile/target fields.
-		if _, hasMode := body["mode"]; !hasMode {
-			body["mode"] = "BuildKit"
-		}
-		if _, hasTarget := body["targetImage"]; !hasTarget {
-			if t := str("target"); t != "" {
-				body["targetImage"] = t
-			} else if n := str("name"); n != "" {
-				body["targetImage"] = n
-			}
-		}
-		if _, hasCtx := body["buildContext"]; !hasCtx {
-			if src := str("source"); src != "" {
-				bc := map[string]any{"type": "Git", "gitURL": src}
-				if df := str("dockerfile"); df != "" {
-					bc["dockerfile"] = df
+		if filterNS, ok := args["namespaced"].(bool); ok {
+			filtered := make([]kinds.Kind, 0, len(resp.Items))
+			for i := range resp.Items {
+				k := &resp.Items[i]
+				if k.Namespaced == filterNS {
+					filtered = append(filtered, *k)
 				}
-				body["buildContext"] = bc
 			}
+			resp.Items = filtered
 		}
-		err = client.Post(ctx, "/v1/imagebuilds", createBody("build", body, client.Workspace), &out)
-	case "kp_train_submit":
-		err = client.Post(ctx, "/v1/trainjobs",
-			createBody("train", specBody(obj("spec")), client.Workspace), &out)
-	case "kp_train_exec":
-		job := str("job")
-		if job == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "job is required"}
-		}
-		body := map[string]any{"command": obj("command")}
-		// Rank 0 is the server's default, so a caller that does not care which
-		// rank it lands in sends no rank at all instead of a field restating
-		// the default. A rank that is sent is the caller's choice and travels.
-		if rank := obj("rank"); rank != nil {
-			body["rank"] = rank
-		}
-		err = client.Post(ctx, "/v1/trainjobs/"+url.PathEscape(job)+":exec", body, &out)
-	case "kp_train_dump_stacks":
-		job := str("job")
-		if job == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "job is required"}
-		}
-		body := map[string]any{}
-		// Every field is optional: the server's defaults collect every rank
-		// with the built-in sampler, so an agent that just wants to know why a
-		// job is hung sends the job name and nothing else.
-		for _, k := range []string{"command", "ranks", "timeoutSeconds", "container"} {
-			if v := obj(k); v != nil {
-				body[k] = v
-			}
-		}
-		err = client.Post(ctx, "/v1/trainjobs/"+url.PathEscape(job)+":dumpStacks", body, &out)
-	case "kp_rl_submit":
-		err = client.Post(ctx, "/v1/rljobs",
-			createBody("rl", specBody(obj("spec")), client.Workspace), &out)
-	case "kp_sandbox_claim":
-		body := map[string]any{"pool": str("pool")}
-		if ttl := obj("ttlSeconds"); ttl != nil {
-			body["ttlSeconds"] = ttl
-		}
-		// A claim is named by the platform unless the caller asks for a
-		// particular one, and the name is what the exec call refers back to.
-		if n := str("name"); n != "" {
-			body["name"] = n
-		}
-		err = client.Post(ctx, "/v1/sandboxclaims", createBody("claim", body, client.Workspace), &out)
-	case "kp_sandbox_exec":
-		claim := str("claim")
-		if claim == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "claim is required"}
-		}
-		path := "/v1/sandboxclaims/" + url.PathEscape(claim) + ":exec"
-		err = client.Post(ctx, path, map[string]any{"command": obj("command")}, &out)
-	case "kp_sandbox_release":
-		claim := str("claim")
-		if claim == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "claim is required"}
-		}
-		path := "/v1/sandboxclaims/" + url.PathEscape(claim) + ":release"
-		err = client.Post(ctx, path, nil, &out)
+		out = map[string]any{"items": resp.Items, "total": len(resp.Items)}
+
 	case "kp_list":
-		kindStr := str("kind")
-		k, kErr := kinds.LookupKind(kindStr)
-		if kErr != nil {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
+		kindArg, err := reqStr("kind")
+		if err != nil {
+			return nil, err
 		}
-		q := url.Values{}
+		k := resolveMCPKind(ctx, client, kindArg)
+		allNS, _ := args["allNamespaces"].(bool)
+		path := client.NamespacedPath(k.Namespaced && !allNS, k.Plural)
 		if sel := str("labelSelector"); sel != "" {
-			q.Set("labelSelector", sel)
-		}
-		if view := str("view"); view != "" {
-			q.Set("view", view)
-		}
-		path := "/v1/" + k.Plural
-		if enc := q.Encode(); enc != "" {
-			path += "?" + enc
+			path += "?labelSelector=" + url.QueryEscape(sel)
 		}
 		err = client.Get(ctx, path, &out)
+		return out, err
+
 	case "kp_get":
-		kindStr := str("kind")
-		resName := str("name")
-		if resName == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "name is required"}
+		kindArg, err := reqStr("kind")
+		if err != nil {
+			return nil, err
 		}
-		k, kErr := kinds.LookupKind(kindStr)
-		if kErr != nil {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
+		resName, err := reqStr("name")
+		if err != nil {
+			return nil, err
 		}
-		err = client.Get(ctx, "/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
+		k := resolveMCPKind(ctx, client, kindArg)
+		path := client.NamespacedPath(k.Namespaced, k.Plural, resName)
+		err = client.Get(ctx, path, &out)
+		return out, err
+
 	case "kp_apply":
 		manifest := str("manifest")
 		if manifest == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "manifest is required"}
+			obj, ok := args["object"].(map[string]any)
+			if !ok || len(obj) == 0 {
+				return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "manifest (string) or object (map) is required"}
+			}
+			yb, err := yaml.Marshal(obj)
+			if err != nil {
+				return nil, &ui.Error{Code: "INVALID_PARAMS", Message: err.Error()}
+			}
+			manifest = string(yb)
 		}
-		err = client.Post(ctx, "/v1/apply", map[string]any{"manifest": manifest}, &out)
+		path := "/v1/apply"
+		if client.TargetNamespace() != "" {
+			path = client.NamespacedPath(true, "apply")
+		}
+		err = client.DoRaw(ctx, http.MethodPost, path, []byte(manifest), "application/yaml", &out)
+		return out, err
+
 	case "kp_delete":
-		kindStr := str("kind")
-		resName := str("name")
-		if resName == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "name is required"}
+		kindArg, err := reqStr("kind")
+		if err != nil {
+			return nil, err
 		}
-		k, kErr := kinds.LookupKind(kindStr)
-		if kErr != nil {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
+		resName, err := reqStr("name")
+		if err != nil {
+			return nil, err
 		}
-		err = client.Delete(ctx, "/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
-	case "kp_infer_instances":
-		svc := str("service")
-		if svc == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		k := resolveMCPKind(ctx, client, kindArg)
+		path := client.NamespacedPath(k.Namespaced, k.Plural, resName)
+		err = client.Delete(ctx, path, &out)
+		return out, err
+
+	case "kp_action":
+		kindArg, err := reqStr("kind")
+		if err != nil {
+			return nil, err
 		}
-		err = client.Get(ctx, "/v1/inferservices/"+url.PathEscape(svc)+"/instances", &out)
-	case "kp_infer_exec":
-		svc := str("service")
-		if svc == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		resName, err := reqStr("name")
+		if err != nil {
+			return nil, err
 		}
-		body := map[string]any{"command": obj("command")}
-		for _, k := range []string{"pod", "replica", "role", "canary", "container"} {
-			if v := obj(k); v != nil {
-				body[k] = v
-			}
+		action, err := reqStr("action")
+		if err != nil {
+			return nil, err
 		}
-		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":exec", body, &out)
-	case "kp_infer_promote":
-		svc := str("service")
-		if svc == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		switch action {
+		case "suspend", "unsuspend", "scale":
+		default:
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: fmt.Sprintf("unsupported action %q", action)}
 		}
 		body := map[string]any{}
-		if rev := str("revision"); rev != "" {
-			body["revision"] = rev
+		if r := str("reason"); r != "" {
+			body["reason"] = r
 		}
-		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":promote", body, &out)
-	case "kp_infer_rollback":
-		svc := str("service")
-		if svc == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		if rep, exists := args["replicas"]; exists && rep != nil {
+			body["replicas"] = rep
 		}
-		body := map[string]any{}
-		if rev := str("revision"); rev != "" {
-			body["revision"] = rev
-		}
-		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":rollback", body, &out)
-	case "kp_infer_isolate":
-		svc := str("service")
-		pod := str("pod")
-		if svc == "" || pod == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service and pod are required"}
-		}
-		isolated := true
-		if rawIso, ok := obj("isolated").(bool); ok {
-			isolated = rawIso
-		}
-		action := "isolateInstance"
-		if !isolated {
-			action = "unisolateInstance"
-		}
-		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":"+action, map[string]any{"pod": pod}, &out)
-	case "kp_infer_recreate":
-		svc := str("service")
-		if svc == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
-		}
-		body := map[string]any{}
-		if p := str("pod"); p != "" {
-			body["pod"] = p
-		}
-		if rep := obj("replica"); rep != nil {
-			body["replica"] = rep
-		}
-		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":recreateInstance", body, &out)
+		k := resolveMCPKind(ctx, client, kindArg)
+		path := client.NamespacedPath(k.Namespaced, k.Plural, resName) + ":" + action
+		err = client.Post(ctx, path, body, &out)
+		return out, err
+
 	case "kp_logs":
-		kind := str("kind")
-		resName := str("name")
-		if resName == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "name is required"}
+		resName, err := reqStr("name")
+		if err != nil {
+			return nil, err
 		}
-		plural := kind
-		if k, err := kinds.LookupKind(kind); err == nil {
-			plural = k.Plural
+		kindArg := str("kind")
+		if kindArg == "" {
+			kindArg = "Pod"
 		}
+		k := resolveMCPKind(ctx, client, kindArg)
 		q := url.Values{}
-		var tail int
-		if err := json.Unmarshal(args["tailLines"], &tail); err == nil && tail > 0 {
-			q.Set("tailLines", strconv.Itoa(tail))
-		} else {
-			q.Set("tailLines", "200")
+		if c := str("container"); c != "" {
+			q.Set("container", c)
 		}
-		for _, k := range []string{"pod", "role", "container"} {
-			if s := str(k); s != "" {
-				q.Set(k, s)
-			}
+		if tl, ok := args["tailLines"]; ok && tl != nil {
+			q.Set("tailLines", fmt.Sprint(tl))
 		}
-		if rep := obj("replica"); rep != nil {
-			q.Set("replica", fmt.Sprint(rep))
+		if prev, ok := args["previous"].(bool); ok && prev {
+			q.Set("previous", "true")
 		}
-		if canary, ok := obj("canary").(bool); ok && canary {
-			q.Set("canary", "true")
+		if rk, ok := args["rank"]; ok && rk != nil {
+			q.Set("rank", fmt.Sprint(rk))
 		}
-		path := fmt.Sprintf("/v1/%s/%s/logs?%s", url.PathEscape(plural), url.PathEscape(resName), q.Encode())
+		if rp, ok := args["replica"]; ok && rp != nil {
+			q.Set("replica", fmt.Sprint(rp))
+		}
+		path := client.NamespacedPath(k.Namespaced, k.Plural, resName) + ":logs"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
 		resp, streamErr := client.Stream(ctx, http.MethodGet, path, nil, "")
 		if streamErr != nil {
 			return nil, streamErr
@@ -878,14 +521,126 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 			return nil, &ui.Error{Code: "LOG_READ_FAILED", Message: readErr.Error()}
 		}
 		out = map[string]any{
-			"kind": kind,
+			"kind": k.Kind,
 			"name": resName,
 			"logs": string(rawLogs),
 		}
+
+	case "kp_exec":
+		resName, err := reqStr("name")
+		if err != nil {
+			return nil, err
+		}
+		cmdSlice, err := parseStringSlice(args["command"])
+		if err != nil || len(cmdSlice) == 0 {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "command must be a non-empty array of strings"}
+		}
+		kindArg := str("kind")
+		if kindArg == "" {
+			kindArg = "Pod"
+		}
+		k := resolveMCPKind(ctx, client, kindArg)
+		body := map[string]any{"command": cmdSlice}
+		if c := str("container"); c != "" {
+			body["container"] = c
+		}
+		if ts, ok := args["timeoutSeconds"]; ok && ts != nil {
+			if n, err := strconv.Atoi(fmt.Sprint(ts)); err == nil && n > 0 {
+				body["timeoutSeconds"] = n
+			}
+		}
+		if rk, ok := args["rank"]; ok && rk != nil {
+			body["rank"] = rk
+		}
+		if rp, ok := args["replica"]; ok && rp != nil {
+			body["replica"] = rp
+		}
+		path := client.NamespacedPath(k.Namespaced, k.Plural, resName) + ":exec"
+		err = client.Post(ctx, path, body, &out)
+		return out, err
+
 	default:
 		return nil, &ui.Error{Code: "UNKNOWN_TOOL", Message: "unknown tool " + name}
 	}
 	return out, err
+}
+
+func callSchemaTool(ctx context.Context, a *ui.Attributes, kindName string) (any, error) {
+	kindCat := kinds.NewCatalog()
+	cat := schema.NewCatalog()
+	if cl, err := apiclient.NewClient(a); err == nil {
+		var kindsResp struct {
+			Items []kinds.Kind `json:"items"`
+		}
+		if err := cl.Get(ctx, "/v1/kinds", &kindsResp); err == nil && len(kindsResp.Items) > 0 {
+			kindCat = kinds.NewCatalog(kindsResp.Items...)
+			var oapiDoc struct {
+				Components struct {
+					Schemas map[string]map[string]any `json:"schemas"`
+				} `json:"components"`
+			}
+			_ = cl.Get(ctx, "/v1/openapi.json", &oapiDoc)
+			entries := make([]schema.SchemaEntry, 0, len(kindsResp.Items))
+			for i := range kindsResp.Items {
+				k := &kindsResp.Items[i]
+				rawSchema := oapiDoc.Components.Schemas[k.Kind]
+				if rawSchema != nil {
+					entries = append(entries, schema.FromOpenAPIv3Schema(*k, rawSchema))
+				} else if coreEntry, ok := cat.Lookup(k.Kind, kindCat); ok {
+					entries = append(entries, coreEntry)
+				} else {
+					entries = append(entries, schema.FromOpenAPIv3Schema(*k, nil))
+				}
+			}
+			cat = schema.NewCatalog(entries...)
+		}
+	}
+	entry, ok := cat.Lookup(kindName, kindCat)
+	if !ok {
+		return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: fmt.Sprintf("unknown kind %q", kindName)}
+	}
+	return entry, nil
+}
+
+func resolveMCPKind(ctx context.Context, cl *apiclient.Client, resourceArg string) kinds.Kind {
+	cat := kinds.NewCatalog()
+	if cl != nil {
+		var resp struct {
+			Items []kinds.Kind `json:"items"`
+		}
+		if err := cl.Get(ctx, "/v1/kinds", &resp); err == nil && len(resp.Items) > 0 {
+			cat = kinds.NewCatalog(resp.Items...)
+		}
+	}
+	if k, ok := cat.Lookup(resourceArg); ok {
+		return k
+	}
+	lower := strings.ToLower(strings.TrimSpace(resourceArg))
+	plural := lower
+	if !strings.HasSuffix(plural, "s") {
+		plural += "s"
+	}
+	return kinds.Kind{
+		Kind:       resourceArg,
+		Plural:     plural,
+		Namespaced: plural != "workspaces" && plural != "namespaces" && plural != "nodes",
+	}
+}
+
+func parseStringSlice(v any) ([]string, error) {
+	raw, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("expected array")
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected string element")
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 func mustJSON(v any) string {

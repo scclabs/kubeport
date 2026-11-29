@@ -21,13 +21,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
-	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// health answers the liveness probe.
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
@@ -35,18 +32,10 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// ready answers the readiness probe.
-//
-// Readiness is process-level on purpose: the API server is a stateless gateway,
-// and an instance whose upstream Kubernetes API server is temporarily busy is
-// still running. Making a cluster blip fail readiness would pull every replica
-// out of service at once.
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
-// version reports the API server build so `kpctl version` can compare client
-// and server without a second call.
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": Version,
@@ -55,16 +44,15 @@ func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// listKinds publishes the kind table.
 func (s *Server) listKinds(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	items := kindItems()
+	s.syncDiscovery(r.Context(), false)
+	items := kindItems(s.kinds)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
-// caller authenticates the request and answers 401 itself.
 func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
 	p, err := s.authenticate(r)
 	if err != nil {
@@ -74,7 +62,6 @@ func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Princ
 	return p, true
 }
 
-// whoami reports who the API server thinks the caller is.
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authenticate(r)
 	if err != nil {
@@ -86,15 +73,16 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		"keyID":     p.KeyID,
 		"principal": p.QualifiedUser(),
 	}
+	if ns := p.AllowedNamespaces(); len(ns) > 0 {
+		out["namespaces"] = ns
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// serveKindByPath resolves the kind, splits an optional action off the name and
-// hands off to serveKind.
 func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, tail string) {
-	found, err := kinds.LookupKind(kindName)
+	found, err := s.lookupKind(r.Context(), kindName)
 	if err != nil {
-		writeErr(w, api.BadRequest(err.Error(), "GET /v1/kinds lists every addressable kind"))
+		writeErr(w, err)
 		return
 	}
 	c, err := s.resolveCall(r)
@@ -104,58 +92,83 @@ func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindNam
 	}
 
 	tail = strings.Trim(tail, "/")
-	if name, action, ok := strings.Cut(tail, "/"); ok && (action == "logs" || action == "instances") {
+	if name, action, ok := strings.Cut(tail, "/"); ok && (action == "logs" || action == "exec") {
 		tail = name + ":" + action
 	}
 	s.serveKind(w, r, c, &found, tail)
 }
 
-// overview summarizes the local cluster and pod status for the console landing card.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
+	p, ok := s.caller(w, r)
+	if !ok {
 		return
 	}
+	s.syncDiscovery(r.Context(), false)
+
 	item := s.localClusterItem(r.Context())
-	out := map[string]any{"cluster": item}
-	ws := strings.TrimSpace(r.Header.Get(api.HeaderWorkspace))
-	if ws == "" {
-		ws = strings.TrimSpace(r.URL.Query().Get("workspace"))
+	allKinds := s.kinds.All()
+	out := map[string]any{
+		"cluster":        item,
+		"kindCount":      len(allKinds),
+		"crdGroups":      discoveredGroupSummary(allKinds),
+		"apiGroupCounts": discoveredGroupSummary(allKinds),
+	}
+	if nsCount, err := listNamespacesCount(r.Context(), s); err == nil {
+		out["namespaceCount"] = nsCount
+	}
+
+	ns := resolveRequestedNamespace(r)
+	if ns != "" && !p.AllowsNamespace(ns) {
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
+		return
 	}
 	podNS := metav1.NamespaceAll
-	if ws != "" {
-		// A workspace filter that names no workspace would count zero pods and
-		// report them as this cluster's reality.
-		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+	if ns != "" {
+		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
-		podNS = wellknown.WorkspaceNamespace(ws)
+		podNS = ns
 	}
-	if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
-		if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
-			running := 0
-			for i := range ns {
-				if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
-					running++
+	if p.AllowsNamespace("*") || podNS != metav1.NamespaceAll {
+		if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
+			if pods, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
+				running := 0
+				for i := range pods {
+					if pods[i].DeletionTimestamp == nil && pods[i].Status.Phase == "Running" {
+						running++
+					}
 				}
+				out["pods"] = map[string]any{"running": running, "total": len(pods)}
 			}
-			out["pods"] = map[string]any{"running": running, "total": len(ns)}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// workspaceOverview counts the workspace's namespaced objects on this cluster.
-func (s *Server) workspaceOverview(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
+func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.caller(w, r)
+	if !ok {
 		return
 	}
-	ws := chi.URLParam(r, "workspace")
-	if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+	ns := strings.TrimSpace(chi.URLParam(r, "namespace"))
+	if ns == "" {
+		ns = strings.TrimSpace(chi.URLParam(r, "workspace"))
+	}
+	if ns == "" {
+		writeErr(w, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/overview"))
+		return
+	}
+	if !p.AllowsNamespace(ns) {
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
+		return
+	}
+	if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 		writeErr(w, err)
 		return
 	}
-	out := s.workspaceSummaryOf(r.Context(), ws)
+	s.syncDiscovery(r.Context(), false)
+	out := s.namespaceSummaryOf(r.Context(), ns)
 	writeJSON(w, http.StatusOK, out)
 }
 

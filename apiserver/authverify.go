@@ -24,17 +24,8 @@ import (
 
 // authVerify validates a caller's API key, trusted delegated JWT, or Ed25519 STS JWT
 // for edge Gateway API ext-authz / SecurityPolicy callbacks.
-//
-// Optional workspace authorization is enforced when ?workspace=<ws> or
-// X-Kubeport-Workspace is supplied. On success, returns 200 OK and echoes
-// X-Kubeport-User, X-Kubeport-Workspace, and X-Kubeport-Role headers for
-// forwarding to upstream backends.
 func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
-	queryWS := strings.TrimSpace(r.URL.Query().Get("workspace"))
-	reqWS := queryWS
-	if reqWS == "" {
-		reqWS = strings.TrimSpace(r.Header.Get(api.HeaderWorkspace))
-	}
+	reqNS := resolveRequestedNamespace(r)
 
 	token := auth.Bearer(r)
 	if token == "" {
@@ -52,36 +43,43 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.Forbidden("STS token cluster "+claims.Cluster+" does not match "+s.cfg.ClusterName, ""))
 			return
 		}
-		if reqWS != "" && claims.Workspace != reqWS {
-			writeErr(w, api.Forbidden("STS token workspace "+claims.Workspace+" does not match "+reqWS, ""))
+		claimNS := strings.TrimSpace(claims.Namespace)
+		if claimNS == "" {
+			claimNS = strings.TrimSpace(claims.Workspace)
+		}
+		if reqNS != "" && claimNS != reqNS {
+			writeErr(w, api.Forbidden("STS token namespace "+claimNS+" does not match "+reqNS, ""))
 			return
 		}
-		ws := claims.Workspace
-		if ws == "" {
-			ws = reqWS
+		ns := claimNS
+		if ns == "" {
+			ns = reqNS
 		}
-		if ws == "" {
-			writeErr(w, api.Forbidden("STS token has no workspace scope", ""))
+		if ns == "" {
+			writeErr(w, api.Forbidden("STS token has no namespace scope", ""))
 			return
 		}
-		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
 		w.Header().Set("X-Kubeport-User", claims.Subject)
-		w.Header().Set("X-Kubeport-Workspace", ws)
+		w.Header().Set("X-Kubeport-Namespace", ns)
+		w.Header().Set("X-Auth-Request-Namespace", ns)
+		w.Header().Set("X-Kubeport-Workspace", ns)
 		w.Header().Set("X-Kubeport-Role", "sts")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": true,
 			"kind":          "sts-jwt",
 			"user":          claims.Subject,
-			"workspace":     ws,
+			"namespace":     ns,
+			"workspace":     ns,
 			"scope":         claims.Scope,
 		})
 		return
 	}
 
-	// Standard API key or trusted JWT path (also honors X-Api-Key by synthesizing Authorization).
+	// Standard API key or trusted JWT path.
 	authReq := r
 	if auth.Bearer(r) == "" && token != "" {
 		authReq = r.Clone(r.Context())
@@ -93,20 +91,25 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, trusted JWT, or STS JWT"))
 		return
 	}
-	if reqWS != "" {
-		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, reqWS); err != nil {
+	if reqNS != "" {
+		if !p.AllowsNamespace(reqNS) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+reqNS, ""))
+			return
+		}
+		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, reqNS); err != nil {
 			writeErr(w, err)
 			return
 		}
 	}
 	w.Header().Set("X-Kubeport-User", p.QualifiedUser())
-	// Always explicitly set (or clear) X-Kubeport-Workspace so an upstream edge proxy
-	// overwrites any client-spoofed header when no workspace was authenticated.
-	w.Header().Set("X-Kubeport-Workspace", reqWS)
+	w.Header().Set("X-Kubeport-Namespace", reqNS)
+	w.Header().Set("X-Auth-Request-Namespace", reqNS)
+	w.Header().Set("X-Kubeport-Workspace", reqNS)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"kind":          "credential",
 		"user":          p.QualifiedUser(),
-		"workspace":     reqWS,
+		"namespace":     reqNS,
+		"workspace":     reqNS,
 	})
 }

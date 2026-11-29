@@ -24,58 +24,53 @@ import (
 	"testing"
 )
 
-const modulePrefix = "github.com/scclabs/kubeport/modules/"
+const modulePath = "github.com/scclabs/kubeport"
 
-// TestModuleBoundaries asserts the architectural firewall independently of
-// golangci-lint.
-//
-// depguard already fails `make lint`, but lint is a separate command that a
-// hurried contributor can skip. This test runs in the normal `go test ./...`
-// loop, so a cross-module import cannot merge even if lint never ran.
-func TestModuleBoundaries(t *testing.T) {
+// TestStatelessDecoupledBoundaries enforces the architecture of pure stateless
+// kp-apiserver + kpctl:
+//   - No embedded controller-runtime operators, modules/, or apis/ sub-module.
+//   - pkg/ never depends on apiserver/ or cli/.
+//   - apiserver/ never depends on cli/.
+func TestStatelessDecoupledBoundaries(t *testing.T) {
 	root := repoRoot(t)
-	modulesDir := filepath.Join(root, "modules")
 
-	entries, err := os.ReadDir(modulesDir)
-	if err != nil {
-		t.Fatalf("read modules dir: %v", err)
-	}
-	if len(entries) == 0 {
-		t.Fatal("no modules found: the module layout is part of the design, not optional")
-	}
-
-	fset := token.NewFileSet()
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	for _, forbiddenDir := range []string{"modules", "apis"} {
+		if _, err := os.Stat(filepath.Join(root, forbiddenDir)); !os.IsNotExist(err) {
+			t.Errorf("%s directory must not exist in pure stateless kp-apiserver/kpctl repo", forbiddenDir)
 		}
-		module := entry.Name()
-		dir := filepath.Join(modulesDir, module)
+	}
 
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	goModRaw, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	goMod := string(goModRaw)
+	for _, forbiddenDep := range []string{
+		"sigs.k8s.io/controller-runtime",
+		"github.com/scclabs/kubeport/apis",
+	} {
+		if strings.Contains(goMod, forbiddenDep) {
+			t.Errorf("go.mod must not depend on %s", forbiddenDep)
+		}
+	}
+
+	checkTree := func(dir string, forbiddenPrefixes []string) {
+		fset := token.NewFileSet()
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 				return err
 			}
-			file, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			f, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 			if parseErr != nil {
 				return parseErr
 			}
 			rel, _ := filepath.Rel(root, path)
-			for _, spec := range file.Imports {
-				importPath := strings.Trim(spec.Path.Value, `"`)
-
-				if importPath == "github.com/scclabs/kubeport/apiserver" ||
-					strings.HasPrefix(importPath, "github.com/scclabs/kubeport/apiserver/") {
-					t.Errorf("%s imports %s: a module must never depend on apiserver", rel, importPath)
-				}
-
-				if !strings.HasPrefix(importPath, modulePrefix) {
-					continue
-				}
-				owner := strings.SplitN(strings.TrimPrefix(importPath, modulePrefix), "/", 2)[0]
-				if owner != module {
-					t.Errorf("%s imports modules/%s: a module may not import another module; share apis/ or pkg/ instead",
-						rel, owner)
+			for _, spec := range f.Imports {
+				imp := strings.Trim(spec.Path.Value, `"`)
+				for _, prefix := range forbiddenPrefixes {
+					if imp == prefix || strings.HasPrefix(imp, prefix+"/") {
+						t.Errorf("%s imports %s, violating boundary %s", rel, imp, prefix)
+					}
 				}
 			}
 			return nil
@@ -84,28 +79,33 @@ func TestModuleBoundaries(t *testing.T) {
 			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
+
+	checkTree("pkg", []string{modulePath + "/apiserver", modulePath + "/cli"})
+	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
-// TestModulesHaveAgentsDoc requires every module to document its own boundary
-// for the next agent that lands in it.
-func TestModulesHaveAgentsDoc(t *testing.T) {
+// TestChartLeastPrivilegeClusterRole ensures charts/kp-cluster never grants
+// Secrets or RBAC privilege-escalation permissions to kp-apiserver.
+func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 	root := repoRoot(t)
-	entries, err := os.ReadDir(filepath.Join(root, "modules"))
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kp-cluster", "templates", "apiserver.yaml"))
 	if err != nil {
-		t.Fatalf("read modules dir: %v", err)
+		t.Fatalf("read apiserver.yaml: %v", err)
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(root, "modules", entry.Name(), "AGENTS.md")
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Errorf("modules/%s has no AGENTS.md: agents need the module's scope and boundary rules", entry.Name())
-			continue
-		}
-		if info.Size() < 200 {
-			t.Errorf("modules/%s/AGENTS.md is too thin to be useful", entry.Name())
+	content := string(raw)
+	if strings.Contains(content, "rules:") {
+		parts := strings.SplitN(content, "rules:", 2)
+		if len(parts) == 2 {
+			docEnd := strings.Index(parts[1], "\n---")
+			rulesBody := parts[1]
+			if docEnd >= 0 {
+				rulesBody = rulesBody[:docEnd]
+			}
+			for _, forbidden := range []string{"secrets", "rbac.authorization.k8s.io", "clusterroles", "clusterrolebindings"} {
+				if strings.Contains(rulesBody, forbidden) {
+					t.Errorf("apiserver ClusterRole rules must not reference %q", forbidden)
+				}
+			}
 		}
 	}
 }

@@ -26,34 +26,24 @@ import (
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// TestTrainJobPodResolvesByJobAndRankLabels is the addressing contract: a rank
-// is found from the job's own worker labels, never from a caller-supplied pod
-// name, and the reasons a rank cannot be used are told apart from each other.
-func TestTrainJobPodResolvesByJobAndRankLabels(t *testing.T) {
-	var selectors []string
+func TestResolveWorkloadPodGenericOwnersAndRank(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if serveWorkspaceGet(w, r, nil) {
+		if serveNamespaceGet(w, r, nil) {
 			return
 		}
 		switch r.URL.Path {
 		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/train.scclabs.dev/v1alpha1/namespaces/team-a/trainjobs/job-big":
-			_, _ = w.Write([]byte(`{"apiVersion":"train.scclabs.dev/v1alpha1","kind":"TrainJob","metadata":{"name":"job-big","namespace":"team-a"},"spec":{"workers":4},"status":{"phase":"Running"}}`))
-		case "/apis/train.scclabs.dev/v1alpha1/namespaces/team-a/trainjobs/job-late":
-			_, _ = w.Write([]byte(`{"apiVersion":"train.scclabs.dev/v1alpha1","kind":"TrainJob","metadata":{"name":"job-late","namespace":"team-a"},"spec":{"workers":8},"status":{"phase":"Pending"}}`))
+			_, _ = w.Write([]byte(`{"major":"1","minor":"34","gitVersion":"v1.34.1"}`))
 		case "/api/v1/namespaces/team-a/pods":
-			sel := r.URL.Query().Get("labelSelector")
-			selectors = append(selectors, sel)
-			switch {
-			case strings.Contains(sel, "rank=2"):
-				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"job-big-2","namespace":"team-a","labels":{"kubeport.scclabs.dev/workload-kind":"train"}},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Running"}}]}`))
-			case strings.Contains(sel, "rank=3"):
-				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"job-big-3","namespace":"team-a"},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Pending"}}]}`))
-			default:
-				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
-			}
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[
+				{"metadata":{"name":"job-big-w0","namespace":"team-a","labels":{"batch.kubernetes.io/job-completion-index":"0"},"ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":"job-big-master"}]},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Running"}},
+				{"metadata":{"name":"job-big-w1","namespace":"team-a","labels":{"batch.kubernetes.io/job-completion-index":"1"},"ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":"job-big-master"}]},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Pending"}}
+			]}`))
+		case "/apis/batch/v1/namespaces/team-a/jobs":
+			_, _ = w.Write([]byte(`{"apiVersion":"batch/v1","kind":"JobList","items":[{"metadata":{"name":"job-big-master","ownerReferences":[{"apiVersion":"trainpilot.wutz.dev/v1alpha1","kind":"TrainJob","name":"job-big"}]}}]}`))
+		case "/apis/apps/v1/namespaces/team-a/replicasets", "/apis/apps/v1/namespaces/team-a/statefulsets":
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -65,69 +55,29 @@ func TestTrainJobPodResolvesByJobAndRankLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := kinds.LookupKind("TrainJob")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reqFor := func(job string) *http.Request {
-		return httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-			"/v1/workspaces/team-a/trainjobs/"+job+":exec", http.NoBody)
+	tjKind, ok := s.kinds.Lookup("TrainJob")
+	if !ok {
+		t.Fatal("TrainJob not registered")
 	}
 
-	pod, err := s.trainJobPod(reqFor("job-big"), sc, &k, "job-big", "team-a", 2)
-	if err != nil || pod.Name != "job-big-2" {
-		t.Fatalf("trainJobPod rank 2 = (%v, %v), want job-big-2", pod, err)
-	}
-	last := selectors[len(selectors)-1]
-	for _, want := range []string{
-		"kubeport.scclabs.dev/job=job-big",
-		"kubeport.scclabs.dev/workload-kind=train",
-		"kubeport.scclabs.dev/rank=2",
-	} {
-		if !strings.Contains(last, want) {
-			t.Fatalf("selector %q missing %q", last, want)
-		}
+	rank0 := int32(0)
+	pod0, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank0, true)
+	if err != nil || pod0.Name != "job-big-w0" {
+		t.Fatalf("resolve rank 0 = (%v, %v), want job-big-w0", pod0, err)
 	}
 
-	// A pod that exists but is not Running is a conflict, not a missing rank:
-	// the rank is there, it just has nothing to exec into yet.
-	if _, err := s.trainJobPod(reqFor("job-big"), sc, &k, "job-big", "team-a", 3); !isAPIError(err, http.StatusConflict, "RANK_NOT_RUNNING") {
-		t.Fatalf("rank 3 = %v, want 409 RANK_NOT_RUNNING", err)
-	}
-	// A rank past the job's worker count cannot ever exist, so it is refused
-	// against the spec rather than reported as a pod that has not appeared.
-	if _, err := s.trainJobPod(reqFor("job-big"), sc, &k, "job-big", "team-a", 4); !isAPIError(err, http.StatusBadRequest, api.CodeBadRequest) {
-		t.Fatalf("rank 4 of a 4-worker job = %v, want 400", err)
-	}
-	if _, err := s.trainJobPod(reqFor("job-big"), sc, &k, "job-big", "team-a", -1); !isAPIError(err, http.StatusBadRequest, api.CodeBadRequest) {
-		t.Fatalf("rank -1 = %v, want 400 rather than a pod that was never going to appear", err)
-	}
-	// No pod and a job that is still coming up: the hint has to say so, because
-	// the same 404 on a finished job means something else entirely.
-	_, err = s.trainJobPod(reqFor("job-late"), sc, &k, "job-late", "team-a", 0)
-	if !isAPIError(err, http.StatusNotFound, "POD_NOT_FOUND") {
-		t.Fatalf("rank 0 of a pending job = %v, want 404 POD_NOT_FOUND", err)
-	}
-	var ae *api.Error
-	if errors.As(err, &ae) && !strings.Contains(ae.Hint, "not have started") {
-		t.Fatalf("pending job hint = %q, want it to say the rank has not started", ae.Hint)
-	}
-	// A job that does not exist is a not-found from the job itself.
-	if _, err := s.trainJobPod(reqFor("job-missing"), sc, &k, "job-missing", "team-a", 0); err == nil {
-		t.Fatal("trainJobPod on a missing job = nil, want an error")
+	rank1 := int32(1)
+	if _, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank1, true); !isAPIError(err, http.StatusConflict, "POD_NOT_RUNNING") {
+		t.Fatalf("resolve pending rank 1 = %v, want 409 POD_NOT_RUNNING", err)
 	}
 }
 
-// TestExecRejectionsHappenBeforeTheCluster pins the cheap half of the contract:
-// a malformed request is answered from the request alone, so an agent that gets
-// the body wrong is told what was wrong with it instead of being sent to look
-// at a job that was never asked about.
-func TestExecRejectionsHappenBeforeTheCluster(t *testing.T) {
+func TestExecRejectionsBeforeCluster(t *testing.T) {
 	var calls []string
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/version" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+			_, _ = w.Write([]byte(`{"major":"1","minor":"34","gitVersion":"v1.34.1"}`))
 			return
 		}
 		calls = append(calls, r.Method+" "+r.URL.Path)
@@ -140,58 +90,32 @@ func TestExecRejectionsHappenBeforeTheCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainKind, err := kinds.LookupKind("TrainJob")
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimKind, err := kinds.LookupKind("SandboxClaim")
-	if err != nil {
-		t.Fatal(err)
-	}
+	podKind, _ := kinds.LookupCoreKind("pod")
 
-	cases := []struct {
-		name   string
-		ns     string
-		body   string
-		status int
-		code   string
+	for _, tc := range []struct {
+		name string
+		ns   string
+		body string
 	}{
-		{"no workspace", "", `{"command":["true"]}`, http.StatusBadRequest, api.CodeBadRequest},
-		{"no command", "team-a", `{"rank":1}`, http.StatusBadRequest, api.CodeBadRequest},
-		{"broken body", "team-a", `{"command":`, http.StatusBadRequest, api.CodeBadRequest},
-		{"command is not a list", "team-a", `{"command":"true"}`, http.StatusBadRequest, api.CodeBadRequest},
-	}
-	for _, tc := range cases {
+		{"bad name", "team-a", `{"command":["true"]}`},
+		{"no command", "team-a", `{"rank":1}`},
+		{"broken body", "team-a", `{"command":`},
+	} {
 		rec := httptest.NewRecorder()
+		name := "pod-1"
+		if tc.name == "bad name" {
+			name = "../bad"
+		}
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-			"/v1/workspaces/team-a/trainjobs/job-big:exec", strings.NewReader(tc.body))
-		s.execTrainJob(rec, req, sc, &trainKind, "job-big", tc.ns)
-		if !isJSONError(t, rec, tc.status, tc.code) {
-			t.Fatalf("%s: train exec = %d %s", tc.name, rec.Code, rec.Body.String())
+			"/v1/namespaces/team-a/pods/"+name+":exec", strings.NewReader(tc.body))
+		s.execWorkload(rec, req, sc, &podKind, name, tc.ns)
+		if !isJSONError(t, rec, http.StatusBadRequest, api.CodeBadRequest) {
+			t.Fatalf("%s: got %d %s, want 400", tc.name, rec.Code, rec.Body.String())
 		}
-
-		rec = httptest.NewRecorder()
-		req = httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-			"/v1/workspaces/team-a/sandboxclaims/claim-1:exec", strings.NewReader(tc.body))
-		s.execSandbox(rec, req, sc, &claimKind, "claim-1", tc.ns)
-		if !isJSONError(t, rec, tc.status, tc.code) {
-			t.Fatalf("%s: sandbox exec = %d %s", tc.name, rec.Code, rec.Body.String())
-		}
-	}
-
-	// A sandbox is one pod, so a rank there is a misunderstanding worth naming
-	// rather than a field to drop: the command would otherwise run in the only
-	// pod and look like it had honoured the rank.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-		"/v1/workspaces/team-a/sandboxclaims/claim-1:exec", strings.NewReader(`{"command":["true"],"rank":1}`))
-	s.execSandbox(rec, req, sc, &claimKind, "claim-1", "team-a")
-	if !isJSONError(t, rec, http.StatusBadRequest, api.CodeBadRequest) {
-		t.Fatalf("sandbox exec with rank = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 
 	if len(calls) != 0 {
-		t.Fatalf("rejected requests reached the cluster: %v", calls)
+		t.Fatalf("rejected requests reached cluster: %v", calls)
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 type Context struct {
 	ServerURL string `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
 	APIKey    string `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 	Workspace string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
@@ -41,12 +42,13 @@ func (c *Context) Endpoint() string {
 
 // Config is the persisted ~/.kubeport/config.yaml.
 //
-// Flat fields (ServerURL, APIKey, Workspace) are used when no named context is
+// Flat fields (ServerURL, APIKey, Namespace/Workspace) are used when no named context is
 // active. When named contexts are configured, the selected context supplies
 // defaults ahead of the flat fields.
 type Config struct {
 	ServerURL      string              `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
 	APIKey         string              `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+	Namespace      string              `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 	Workspace      string              `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 	CurrentContext string              `json:"currentContext,omitempty" yaml:"currentContext,omitempty"`
 	Contexts       map[string]*Context `json:"contexts,omitempty" yaml:"contexts,omitempty"`
@@ -139,7 +141,7 @@ func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
 // When a named context is active, flat fields (cfg.ServerURL/APIKey/Workspace)
 // are NOT used as fallbacks so credentials from another deployment cannot leak
 // into a different named context.
-func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, workspace string) {
+func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, namespace string) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
@@ -158,11 +160,11 @@ func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, workspace string
 	if ctxEntry != nil {
 		serverURL = pick(a.ServerURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), ctxEntry.ServerURL)
 		apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxEntry.APIKey)
-		workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxEntry.Workspace)
-		return serverURL, apiKey, workspace
+		namespace = pick(a.Namespace, a.Workspace, os.Getenv(EnvNamespace), os.Getenv(EnvWorkspace), ctxEntry.Namespace, ctxEntry.Workspace)
+		return serverURL, apiKey, namespace
 	}
 	serverURL = pick(a.ServerURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), cfg.ServerURL)
 	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), cfg.APIKey)
-	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), cfg.Workspace)
-	return serverURL, apiKey, workspace
+	namespace = pick(a.Namespace, a.Workspace, os.Getenv(EnvNamespace), os.Getenv(EnvWorkspace), cfg.Namespace, cfg.Workspace)
+	return serverURL, apiKey, namespace
 }

@@ -21,43 +21,45 @@ metadata:
     {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 rules:
-  # kp-apiserver acts through its own least-privilege ServiceAccount without
-  # Kubernetes user impersonation; multi-tenant RBAC lives in kubeport-cloud.
+  {{- if and .Values.api.rbac .Values.api.rbac.allowedAPIGroups }}
   - apiGroups:
-      - workspace.scclabs.dev
-      - image.scclabs.dev
-      - storage.scclabs.dev
-      - catalog.scclabs.dev
-      - devbox.scclabs.dev
-      - train.scclabs.dev
-      - infer.scclabs.dev
-      - rl.scclabs.dev
-      - sandbox.scclabs.dev
-      - gateway.scclabs.dev
-      - metering.scclabs.dev
+      {{- range .Values.api.rbac.allowedAPIGroups }}
+      - {{ . | quote }}
+      {{- end }}
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  {{- end }}
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/openapi", "/openapi/*", "/version"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources:
+      - namespaces
       - pods
       - pods/log
       - services
-      - configmaps
       - persistentvolumeclaims
-      - namespaces
       - events
       - resourcequotas
-      - nodes
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["pods/exec", "pods/portforward", "pods/attach"]
+    resources:
+      - namespaces
+      - services
+      - persistentvolumeclaims
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
     verbs: ["get", "create"]
   - apiGroups: [""]
-    resources: ["services/proxy"]
-    verbs: ["get", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
     resources: ["pods"]
+    {{- if .Values.api.allowRawPods }}
+    verbs: ["create", "update", "patch", "delete"]
+    {{- else }}
     verbs: ["delete"]
+    {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -123,6 +125,7 @@ spec:
             {{- end }}
             - --listen-addr={{ .Values.api.listenAddr }}
             - --enable-console={{ .Values.api.enableConsole }}
+            - --allow-raw-pods={{ .Values.api.allowRawPods | default false }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             {{- end }}

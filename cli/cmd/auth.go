@@ -242,8 +242,10 @@ func newAuthSTS(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			ns := cl.TargetNamespace()
 			body := map[string]any{
-				"workspace": cl.Workspace,
+				"namespace": ns,
+				"workspace": ns,
 			}
 			if audience != "" {
 				body["audience"] = audience

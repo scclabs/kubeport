@@ -15,8 +15,11 @@
 package apiserver
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -24,34 +27,29 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/yaml"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-// applyRequest is the body `kpctl apply` sends.
 type applyRequest struct {
 	Manifest string `json:"manifest"`
 	Cluster  string `json:"cluster,omitempty"`
 }
 
-// applyResult reports what one manifest changed.
 type applyResult struct {
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Action  string `json:"action"` // created | configured
-	Cluster string `json:"cluster"`
-	DryRun  bool   `json:"dryRun,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Action    string `json:"action"` // created | configured
+	Cluster   string `json:"cluster"`
+	DryRun    bool   `json:"dryRun,omitempty"`
 }
 
-// apply implements server-side apply.
-//
-// The manifest is decoded to its GVK, resolved against the API server's kind table and
-// written with a Server-Side Apply patch. Honors ?dryRun=true to validate
-// without persisting changes.
+// apply implements Server-Side Apply for single- or multi-document YAML/JSON manifests.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
@@ -64,112 +62,136 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	var req applyRequest
 	if err := json.Unmarshal(raw, &req); err != nil || strings.TrimSpace(req.Manifest) == "" {
-		// Accept a bare YAML or JSON manifest too, so `curl --data-binary @x.yaml` works.
 		req.Manifest = string(raw)
 	}
 	cluster := req.Cluster
 	if cluster == "" {
 		cluster = r.Header.Get(api.HeaderCluster)
 	}
-	ws := r.Header.Get(api.HeaderWorkspace)
-	if ws == "" {
-		ws = r.URL.Query().Get("workspace")
-	}
-	c, err := s.resolveScope(r.Context(), p, cluster, ws)
+	ns := resolveRequestedNamespace(r)
+	c, err := s.resolveScope(r.Context(), p, cluster, ns)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	dryRun := isDryRun(r)
 
-	jsonRaw, err := yaml.YAMLToJSON([]byte(req.Manifest))
+	docs, err := decodeMultiDocuments(req.Manifest)
 	if err != nil {
-		writeErr(w, api.BadRequest("manifest is not valid YAML: "+err.Error(), ""))
-		return
-	}
-	var obj unstructured.Unstructured
-	if err := json.Unmarshal(jsonRaw, &obj.Object); err != nil {
-		writeErr(w, api.BadRequest("decode manifest: "+err.Error(), ""))
-		return
-	}
-	found, err := kinds.LookupKind(obj.GetKind())
-	if err != nil {
-		writeErr(w, api.BadRequest(err.Error(), "GET /v1/kinds lists every addressable kind"))
-		return
-	}
-	kind := &found
-	if obj.GetName() == "" {
-		writeErr(w, api.BadRequest("manifest has no metadata.name", ""))
-		return
-	}
-
-	if extLabels := extractExternalLabelsField(obj.Object["externalLabels"]); len(extLabels) > 0 {
-		if err := validateExternalLabels(extLabels); err != nil {
-			writeErr(w, err)
-			return
-		}
-		obj.SetAnnotations(wellknown.ApplyExternalLabels(obj.GetAnnotations(), extLabels))
-	}
-	delete(obj.Object, "externalLabels")
-
-	ns := obj.GetNamespace()
-	targetWS := c.workspace
-	if kind.Namespaced {
-		if ns == "" {
-			if c.workspace == "" {
-				writeErr(w, api.BadRequest("manifest for "+kind.Kind+" has no namespace and no workspace was selected",
-					"set metadata.namespace, --workspace, or KP_WORKSPACE"))
-				return
-			}
-			ns = wellknown.WorkspaceNamespace(c.workspace)
-			obj.SetNamespace(ns)
-		} else {
-			if c.workspace != "" && ns != wellknown.WorkspaceNamespace(c.workspace) {
-				writeErr(w, api.BadRequest(
-					fmt.Sprintf("manifest metadata.namespace %q disagrees with workspace %q", ns, c.workspace),
-					"omit X-Kubeport-Workspace or match metadata.namespace",
-				))
-				return
-			}
-			targetWS = ns
-		}
-	}
-
-	if err := sanitizeAndBindManifest(&obj, kind, targetWS, false); err != nil {
 		writeErr(w, err)
 		return
 	}
-
 	sc, err := s.scope(r.Context(), c.cluster)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
 	}
 
-	res := sc.dyn.Resource(kinds.GVR(kind))
-	var target dynamic.ResourceInterface = res
-	if kind.Namespaced {
-		target = res.Namespace(ns)
-	}
-
-	var existing *unstructured.Unstructured
-	action := "configured"
-	if cur, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
-		action = "created"
-	} else if getErr == nil {
-		existing = cur
-	}
-	if kind.Kind == "Workspace" {
-		if err := validateWorkspaceComputeQuotas(r.Context(), sc.dyn, &obj, existing); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-
 	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))
 	if idemKey == "" {
 		idemKey = strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
 	}
+
+	results := make([]applyResult, 0, len(docs))
+	for i := range docs {
+		res, appErr := s.applyOneObject(r, c, sc, &docs[i], idemKey, dryRun)
+		if appErr != nil {
+			writeErr(w, appErr)
+			return
+		}
+		results = append(results, res)
+	}
+
+	if len(results) == 1 {
+		writeJSON(w, http.StatusOK, results[0])
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": results, "total": len(results)})
+}
+
+func decodeMultiDocuments(manifest string) ([]unstructured.Unstructured, error) {
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader([]byte(manifest)), 4096)
+	var docs []unstructured.Unstructured
+	for {
+		var rawObj map[string]any
+		err := dec.Decode(&rawObj)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, api.BadRequest("manifest is not valid YAML/JSON: "+err.Error(), "")
+		}
+		if len(rawObj) == 0 {
+			continue
+		}
+		docs = append(docs, unstructured.Unstructured{Object: rawObj})
+	}
+	if len(docs) == 0 {
+		return nil, api.BadRequest("manifest is empty", "provide a YAML or JSON object")
+	}
+	return docs, nil
+}
+
+func (s *Server) applyOneObject(r *http.Request, c *call, sc *scoped, obj *unstructured.Unstructured, idemKey string, dryRun bool) (applyResult, error) {
+	kindLookup := obj.GetKind()
+	if grp := obj.GroupVersionKind().Group; grp != "" && kindLookup != "" {
+		kindLookup = grp + "/" + kindLookup
+	}
+	found, err := s.lookupKind(r.Context(), kindLookup)
+	if err != nil {
+		return applyResult{}, err
+	}
+	kind := &found
+	if err := s.checkMutationAllowed(kind); err != nil {
+		return applyResult{}, err
+	}
+	if obj.GetName() == "" {
+		return applyResult{}, api.BadRequest("manifest has no metadata.name", "")
+	}
+
+	if extLabels := extractExternalLabelsField(obj.Object["externalLabels"]); len(extLabels) > 0 {
+		if err := validateExternalLabels(extLabels); err != nil {
+			return applyResult{}, err
+		}
+		obj.SetAnnotations(wellknown.ApplyExternalLabels(obj.GetAnnotations(), extLabels))
+	}
+	delete(obj.Object, "externalLabels")
+
+	objNS := obj.GetNamespace()
+	if kind.Namespaced {
+		if objNS == "" {
+			if c.namespace == "" {
+				return applyResult{}, api.BadRequest("manifest for "+kind.Kind+" has no namespace and no namespace was selected",
+					"set metadata.namespace, -n/--namespace, or X-Kubeport-Namespace")
+			}
+			objNS = c.namespace
+			obj.SetNamespace(objNS)
+		} else if c.namespace != "" && objNS != c.namespace {
+			return applyResult{}, api.BadRequest(
+				fmt.Sprintf("manifest metadata.namespace %q disagrees with target namespace %q", objNS, c.namespace),
+				"omit X-Kubeport-Namespace or match metadata.namespace",
+			)
+		}
+		if !c.principal.AllowsNamespace(objNS) {
+			return applyResult{}, api.Forbidden("caller "+c.principal.QualifiedUser()+" is not allowed in namespace "+objNS, "")
+		}
+	}
+
+	if err := sanitizeAndBindManifest(obj, false); err != nil {
+		return applyResult{}, err
+	}
+
+	res := sc.dyn.Resource(kinds.GVR(kind))
+	var target dynamic.ResourceInterface = res
+	if kind.Namespaced {
+		target = res.Namespace(objNS)
+	}
+
+	action := "configured"
+	if _, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
+		action = "created"
+	}
+
 	if idemKey != "" {
 		ann := obj.GetAnnotations()
 		if ann == nil {
@@ -178,34 +200,26 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		ann[wellknown.AnnotationIdempotencyKey] = idemKey
 		obj.SetAnnotations(ann)
 	}
-	// Strip status and server-managed metadata fields before Server-Side Apply so
-	// callers (kpctl apply, web console, external API clients) can re-apply
-	// fetched manifests cleanly without Kubernetes rejecting managedFields/status.
-	delete(obj.Object, "status")
-	if meta, ok := obj.Object["metadata"].(map[string]any); ok {
-		delete(meta, "managedFields")
-		delete(meta, "resourceVersion")
-		delete(meta, "uid")
-		delete(meta, "generation")
-		delete(meta, "creationTimestamp")
-		delete(meta, "selfLink")
-	}
+
 	payload, err := json.Marshal(obj.Object)
 	if err != nil {
-		writeErr(w, api.BadRequest("encode manifest: "+err.Error(), ""))
-		return
+		return applyResult{}, api.BadRequest("encode manifest: "+err.Error(), "")
 	}
-	opts := metav1.PatchOptions{FieldManager: "kpctl", Force: ptr(true)}
+	force := true
+	patchOpts := metav1.PatchOptions{FieldManager: "kp-apiserver", Force: &force}
 	if dryRun {
-		opts.DryRun = []string{metav1.DryRunAll}
+		patchOpts.DryRun = []string{metav1.DryRunAll}
 	}
-	if _, err := target.Patch(r.Context(), obj.GetName(), types.ApplyPatchType, payload, opts); err != nil {
-		writeErr(w, FromAPI(err))
-		return
+	applied, err := target.Patch(r.Context(), obj.GetName(), types.ApplyPatchType, payload, patchOpts)
+	if err != nil {
+		return applyResult{}, FromAPI(err)
 	}
-	writeJSON(w, http.StatusOK, applyResult{
-		Kind: kind.Kind, Name: obj.GetName(), Action: action, Cluster: c.cluster, DryRun: dryRun,
-	})
+	return applyResult{
+		Kind:      applied.GetKind(),
+		Name:      applied.GetName(),
+		Namespace: applied.GetNamespace(),
+		Action:    action,
+		Cluster:   c.cluster,
+		DryRun:    dryRun,
+	}, nil
 }
-
-func ptr[T any](v T) *T { return &v }

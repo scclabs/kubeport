@@ -1,13 +1,4 @@
-# Publish images and the Helm charts.
-#
-# Triggers on a semver tag and gates all publishing on CI. Every image is
-# multi-arch because kubeport targets whatever an operator already runs — amd64
-# clusters are the norm, and Apple silicon developers run the same tag through a
-# local registry.
-#
-# Consumers:
-#   images  ghcr.io/scclabs/kubeport/<component>:<tag>
-#   charts  oci://ghcr.io/scclabs/charts/<chart>
+# Publish kp-apiserver container image, kpctl release binaries, and Helm chart.
 name: release
 
 on:
@@ -33,16 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # kpctl is not here on purpose: it is a binary an operator runs on a
-        # laptop, so it ships as a tarball (see the binaries job), not as
-        # something to pull into a cluster.
         component:
           - kp-apiserver
-          - kp-fileagent
-          - kp-all-in-one
-          - kp-operator-core
-          - kp-operator-workload
-          - kp-devbox-init
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -74,47 +57,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: true
 
-  # image-helper ships from its own Dockerfile because it needs BuildKit's
-  # tooling, which the distroless control-plane image deliberately lacks. It is
-  # here rather than in the matrix above so the matrix stays "distroless static
-  # binaries" and this stays "has a shell".
-  image-helper:
-    needs: ci
-    runs-on: bz1
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}/image-helper
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=,format=short
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.image-helper
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ github.event.head_commit.timestamp }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          no-cache: true
-
-  # kpctl is installed, not deployed: a dev machine, a jump host, and the
-  # agents that drive it all want a single static binary for their own
-  # platform. Building all six here keeps them one tag and one checksum file.
   binaries:
     needs: ci
     runs-on: bz1
@@ -134,8 +76,6 @@ jobs:
             goos="${target%/*}"; goarch="${target#*/}"
             out="dist/kpctl_${version}_${goos}_${goarch}"
             bin="$out"
-            # Windows users expect a .exe and a .zip; a bare ELF-style tarball
-            # named without the suffix is not double-clickable.
             if [ "$goos" = "windows" ]; then bin="${out}.exe"; fi
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
               -trimpath \
@@ -162,7 +102,7 @@ jobs:
 
   charts:
     runs-on: bz1
-    needs: [images, image-helper]
+    needs: [images]
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -173,12 +113,6 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
-          # appVersion is what the chart uses as the default image tag, and
-          # docker/metadata-action pushes the semver form: tag v0.1.0 becomes
-          # image 0.1.0. Stamping appVersion with "$GITHUB_REF_NAME" therefore
-          # pointed every install at a tag that was never pushed, and a fresh
-          # cluster got ImagePullBackOff from the public chart. Both spellings
-          # now come from the same string.
           for chart in charts/*/; do
             name="$(basename "$chart")"
             helm package "$chart" --version "$version" --app-version "$version" --destination /tmp/charts

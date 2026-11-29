@@ -12,145 +12,346 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package kinds holds the Kubernetes resource catalog shared by kp-apiserver,
+// OpenAPI generation, and kpctl.
+//
+// Built-in safe core Kubernetes resources are always available, while installed
+// CustomResourceDefinitions are discovered dynamically from the cluster at
+// runtime and registered into a Catalog.
 package kinds
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Kind is one addressable kubeport resource in the cluster.
-//
-// kp-apiserver keeps this table so `kpctl get devbox` answers consistently
-// without rediscovering CRDs on every call, and `kpctl schema` is checked
-// against it.
+// Kind describes one addressable Kubernetes API resource (built-in core resource
+// or dynamically discovered CRD).
 type Kind struct {
-	// Name is the lowercase singular used on the command line, e.g. "devbox".
-	Name string
-	// Kind is the Go/CRD kind, e.g. "DevBox".
-	Kind string
-	// Group is the API group, e.g. "devbox.scclabs.dev".
-	Group string
-	// Version is the served version, e.g. "v1alpha1".
-	Version string
-	// Plural is the API resource name, e.g. "devboxes".
-	Plural string
-	// Module is the owning controller module directory name, e.g. "devbox".
-	Module string
-	// Categories lists CRD categories for discovery (e.g. ["kubeport"]).
-	Categories []string
-	// Namespaced reports whether the object lives in a tenant namespace.
-	Namespaced bool
-	// ClusterScoped kinds live at cluster scope rather than inside a tenant
-	// workspace namespace.
-	ClusterScoped bool
-	// Aliases are alternate spellings accepted by the API.
-	Aliases []string
+	// Name is the lowercase singular key, e.g. "devbox" or "persistentvolumeclaim".
+	Name string `json:"name"`
+	// Kind is the Kubernetes API kind, e.g. "DevBox" or "Namespace".
+	Kind string `json:"kind"`
+	// Group is the API group (empty for core/v1 resources).
+	Group string `json:"group"`
+	// Version is the preferred API version, e.g. "v1alpha1" or "v1".
+	Version string `json:"version"`
+	// Plural is the REST resource plural used in URLs, e.g. "devboxes" or "namespaces".
+	Plural string `json:"plural"`
+	// Category groups resources logically (e.g. "core", "workload", or the CRD group).
+	Category string `json:"category,omitempty"`
+	// Categories holds the CRD categories or resource tags.
+	Categories []string `json:"categories,omitempty"`
+	// Namespaced is true for resources living in a Kubernetes namespace.
+	Namespaced bool `json:"namespaced"`
+	// ClusterScoped is the logical inverse of Namespaced kept for JSON wire compatibility.
+	ClusterScoped bool `json:"clusterScoped"`
+	// Aliases are alternative short names accepted by Lookup, e.g. ["ns"] or ["pvc"].
+	Aliases []string `json:"aliases,omitempty"`
+	// Verbs lists supported API verbs when reported by discovery (e.g. get, list, create).
+	Verbs []string `json:"verbs,omitempty"`
+	// ReadOnly refuses mutating REST operations (POST/PATCH/DELETE/apply) on this kind.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// BuiltIn marks static core resources preserved across dynamic discovery refreshes.
+	BuiltIn bool `json:"builtIn,omitempty"`
 }
 
-// APIResource returns the dynamic-client address.
-func (k *Kind) APIResource() string { return k.Plural + "." + k.Group }
-
-// GVKString is "group/version/Kind".
-func (k *Kind) GVKString() string { return k.Group + "/" + k.Version + "/" + k.Kind }
-
-// Kinds is the complete table. Adding a CRD here is what makes it addressable
-// through kp-apiserver; a kind absent from this table is invisible to kpctl.
-var Kinds = []Kind{
-	// Workspace tenancy.
-	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"ws"}},
-	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"flavor", "it"}},
-	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"pool", "rp"}},
-
-	// Dev machines.
-	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Module: "devbox", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"db"}},
-
-	// Images.
-	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", Module: "image", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"clusterimage", "climage", "ci"}},
-	{Name: "imageregistry", Kind: "ImageRegistry", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imageregistries", Module: "image", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"reg", "registry"}},
-	{Name: "imagerepository", Kind: "ImageRepository", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagerepositories", Module: "image", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"repo"}},
-	{Name: "imagebuild", Kind: "ImageBuild", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagebuilds", Module: "image", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"build", "ib"}},
-
-	// Storage.
-	{Name: "clouddisk", Kind: "CloudDisk", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "clouddisks", Module: "storage", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"disk"}},
-	{Name: "sharedvolume", Kind: "SharedVolume", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "sharedvolumes", Module: "storage", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"volume", "sv"}},
-	{Name: "publicdata", Kind: "PublicData", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "publicdata", Module: "storage", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"publicdatas", "pd"}},
-	{Name: "objectmount", Kind: "ObjectMount", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "objectmounts", Module: "storage", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"bucket", "om"}},
-
-	// Catalog.
-	{Name: "model", Kind: "Model", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "models", Module: "catalog", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"mdl"}},
-	{Name: "modelversion", Kind: "ModelVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "modelversions", Module: "catalog", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"mv", "modelv"}},
-	{Name: "dataset", Kind: "Dataset", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasets", Module: "catalog", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"ds"}},
-	{Name: "datasetversion", Kind: "DatasetVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasetversions", Module: "catalog", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"dv", "dsv"}},
-
-	// Training and inference.
-	{Name: "trainjob", Kind: "TrainJob", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobs", Module: "train", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"job", "tj"}},
-	{Name: "trainjobgroup", Kind: "TrainJobGroup", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobgroups", Module: "train", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"tjg"}},
-	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Module: "train", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"benchmark", "bs"}},
-	// There is no TrainSweep object: a sweep is a field of TrainJobGroup
-	// (spec.sweep), so listing it here would advertise a kind no cluster can
-	// serve and every request for it would 404.
-	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Module: "infer", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"infer", "serve", "isvc"}},
-
-	// Reinforcement learning.
-	{Name: "rljob", Kind: "RLJob", Group: "rl.scclabs.dev", Version: "v1alpha1", Plural: "rljobs", Module: "rl", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"rlj"}},
-
-	// Sandboxes.
-	{Name: "sandboxpool", Kind: "SandboxPool", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxpools", Module: "sandbox", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"sp"}},
-	{Name: "sandbox", Kind: "Sandbox", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxes", Module: "sandbox", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"sbx"}},
-	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Module: "sandbox", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"claim", "sc"}},
-
-	// Access & Network.
-	{Name: "sshgateway", Kind: "SSHGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshgateways", Module: "gateway", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"sshgw"}},
-	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Module: "gateway", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"route", "sshrt"}},
-	{Name: "httpgateway", Kind: "HTTPGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "httpgateways", Module: "gateway", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"httpgw"}},
-	{Name: "gatewayroute", Kind: "GatewayRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "gatewayroutes", Module: "gateway", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"gwrt", "httproute"}},
-	{Name: "networkaccesspolicy", Kind: "NetworkAccessPolicy", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "networkaccesspolicies", Module: "gateway", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"nap", "netacl", "acl"}},
-
-	// Metering.
-	{Name: "usagerecord", Kind: "UsageRecord", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "usagerecords", Module: "metering", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"ur"}},
+// APIVersion returns the Kubernetes apiVersion string ("v1" or "<group>/<version>").
+func (k *Kind) APIVersion() string {
+	if k == nil {
+		return ""
+	}
+	if k.Group == "" {
+		return k.Version
+	}
+	return k.Group + "/" + k.Version
 }
 
-var kindIndex = func() map[string]Kind {
-	idx := make(map[string]Kind, len(Kinds)*3)
-	for _, k := range Kinds {
-		idx[k.Name] = k
-		idx[strings.ToLower(k.Kind)] = k
-		idx[k.Plural] = k
-		for _, a := range k.Aliases {
-			idx[a] = k
+// APIResource returns the slash-separated apiVersion/plural reference.
+func (k *Kind) APIResource() string {
+	if k == nil {
+		return ""
+	}
+	if k.Group == "" {
+		return k.Version + "/" + k.Plural
+	}
+	return k.Group + "/" + k.Version + "/" + k.Plural
+}
+
+// CoreKinds returns the safe built-in Kubernetes core kinds that are always
+// addressable even before any CRD operators are installed.
+func CoreKinds() []Kind {
+	return []Kind{
+		{
+			Name:          "namespace",
+			Kind:          "Namespace",
+			Group:         "",
+			Version:       "v1",
+			Plural:        "namespaces",
+			Category:      "core",
+			Categories:    []string{"core"},
+			Namespaced:    false,
+			ClusterScoped: true,
+			Aliases:       []string{"ns"},
+			Verbs:         []string{"get", "list", "watch", "create", "patch", "delete"},
+			BuiltIn:       true,
+		},
+		{
+			Name:          "persistentvolumeclaim",
+			Kind:          "PersistentVolumeClaim",
+			Group:         "",
+			Version:       "v1",
+			Plural:        "persistentvolumeclaims",
+			Category:      "storage",
+			Categories:    []string{"core", "storage"},
+			Namespaced:    true,
+			ClusterScoped: false,
+			Aliases:       []string{"pvc", "pvcs"},
+			Verbs:         []string{"get", "list", "watch", "create", "patch", "delete"},
+			BuiltIn:       true,
+		},
+		{
+			Name:          "service",
+			Kind:          "Service",
+			Group:         "",
+			Version:       "v1",
+			Plural:        "services",
+			Category:      "network",
+			Categories:    []string{"core"},
+			Namespaced:    true,
+			ClusterScoped: false,
+			Aliases:       []string{"svc", "svcs"},
+			Verbs:         []string{"get", "list", "watch", "create", "patch", "delete"},
+			BuiltIn:       true,
+		},
+		{
+			Name:          "pod",
+			Kind:          "Pod",
+			Group:         "",
+			Version:       "v1",
+			Plural:        "pods",
+			Category:      "workload",
+			Categories:    []string{"core"},
+			Namespaced:    true,
+			ClusterScoped: false,
+			Aliases:       []string{"po"},
+			Verbs:         []string{"get", "list", "watch"},
+			BuiltIn:       true,
+		},
+		{
+			Name:          "event",
+			Kind:          "Event",
+			Group:         "",
+			Version:       "v1",
+			Plural:        "events",
+			Category:      "core",
+			Categories:    []string{"core"},
+			Namespaced:    true,
+			ClusterScoped: false,
+			Aliases:       []string{"ev"},
+			Verbs:         []string{"get", "list", "watch"},
+			ReadOnly:      true,
+			BuiltIn:       true,
+		},
+	}
+}
+
+// DefaultCoreCatalog is the process-wide default catalog holding CoreKinds.
+// Live kp-apiserver instances maintain their own Catalog populated by discovery.
+var DefaultCoreCatalog = NewCatalog()
+
+// Catalog is a concurrency-safe registry of built-in and dynamically discovered kinds.
+type Catalog struct {
+	mu    sync.RWMutex
+	items []Kind
+}
+
+// NewCatalog builds a Catalog initialized with CoreKinds plus optional extra kinds.
+func NewCatalog(extra ...Kind) *Catalog {
+	c := &Catalog{}
+	c.items = append(c.items, CoreKinds()...)
+	if len(extra) > 0 {
+		c.Register(extra...)
+	}
+	return c
+}
+
+// Register merges or updates kinds in the catalog.
+func (c *Catalog) Register(add ...Kind) {
+	if len(add) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range add {
+		k := normalizeKind(&add[i])
+		idx := c.indexOfLocked(k.Group, k.Plural)
+		if idx >= 0 {
+			c.items[idx] = k
+		} else {
+			c.items = append(c.items, k)
 		}
 	}
-	return idx
-}()
-
-// LookupKind resolves a user-supplied name, alias or plural.
-func LookupKind(name string) (Kind, error) {
-	if k, ok := kindIndex[strings.ToLower(strings.TrimSpace(name))]; ok {
-		return k, nil
-	}
-	known := make([]string, 0, len(Kinds))
-	for i := range Kinds {
-		known = append(known, Kinds[i].Name)
-	}
-	sort.Strings(known)
-	return Kind{}, fmt.Errorf("unknown kind %q; known kinds: %s", name, strings.Join(known, ", "))
+	sortKindsLocked(c.items)
 }
 
-// GVR returns the dynamic-client address of a kind.
+// ReplaceDiscovered replaces all non-BuiltIn entries with discovered while
+// preserving built-in kinds.
+func (c *Catalog) ReplaceDiscovered(discovered []Kind) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := make([]Kind, 0, len(c.items)+len(discovered))
+	for i := range c.items {
+		if c.items[i].BuiltIn {
+			kept = append(kept, c.items[i])
+		}
+	}
+	for i := range discovered {
+		k := normalizeKind(&discovered[i])
+		k.BuiltIn = false
+		exists := false
+		for j := range kept {
+			if strings.EqualFold(kept[j].Group, k.Group) && strings.EqualFold(kept[j].Plural, k.Plural) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			kept = append(kept, k)
+		}
+	}
+	sortKindsLocked(kept)
+	c.items = kept
+}
+
+// All returns a snapshot slice of every registered Kind.
+func (c *Catalog) All() []Kind {
+	if c == nil {
+		return CoreKinds()
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]Kind, len(c.items))
+	copy(out, c.items)
+	return out
+}
+
+// Lookup resolves a kind by "plural.group", "group/kind", lowercase name, Kind,
+// plural, or alias.
+func (c *Catalog) Lookup(name string) (Kind, bool) {
+	if c == nil {
+		return DefaultCoreCatalog.Lookup(name)
+	}
+	needle := strings.ToLower(strings.TrimSpace(name))
+	if needle == "" {
+		return Kind{}, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	// Exact group-qualified forms: "devboxes.devpilot.wutz.dev" or "devpilot.wutz.dev/devbox".
+	if res, grp, ok := strings.Cut(needle, "."); ok && strings.Contains(grp, ".") {
+		for i := range c.items {
+			k := &c.items[i]
+			if strings.EqualFold(k.Group, grp) &&
+				(strings.EqualFold(k.Plural, res) || strings.EqualFold(k.Name, res) || strings.EqualFold(k.Kind, res) || containsFold(k.Aliases, res)) {
+				return *k, true
+			}
+		}
+	}
+	if grp, res, ok := strings.Cut(needle, "/"); ok {
+		for i := range c.items {
+			k := &c.items[i]
+			if strings.EqualFold(k.Group, grp) &&
+				(strings.EqualFold(k.Kind, res) || strings.EqualFold(k.Name, res) || strings.EqualFold(k.Plural, res) || containsFold(k.Aliases, res)) {
+				return *k, true
+			}
+		}
+	}
+
+	// Exact canonical plural / name / kind match across items.
+	for i := range c.items {
+		k := &c.items[i]
+		if strings.EqualFold(k.Plural, needle) || strings.EqualFold(k.Name, needle) || strings.EqualFold(k.Kind, needle) {
+			return *k, true
+		}
+	}
+	// Alias match.
+	for i := range c.items {
+		k := &c.items[i]
+		if containsFold(k.Aliases, needle) {
+			return *k, true
+		}
+	}
+	return Kind{}, false
+}
+
+func (c *Catalog) indexOfLocked(group, plural string) int {
+	for i := range c.items {
+		if strings.EqualFold(c.items[i].Group, group) && strings.EqualFold(c.items[i].Plural, plural) {
+			return i
+		}
+	}
+	return -1
+}
+
+// LookupCoreKind resolves one of the built-in CoreKinds.
+func LookupCoreKind(name string) (Kind, error) {
+	if k, ok := DefaultCoreCatalog.Lookup(name); ok {
+		return k, nil
+	}
+	return Kind{}, fmt.Errorf("unknown kind %q", name)
+}
+
+// GVR returns the GroupVersionResource of k.
 func GVR(k *Kind) schema.GroupVersionResource {
 	return schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Plural}
 }
 
-// LookupGVK resolves a Kind by GVR pieces, used by the generic object routes.
-func LookupGVK(group, version, plural string) (Kind, error) {
-	for i := range Kinds {
-		if Kinds[i].Group == group && Kinds[i].Version == version && Kinds[i].Plural == plural {
-			return Kinds[i], nil
+// GVK returns the GroupVersionKind of k.
+func GVK(k *Kind) schema.GroupVersionKind {
+	return schema.GroupVersionKind{Group: k.Group, Version: k.Version, Kind: k.Kind}
+}
+
+func normalizeKind(src *Kind) Kind {
+	k := *src
+	if k.Name == "" {
+		k.Name = strings.ToLower(k.Kind)
+	}
+	if k.Namespaced {
+		k.ClusterScoped = false
+	} else {
+		k.ClusterScoped = true
+	}
+	if k.Category == "" {
+		if k.Group == "" {
+			k.Category = "core"
+		} else {
+			k.Category = strings.SplitN(k.Group, ".", 2)[0]
 		}
 	}
-	return Kind{}, fmt.Errorf("unknown resource %s/%s/%s", group, version, plural)
+	return k
+}
+
+func sortKindsLocked(items []Kind) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].BuiltIn != items[j].BuiltIn {
+			return items[i].BuiltIn
+		}
+		if items[i].Group != items[j].Group {
+			return items[i].Group < items[j].Group
+		}
+		return items[i].Kind < items[j].Kind
+	})
+}
+
+func containsFold(list []string, target string) bool {
+	return slices.ContainsFunc(list, func(s string) bool {
+		return strings.EqualFold(s, target)
+	})
 }

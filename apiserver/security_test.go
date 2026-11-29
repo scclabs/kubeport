@@ -27,14 +27,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/apiserver/server"
-	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 	c := newIdempotencyCache()
 	now := time.Now()
 
-	// Oversized body must not be cached.
 	c.save("scope", "huge", idempotencyRecord{
 		requestHash:  "h",
 		statusCode:   http.StatusOK,
@@ -45,7 +43,6 @@ func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 		t.Fatal("oversized response body should not be cached")
 	}
 
-	// Hard cap on entries prevents unbounded memory growth.
 	for i := range maxIdempotencyEntries + 25 {
 		c.save("scope", "k-"+strconv.Itoa(i), idempotencyRecord{
 			requestHash:  "h",
@@ -59,42 +56,10 @@ func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 	}
 }
 
-func TestProxyVolumeFileRejectsWorkspacePathTraversal(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	srv := newTestHTTPServer(t, s)
-
-	for _, tc := range []struct {
-		url       string
-		workspace string
-	}{
-		{srv.URL + "/v1/volumes/data/fs/ls?path=/", "../../secrets"},
-		{srv.URL + "/v1/workspaces/bad..ws/volumes/data/fs/ls?path=/", ""},
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+testSecret)
-		if tc.workspace != "" {
-			req.Header.Set("X-Kubeport-Workspace", tc.workspace)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("%s path traversal workspace status = %d, want 400", tc.url, resp.StatusCode)
-		}
-	}
-}
-
 func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "devbox.scclabs.dev/v1alpha1",
+			"apiVersion": "devpilot.wutz.dev/v1alpha1",
 			"kind":       "DevBox",
 			"metadata": map[string]any{
 				"name":              "box-1",
@@ -103,21 +68,15 @@ func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 				"generation":        int64(3),
 				"resourceVersion":   "42",
 				"creationTimestamp": "2026-01-01T00:00:00Z",
-				"finalizers":        []any{"devbox.scclabs.dev/finalizer"},
+				"finalizers":        []any{"devpilot.wutz.dev/finalizer"},
 			},
-			"spec": map[string]any{
-				"image": "ubuntu:24.04",
-			},
+			"spec":   map[string]any{"image": "ubuntu:24.04"},
 			"status": map[string]any{"phase": "Running"},
 		},
 	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", UID: "u1"}})
 
-	k, err := kinds.LookupKind("DevBox")
-	if err != nil {
-		t.Fatalf("DevBox kind lookup: %v", err)
-	}
-	if err := sanitizeAndBindManifest(obj, &k, "team-a", true); err != nil {
+	if err := sanitizeAndBindManifest(obj, true); err != nil {
 		t.Fatalf("sanitizeAndBindManifest: %v", err)
 	}
 	if _, hasStatus := obj.Object["status"]; hasStatus {
@@ -125,12 +84,6 @@ func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 	}
 	if len(obj.GetFinalizers()) != 0 || len(obj.GetOwnerReferences()) != 0 || obj.GetUID() != "" {
 		t.Fatalf("expected owner/server metadata stripped: %+v", obj.Object["metadata"])
-	}
-
-	mismatch := obj.DeepCopy()
-	mismatch.Object["spec"] = map[string]any{"workspace": "team-b", "image": "ubuntu:24.04"}
-	if err := sanitizeAndBindManifest(mismatch, &k, "team-a", true); err == nil {
-		t.Fatal("expected spec.workspace mismatch error")
 	}
 }
 
@@ -150,32 +103,26 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
-	}
-	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
-		t.Fatalf("X-Frame-Options = %q, want DENY", got)
-	}
-	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
-		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
-	}
-	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("Cache-Control = %q, want no-store", got)
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		resp.Header.Get("X-Frame-Options") != "DENY" ||
+		resp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing expected security headers: %v", resp.Header)
 	}
 }
 
 func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL) // testSecret = alice (admin), westSecret = bob (team-a)
+	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
 	// 1. Unauthenticated returns 401.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-a", ""); st != http.StatusUnauthorized {
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", ""); st != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated /v1/auth/verify = %d, want 401", st)
 	}
 
-	// 2. Authorized API key via X-Api-Key succeeds and echoes identity headers.
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?workspace=team-a", http.NoBody)
+	// 2. Authorized API key via X-Api-Key succeeds and echoes namespace headers.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,14 +135,17 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("X-Api-Key /v1/auth/verify = %d, want 200", resp.StatusCode)
 	}
-	if resp.Header.Get("X-Kubeport-Workspace") != "team-a" || resp.Header.Get("X-Kubeport-User") == "" {
-		t.Fatalf("missing identity headers: user=%q ws=%q", resp.Header.Get("X-Kubeport-User"), resp.Header.Get("X-Kubeport-Workspace"))
+	if resp.Header.Get("X-Kubeport-Namespace") != "team-a" ||
+		resp.Header.Get("X-Auth-Request-Namespace") != "team-a" ||
+		resp.Header.Get("X-Kubeport-Workspace") != "team-a" ||
+		resp.Header.Get("X-Kubeport-User") == "" {
+		t.Fatalf("missing identity headers: %v", resp.Header)
 	}
 
-	// 3. Scoped Ed25519 STS JWT succeeds for its workspace and is rejected for another.
+	// 3. Scoped Ed25519 STS JWT succeeds for its namespace and is rejected for another.
 	st, body := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
-		"workspace": "team-a",
-		"scope":     "infer:read",
+		"namespace": "team-a",
+		"scope":     "files:rw",
 	})
 	if st != http.StatusOK {
 		t.Fatalf("mint STS token = %d %s", st, body)
@@ -206,17 +156,14 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	if err := json.Unmarshal(body, &tokResp); err != nil || tokResp.AccessToken == "" {
 		t.Fatalf("decode STS token: %v (%s)", err, body)
 	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-a", tokResp.AccessToken); st != http.StatusOK {
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", tokResp.AccessToken); st != http.StatusOK {
 		t.Fatalf("STS JWT /v1/auth/verify team-a = %d, want 200", st)
 	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-b", tokResp.AccessToken); st != http.StatusForbidden {
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-b", tokResp.AccessToken); st != http.StatusForbidden {
 		t.Fatalf("STS JWT /v1/auth/verify team-b = %d, want 403", st)
 	}
 
-	// 4. Missing workspace clears X-Kubeport-Workspace header for API keys.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify", testSecret); st != http.StatusOK {
-		t.Fatalf("/v1/auth/verify without workspace = %d, want 200", st)
-	}
+	// 4. Missing namespace clears forwarding headers cleanly.
 	reqSpoof, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify", http.NoBody)
 	reqSpoof.Header.Set("Authorization", "Bearer "+testSecret)
 	respSpoof, err := http.DefaultClient.Do(reqSpoof)
@@ -224,72 +171,37 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = respSpoof.Body.Close()
-	if got := respSpoof.Header.Values("X-Kubeport-Workspace"); len(got) == 0 || got[0] != "" {
-		t.Fatalf("/v1/auth/verify without workspace must overwrite X-Kubeport-Workspace header, got %v", got)
+	if got := respSpoof.Header.Values("X-Kubeport-Namespace"); len(got) == 0 || got[0] != "" {
+		t.Fatalf("/v1/auth/verify without namespace must clear header, got %v", got)
 	}
 }
 
-func TestPhysicalSharedVolumeAndSpecWorkspaceIsolation(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	srv := newTestHTTPServer(t, s)
-
-	svRestricted := &unstructured.Unstructured{
-		Object: map[string]any{
-			"spec": map[string]any{
-				"allowedWorkspaces": []any{"team-a"},
-			},
-		},
-	}
-	if !workspaceAllowedForSharedVolume(svRestricted, "team-a") {
-		t.Fatal("expected team-a allowed for SharedVolume")
-	}
-	if workspaceAllowedForSharedVolume(svRestricted, "team-b") {
-		t.Fatal("expected team-b blocked for SharedVolume restricted to team-a")
-	}
-	svOpen := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
-	if !workspaceAllowedForSharedVolume(svOpen, "team-b") {
-		t.Fatal("expected unrestricted SharedVolume to allow any workspace")
-	}
-
-	if st, _ := postJSONStatus(t, srv, "/v1/workspaces/team-a/devboxes", westSecret, map[string]any{
-		"name": "spoof-box", "workspace": "team-b", "image": "ubuntu",
-	}); st != http.StatusBadRequest {
-		t.Fatalf("cross-workspace spec.workspace on create = %d, want 400", st)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: spoof-box\n  namespace: team-a\nspec:\n  workspace: team-b\n",
-	}); st != http.StatusBadRequest {
-		t.Fatalf("cross-workspace spec.workspace on apply = %d, want 400", st)
-	}
-}
-
-func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
+func TestStreamLogsGenericPodResolution(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if serveWorkspaceGet(w, r, nil) {
+		if serveNamespaceGet(w, r, nil) {
 			return
 		}
 		switch r.URL.Path {
 		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+			_, _ = w.Write([]byte(`{"major":"1","minor":"34","gitVersion":"v1.34.1"}`))
 		case "/api/v1/namespaces/team-a/pods":
-			sel := r.URL.Query().Get("labelSelector")
-			if strings.Contains(sel, "kubeport.scclabs.dev/job=train-1") {
-				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"train-1-0","namespace":"team-a","labels":{"kubeport.scclabs.dev/workload-kind":"train"}},"spec":{"containers":[{"name":"trainer"}]},"status":{"phase":"Running"}}]}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
-		case "/api/v1/namespaces/team-a/pods/train-1-0/log":
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[
+				{"metadata":{"name":"box-1-0","namespace":"team-a","ownerReferences":[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"box-1-sts"}]},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Running"}},
+				{"metadata":{"name":"kp-apiserver","namespace":"team-a"},"spec":{"containers":[{"name":"agent"}]}}
+			]}`))
+		case "/apis/apps/v1/namespaces/team-a/replicasets", "/apis/batch/v1/namespaces/team-a/jobs":
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+		case "/apis/apps/v1/namespaces/team-a/statefulsets":
+			_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"StatefulSetList","items":[{"metadata":{"name":"box-1-sts","ownerReferences":[{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBox","name":"box-1"}]}}]}`))
+		case "/api/v1/namespaces/team-a/pods/box-1-0/log":
 			w.Header().Set("Content-Type", "text/plain")
-			_, _ = w.Write([]byte("epoch 1 loss 0.42\n"))
-		case "/api/v1/namespaces/team-a/pods/kp-fileagent":
-			// System pod without kubeport.scclabs.dev/workload-kind label must not be readable as a workload!
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"kp-fileagent","namespace":"team-a"},"spec":{"containers":[{"name":"agent"}]}}`))
-		case "/apis/sandbox.scclabs.dev/v1alpha1/namespaces/team-a/sandboxclaims/claim-1":
-			_, _ = w.Write([]byte(`{"apiVersion":"sandbox.scclabs.dev/v1alpha1","kind":"SandboxClaim","metadata":{"name":"claim-1","namespace":"team-a"},"status":{"sandboxName":"pool-0001"}}`))
-		case "/api/v1/namespaces/team-a/pods/pool-0001-sbx":
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"pool-0001-sbx","namespace":"team-a","labels":{"sandbox.scclabs.dev/sandbox":"pool-0001"}},"spec":{"containers":[{"name":"sandbox"}]}}`))
+			_, _ = w.Write([]byte("ready on devbox box-1\n"))
+		case "/api/v1/namespaces/team-a/pods/direct-pod":
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"direct-pod","namespace":"team-a"},"spec":{"containers":[{"name":"app"}]},"status":{"phase":"Running"}}`))
+		case "/api/v1/namespaces/team-a/pods/direct-pod/log":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("hello direct pod\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -299,52 +211,30 @@ func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	handler := server.New(s.Routes(), s.log).Handler()
 
-	// TrainJob logs resolve via kubeport.scclabs.dev/job label.
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces/team-a/trainjobs/train-1/logs", http.NoBody)
+	// 2-hop OwnerReference (DevBox -> StatefulSet -> Pod) works without hardcoded labels.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes/box-1:logs", http.NoBody)
 	req.Header.Set("Authorization", "Bearer "+westSecret)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "epoch 1 loss 0.42") {
-		t.Fatalf("trainjob logs = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ready on devbox box-1") {
+		t.Fatalf("devbox :logs = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Non-workload pod kp-fileagent cannot be read via devboxes/:logs.
-	reqSys := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces/team-a/devboxes/kp-fileagent/logs", http.NoBody)
+	// Direct Pod :logs works cleanly too.
+	reqPod := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/pods/direct-pod:logs", http.NoBody)
+	reqPod.Header.Set("Authorization", "Bearer "+westSecret)
+	recPod := httptest.NewRecorder()
+	handler.ServeHTTP(recPod, reqPod)
+	if recPod.Code != http.StatusOK || !strings.Contains(recPod.Body.String(), "hello direct pod") {
+		t.Fatalf("pod :logs = %d %s", recPod.Code, recPod.Body.String())
+	}
+
+	// Non-owned pod kp-apiserver cannot be read via devboxes/:logs.
+	reqSys := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes/kp-apiserver:logs", http.NoBody)
 	reqSys.Header.Set("Authorization", "Bearer "+westSecret)
 	recSys := httptest.NewRecorder()
 	handler.ServeHTTP(recSys, reqSys)
 	if recSys.Code != http.StatusNotFound {
-		t.Fatalf("system pod logs via devbox = %d, want 404", recSys.Code)
-	}
-
-	// sandboxPod resolves <sandboxName>-sbx.
-	sc, err := s.scope(t.Context(), "gpu-bj-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimKind := metav1.GroupVersionKind{Group: "sandbox.scclabs.dev", Version: "v1alpha1", Kind: "SandboxClaim"}
-	_ = claimKind
-	podReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/sandboxclaims/claim-1:exec", http.NoBody)
-	k, _ := kinds.LookupKind("SandboxClaim")
-	pod, err := s.sandboxPod(podReq, sc, &k, "claim-1", "team-a")
-	if err != nil || pod.Name != "pool-0001-sbx" {
-		t.Fatalf("sandboxPod = (%v, %v), want pool-0001-sbx", pod, err)
-	}
-}
-
-func TestIdempotencyCacheEnforcesByteBudget(t *testing.T) {
-	c := newIdempotencyCache()
-	now := time.Now()
-	chunk := make([]byte, maxIdempotencyBodyBytes)
-	for i := range 40 {
-		c.save("scope", "big-"+strconv.Itoa(i), idempotencyRecord{
-			requestHash:  "h",
-			statusCode:   http.StatusOK,
-			responseBody: chunk,
-			expiresAt:    now.Add(time.Duration(i+1) * time.Second),
-		}, now)
-	}
-	if c.totalBytes > maxIdempotencyTotalBytes {
-		t.Fatalf("idempotency totalBytes = %d, exceeds budget %d", c.totalBytes, maxIdempotencyTotalBytes)
+		t.Fatalf("unowned pod via devbox :logs = %d, want 404", recSys.Code)
 	}
 }

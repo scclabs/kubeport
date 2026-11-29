@@ -106,4 +106,16 @@ func TestConfigFlatBackwardCompatibility(t *testing.T) {
 	if srv != "https://api.example" || key != "kp_sk_flat" || ws != "team-a" {
 		t.Fatalf("flat effective = (%q, %q, %q)", srv, key, ws)
 	}
+
+	// Namespace flag and KP_NAMESPACE override legacy workspace settings cleanly.
+	t.Setenv(EnvNamespace, "ns-from-env")
+	_, _, ns := a.Effective(cfg)
+	if ns != "ns-from-env" {
+		t.Fatalf("KP_NAMESPACE effective = %q, want ns-from-env", ns)
+	}
+	aNS := &Attributes{Namespace: "ns-from-flag"}
+	_, _, ns = aNS.Effective(cfg)
+	if ns != "ns-from-flag" {
+		t.Fatalf("Namespace flag effective = %q, want ns-from-flag", ns)
+	}
 }

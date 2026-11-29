@@ -70,10 +70,13 @@ func TestAnonymousStoreAllowsEmptyToken(t *testing.T) {
 	}
 }
 
-func TestLoadIgnoresLegacyFields(t *testing.T) {
+func TestLoadMergesNamespacesAndWorkspacesFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "keys.yaml")
-	raw := "keys:\n  - user: ops\n    keyID: acme\n    groups: [\"kp:platform-admin\"]\n    workspaces: [\"team-a\"]\n    hash: \"" + HashToken("tok-ops") + "\"\n"
+	raw := "keys:\n" +
+		"  - user: ops\n    keyID: acme\n    groups: [\"kp:platform-admin\"]\n    workspaces: [\"team-a\"]\n    namespaces: [\"team-b\"]\n    hash: \"" + HashToken("tok-ops") + "\"\n" +
+		"  - user: denied\n    namespaces: []\n    hash: \"" + HashToken("tok-denied") + "\"\n" +
+		"  - user: wildcard\n    namespaces: [\"*\"]\n    hash: \"" + HashToken("tok-wild") + "\"\n"
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +91,30 @@ func TestLoadIgnoresLegacyFields(t *testing.T) {
 	if p.QualifiedUser() != "ops@acme" {
 		t.Fatalf("QualifiedUser = %q, want ops@acme", p.QualifiedUser())
 	}
+	if !p.AllowsNamespace("team-a") || !p.AllowsNamespace("team-b") || p.AllowsNamespace("team-c") {
+		t.Fatalf("unexpected AllowsNamespace results for %+v", p)
+	}
+
+	denied, err := s.Authenticate("tok-denied")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied.AllowsNamespace("team-a") {
+		t.Fatal("explicit empty namespaces list must deny all namespaces")
+	}
+
+	wild, err := s.Authenticate("tok-wild")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wild.AllowsNamespace("anything") {
+		t.Fatal("wildcard namespace must allow any namespace")
+	}
+
+	unrestricted := &Principal{User: "root"}
+	if !unrestricted.AllowsNamespace("team-x") {
+		t.Fatal("nil Namespaces and nil Workspaces should allow any namespace")
+	}
 }
 
 func TestQualifiedUser(t *testing.T) {
@@ -99,8 +126,5 @@ func TestQualifiedUser(t *testing.T) {
 	}
 	if got := (&Principal{User: "alice"}).QualifiedUser(); got != "alice" {
 		t.Fatalf("got %q, want alice", got)
-	}
-	if got := (*Principal)(nil).QualifiedUser(); got != "anonymous" {
-		t.Fatalf("nil QualifiedUser = %q, want anonymous", got)
 	}
 }

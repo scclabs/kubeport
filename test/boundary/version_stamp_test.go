@@ -26,46 +26,33 @@ import (
 
 const versionPackagePath = "github.com/scclabs/kubeport/pkg/version"
 
-// stampVariables are the three pkg/version variables the build injects.
 var stampVariables = []string{"Version", "Commit", "BuildDate"}
 
-// TestOperatorsReferenceTheVersionStamp keeps pkg/version's variables linked
-// into every operator binary.
-//
-// The build stamp arrives as `-ldflags -X pkg/version.Commit=...`, and the
-// linker applies -X only to a symbol the binary actually contains. pkg/version
-// is nothing but three variables, so a binary that never reads them does not
-// link the package at all and the flag is discarded *without a warning*: the
-// build stays green and the image ships with no build identity. That is how
-// kp-all-in-one lost its commit stamp while kpctl kept one, and no unit test
-// can see it — only the linked artifact can.
-//
-// pkg/operators.Run logs all three at startup, which is what the three
-// operator binaries depend on. This walks the package's call graph from Run
-// rather than merely grepping the file: a read that only an unreachable
-// function performs is dead code the linker drops just as readily, so it must
-// not satisfy this test. It runs in the ordinary `go test ./...` loop, like the
-// module firewall next door, because a guard that only runs in a separate
-// command is a guard that gets skipped.
-func TestOperatorsReferenceTheVersionStamp(t *testing.T) {
+// TestBinariesReferenceTheVersionStamp ensures both shipped binaries
+// (cmd/kp-apiserver and kpctl via cli/cmd) import pkg/version and read all three
+// -ldflags -X stamp variables from reachable entry points so the linker never
+// strips them as dead code.
+func TestBinariesReferenceTheVersionStamp(t *testing.T) {
 	root := repoRoot(t)
-	pkgDir := filepath.Join(root, "pkg", "operators")
+	checkPackageEntry(t, filepath.Join(root, "cmd", "kp-apiserver"), "main")
+	checkPackageEntry(t, filepath.Join(root, "cli", "cmd"), "NewVersionCommand")
+}
 
+func checkPackageEntry(t *testing.T, pkgDir, entryPoint string) {
+	t.Helper()
 	entries, err := os.ReadDir(pkgDir)
 	if err != nil {
 		t.Fatalf("read %s: %v", pkgDir, err)
 	}
 
 	type source struct {
-		// versionLocal is the name pkg/version is bound to in this file, or ""
-		// when the file does not import it.
 		versionLocal string
 		funcs        map[string]*ast.FuncDecl
 	}
 
 	fset := token.NewFileSet()
-	sources := map[string]*source{} // by file path, the key declOf resolves to
-	declOf := map[string]string{}   // package-level func name -> file path
+	sources := map[string]*source{}
+	declOf := map[string]string{}
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -89,8 +76,6 @@ func TestOperatorsReferenceTheVersionStamp(t *testing.T) {
 			}
 		}
 		for _, decl := range file.Decls {
-			// Methods are skipped: a receiver-keyed name could collide with a
-			// package-level function, and the entry point is a plain function.
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv != nil {
 				continue
@@ -101,13 +86,10 @@ func TestOperatorsReferenceTheVersionStamp(t *testing.T) {
 		sources[path] = src
 	}
 
-	const entryPoint = "Run"
 	if _, ok := declOf[entryPoint]; !ok {
-		t.Fatalf("pkg/operators no longer declares %s: this guard follows the entry point the three operator binaries call, so point it at whatever replaced it", entryPoint)
+		t.Fatalf("%s does not declare %s", pkgDir, entryPoint)
 	}
 
-	// Breadth-first over the same-package call graph, collecting the version
-	// reads each reachable function performs.
 	reachable := map[string]bool{entryPoint: true}
 	reads := map[string]bool{}
 	for queue := []string{entryPoint}; len(queue) > 0; {
@@ -133,20 +115,10 @@ func TestOperatorsReferenceTheVersionStamp(t *testing.T) {
 		})
 	}
 
-	imported := false
-	for _, src := range sources {
-		if src.versionLocal != "" {
-			imported = true
-		}
-	}
-	if !imported {
-		t.Fatalf("pkg/operators does not import %s: the linker would drop every -X build stamp, and the operator images would ship with no commit", versionPackagePath)
-	}
-
 	for _, name := range stampVariables {
 		if !reads[name] {
-			t.Errorf("nothing reachable from operators.%s reads the version package's %s: the linker drops -X for a variable the binary does not reference, so the operator images would ship without that stamp",
-				entryPoint, name)
+			t.Errorf("%s (%s) does not reference pkg/version.%s; linker -ldflags -X would drop it",
+				pkgDir, entryPoint, name)
 		}
 	}
 }

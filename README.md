@@ -16,7 +16,7 @@
   - 以 `-n`/`--namespace`（`KP_NAMESPACE`）为一等目标隔离粒度，同时兼容 `--workspace` / `KP_WORKSPACE` 别名。
   - 内置 STDIO MCP Server（`kpctl mcp serve`），暴露 `kp_kinds`、`kp_schema`、`kp_list`、`kp_get`、`kp_apply`、`kp_delete`、`kp_action`、`kp_logs`、`kp_exec` 共 9 个标准化工具。
 - **解耦的自治 Operator 生态**：
-  - 所有核心集群能力由独立仓库中的自治 Operator（`workspace`、`devpilot`、`sshgateway`、`fileserver`、`kubemeter`、`trainpilot`、`imagebuild`、`modeldock`、`inferpilot`、`volumetrash`）在集群内独立调谐各自 `*.wutz.dev/v1alpha1` CRD，并由 `kp-apiserver` 自动发现暴露。
+  - 所有核心集群能力由独立仓库中的自治 Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`）在集群内独立调谐各自 `*.scclabs.dev/v1alpha1` CRD，并由 `kp-apiserver` 自动发现暴露。
 
 ## 子项目与开源生态
 
@@ -26,28 +26,28 @@
 
 | 子项目 | 仓库链接 | API Group | 用途说明 |
 | --- | --- | --- | --- |
-| `workspace` | [`wutz/workspace`](https://github.com/wutz/workspace) | `workspace.wutz.dev/v1alpha1` | 多租户命名空间编排、`ResourceQuota`/`LimitRange`、Cilium/`NetworkPolicy` 隔离、Kueue 队列、共享 RWX 存储与公共数据集 |
-| `devpilot` | [`wutz/devpilot`](https://github.com/wutz/devpilot) | `devpilot.wutz.dev/v1alpha1` | 交互式容器开发环境（`DevBox`/`Environment`/`DevImage`），支持停止时 containerd 快照固化、PVC `subPath` 持久化与基础镜像重基 |
-| `sshgateway` | [`wutz/sshgateway`](https://github.com/wutz/sshgateway) | `sshgateway.wutz.dev/v1alpha1` | 基于 sshpiper 的多租户 SSH 反向代理网关，支持公钥路由、源 IP CIDR ACL 与真实客户端 IP 透传 |
-| `fileserver` | [`wutz/fileserver`](https://github.com/wutz/fileserver) | `fileserver.wutz.dev/v1alpha1` | 基于 dufs 的按需 HTTPS/WebDAV 存储卷文件服务，支持显式 `volumeMounts`/`subPath`、外部前向鉴权与闲置缩容至 0 |
-| `kubemeter` | [`wutz/kubemeter`](https://github.com/wutz/kubemeter) | `metering.wutz.dev/v1alpha1` | 物理算力/存储计量系统，支持确定性 UTC 小时窗口切片、KEP-753 原地扩缩容有效资源计量及 GPU/RDMA/Spot/Workspace 多维归属 |
-| `trainpilot` | [`wutz/trainpilot`](https://github.com/wutz/trainpilot) | `trainpilot.wutz.dev/v1alpha1` | 基于 [Kubeflow Trainer](https://github.com/kubeflow/trainer) 与 [Kueue](https://github.com/kubernetes-sigs/kueue) 的分布式训练、Grid/Random 超参扫描与多机 NCCL 压测编排，含故障重启与节点隔离 |
-| `imagebuild` | [`wutz/imagebuild`](https://github.com/wutz/imagebuild) | `imagebuild.wutz.dev/v1alpha1` | 基于无根 BuildKit 的集群内镜像构建，支持 Git 上下文、内联 `Dockerfile` 与无 Dockerfile 的 `baseImage` + `script` 构建 |
-| `modeldock` | [`wutz/modeldock`](https://github.com/wutz/modeldock) | `modeldock.wutz.dev/v1alpha1` | 中立模型注册表与 CAS 缓存预热中心（对接 Harbor OCI v1.1 / ModelPack 制品），为训练/开发/推理提供只读零拷贝 `subPath` 挂载 |
-| `inferpilot` | [`wutz/inferpilot`](https://github.com/wutz/inferpilot) | `inferpilot.wutz.dev/v1alpha1` | 分布式大模型推理与 MaaS 限速网关编排，支持单机/多机 [LWS](https://github.com/kubernetes-sigs/lws)/PD 分离、[`llm-d`](https://github.com/llm-d/llm-d) EPP 路由、动态 Multi-LoRA、RL RDMA 权重热同步与按用户 RPM/TPM 限流（驱动 vLLM / SGLang / Triton） |
-| `volumetrash` | [`wutz/volumetrash`](https://github.com/wutz/volumetrash) | `volumetrash.wutz.dev` | PVC 回收站保留期管理与延迟安全清理（若仍被运行中 Pod 挂载则自动延后删除） |
+| `workspace` | [`scclabs/workspace`](https://github.com/scclabs/workspace) | `workspace.scclabs.dev/v1alpha1` | 多租户命名空间编排、`ResourceQuota`/`LimitRange`、Cilium/`NetworkPolicy` 隔离、Kueue 队列、共享 RWX 存储与公共数据集 |
+| `devbox` | [`scclabs/devbox`](https://github.com/scclabs/devbox) | `devbox.scclabs.dev/v1alpha1` | 交互式容器开发环境（`DevBox`/`Environment`/`DevImage`），支持停止时 containerd 快照固化、PVC `subPath` 持久化与基础镜像重基 |
+| `sshgw` | [`scclabs/sshgw`](https://github.com/scclabs/sshgw) | `sshgw.scclabs.dev/v1alpha1` | 基于 sshpiper 的多租户 SSH 反向代理网关，支持公钥路由、源 IP CIDR ACL 与真实客户端 IP 透传 |
+| `fileserver` | [`scclabs/fileserver`](https://github.com/scclabs/fileserver) | `fileserver.scclabs.dev/v1alpha1` | 基于 dufs 的按需 HTTPS/WebDAV 存储卷文件服务，支持显式 `volumeMounts`/`subPath`、外部前向鉴权与闲置缩容至 0 |
+| `metering` | [`scclabs/metering`](https://github.com/scclabs/metering) | `metering.scclabs.dev/v1alpha1` | 物理算力/存储计量系统，支持确定性 UTC 小时窗口切片、KEP-753 原地扩缩容有效资源计量及 GPU/RDMA/Spot/Workspace 多维归属 |
+| `trainjob` | [`scclabs/trainjob`](https://github.com/scclabs/trainjob) | `trainjob.scclabs.dev/v1alpha1` | 基于 [Kubeflow Trainer](https://github.com/kubeflow/trainer) 与 [Kueue](https://github.com/kubernetes-sigs/kueue) 的分布式训练、Grid/Random 超参扫描与多机 NCCL 压测编排，含故障重启与节点隔离 |
+| `imgbuild` | [`scclabs/imgbuild`](https://github.com/scclabs/imgbuild) | `imgbuild.scclabs.dev/v1alpha1` | 基于无根 BuildKit 的集群内镜像构建，支持 Git 上下文、内联 `Dockerfile` 与无 Dockerfile 的 `baseImage` + `script` 构建 |
+| `modelhub` | [`scclabs/modelhub`](https://github.com/scclabs/modelhub) | `modelhub.scclabs.dev/v1alpha1` | 中立模型注册表与 CAS 缓存预热中心（对接 Harbor OCI v1.1 / ModelPack 制品），为训练/开发/推理提供只读零拷贝 `subPath` 挂载 |
+| `infersvc` | [`scclabs/infersvc`](https://github.com/scclabs/infersvc) | `infer.scclabs.dev/v1alpha1` | 分布式大模型推理与 MaaS 限速网关编排，支持单机/多机 [LWS](https://github.com/kubernetes-sigs/lws)/PD 分离、[`llm-d`](https://github.com/llm-d/llm-d) EPP 路由、动态 Multi-LoRA、RL RDMA 权重热同步与按用户 RPM/TPM 限流（驱动 vLLM / SGLang / Triton） |
+| `voltrash` | [`scclabs/voltrash`](https://github.com/scclabs/voltrash) | `voltrash.scclabs.dev` | PVC 回收站保留期管理与延迟安全清理（若仍被运行中 Pod 挂载则自动延后删除） |
 
 ### 2. 协同集成的开源 Kubernetes Operator
 
 | 开源 Operator / CRD 项目 | 项目仓库 | API Group | 在 KubePort 生态中的用途 |
 | --- | --- | --- | --- |
-| Kueue | [`kubernetes-sigs/kueue`](https://github.com/kubernetes-sigs/kueue) | `kueue.x-k8s.io` | 租户配额管理、公平共享与成组调度（`ClusterQueue` / `LocalQueue` / `Cohort`），由 `workspace`/`devpilot`/`trainpilot`/`inferpilot` 集成并由 `kp-apiserver` 发现 |
-| Kubeflow Trainer & JobSet | [`kubeflow/trainer`](https://github.com/kubeflow/trainer) / [`kubernetes-sigs/jobset`](https://github.com/kubernetes-sigs/jobset) | `trainer.kubeflow.org` / `jobset.x-k8s.io` | 为 `trainpilot` 提供底层 `TrainJob` / `TrainingRuntime` 与多角色弹性作业组执行控制器 |
-| LeaderWorkerSet (LWS) | [`kubernetes-sigs/lws`](https://github.com/kubernetes-sigs/lws) | `leaderworkerset.x-k8s.io` | 供 `inferpilot` 编排多机 TP/PP 大模型推理组的 Leader/Worker Pod 控制器，并由 `kp-apiserver` 暴露与追踪 |
-| Kubernetes Gateway API & Envoy AI Gateway | [`kubernetes-sigs/gateway-api`](https://github.com/kubernetes-sigs/gateway-api) / [`envoyproxy/ai-gateway`](https://github.com/envoyproxy/ai-gateway) | `gateway.networking.k8s.io` / `aigateway.envoyproxy.io` | 分别支撑 `charts/kp-cluster`（`api.gateway.enabled`）与 `inferpilot` `ModelRoute` 的北向 `Gateway`/`HTTPRoute` 入口、`/v1/auth/verify` 前向鉴权及流式 Token 限速 |
-| Gateway API Inference Extension & `llm-d` | [`kubernetes-sigs/gateway-api-inference-extension`](https://github.com/kubernetes-sigs/gateway-api-inference-extension) / [`llm-d/llm-d`](https://github.com/llm-d/llm-d) | `inference.networking.k8s.io` | 提供 `InferencePool` 与 Endpoint Picker（EPP）KV Cache/LoRA 亲和路由控制器，由 `inferpilot` 自动编排 |
+| Kueue | [`kubernetes-sigs/kueue`](https://github.com/kubernetes-sigs/kueue) | `kueue.x-k8s.io` | 租户配额管理、公平共享与成组调度（`ClusterQueue` / `LocalQueue` / `Cohort`），由 `workspace`/`devbox`/`trainjob`/`infersvc` 集成并由 `kp-apiserver` 发现 |
+| Kubeflow Trainer & JobSet | [`kubeflow/trainer`](https://github.com/kubeflow/trainer) / [`kubernetes-sigs/jobset`](https://github.com/kubernetes-sigs/jobset) | `trainer.kubeflow.org` / `jobset.x-k8s.io` | 为 `trainjob` 提供底层 `TrainJob` / `TrainingRuntime` 与多角色弹性作业组执行控制器 |
+| LeaderWorkerSet (LWS) | [`kubernetes-sigs/lws`](https://github.com/kubernetes-sigs/lws) | `leaderworkerset.x-k8s.io` | 供 `infersvc` 编排多机 TP/PP 大模型推理组的 Leader/Worker Pod 控制器，并由 `kp-apiserver` 暴露与追踪 |
+| Kubernetes Gateway API & Envoy AI Gateway | [`kubernetes-sigs/gateway-api`](https://github.com/kubernetes-sigs/gateway-api) / [`envoyproxy/ai-gateway`](https://github.com/envoyproxy/ai-gateway) | `gateway.networking.k8s.io` / `aigateway.envoyproxy.io` | 分别支撑 `charts/kp-cluster`（`api.gateway.enabled`）与 `infersvc` `ModelRoute` 的北向 `Gateway`/`HTTPRoute` 入口、`/v1/auth/verify` 前向鉴权及流式 Token 限速 |
+| Gateway API Inference Extension & `llm-d` | [`kubernetes-sigs/gateway-api-inference-extension`](https://github.com/kubernetes-sigs/gateway-api-inference-extension) / [`llm-d/llm-d`](https://github.com/llm-d/llm-d) | `inference.networking.k8s.io` | 提供 `InferencePool` 与 Endpoint Picker（EPP）KV Cache/LoRA 亲和路由控制器，由 `infersvc` 自动编排 |
 | Cilium | [`cilium/cilium`](https://github.com/cilium/cilium) | `cilium.io` | `workspace` 编排 `CiliumNetworkPolicy` 实现租户间 L3/L4 网络隔离所依赖的 eBPF 网络控制平面 |
-| KEDA | [`kedacore/keda`](https://github.com/kedacore/keda) | `keda.sh` | 供 `inferpilot` 渲染基于 EPP 队列深度与 KV Cache 使用率的 `ScaledObject` 自动伸缩控制器规则（含缩容至 0） |
+| KEDA | [`kedacore/keda`](https://github.com/kedacore/keda) | `keda.sh` | 供 `infersvc` 渲染基于 EPP 队列深度与 KV Cache 使用率的 `ScaledObject` 自动伸缩控制器规则（含缩容至 0） |
 
 ## 快速开始
 

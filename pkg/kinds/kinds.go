@@ -254,7 +254,7 @@ func (c *Catalog) Lookup(name string) (Kind, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	// Exact group-qualified forms: "devboxes.devpilot.wutz.dev" or "devpilot.wutz.dev/devbox".
+	// Exact group-qualified forms: "devboxes.devbox.scclabs.dev" or "devbox.scclabs.dev/devbox".
 	if res, grp, ok := strings.Cut(needle, "."); ok && strings.Contains(grp, ".") {
 		for i := range c.items {
 			k := &c.items[i]

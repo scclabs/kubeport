@@ -76,7 +76,7 @@ func TestDynamicDiscoveryAndOpenAPIServing(t *testing.T) {
 	oaDoc := `{
 		"components": {
 			"schemas": {
-				"dev.wutz.devpilot.v1alpha1.DevBox": {
+				"dev.scclabs.devbox.v1alpha1.DevBox": {
 					"description": "Developer workstation",
 					"properties": {
 						"spec": {
@@ -110,14 +110,14 @@ func TestDynamicDiscoveryAndOpenAPIServing(t *testing.T) {
 				},
 			},
 			{
-				GroupVersion: "devpilot.wutz.dev/v1alpha1",
+				GroupVersion: "devbox.scclabs.dev/v1alpha1",
 				APIResources: []metav1.APIResource{
 					{Name: "devboxes", SingularName: "devbox", ShortNames: []string{"db"}, Kind: "DevBox", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "create", "patch", "delete"}},
 					{Name: "devboxes/status", Kind: "DevBox", Namespaced: true},
 				},
 			},
 			{
-				GroupVersion: "fileserver.wutz.dev/v1alpha1",
+				GroupVersion: "fileserver.scclabs.dev/v1alpha1",
 				APIResources: []metav1.APIResource{
 					{Name: "fileservers", SingularName: "fileserver", ShortNames: []string{"fs"}, Kind: "FileServer", Namespaced: true},
 				},
@@ -125,7 +125,7 @@ func TestDynamicDiscoveryAndOpenAPIServing(t *testing.T) {
 		},
 		oa: &fakeOpenAPIClient{
 			paths: map[string]openapi.GroupVersion{
-				"apis/devpilot.wutz.dev/v1alpha1": &fakeGVSchema{raw: []byte(oaDoc)},
+				"apis/devbox.scclabs.dev/v1alpha1": &fakeGVSchema{raw: []byte(oaDoc)},
 			},
 		},
 	}

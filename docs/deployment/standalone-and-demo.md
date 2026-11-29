@@ -13,7 +13,7 @@ helm upgrade --install kp charts/kp-cluster \
   --set api.keysSecret=kp-api-keys
 ```
 
-请按集群中实际安装的 CRD API Group，调整 `charts/kp-cluster/values.yaml` 中的 `api.rbac.allowedAPIGroups`（默认值包含 `workspace.wutz.dev`、`devpilot.wutz.dev`、`sshgateway.wutz.dev`、`fileserver.wutz.dev`、`metering.wutz.dev`、`trainpilot.wutz.dev`、`imagebuild.wutz.dev`、`modeldock.wutz.dev`、`inferpilot.wutz.dev`、`volumetrash.wutz.dev`、`kueue.x-k8s.io`、`leaderworkerset.x-k8s.io`、`gateway.networking.k8s.io`、`apps`、`batch`）。各算子仓库链接与职责请参阅 [子项目与开源生态目录](../architecture/ecosystem.md)。
+请按集群中实际安装的 CRD API Group，调整 `charts/kp-cluster/values.yaml` 中的 `api.rbac.allowedAPIGroups`（默认值包含 `workspace.scclabs.dev`、`devbox.scclabs.dev`、`sshgw.scclabs.dev`、`fileserver.scclabs.dev`、`metering.scclabs.dev`、`trainjob.scclabs.dev`、`imgbuild.scclabs.dev`、`modelhub.scclabs.dev`、`infer.scclabs.dev`、`voltrash.scclabs.dev`、`kueue.x-k8s.io`、`leaderworkerset.x-k8s.io`、`gateway.networking.k8s.io`、`apps`、`batch`）。各算子仓库链接与职责请参阅 [子项目与开源生态目录](../architecture/ecosystem.md)。
 
 本地连接 kubeconfig 上下文以匿名调试模式启动：
 

@@ -28,14 +28,14 @@ func TestEveryCoreAndDiscoveredKindIsDocumented(t *testing.T) {
 	kc := kinds.NewCatalog(kinds.Kind{
 		Name:       "devbox",
 		Kind:       "DevBox",
-		Group:      "devpilot.wutz.dev",
+		Group:      "devbox.scclabs.dev",
 		Version:    "v1alpha1",
 		Plural:     "devboxes",
 		Namespaced: true,
 	})
 	sc := schema.NewCatalog(schema.SchemaEntry{
 		Kind:       "DevBox",
-		APIVersion: "devpilot.wutz.dev/v1alpha1",
+		APIVersion: "devbox.scclabs.dev/v1alpha1",
 		Scope:      "Namespaced",
 		Spec: map[string]schema.FieldDoc{
 			"image": {Type: "string", Required: true},

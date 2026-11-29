@@ -109,27 +109,27 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 
 func registerTestCRDs(s *Server) {
 	devboxKind := kinds.Kind{
-		Name: "devbox", Kind: "DevBox", Group: "devpilot.wutz.dev", Version: "v1alpha1",
+		Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1",
 		Plural: "devboxes", Namespaced: true, Aliases: []string{"db"},
 	}
 	wsKind := kinds.Kind{
-		Name: "workspace", Kind: "Workspace", Group: "workspace.wutz.dev", Version: "v1alpha1",
+		Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1",
 		Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"},
 	}
 	trainKind := kinds.Kind{
-		Name: "trainjob", Kind: "TrainJob", Group: "trainpilot.wutz.dev", Version: "v1alpha1",
+		Name: "trainjob", Kind: "TrainJob", Group: "trainjob.scclabs.dev", Version: "v1alpha1",
 		Plural: "trainjobs", Namespaced: true, Aliases: []string{"tj"},
 	}
 	s.RegisterKind(devboxKind, &schema.SchemaEntry{
-		Kind: "DevBox", APIVersion: "devpilot.wutz.dev/v1alpha1", Scope: "Namespaced",
+		Kind: "DevBox", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]schema.FieldDoc{"image": {Type: "string"}},
 	})
 	s.RegisterKind(wsKind, &schema.SchemaEntry{
-		Kind: "Workspace", APIVersion: "workspace.wutz.dev/v1alpha1", Scope: "Cluster",
+		Kind: "Workspace", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]schema.FieldDoc{"namespace": {Type: "string"}},
 	})
 	s.RegisterKind(trainKind, &schema.SchemaEntry{
-		Kind: "TrainJob", APIVersion: "trainpilot.wutz.dev/v1alpha1", Scope: "Namespaced",
+		Kind: "TrainJob", APIVersion: "trainjob.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]schema.FieldDoc{"image": {Type: "string"}},
 	})
 }
@@ -177,10 +177,10 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 			_, _ = w.Write([]byte(`{"major":"1","minor":"34","gitVersion":"v1.34.1"}`))
 		case "/api/v1/pods":
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"p1"},"status":{"phase":"Running"}},{"metadata":{"name":"p2"},"status":{"phase":"Pending"}}]}`))
-		case "/apis/workspace.wutz.dev/v1alpha1/workspaces":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.wutz.dev/v1alpha1","kind":"WorkspaceList","items":[{"apiVersion":"workspace.wutz.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-a"}}]}`))
-		case "/apis/devpilot.wutz.dev/v1alpha1/namespaces/team-a/devboxes":
-			_, _ = w.Write([]byte(`{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBoxList","items":[{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"status":{"phase":"Running"}}]}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-a"}}]}`))
+		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"status":{"phase":"Running"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -328,7 +328,7 @@ func TestSingleClusterEndpoints(t *testing.T) {
 		if user != "" || len(groups) != 0 {
 			t.Fatalf("unexpected impersonation headers: user=%q groups=%v", user, groups)
 		}
-		if lastURL != "/apis/devpilot.wutz.dev/v1alpha1/namespaces/team-a/devboxes" {
+		if lastURL != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
 			t.Fatalf("unexpected upstream url=%s", lastURL)
 		}
 	}

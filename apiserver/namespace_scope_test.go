@@ -182,7 +182,7 @@ func TestFailClosedNamespaceAuthorizationAndRawPodGate(t *testing.T) {
 		t.Fatalf("scoped STS team-b = %d (%s), want 403", st, body)
 	}
 	if st, body := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: devpilot.wutz.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-b\n  namespace: team-b\n",
+		"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-b\n  namespace: team-b\n",
 	}); st != http.StatusForbidden {
 		t.Fatalf("scoped apply team-b = %d (%s), want 403", st, body)
 	}

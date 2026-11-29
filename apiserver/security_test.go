@@ -59,7 +59,7 @@ func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "devpilot.wutz.dev/v1alpha1",
+			"apiVersion": "devbox.scclabs.dev/v1alpha1",
 			"kind":       "DevBox",
 			"metadata": map[string]any{
 				"name":              "box-1",
@@ -68,7 +68,7 @@ func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 				"generation":        int64(3),
 				"resourceVersion":   "42",
 				"creationTimestamp": "2026-01-01T00:00:00Z",
-				"finalizers":        []any{"devpilot.wutz.dev/finalizer"},
+				"finalizers":        []any{"devbox.scclabs.dev/finalizer"},
 			},
 			"spec":   map[string]any{"image": "ubuntu:24.04"},
 			"status": map[string]any{"phase": "Running"},
@@ -193,7 +193,7 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 		case "/apis/apps/v1/namespaces/team-a/replicasets", "/apis/batch/v1/namespaces/team-a/jobs":
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
 		case "/apis/apps/v1/namespaces/team-a/statefulsets":
-			_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"StatefulSetList","items":[{"metadata":{"name":"box-1-sts","ownerReferences":[{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBox","name":"box-1"}]}}]}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"StatefulSetList","items":[{"metadata":{"name":"box-1-sts","ownerReferences":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","name":"box-1"}]}}]}`))
 		case "/api/v1/namespaces/team-a/pods/box-1-0/log":
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("ready on devbox box-1\n"))

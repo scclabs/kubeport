@@ -181,7 +181,11 @@ func (s *Server) router() http.Handler {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
 		}
-		r.Post("/apply", rt.Apply)
+		if rt.Apply != nil {
+			r.Post("/apply", rt.Apply)
+			r.Post("/namespaces/{namespace}/apply", rt.Apply)
+			r.Post("/workspaces/{workspace}/apply", rt.Apply)
+		}
 
 		r.Get("/overview", rt.Overview)
 

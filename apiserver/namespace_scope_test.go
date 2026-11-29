@@ -186,10 +186,22 @@ func TestFailClosedNamespaceAuthorizationAndRawPodGate(t *testing.T) {
 	}); st != http.StatusForbidden {
 		t.Fatalf("scoped apply team-b = %d (%s), want 403", st, body)
 	}
+	for _, p := range []string{"/v1/namespaces/team-b/apply", "/v1/workspaces/team-b/apply"} {
+		if st, body := postJSONStatus(t, srv, p, westSecret, map[string]any{
+			"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-b\n",
+		}); st != http.StatusForbidden {
+			t.Fatalf("scoped POST %s = %d (%s), want 403", p, st, body)
+		}
+	}
 
-	// Raw Pod mutations are forbidden when AllowRawPods=false.
+	// Raw Pod mutations are forbidden when AllowRawPods=false (both collection and apply).
 	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/pods", testSecret, map[string]any{"name": "rogue-pod", "spec": map[string]any{}}); st != http.StatusForbidden {
 		t.Fatalf("POST /v1/namespaces/team-a/pods with AllowRawPods=false = %d (%s), want 403", st, body)
+	}
+	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/apply", testSecret, map[string]any{
+		"manifest": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: rogue-pod\nspec:\n  containers:\n    - name: c\n      image: busybox\n",
+	}); st != http.StatusForbidden {
+		t.Fatalf("POST /v1/namespaces/team-a/apply Pod with AllowRawPods=false = %d (%s), want 403", st, body)
 	}
 	// Event is read-only.
 	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/events", testSecret, map[string]any{"name": "fake-ev", "spec": map[string]any{}}); st != http.StatusForbidden {

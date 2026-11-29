@@ -208,6 +208,13 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 			jsonRequestBody("#/components/schemas/ApplyRequest", map[string]any{"manifest": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: demo\n"}),
 			map[string]any{"200": jsonResponse("apply result", map[string]any{"type": "object"})}),
 	}
+	paths["/v1/namespaces/{namespace}/apply"] = map[string]any{
+		"post": operationWithDescAndExample("Apply", "Namespaced Server-Side Apply", "Declaratively apply single or multi-document YAML/JSON manifests scoped to a target namespace.",
+			"Defaults omitted metadata.namespace to {namespace}, rejects conflicting metadata.namespace, and enforces fail-closed namespace authorization.",
+			[]any{namespacePathParam(), queryParam("dryRun", "validate without persisting when true"), idempotencyKeyParam()},
+			jsonRequestBody("#/components/schemas/ApplyRequest", map[string]any{"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\nspec:\n  image: ubuntu:24.04\n"}),
+			map[string]any{"200": jsonResponse("apply result", map[string]any{"type": "object"})}),
+	}
 
 	schemas := map[string]any{
 		"Error": map[string]any{

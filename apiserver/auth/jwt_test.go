@@ -46,7 +46,7 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 				"crv": "Ed25519",
 				"alg": "EdDSA",
 				"use": "sig",
-				"kid": "cloud-k1",
+				"kid": "idp-k1",
 				"x":   base64.RawURLEncoding.EncodeToString(pub),
 			}},
 		})
@@ -55,15 +55,15 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 
 	st, err := New(&Options{
 		TrustedJWKSURL:   jwksSrv.URL,
-		TrustedJWTIssuer: "https://cloud.kubeport.dev",
+		TrustedJWTIssuer: "https://auth.example.com",
 	})
 	if err != nil {
 		t.Fatalf("New auth store with TrustedJWKSURL: %v", err)
 	}
 
 	now := time.Now()
-	validTok := signTestEdDSAJWT(t, priv, "cloud-k1", map[string]any{
-		"iss":        "https://cloud.kubeport.dev",
+	validTok := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
+		"iss":        "https://auth.example.com",
 		"sub":        "alice@acme",
 		"namespaces": []string{"team-a"},
 		"exp":        now.Add(time.Minute).Unix(),
@@ -83,7 +83,7 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	}
 
 	// Wrong issuer must be rejected.
-	wrongIss := signTestEdDSAJWT(t, priv, "cloud-k1", map[string]any{
+	wrongIss := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
 		"iss": "https://evil.example",
 		"sub": "alice@acme",
 		"exp": now.Add(time.Minute).Unix(),
@@ -95,8 +95,8 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	}
 
 	// Expired JWT must be rejected.
-	expired := signTestEdDSAJWT(t, priv, "cloud-k1", map[string]any{
-		"iss": "https://cloud.kubeport.dev",
+	expired := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
+		"iss": "https://auth.example.com",
 		"sub": "alice@acme",
 		"exp": now.Add(-5 * time.Minute).Unix(),
 	})

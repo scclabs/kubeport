@@ -60,7 +60,7 @@ api:
   # Authentication Secret references.
   keysSecret: ""
   keysSecretKey: keys.yaml
-  # Upstream control-plane JWT delegation (e.g. kubeport-cloud JWKS).
+  # Upstream delegated Bearer JWT verification via JWKS.
   trustedJwksUrl: ""
   trustedJwtIssuer: ""
   allowAnonymous: false

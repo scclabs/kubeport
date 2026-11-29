@@ -17,12 +17,12 @@
 // It turns a bearer credential into an *identity.Principal (user + keyID)
 // used for auditing (annotation createdBy), idempotency scoping, and STS token
 // issuance. Upstream Kubernetes reads and writes run under kp-apiserver's own
-// ServiceAccount rather than per-caller RBAC impersonation; commercial multi-user
-// authorization belongs to the upstream control plane (kubeport-cloud).
+// ServiceAccount rather than per-caller RBAC impersonation; fine-grained multi-user
+// authorization can be enforced by an upstream identity provider issuing namespace-scoped JWTs.
 //
 // Two credentials resolve here: a static API key (kp_sk_...) from the
 // operator's key file, and a short-lived delegated Bearer JWT verified against
-// a trusted JWKS endpoint (such as kubeport-cloud). Both become the same
+// a trusted JWKS endpoint. Both become the same
 // *identity.Principal, so nothing downstream knows which one a caller used.
 package auth
 
@@ -47,7 +47,7 @@ type Options struct {
 	// KeysFile is the YAML key store.
 	KeysFile string
 	// TrustedJWKSURL validates short-lived Bearer JWTs minted by an upstream
-	// control plane (such as kubeport-cloud).
+	// identity provider or control plane.
 	TrustedJWKSURL string
 	// TrustedJWTIssuer requires incoming delegated JWTs to carry this iss claim.
 	TrustedJWTIssuer string

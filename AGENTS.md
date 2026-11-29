@@ -2,7 +2,7 @@
 
 `kubeport` 是面向云原生 Kubernetes 与 AI 算力集群的无状态单集群 REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector，以及 CLI/MCP 客户端（`kpctl`）。它在运行时通过 Kubernetes Discovery 与 OpenAPI v3 动态发现核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim` 及只读 `Event`）与非 Secret / 非 RBAC 类 CRD，不在源码中耦合或引入任何集群 Operator。
 
-各独立 Operator 子项目（[`workspace`](https://github.com/wutz/workspace)、[`devpilot`](https://github.com/wutz/devpilot)、[`sshgateway`](https://github.com/wutz/sshgateway)、[`fileserver`](https://github.com/wutz/fileserver)、[`kubemeter`](https://github.com/wutz/kubemeter)、[`trainpilot`](https://github.com/wutz/trainpilot)、[`imagebuild`](https://github.com/wutz/imagebuild)、[`modeldock`](https://github.com/wutz/modeldock)、[`inferpilot`](https://github.com/wutz/inferpilot)、[`volumetrash`](https://github.com/wutz/volumetrash)）在独立仓库中基于 `*.wutz.dev/v1alpha1` API 自治维护；多集群联邦聚合与商业化计费/IAM 位于 `scclabs/kubeport-cloud`（私有仓库）。完整依赖列表请参阅 [`docs/architecture/ecosystem.md`](./docs/architecture/ecosystem.md)。
+各独立 Operator 子项目（[`workspace`](https://github.com/wutz/workspace)、[`devpilot`](https://github.com/wutz/devpilot)、[`sshgateway`](https://github.com/wutz/sshgateway)、[`fileserver`](https://github.com/wutz/fileserver)、[`kubemeter`](https://github.com/wutz/kubemeter)、[`trainpilot`](https://github.com/wutz/trainpilot)、[`imagebuild`](https://github.com/wutz/imagebuild)、[`modeldock`](https://github.com/wutz/modeldock)、[`inferpilot`](https://github.com/wutz/inferpilot)、[`volumetrash`](https://github.com/wutz/volumetrash)）在独立仓库中基于 `*.wutz.dev/v1alpha1` API 自治维护。完整依赖列表请参阅 [`docs/architecture/ecosystem.md`](./docs/architecture/ecosystem.md)。
 
 Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 

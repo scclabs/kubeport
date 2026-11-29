@@ -40,8 +40,8 @@ const (
 	jwtClockSkew               = 30 * time.Second
 )
 
-// TrustedJWTOptions configures stateless verification of upstream control-plane
-// Bearer JWTs (for example from kubeport-cloud) against a JWKS endpoint.
+// TrustedJWTOptions configures stateless verification of upstream delegated
+// Bearer JWTs against a trusted JWKS endpoint.
 type TrustedJWTOptions struct {
 	JWKSURL    string
 	Issuer     string

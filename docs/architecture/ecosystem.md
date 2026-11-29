@@ -4,12 +4,11 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 
 ---
 
-## 1. 平台控制面仓库
+## 1. 核心网关与客户端仓库
 
 | 仓库 | 定位范围 | 用途说明 |
 | --- | --- | --- |
 | [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群 API 网关、CLI 与 MCP | 无状态 REST 服务（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`）、Ed25519 STS 与边缘前向鉴权（`/v1/auth/verify`）、通用 CLI 与 STDIO MCP 服务端（`kpctl`）以及集群部署 Helm Chart（`charts/kp-cluster`）。 |
-| `scclabs/kubeport-cloud`（私有仓库） | 多集群商业控制面 | 多集群注册聚合与面向 `kp-apiserver` 的反向代理、统一 IAM 与 Ed25519 JWKS 委派（`--trusted-jwks-url`）、工作空间钱包与增量计费、GPU 保底配额订购（`ResourcePoolOrder`）、OpenAI 兼容 AI Gateway（`/ai/v1`）与 React 管理控制台。 |
 
 ---
 

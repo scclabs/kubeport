@@ -41,7 +41,7 @@ func TestResolveWorkloadPodGenericOwnersAndRank(t *testing.T) {
 				{"metadata":{"name":"job-big-w1","namespace":"team-a","labels":{"batch.kubernetes.io/job-completion-index":"1"},"ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":"job-big-master"}]},"spec":{"containers":[{"name":"main"}]},"status":{"phase":"Pending"}}
 			]}`))
 		case "/apis/batch/v1/namespaces/team-a/jobs":
-			_, _ = w.Write([]byte(`{"apiVersion":"batch/v1","kind":"JobList","items":[{"metadata":{"name":"job-big-master","ownerReferences":[{"apiVersion":"trainpilot.wutz.dev/v1alpha1","kind":"TrainJob","name":"job-big"}]}}]}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"batch/v1","kind":"JobList","items":[{"metadata":{"name":"job-big-master","ownerReferences":[{"apiVersion":"trainjob.scclabs.dev/v1alpha1","kind":"TrainJob","name":"job-big"}]}}]}`))
 		case "/apis/apps/v1/namespaces/team-a/replicasets", "/apis/apps/v1/namespaces/team-a/statefulsets":
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
 		default:

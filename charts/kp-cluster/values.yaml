@@ -42,16 +42,16 @@ api:
   # and granted in kp-apiserver's ClusterRole.
   rbac:
     allowedAPIGroups:
-      - workspace.wutz.dev
-      - devpilot.wutz.dev
-      - sshgateway.wutz.dev
-      - fileserver.wutz.dev
-      - metering.wutz.dev
-      - trainpilot.wutz.dev
-      - imagebuild.wutz.dev
-      - modeldock.wutz.dev
-      - inferpilot.wutz.dev
-      - volumetrash.wutz.dev
+      - workspace.scclabs.dev
+      - devbox.scclabs.dev
+      - sshgw.scclabs.dev
+      - fileserver.scclabs.dev
+      - metering.scclabs.dev
+      - trainjob.scclabs.dev
+      - imgbuild.scclabs.dev
+      - modelhub.scclabs.dev
+      - infer.scclabs.dev
+      - voltrash.scclabs.dev
       - kueue.x-k8s.io
       - leaderworkerset.x-k8s.io
       - gateway.networking.k8s.io

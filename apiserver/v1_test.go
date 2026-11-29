@@ -149,7 +149,7 @@ func TestApplyMultiDocNamespaceIsolationAndDryRun(t *testing.T) {
 			lastPatchBody, _ = io.ReadAll(r.Body)
 			patchedPaths = append(patchedPaths, r.URL.Path)
 			lastDryRun = r.URL.Query()["dryRun"]
-			_, _ = w.Write([]byte(`{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"}}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -161,7 +161,7 @@ func TestApplyMultiDocNamespaceIsolationAndDryRun(t *testing.T) {
 
 	// Cross-namespace header vs metadata.namespace mismatch -> 400.
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/apply",
-		strings.NewReader(`{"apiVersion":"devpilot.wutz.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-b"}}`))
+		strings.NewReader(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-b"}}`))
 	req.Header.Set("Authorization", "Bearer "+westSecret)
 	req.Header.Set("X-Kubeport-Namespace", "team-a")
 	resp, err := http.DefaultClient.Do(req)
@@ -174,7 +174,7 @@ func TestApplyMultiDocNamespaceIsolationAndDryRun(t *testing.T) {
 	}
 
 	// Multi-document YAML applies cleanly and strips status/managedFields.
-	multiYAML := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: team-a\n---\napiVersion: devpilot.wutz.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n  namespace: team-a\n  managedFields:\n    - manager: kubectl\nstatus:\n  phase: Running\nspec:\n  image: ubuntu:24.04\n"
+	multiYAML := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: team-a\n---\napiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n  namespace: team-a\n  managedFields:\n    - manager: kubectl\nstatus:\n  phase: Running\nspec:\n  image: ubuntu:24.04\n"
 	st, body := postJSONStatus(t, srv, "/v1/apply?dryRun=true", westSecret, map[string]any{"manifest": multiYAML})
 	if st != http.StatusOK {
 		t.Fatalf("multi-doc dryRun apply = %d body=%s", st, body)

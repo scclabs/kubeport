@@ -41,8 +41,8 @@ func TestUniversalGetDescribeDeleteUseDiscoveredKinds(t *testing.T) {
 		if r.URL.Path == "/v1/kinds" {
 			_, _ = io.WriteString(w, `{"items":[`+
 				`{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true},`+
-				`{"kind":"DevBox","group":"devpilot.wutz.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
-				`{"kind":"Workspace","group":"workspace.wutz.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
+				`{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
+				`{"kind":"Workspace","group":"workspace.scclabs.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
 				`]}`)
 			return
 		}

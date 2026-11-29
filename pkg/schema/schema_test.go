@@ -47,13 +47,13 @@ func TestFromOpenAPIv3SchemaAndCatalog(t *testing.T) {
 	k := kinds.Kind{
 		Name:       "devbox",
 		Kind:       "DevBox",
-		Group:      "devpilot.wutz.dev",
+		Group:      "devbox.scclabs.dev",
 		Version:    "v1alpha1",
 		Plural:     "devboxes",
 		Namespaced: true,
 	}
 	entry := FromOpenAPIv3Schema(k, raw)
-	if entry.APIVersion != "devpilot.wutz.dev/v1alpha1" || entry.Scope != "Namespaced" {
+	if entry.APIVersion != "devbox.scclabs.dev/v1alpha1" || entry.Scope != "Namespaced" {
 		t.Fatalf("unexpected entry header: %+v", entry)
 	}
 	if !entry.Spec["image"].Required || entry.Spec["image"].Note != "Container image" {

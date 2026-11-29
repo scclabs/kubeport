@@ -64,8 +64,8 @@ func TestMCPServeProtocolAndToolsCall(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/kinds":
 			_, _ = io.WriteString(w, `{"items":[`+
 				`{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true},`+
-				`{"kind":"DevBox","group":"devpilot.wutz.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
-				`{"kind":"Workspace","group":"workspace.wutz.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
+				`{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
+				`{"kind":"Workspace","group":"workspace.scclabs.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
 				`]}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/openapi.json":
 			_, _ = io.WriteString(w, `{"openapi":"3.1.0","components":{"schemas":{"DevBox":{"type":"object","properties":{"spec":{"type":"object"}}}}}}`)
@@ -102,7 +102,7 @@ func TestMCPServeProtocolAndToolsCall(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_schema","arguments":{"kind":"DevBox"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_list","arguments":{"kind":"DevBox","namespace":"team-x","labelSelector":"env=dev"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_get","arguments":{"kind":"devbox","name":"box-1"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kp_apply","arguments":{"manifest":"apiVersion: devpilot.wutz.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n","idempotencyKey":"idem-mcp"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kp_apply","arguments":{"manifest":"apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n","idempotencyKey":"idem-mcp"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kp_action","arguments":{"kind":"DevBox","name":"box-1","action":"suspend","reason":"idle"}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"kp_logs","arguments":{"kind":"DevBox","name":"box-1","tailLines":50}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"kp_exec","arguments":{"name":"p1","command":["echo","hi"],"timeoutSeconds":10}}}`,

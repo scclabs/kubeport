@@ -32,7 +32,7 @@ func TestCatalogCoreAndDynamicLookup(t *testing.T) {
 	devbox := Kind{
 		Name:       "devbox",
 		Kind:       "DevBox",
-		Group:      "devpilot.wutz.dev",
+		Group:      "devbox.scclabs.dev",
 		Version:    "v1alpha1",
 		Plural:     "devboxes",
 		Namespaced: true,
@@ -43,9 +43,9 @@ func TestCatalogCoreAndDynamicLookup(t *testing.T) {
 	if _, ok := cat.Lookup("ns"); !ok {
 		t.Fatal("ReplaceDiscovered dropped built-in core kind")
 	}
-	for _, query := range []string{"devbox", "devboxes", "db", "devboxes.devpilot.wutz.dev", "devpilot.wutz.dev/devbox"} {
+	for _, query := range []string{"devbox", "devboxes", "db", "devboxes.devbox.scclabs.dev", "devbox.scclabs.dev/devbox"} {
 		got, found := cat.Lookup(query)
-		if !found || got.Kind != "DevBox" || got.APIVersion() != "devpilot.wutz.dev/v1alpha1" {
+		if !found || got.Kind != "DevBox" || got.APIVersion() != "devbox.scclabs.dev/v1alpha1" {
 			t.Fatalf("Lookup(%q) = (%+v, %v)", query, got, found)
 		}
 	}

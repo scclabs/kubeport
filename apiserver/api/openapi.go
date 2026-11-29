@@ -457,7 +457,7 @@ var domainTagGroups = []tagGroupSpec{
 	},
 	{
 		Name:        "Workspace & Tenancy",
-		Description: "Multi-tenant Workspace boundaries, compute InstanceTypes, ResourcePools, SSHKeys, and Kueue-projected workspace queues.",
+		Description: "Multi-tenant Workspace boundaries, compute InstanceTypes, ResourcePools, and Kueue-projected workspace queues.",
 		Modules:     []string{"workspace"},
 	},
 	{

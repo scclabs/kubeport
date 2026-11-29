@@ -224,7 +224,7 @@ spec:
               storagePools:
                 description: |-
                   StoragePools declares which Kubernetes StorageClassNames the workspace may
-                  use across CloudDisk, SharedVolume, and DevBox.spec.storageClassName (empty = all).
+                  use across CloudDisk, SharedVolume, and DevBox.spec.systemDisk.storageClassName (empty = all).
                 items:
                   type: string
                 type: array
@@ -283,8 +283,8 @@ spec:
                   hardware family key (e.g. "h800-rdma", "h100").
                 type: object
               conditions:
-                description: Conditions describe readiness of the namespace, authorized_keys,
-                  quota, network isolation, and Kueue queues.
+                description: Conditions describe readiness of the namespace, quota,
+                  network isolation, and Kueue queues.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

@@ -72,6 +72,12 @@ operator:
 scheduling:
   hotSpareNodes: 1
 
+# Interactive DevBox controller defaults.
+devbox:
+  # Optional cluster default StorageClass for DevBox system disk PVCs when
+  # DevBox.spec.systemDisk.storageClassName is omitted.
+  systemDiskStorageClass: ""
+
 # Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
 #
 # One agent per workspace namespace, holding that workspace's storage claims.

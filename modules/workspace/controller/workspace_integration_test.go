@@ -92,14 +92,13 @@ func eventually(t *testing.T, timeout time.Duration, fn func() error) {
 }
 
 // TestWorkspaceMaterializesTenant is the acceptance test for stage 2
-// workspace provisioning: one Workspace object yields a namespace, an
-// authorized_keys secret (from SSHKey CRs in that namespace) and a status phase.
+// workspace provisioning: one Workspace object yields a namespace, quota,
+// network isolation policy, and a status phase.
 func TestWorkspaceMaterializesTenant(t *testing.T) {
 	env := testenv.Start(t)
 	startManager(t, env)
 	ctx := context.Background()
 
-	const testPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 	ws := &workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
@@ -114,29 +113,6 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 	eventually(t, 30*time.Second, func() error {
 		var ns corev1.Namespace
 		return env.Client.Get(ctx, types.NamespacedName{Name: wellknown.WorkspaceNamespace("acme")}, &ns)
-	})
-
-	sk := &workspacev1alpha1.SSHKey{
-		ObjectMeta: metav1.ObjectMeta{Name: "zhangsan-key", Namespace: "acme"},
-		Spec: workspacev1alpha1.SSHKeySpec{
-			Owner:     "zhangsan",
-			PublicKey: testPubKey + " owner-key",
-		},
-	}
-	if err := env.Client.Create(ctx, sk); err != nil {
-		t.Fatalf("create sshkey: %v", err)
-	}
-
-	eventually(t, 30*time.Second, func() error {
-		var sec corev1.Secret
-		err := env.Client.Get(ctx, types.NamespacedName{Namespace: "acme", Name: wellknown.DevBoxAuthorizedKeysSecret}, &sec)
-		if err != nil {
-			return err
-		}
-		if string(sec.Data["authorized_keys"]) != testPubKey+"\n" {
-			return &keysError{got: string(sec.Data["authorized_keys"])}
-		}
-		return nil
 	})
 
 	eventually(t, 30*time.Second, func() error {
@@ -249,12 +225,10 @@ func TestInstanceTypeValidation(t *testing.T) {
 	})
 }
 
-type keysError struct{ got string }
 type phaseError struct{ got string }
 type namespaceError struct{ got string }
 type stillExists struct{}
 
-func (e *keysError) Error() string      { return "unexpected authorized_keys: " + e.got }
 func (e *phaseError) Error() string     { return "phase = " + e.got }
 func (e *namespaceError) Error() string { return "namespace = " + e.got }
 func (e *stillExists) Error() string    { return "namespace still exists" }

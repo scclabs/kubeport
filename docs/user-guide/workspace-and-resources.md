@@ -70,15 +70,14 @@ spec:
 $ kpctl --workspace team-nlp workspace queues
 ```
 
-## 4. 统一登记与吊销 SSH 公钥（`SSHKey`）
+## 4. 开发机 SSH 公钥授权（`DevBox.spec.access.ssh.publicKeys`）
 
-成员只需在工作空间登记一次个人公钥（支持 `ssh-ed25519`、`ecdsa-sha2-nistp256` 及 `2048` 位以上的 `ssh-rsa`），控制器校验指纹后自动将其汇总写入租户 `kubeport-ssh-authorized-keys` Secret，对空间内开发机与工作台统一生效：
+KubePort 采用实例级免密授权模型，开发者在创建或更新 `DevBox` 时直接通过 `spec.access.ssh.publicKeys`（或通过 `kpctl devbox create --ssh-key` / `--ssh-key-file` / 默认读取 `~/.ssh/id_ed25519.pub`）声明受信任的 OpenSSH 公钥：
 
 ```console
-# 登记公钥并校验指纹（也可直接传入公钥字符串或通过 stdin 管道输入）
-$ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key
-$ kpctl --workspace team-nlp sshkey list
+# 默认自动加载 ~/.ssh/id_ed25519.pub（或 ~/.ssh/id_rsa.pub）；也可显式传入文件
+$ kpctl --workspace team-nlp devbox create my-box --ssh-key-file ./id_ed25519.pub
 
-# 轮换删除单个公钥（删除 `SSHKey` 对象后下一轮调谐自动从 `authorized_keys` Secret 中移除）
-$ kpctl --workspace team-nlp sshkey rm workstation-key
+# 取消自动读取本机默认公钥
+$ kpctl --workspace team-nlp devbox create my-box --no-default-ssh-key
 ```

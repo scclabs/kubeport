@@ -31,4 +31,6 @@ spec:
   image: kp-e2e/fixture:1
   resourcePool: e2e
   instanceType: e2e-small
-  sshEnabled: false
+  access:
+    ssh:
+      enabled: false

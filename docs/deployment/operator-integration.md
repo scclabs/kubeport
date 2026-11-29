@@ -86,7 +86,7 @@ $ helm upgrade --install kubeport ./charts/kp-cluster \
     -f values-single-cluster.yaml --wait
 ```
 
-完成安装后，即可直接通过本集群的 API 网关（`kpctl` / 内置 Inspector / REST API）初始化 `ResourcePool`、`InstanceType`、`Workspace` 与 `SSHKey` 并对外提供算力服务。
+完成安装后，即可直接通过本集群的 API 网关（`kpctl` / 内置 Inspector / REST API）初始化 `ResourcePool`、`InstanceType` 与 `Workspace` 并对外提供算力服务。
 
 ## 3. 集群运行边界与运维铁律
 

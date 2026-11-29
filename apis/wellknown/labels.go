@@ -200,6 +200,17 @@ const (
 	// (e.g. OOM_KILLED, NODE_GPU_HARDWARE_FAULT) so upstream products never
 	// have to parse raw Kubernetes Events.
 	AnnotationDiagnosisCode = "kubeport.scclabs.dev/diagnosis-code"
+
+	// AnnotationVolumeSubPathPrefix carries a tenant-scoped subPath prefix
+	// projected onto kp-sharedvolume-* PVCs so native PVC mounts preserve
+	// per-workspace directory isolation.
+	AnnotationVolumeSubPathPrefix = "storage.scclabs.dev/subpath-prefix"
+	// AnnotationVolumeReadOnly marks a projected PVC ("true") as read-only
+	// regardless of workload volume spec.
+	AnnotationVolumeReadOnly = "storage.scclabs.dev/read-only"
+	// AnnotationVolumeDefaultMountPath records the default mount path of a
+	// projected PVC when a workload leaves mountPath empty.
+	AnnotationVolumeDefaultMountPath = "storage.scclabs.dev/default-mount-path"
 )
 
 // Standard workload diagnosis codes surfaced across the KubePort APIs.
@@ -276,9 +287,6 @@ const (
 	// DevBoxBaseImageFile is the filename inside .meta/ pinning the base image
 	// ref and digest against which upper/ was created.
 	DevBoxBaseImageFile = "base-image.json"
-	// DevBoxAuthorizedKeysSecret is the workspace secret holding the merged
-	// SSH authorized_keys injected into every devbox instance.
-	DevBoxAuthorizedKeysSecret = "kubeport-ssh-authorized-keys"
 )
 
 // Workload kinds carried by LabelWorkloadKind.
@@ -331,6 +339,7 @@ const (
 	PhasePending   Phase = "Pending"
 	PhaseStarting  Phase = "Starting"
 	PhaseRunning   Phase = "Running"
+	PhaseStopping  Phase = "Stopping"
 	PhasePaused    Phase = "Paused"
 	PhaseStopped   Phase = "Stopped"
 	PhaseSucceeded Phase = "Succeeded"

@@ -152,12 +152,39 @@ func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv 
 		}
 		var cur corev1.PersistentVolumeClaim
 		err := r.Get(ctx, client.ObjectKey{Namespace: want.Namespace, Name: want.Name}, &cur)
-		if apierrors.IsNotFound(err) {
+		switch {
+		case apierrors.IsNotFound(err):
 			if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
 				errs = append(errs, fmt.Errorf("create shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
 			}
-		} else if err != nil {
+		case err != nil:
 			errs = append(errs, fmt.Errorf("get shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
+		default:
+			changed := false
+			for _, key := range []string{
+				wellknown.AnnotationVolumeSubPathPrefix,
+				wellknown.AnnotationVolumeReadOnly,
+				wellknown.AnnotationVolumeDefaultMountPath,
+			} {
+				wantVal, wantOK := want.Annotations[key]
+				curVal, curOK := cur.Annotations[key]
+				if wantOK != curOK || wantVal != curVal {
+					if cur.Annotations == nil {
+						cur.Annotations = map[string]string{}
+					}
+					if wantOK {
+						cur.Annotations[key] = wantVal
+					} else {
+						delete(cur.Annotations, key)
+					}
+					changed = true
+				}
+			}
+			if changed {
+				if err := r.Update(ctx, &cur); err != nil {
+					errs = append(errs, fmt.Errorf("update shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
+				}
+			}
 		}
 	}
 	return errors.Join(errs...)

@@ -24,11 +24,14 @@ import (
 // kp-devbox-init (immutable image lower layer + persistent PVC upper/ layer),
 // while /workspace is mounted as a separate PVC subPath so code survives image
 // rebases and never bloats snapshot layers.
+// +kubebuilder:validation:XValidation:rule="((!has(self.systemDisk) || !has(self.systemDisk.storageClassName) || size(self.systemDisk.storageClassName) == 0) && (!has(oldSelf.systemDisk) || !has(oldSelf.systemDisk.storageClassName) || size(oldSelf.systemDisk.storageClassName) == 0)) || (has(self.systemDisk) && has(self.systemDisk.storageClassName) && has(oldSelf.systemDisk) && has(oldSelf.systemDisk.storageClassName) && self.systemDisk.storageClassName == oldSelf.systemDisk.storageClassName)",message="systemDisk.storageClassName is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.systemDisk) || !has(oldSelf.systemDisk.sizeGiB) || oldSelf.systemDisk.sizeGiB == 0 || (has(self.systemDisk) && has(self.systemDisk.sizeGiB) && self.systemDisk.sizeGiB >= oldSelf.systemDisk.sizeGiB)",message="systemDisk.sizeGiB may only grow"
 type DevBoxSpec struct {
 	// Workspace is the owning tenant workspace (defaults to metadata.namespace).
 	// +optional
 	Workspace string `json:"workspace,omitempty"`
 	// DisplayName is the console label.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
 	// Image is the container image reference (optional; defaults to the cluster default devbox ClusterImage).
@@ -46,23 +49,15 @@ type DevBoxSpec struct {
 	// Priority overrides the pod PriorityClassName (defaults to kp-devbox).
 	// +optional
 	Priority string `json:"priority,omitempty"`
-	// SystemDiskGiB sets the persistent OverlayFS system disk capacity in GiB
-	// (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
-	// +kubebuilder:validation:Minimum=0
+	// SystemDisk configures the persistent OverlayFS system disk PVC (<devbox>-system).
 	// +optional
-	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
-	// StorageClassName backs the persistent system disk PVC.
-	// +optional
-	StorageClassName string `json:"storageClassName,omitempty"`
-	// PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
-	// (defaults to true unless a user volume targets /workspace).
-	// +optional
-	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+	SystemDisk *SystemDiskSpec `json:"systemDisk,omitempty"`
 	// ShmRatio is the fraction of Memory given to /dev/shm (defaults to "0.5", floor 64Mi).
 	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
 	// +optional
 	ShmRatio string `json:"shmRatio,omitempty"`
-	// Volumes mounts workspace storage (sharedVolume, publicData, cloudDisk, pvc, or auto-resolved).
+	// Volumes mounts existing Kubernetes PersistentVolumeClaims in the same namespace.
+	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	Volumes []DevBoxVolume `json:"volumes,omitempty"`
 	// Command overrides the image entrypoint.
@@ -72,53 +67,152 @@ type DevBoxSpec struct {
 	// +optional
 	Args []string `json:"args,omitempty"`
 	// Env is the environment for the container entrypoint and SSH sessions.
+	// KP_* and KUBEPORT_* variable prefixes are reserved.
+	// +kubebuilder:validation:MaxProperties=128
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('KP_') && !k.startsWith('KUBEPORT_'))",message="spec.env must not override reserved KP_* or KUBEPORT_* variables"
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
-	// ExtraPorts exposes additional TCP ports through the devbox Service (Jupyter, TensorBoard...).
+	// Access configures built-in SSH and named exposed TCP/HTTP/gRPC ports.
 	// +optional
-	ExtraPorts []int32 `json:"extraPorts,omitempty"`
-	// SSHEnabled turns the built-in SSH server on or off (defaults to true on port 22).
+	Access *DevBoxAccess `json:"access,omitempty"`
+	// Lifecycle configures idle auto-shutdown and maximum continuous runtime limits.
 	// +optional
-	SSHEnabled *bool `json:"sshEnabled,omitempty"`
-	// SSHPublicKeys lists additional inline OpenSSH public keys permitted to log in
-	// alongside the workspace's synchronized kubeport-ssh-authorized-keys Secret.
-	// +optional
-	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
+	Lifecycle *DevBoxLifecycle `json:"lifecycle,omitempty"`
 	// Suspend controls the runtime state of the box (true = pod deleted, disk retained).
 	// +optional
 	Suspend *bool `json:"suspend,omitempty"`
-	// IdleShutdownMinutes suspends the box after this much inactivity (0 = never).
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:default=30
-	// +optional
-	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
 }
 
-// DevBoxVolume mounts one workspace or cluster storage asset into a DevBox.
-type DevBoxVolume struct {
-	// Kind selects sharedVolume | publicData | cloudDisk | pvc; empty auto-resolves by name.
-	// +kubebuilder:validation:Enum="";sharedVolume;publicData;cloudDisk;pvc
+// SystemDiskSpec configures the persistent OverlayFS system disk PVC (<devbox>-system).
+type SystemDiskSpec struct {
+	// SizeGiB sets the persistent OverlayFS system disk capacity in GiB
+	// (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
-	Kind string `json:"kind,omitempty"`
-	// Name identifies the SharedVolume, PublicData, CloudDisk, or PVC.
+	SizeGiB int32 `json:"sizeGiB,omitempty"`
+	// StorageClassName optionally overrides the RWO block StorageClass backing the system disk PVC.
+	// Empty uses the operator default (KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS) or cluster default.
+	// Immutable after creation.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// PersistWorkspace mounts subPath "workspace" at /workspace outside OverlayFS upper/
+	// (defaults to true unless a user volume targets /workspace).
+	// +optional
+	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+	// RetentionDaysAfterStop automatically deletes the paused DevBox and its system disk
+	// after this many days stopped (0 disables automatic release).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RetentionDaysAfterStop int32 `json:"retentionDaysAfterStop,omitempty"`
+}
+
+// DevBoxAccess configures SSH and exposed ports for a DevBox.
+type DevBoxAccess struct {
+	// SSH configures the built-in SSH server.
+	// +optional
+	SSH *DevBoxSSHAccess `json:"ssh,omitempty"`
+	// Ports exposes additional named ports through the devbox Service.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(p, p.name != 'ssh')",message="port name ssh is reserved"
+	// +kubebuilder:validation:XValidation:rule="self.all(p, self.filter(q, q.port == p.port).size() == 1)",message="port numbers must be unique"
+	// +optional
+	Ports []DevBoxPort `json:"ports,omitempty"`
+}
+
+// DevBoxSSHAccess configures the built-in SSH server.
+type DevBoxSSHAccess struct {
+	// Enabled turns the built-in SSH server on or off (defaults to true on port 22).
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// PublicKeys lists OpenSSH public keys authorized to log into this DevBox
+	// (hot-reloaded into the instance secret without restarting the pod).
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	PublicKeys []string `json:"publicKeys,omitempty"`
+}
+
+// DevBoxPort defines one named port exposed through the DevBox Service.
+type DevBoxPort struct {
+	// Name identifies the exposed port (DNS-1123 label, max 15 chars).
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=15
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Name string `json:"name"`
-	// MountPath is the absolute path inside the devbox (defaults to asset default or /mnt/<name>).
+	// Port is the container and Service port number.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+	// Protocol is the application protocol (HTTP or GRPC; defaults to HTTP).
+	// +kubebuilder:validation:Enum=HTTP;GRPC
+	// +kubebuilder:default=HTTP
+	// +optional
+	Protocol string `json:"protocol,omitempty"`
+}
+
+// DevBoxLifecycle configures idle shutdown and runtime limits.
+type DevBoxLifecycle struct {
+	// IdleShutdownMinutes suspends the box after this much inactivity (defaults to 30; 0 disables).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	IdleShutdownMinutes *int32 `json:"idleShutdownMinutes,omitempty"`
+	// MaxRuntimeHours suspends the box after running continuously for this many hours (0 = unlimited).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxRuntimeHours int32 `json:"maxRuntimeHours,omitempty"`
+}
+
+// DevBoxVolume mounts an existing Kubernetes PersistentVolumeClaim in the same namespace into a DevBox.
+type DevBoxVolume struct {
+	// ClaimName is the PersistentVolumeClaim name in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	ClaimName string `json:"claimName"`
+	// MountPath is the absolute path inside the devbox (defaults to PVC default mount path or /mnt/<claimName>).
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SubPath mounts a relative sub directory inside the volume.
+	// SubPath mounts a relative subdirectory inside the PVC.
 	// +optional
 	SubPath string `json:"subPath,omitempty"`
-	// ReadOnly mounts the volume read-only (PublicData is always read-only).
+	// ReadOnly mounts the PVC read-only.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
+// DevBoxStartingStep reports granular progress while phase is Starting.
+// +kubebuilder:validation:Enum="";AllocatingResources;MountingStorage;PullingImage;StartingContainers
+type DevBoxStartingStep string
+
+const (
+	StartingStepNone                DevBoxStartingStep = ""
+	StartingStepAllocatingResources DevBoxStartingStep = "AllocatingResources"
+	StartingStepMountingStorage     DevBoxStartingStep = "MountingStorage"
+	StartingStepPullingImage        DevBoxStartingStep = "PullingImage"
+	StartingStepStartingContainers  DevBoxStartingStep = "StartingContainers"
+)
+
+// DevBoxEndpoints holds the in-cluster service URLs for an active DevBox.
+type DevBoxEndpoints struct {
+	// SSH is the ssh:// endpoint URL when built-in SSH is enabled.
+	// +optional
+	SSH string `json:"ssh,omitempty"`
+	// Ports maps each exposed spec.access.ports[] name to its http:// or grpc:// URL.
+	// +optional
+	Ports map[string]string `json:"ports,omitempty"`
+}
+
 // DevBoxStatus is the observed devbox lifecycle.
 type DevBoxStatus struct {
-	// Phase is Pending | Starting | Running | Paused | Failed.
+	// Phase is Pending | Starting | Running | Stopping | Paused | Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// StartingStep reports granular progress while Phase is Starting.
+	// +optional
+	StartingStep DevBoxStartingStep `json:"startingStep,omitempty"`
+	// Message summarizes the current lifecycle state or failure reason.
+	// +optional
+	Message string `json:"message,omitempty"`
 	// ResourcePool is the effective resource pool resolved by the controller.
 	// +optional
 	ResourcePool string `json:"resourcePool,omitempty"`
@@ -146,14 +240,29 @@ type DevBoxStatus struct {
 	// ActiveImageDigest is the observed immutable image digest of the running container.
 	// +optional
 	ActiveImageDigest string `json:"activeImageDigest,omitempty"`
+	// RebaseCount counts completed image rebase operations triggered via annotation.
+	// +optional
+	RebaseCount int32 `json:"rebaseCount,omitempty"`
 	// SSHHost / SSHPort are the service coordinates for `kpctl devbox ssh`.
 	// +optional
 	SSHHost string `json:"sshHost,omitempty"`
 	// +optional
 	SSHPort int32 `json:"sshPort,omitempty"`
+	// Endpoints holds the ssh:// and named port service URLs for this DevBox.
+	// +optional
+	Endpoints *DevBoxEndpoints `json:"endpoints,omitempty"`
 	// SystemDiskUsedGiB is the provisioned system disk size.
 	// +optional
 	SystemDiskUsedGiB int32 `json:"systemDiskUsedGiB,omitempty"`
+	// StartedAt records when the current active session first became Running.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// StoppedAt records when the DevBox entered Paused (pod removed).
+	// +optional
+	StoppedAt *metav1.Time `json:"stoppedAt,omitempty"`
+	// ScheduledReleaseTime records StoppedAt + systemDisk.retentionDaysAfterStop.
+	// +optional
+	ScheduledReleaseTime *metav1.Time `json:"scheduledReleaseTime,omitempty"`
 	// LastActiveAt drives idle auto-shutdown.
 	// +optional
 	LastActiveAt *metav1.Time `json:"lastActiveAt,omitempty"`

@@ -258,3 +258,83 @@ func TestCloudDiskStoragePoolAndPublicDataRunningGate(t *testing.T) {
 		t.Fatalf("PublicData phase = %q after PodSucceeded, want Running", gotPD.Status.Phase)
 	}
 }
+
+func TestSharedVolumeReconcilerSyncsVolumeAnnotations(t *testing.T) {
+	s := storageTestScheme(t)
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: wellknown.WorkspaceNamespace("acme")},
+	}
+	sc := &storagev1.StorageClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "lustre"},
+	}
+	sv := &storagev1alpha1.SharedVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared"},
+		Spec: storagev1alpha1.SharedVolumeSpec{
+			Backend:           storagev1alpha1.BackendLustre,
+			StorageClassName:  "lustre",
+			AllowedWorkspaces: []string{"acme"},
+			ReadOnly:          true,
+			MountPath:         "/mnt/team",
+			SubPathTemplate:   "tenants/{workspace}",
+		},
+	}
+	existing := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      storagepack.ClaimName("sharedVolume", "shared"),
+			Namespace: wellknown.WorkspaceNamespace("acme"),
+			Annotations: map[string]string{
+				"pv.kubernetes.io/bind-completed":       "yes",
+				wellknown.AnnotationVolumeSubPathPrefix: "old-prefix",
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(sv).WithObjects(ws, ns, sc, sv, existing).Build()
+	r := &SharedVolumeReconciler{Client: c}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sv)}); err != nil {
+		t.Fatalf("Reconcile 1: %v", err)
+	}
+	var got corev1.PersistentVolumeClaim
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(existing), &got); err != nil {
+		t.Fatalf("Get PVC: %v", err)
+	}
+	if got.Annotations["pv.kubernetes.io/bind-completed"] != "yes" {
+		t.Fatalf("unrelated annotation clobbered: %v", got.Annotations)
+	}
+	if got.Annotations[wellknown.AnnotationVolumeReadOnly] != "true" {
+		t.Fatalf("read-only annotation = %q, want true", got.Annotations[wellknown.AnnotationVolumeReadOnly])
+	}
+	if got.Annotations[wellknown.AnnotationVolumeDefaultMountPath] != "/mnt/team" {
+		t.Fatalf("default-mount-path = %q", got.Annotations[wellknown.AnnotationVolumeDefaultMountPath])
+	}
+	if got.Annotations[wellknown.AnnotationVolumeSubPathPrefix] != "tenants/acme" {
+		t.Fatalf("subpath-prefix = %q, want tenants/acme", got.Annotations[wellknown.AnnotationVolumeSubPathPrefix])
+	}
+
+	// Clearing ReadOnly / SubPathTemplate removes only the managed annotations.
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(sv), sv); err != nil {
+		t.Fatal(err)
+	}
+	sv.Spec.ReadOnly = false
+	sv.Spec.SubPathTemplate = ""
+	if err := c.Update(context.Background(), sv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sv)}); err != nil {
+		t.Fatalf("Reconcile 2: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(existing), &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Annotations[wellknown.AnnotationVolumeReadOnly]; ok {
+		t.Fatalf("expected read-only annotation removed, got %v", got.Annotations)
+	}
+	if _, ok := got.Annotations[wellknown.AnnotationVolumeSubPathPrefix]; ok {
+		t.Fatalf("expected subpath-prefix annotation removed, got %v", got.Annotations)
+	}
+	if got.Annotations[wellknown.AnnotationVolumeDefaultMountPath] != "/mnt/team" {
+		t.Fatalf("default-mount-path should remain, got %v", got.Annotations)
+	}
+}

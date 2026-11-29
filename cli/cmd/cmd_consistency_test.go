@@ -308,15 +308,11 @@ func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
 	}
 }
 
-func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
-	var sshBody map[string]any
+func TestClusterStatusSingleCluster(t *testing.T) {
 	var clusterPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sshkeys":
-			_ = json.NewDecoder(r.Body).Decode(&sshBody)
-			_, _ = io.WriteString(w, `{"metadata":{"name":"alice-1234"}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/overview":
 			clusterPaths = append(clusterPaths, r.URL.Path)
 			_, _ = io.WriteString(w, `{"cluster":{"name":"local","ready":true}}`)
@@ -327,18 +323,6 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 	defer srv.Close()
 
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
-	sshCmd := NewSSHKeyCommand(a)
-	sshCmd.SetArgs([]string{"add", "--owner", "alice@acme", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest alice@host"})
-	if err := sshCmd.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("sshkey add: %v", err)
-	}
-	if sshBody["workspace"] != "acme" || sshBody["owner"] != "alice@acme" {
-		t.Fatalf("unexpected sshkey body: %+v", sshBody)
-	}
-	if n, _ := sshBody["name"].(string); !strings.HasPrefix(n, "alice-acme-") {
-		t.Fatalf("unexpected derived sshkey name: %q", n)
-	}
-
 	clCmd := NewClusterCommand(a)
 	clCmd.SetArgs([]string{"status"})
 	if err := clCmd.ExecuteContext(t.Context()); err != nil {

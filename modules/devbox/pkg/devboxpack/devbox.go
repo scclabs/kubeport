@@ -38,7 +38,6 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
-	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/initroot"
@@ -119,6 +118,36 @@ func SetInitImage(ref string) {
 	}
 }
 
+// DefaultSystemDiskStorageClass is the cluster-wide fallback StorageClass for
+// DevBox system disks when spec.systemDisk.storageClassName is omitted.
+// Overridable via KP_DEVBOX_SYSTEM_DISK_STORAGE_CLASS (SetDefaultSystemDiskStorageClass).
+var DefaultSystemDiskStorageClass string
+
+// SetDefaultSystemDiskStorageClass overrides the fallback StorageClass for new
+// DevBox system disk PVCs. Empty clears the fallback.
+func SetDefaultSystemDiskStorageClass(sc string) {
+	DefaultSystemDiskStorageClass = strings.TrimSpace(sc)
+}
+
+// ExplicitSystemDiskStorageClass returns the StorageClass explicitly requested on
+// db.Spec.SystemDisk, or empty string if omitted.
+func ExplicitSystemDiskStorageClass(db *devboxv1alpha1.DevBox) string {
+	if db == nil || db.Spec.SystemDisk == nil {
+		return ""
+	}
+	return strings.TrimSpace(db.Spec.SystemDisk.StorageClassName)
+}
+
+// EffectiveSystemDiskStorageClass returns the StorageClass used when creating
+// db's system disk PVC: explicit spec.systemDisk.storageClassName first, then
+// DefaultSystemDiskStorageClass.
+func EffectiveSystemDiskStorageClass(db *devboxv1alpha1.DevBox) string {
+	if sc := ExplicitSystemDiskStorageClass(db); sc != "" {
+		return sc
+	}
+	return strings.TrimSpace(DefaultSystemDiskStorageClass)
+}
+
 // BuildInput bundles the platform objects and defaults resolved by DevBoxReconciler.
 type BuildInput struct {
 	Workspace      string
@@ -172,12 +201,206 @@ func IsSuspended(db *devboxv1alpha1.DevBox) bool {
 
 // SSHEnabled reports whether built-in SSH access should be enabled (true by default).
 func SSHEnabled(db *devboxv1alpha1.DevBox) bool {
-	return db.Spec.SSHEnabled == nil || *db.Spec.SSHEnabled
+	if db.Spec.Access == nil || db.Spec.Access.SSH == nil || db.Spec.Access.SSH.Enabled == nil {
+		return true
+	}
+	return *db.Spec.Access.SSH.Enabled
+}
+
+// SSHPublicKeys returns the configured OpenSSH public key lines.
+func SSHPublicKeys(db *devboxv1alpha1.DevBox) []string {
+	if db.Spec.Access == nil || db.Spec.Access.SSH == nil {
+		return nil
+	}
+	return db.Spec.Access.SSH.PublicKeys
+}
+
+// AccessPorts returns the configured named ports exposed through the DevBox Service.
+func AccessPorts(db *devboxv1alpha1.DevBox) []devboxv1alpha1.DevBoxPort {
+	if db.Spec.Access == nil {
+		return nil
+	}
+	return db.Spec.Access.Ports
 }
 
 // SSHPort returns the configured built-in SSH listening port (always DefaultSSHPort).
 func SSHPort() int32 {
 	return DefaultSSHPort
+}
+
+// IdleShutdownMinutes returns the idle timeout in minutes (30 by default; 0 disables).
+func IdleShutdownMinutes(db *devboxv1alpha1.DevBox) int32 {
+	if db.Spec.Lifecycle == nil || db.Spec.Lifecycle.IdleShutdownMinutes == nil {
+		return DefaultIdleShutdownMinutes
+	}
+	if *db.Spec.Lifecycle.IdleShutdownMinutes <= 0 {
+		return 0
+	}
+	return *db.Spec.Lifecycle.IdleShutdownMinutes
+}
+
+// MaxRuntimeHours returns the maximum continuous runtime limit in hours (0 = unlimited).
+func MaxRuntimeHours(db *devboxv1alpha1.DevBox) int32 {
+	if db.Spec.Lifecycle == nil || db.Spec.Lifecycle.MaxRuntimeHours <= 0 {
+		return 0
+	}
+	return db.Spec.Lifecycle.MaxRuntimeHours
+}
+
+// RetentionDaysAfterStop returns the number of days a paused DevBox system disk
+// is retained before automatic deletion (0 = disabled).
+func RetentionDaysAfterStop(db *devboxv1alpha1.DevBox) int32 {
+	if db.Spec.SystemDisk == nil || db.Spec.SystemDisk.RetentionDaysAfterStop <= 0 {
+		return 0
+	}
+	return db.Spec.SystemDisk.RetentionDaysAfterStop
+}
+
+// ServiceAppProtocol maps a DevBoxPort protocol to its Kubernetes Service appProtocol.
+func ServiceAppProtocol(proto string) *string {
+	switch strings.ToUpper(strings.TrimSpace(proto)) {
+	case "", "HTTP":
+		v := "http"
+		return &v
+	case "GRPC":
+		v := "kubernetes.io/h2c"
+		return &v
+	default:
+		return nil
+	}
+}
+
+func endpointScheme(proto string) string {
+	if strings.EqualFold(strings.TrimSpace(proto), "GRPC") {
+		return "grpc"
+	}
+	return "http"
+}
+
+func isDNS1123PortName(name string) bool {
+	if len(name) < 1 || len(name) > 15 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if !isAlnum && (c != '-' || i == 0 || i == len(name)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateEnv rejects oversized env maps and reserved KP_* / KUBEPORT_* overrides.
+func ValidateEnv(db *devboxv1alpha1.DevBox) error {
+	if len(db.Spec.Env) > 128 {
+		return fmt.Errorf("spec.env has %d entries, max 128", len(db.Spec.Env))
+	}
+	keys := make([]string, 0, len(db.Spec.Env))
+	for k := range db.Spec.Env {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if strings.HasPrefix(k, "KP_") || strings.HasPrefix(k, "KUBEPORT_") {
+			return fmt.Errorf("spec.env[%q] must not override reserved KP_* or KUBEPORT_* variables", k)
+		}
+	}
+	return nil
+}
+
+// ValidateAccess validates spec.access SSH public keys and named exposed ports.
+func ValidateAccess(db *devboxv1alpha1.DevBox) error {
+	if len(SSHPublicKeys(db)) > 64 {
+		return fmt.Errorf("spec.access.ssh.publicKeys has %d entries, max 64", len(SSHPublicKeys(db)))
+	}
+	ports := AccessPorts(db)
+	if len(ports) > 16 {
+		return fmt.Errorf("spec.access.ports has %d entries, max 16", len(ports))
+	}
+	seenNames := make(map[string]struct{}, len(ports))
+	seenPorts := make(map[int32]struct{}, len(ports)+1)
+	if SSHEnabled(db) {
+		seenPorts[DefaultSSHPort] = struct{}{}
+	}
+	for _, p := range ports {
+		if p.Name == "ssh" {
+			return fmt.Errorf("spec.access.ports: port name %q is reserved", p.Name)
+		}
+		if !isDNS1123PortName(p.Name) {
+			return fmt.Errorf("spec.access.ports[%q]: name must be a 1-15 char DNS-1123 label", p.Name)
+		}
+		if _, dup := seenNames[p.Name]; dup {
+			return fmt.Errorf("spec.access.ports: duplicate port name %q", p.Name)
+		}
+		seenNames[p.Name] = struct{}{}
+		if p.Port < 1 || p.Port > 65535 {
+			return fmt.Errorf("spec.access.ports[%q]: port %d must be between 1 and 65535", p.Name, p.Port)
+		}
+		if _, dup := seenPorts[p.Port]; dup {
+			if SSHEnabled(db) && p.Port == DefaultSSHPort {
+				return fmt.Errorf("spec.access.ports[%q]: port %d conflicts with built-in SSH", p.Name, p.Port)
+			}
+			return fmt.Errorf("spec.access.ports[%q]: duplicate port %d", p.Name, p.Port)
+		}
+		seenPorts[p.Port] = struct{}{}
+		switch strings.ToUpper(strings.TrimSpace(p.Protocol)) {
+		case "", "HTTP", "GRPC":
+		default:
+			return fmt.Errorf("spec.access.ports[%q]: unsupported protocol %q (want HTTP or GRPC)", p.Name, p.Protocol)
+		}
+	}
+	return nil
+}
+
+// BuildEndpoints computes structured in-cluster service URLs for an active DevBox.
+func BuildEndpoints(db *devboxv1alpha1.DevBox, host string) *devboxv1alpha1.DevBoxEndpoints {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	ep := &devboxv1alpha1.DevBoxEndpoints{}
+	if SSHEnabled(db) {
+		ep.SSH = fmt.Sprintf("ssh://%s:%d", host, SSHPort())
+	}
+	if ports := AccessPorts(db); len(ports) > 0 {
+		ep.Ports = make(map[string]string, len(ports))
+		for _, p := range ports {
+			ep.Ports[p.Name] = fmt.Sprintf("%s://%s:%d", endpointScheme(p.Protocol), host, p.Port)
+		}
+	}
+	if ep.SSH == "" && len(ep.Ports) == 0 {
+		return nil
+	}
+	return ep
+}
+
+// DeriveStartingStep inspects a non-Ready Pod and returns the granular DevBoxStartingStep.
+func DeriveStartingStep(pod *corev1.Pod) devboxv1alpha1.DevBoxStartingStep {
+	if pod == nil || pod.Spec.NodeName == "" {
+		return devboxv1alpha1.StartingStepAllocatingResources
+	}
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
+			return devboxv1alpha1.StartingStepAllocatingResources
+		}
+	}
+	if len(pod.Status.InitContainerStatuses) == 0 && len(pod.Status.ContainerStatuses) == 0 {
+		return devboxv1alpha1.StartingStepMountingStorage
+	}
+	for _, group := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for i := range group {
+			cs := &group[i]
+			if cs.State.Waiting == nil {
+				continue
+			}
+			switch cs.State.Waiting.Reason {
+			case "Pulling", "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "RegistryUnavailable":
+				return devboxv1alpha1.StartingStepPullingImage
+			}
+		}
+	}
+	return devboxv1alpha1.StartingStepStartingContainers
 }
 
 // ParseImageDigest extracts the "sha256:..." digest from an immutable image reference,
@@ -382,62 +605,56 @@ func PodLabels(db *devboxv1alpha1.DevBox, in *BuildInput) map[string]string {
 	return out
 }
 
-// ResolveVolumeMount validates and converts one DevBoxVolume into a concrete PVC mount.
+// ResolveVolumeMount validates and converts one DevBoxVolume (referencing a
+// PersistentVolumeClaim in db.Namespace) into a concrete PVC mount. When pvc is
+// non-nil, platform projection annotations (storage.scclabs.dev/*) enforce
+// read-only access, tenant subPath prefixes, and default mount paths.
 func ResolveVolumeMount(
 	idx int,
 	v devboxv1alpha1.DevBoxVolume,
-	effectiveKind, workspace string,
-	sv *storagev1alpha1.SharedVolume,
-	pd *storagev1alpha1.PublicData,
+	db *devboxv1alpha1.DevBox,
+	pvc *corev1.PersistentVolumeClaim,
 ) (ResolvedVolume, error) {
-	if err := kubeutil.RequireName("DevBox", fmt.Sprintf("volumes[%d].name", idx), v.Name); err != nil {
+	if err := kubeutil.RequireName("DevBox", fmt.Sprintf("volumes[%d].claimName", idx), v.ClaimName); err != nil {
 		return ResolvedVolume{}, err
+	}
+	if db != nil && v.ClaimName == SystemDiskClaimName(db) {
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].claimName %q cannot mount DevBox system disk PVC directly", idx, v.ClaimName)
 	}
 	sub, err := cleanSubPath(v.SubPath)
 	if err != nil {
 		return ResolvedVolume{}, fmt.Errorf("volumes[%d].subPath: %w", idx, err)
 	}
-	kind := effectiveKind
-	if kind == "" {
-		kind = v.Kind
-	}
 
-	var claim, mp string
+	claim := v.ClaimName
+	mp := strings.TrimSpace(v.MountPath)
 	ro := v.ReadOnly
-	switch kind {
-	case "pvc":
-		if strings.HasPrefix(v.Name, "kp-sharedvolume-") || strings.HasPrefix(v.Name, "kp-publicdata-") {
-			return ResolvedVolume{}, fmt.Errorf(
-				"volumes[%d]: reserved platform PVC %q cannot be mounted with kind \"pvc\"; use kind \"sharedVolume\" or \"publicData\"",
-				idx, v.Name,
-			)
-		}
-		claim = v.Name
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
-	case "cloudDisk":
-		claim = "kp-clouddisk-" + wellknown.SanitizeName(v.Name)
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
-	case "sharedVolume":
-		claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
-		mp, sub, ro = kubeutil.EffectiveSharedVolumeMount(sv, workspace, v.Name, strings.TrimSpace(v.MountPath), sub, v.ReadOnly)
-	case "publicData":
-		claim = "kp-publicdata-" + wellknown.SanitizeName(v.Name)
-		mp = strings.TrimSpace(v.MountPath)
-		if mp == "" && pd != nil {
-			mp = strings.TrimSpace(pd.Spec.MountPath)
-		}
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
-		}
+	if strings.HasPrefix(claim, "kp-publicdata-") {
 		ro = true
-	default:
-		return ResolvedVolume{}, fmt.Errorf("volumes[%d].kind %q is unsupported (use sharedVolume, publicData, cloudDisk, or pvc)", idx, kind)
+	}
+	if pvc != nil {
+		if strings.EqualFold(strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeReadOnly]), "true") {
+			ro = true
+		}
+		if prefixRaw := strings.TrimLeft(strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeSubPathPrefix]), "/"); prefixRaw != "" {
+			prefix, pErr := cleanSubPath(prefixRaw)
+			if pErr != nil {
+				return ResolvedVolume{}, fmt.Errorf("volumes[%d] platform subPath prefix: %w", idx, pErr)
+			}
+			if prefix != "" {
+				if sub == "" {
+					sub = prefix
+				} else {
+					sub = path.Join(prefix, sub)
+				}
+			}
+		}
+		if mp == "" {
+			mp = strings.TrimSpace(pvc.Annotations[wellknown.AnnotationVolumeDefaultMountPath])
+		}
+	}
+	if mp == "" {
+		mp = "/mnt/" + wellknown.SanitizeName(claim)
 	}
 
 	if !strings.HasPrefix(mp, "/") {
@@ -509,7 +726,7 @@ func cleanSubPath(raw string) (string, error) {
 // PersistWorkspace reports whether subPath "workspace" from the system disk should
 // be mounted at /workspace outside OverlayFS upper/.
 func PersistWorkspace(db *devboxv1alpha1.DevBox, vols []ResolvedVolume) bool {
-	if db.Spec.PersistWorkspace != nil && !*db.Spec.PersistWorkspace {
+	if db.Spec.SystemDisk != nil && db.Spec.SystemDisk.PersistWorkspace != nil && !*db.Spec.SystemDisk.PersistWorkspace {
 		return false
 	}
 	for _, v := range vols {
@@ -560,18 +777,12 @@ func ComputeResources(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.Insta
 	return limits, shmSize, isGPU, nil
 }
 
-// AuthorizedKeysData merges, deduplicates, and validates OpenSSH public key lines
-// from an optional workspace Secret and inline spec.sshPublicKeys.
-func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
-	rawLines := make([]string, 0, len(inline)+4)
-	if len(secretData) > 0 {
-		rawLines = append(rawLines, strings.Split(string(secretData), "\n")...)
-	}
-	rawLines = append(rawLines, inline...)
-
-	deduped := make([]string, 0, len(rawLines))
-	seen := make(map[string]struct{}, len(rawLines))
-	for _, line := range rawLines {
+// AuthorizedKeysData deduplicates and validates OpenSSH public key lines from
+// spec.access.ssh.publicKeys.
+func AuthorizedKeysData(inline []string) ([]byte, error) {
+	deduped := make([]string, 0, len(inline))
+	seen := make(map[string]struct{}, len(inline))
+	for _, line := range inline {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -593,8 +804,8 @@ func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
 
 // SystemDiskGiB returns the effective persistent root disk size in GiB.
 func SystemDiskGiB(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.InstanceTypeSpec) int32 {
-	if db.Spec.SystemDiskGiB > 0 {
-		return db.Spec.SystemDiskGiB
+	if db.Spec.SystemDisk != nil && db.Spec.SystemDisk.SizeGiB > 0 {
+		return db.Spec.SystemDisk.SizeGiB
 	}
 	if flavor != nil && flavor.SystemDiskGiB > 0 {
 		return flavor.SystemDiskGiB
@@ -623,7 +834,7 @@ func SystemDiskPVC(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.Persistent
 			},
 		},
 	}
-	if sc := strings.TrimSpace(db.Spec.StorageClassName); sc != "" {
+	if sc := EffectiveSystemDiskStorageClass(db); sc != "" {
 		pvc.Spec.StorageClassName = kubeutil.PtrTo(sc)
 	}
 	return pvc
@@ -638,15 +849,17 @@ func Service(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.Service {
 		seen[p] = struct{}{}
 		ports = append(ports, kubeutil.ServicePort("ssh", p))
 	}
-	for _, p := range db.Spec.ExtraPorts {
-		if p <= 0 || p > 65535 {
+	for _, p := range AccessPorts(db) {
+		if p.Port <= 0 || p.Port > 65535 || p.Name == "" || p.Name == "ssh" {
 			continue
 		}
-		if _, dup := seen[p]; dup {
+		if _, dup := seen[p.Port]; dup {
 			continue
 		}
-		seen[p] = struct{}{}
-		ports = append(ports, kubeutil.ServicePort(fmt.Sprintf("port-%d", p), p))
+		seen[p.Port] = struct{}{}
+		sp := kubeutil.ServicePort(p.Name, p.Port)
+		sp.AppProtocol = ServiceAppProtocol(p.Protocol)
+		ports = append(ports, sp)
 	}
 	svc := kubeutil.ServiceFor(db.Name, db.Namespace, SelectorLabels(db), ports, db)
 	svc.Labels = PodLabels(db, in)
@@ -834,15 +1047,15 @@ func Pod(db *devboxv1alpha1.DevBox, in *BuildInput) (*corev1.Pod, error) {
 			FailureThreshold:    6,
 		}
 	}
-	for _, p := range db.Spec.ExtraPorts {
-		if p <= 0 || p > 65535 {
+	for _, p := range AccessPorts(db) {
+		if p.Port <= 0 || p.Port > 65535 || p.Name == "" || p.Name == "ssh" {
 			continue
 		}
-		if _, dup := seenPorts[p]; dup {
+		if _, dup := seenPorts[p.Port]; dup {
 			continue
 		}
-		seenPorts[p] = struct{}{}
-		ports = append(ports, kubeutil.HTTPPort(fmt.Sprintf("port-%d", p), p))
+		seenPorts[p.Port] = struct{}{}
+		ports = append(ports, kubeutil.HTTPPort(p.Name, p.Port))
 	}
 
 	nodeSelector, tolerations := kubeutil.PlacementForQueue(inVal.Pool, inVal.Flavor, effQueue)
@@ -954,10 +1167,21 @@ func IdleDeadline(db *devboxv1alpha1.DevBox, now time.Time) (expired bool, deadl
 	if db.Status.LastActiveAt != nil {
 		last = db.Status.LastActiveAt.Time
 	}
-	if db.Spec.IdleShutdownMinutes <= 0 {
+	minutes := IdleShutdownMinutes(db)
+	if minutes <= 0 {
 		return false, last
 	}
-	deadline = last.Add(time.Duration(db.Spec.IdleShutdownMinutes) * time.Minute)
+	deadline = last.Add(time.Duration(minutes) * time.Minute)
+	return !now.Before(deadline), deadline
+}
+
+// MaxRuntimeDeadline computes whether db's continuous runtime limit has expired.
+func MaxRuntimeDeadline(db *devboxv1alpha1.DevBox, now time.Time) (expired bool, deadline time.Time) {
+	hours := MaxRuntimeHours(db)
+	if hours <= 0 || db.Status.StartedAt == nil || db.Status.StartedAt.IsZero() {
+		return false, time.Time{}
+	}
+	deadline = db.Status.StartedAt.Add(time.Duration(hours) * time.Hour)
 	return !now.Before(deadline), deadline
 }
 
@@ -966,6 +1190,9 @@ func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
 	if IsSuspended(db) {
 		return true
 	}
-	expired, _ := IdleDeadline(db, now)
+	if expired, _ := IdleDeadline(db, now); expired {
+		return true
+	}
+	expired, _ := MaxRuntimeDeadline(db, now)
 	return expired
 }

@@ -2730,7 +2730,7 @@ function buildKpctlSnippet(ep) {
   const modCmd = {
     DevBox: 'kpctl devbox', TrainJob: 'kpctl train', TrainJobGroup: 'kpctl train group', BenchmarkSuite: 'kpctl train benchmark',
     InferService: 'kpctl infer', RLJob: 'kpctl rl', SandboxClaim: 'kpctl sandbox', SandboxPool: 'kpctl sandbox',
-    Workspace: 'kpctl workspace', SSHKey: 'kpctl sshkey', ImageBuild: 'kpctl image builds', ClusterImage: 'kpctl image',
+    Workspace: 'kpctl workspace', ImageBuild: 'kpctl image builds', ClusterImage: 'kpctl image',
     GatewayRoute: 'kpctl gateway route', SSHRoute: 'kpctl gateway ssh-route', NetworkAccessPolicy: 'kpctl gateway policy'
   }[ep.tag];
   if (ep.path.endsWith('/instances')) return `kpctl infer instances <name>${wsFlag}`;

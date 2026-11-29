@@ -37,7 +37,7 @@ modules/storage/
 ### 3.1 `SharedVolume` 动态 PVC 投影与子路径租户隔离
 
 解决集群级 `SharedVolume` 向工作空间按需挂载需求（同时规划向 CSI 根路径静态 PV 锁定演进）：
-1. **命名空间动态 PVC + `SubPath` 隔离（当前实现）**：`storagepack.SharedVolumeClaim` 在目标工作空间以 `sv.Spec.StorageClassName` 创建动态 `PersistentVolumeClaim`；工作负载挂载时通过 `storagepack.SharedMount` / `kubeutil.TenantSubPath` 注入租户专属子路径与 `readOnly` 属性；
+1. **命名空间动态 PVC + `SubPath` 隔离（当前实现）**：`storagepack.SharedVolumeClaim` 在目标工作空间以 `sv.Spec.StorageClassName` 创建动态 `PersistentVolumeClaim`（并同步 `storage.scclabs.dev/{subpath-prefix,read-only,default-mount-path}` 注解）；`TrainJob`/`InferService` 通过 `storagepack.SharedMount` / `kubeutil.TenantSubPath` 注入租户专属子路径，`DevBox` 原生 PVC 挂载则直接校验并强加该组 PVC 注解约束；
 2. **授权校验与防穿越**：`kubeutil.ValidateWorkspaceNamespace` 与工作空间白名单 `allowedWorkspaces` 拦截未授权空间的挂载，并拒绝包含 `..` 的越权 `subPath` 构造；
 3. **长期纵深演进规划**：后续可配合目录配额初始化 Job 与 `Retain` 回收策略将租户隔离从 Pod `SubPath` 进一步下沉为集群静态 `PV` CSI 挂载根属性。
 
@@ -55,12 +55,14 @@ modules/storage/
 
 ### 3.4 卷挂载契约
 
-- `sharedVolume: {name}` → 挂载同空间投影 PVC（默认挂载点 `/mnt/{name}` 或显式 `mountPath`）；
-- `cloudDisk: {name}` → 挂载同空间 `CloudDisk` 底层 PVC（支持 `DevBox` / `TrainJob` / `InferService`）；
-- `objectMount: {name}` → `InferService` 通过 GeeseFS Native Sidecar 直接挂载同空间 `ObjectMount` CR 声明的对象存储桶（支持只读/读写、可选本地磁盘缓存、内存上限与匿名公开桶）；
-- `publicData: {name}` → 强制以 `readOnly: true` 挂载公共只读数据；
-- `modelVersion` / `datasetVersion` → 解析对应版本 CR 挂载路径，强制 `readOnly: true` 挂载；
-- `pvc` → 兼容挂载同空间用户已有标准 PVC（统一由 `pkg/kubeutil` 拦截受管平台 PVC 前缀绕过）。
+- `DevBox` 采用原生 PVC 引用 `{claimName, mountPath?, subPath?, readOnly?}`，直接挂载同空间内的 `kp-sharedvolume-<name>`、`kp-clouddisk-<name>`、`kp-publicdata-<name>` 或自建 PVC（对 `kp-sharedvolume-*` 自动叠加 PVC 上的 `storage.scclabs.dev/*` 注解隔离策略，对 `kp-publicdata-*` 强制只读）；
+- `TrainJob` / `InferService` 采用统一语义引用：
+  - `sharedVolume: {name}` → 挂载同空间投影 PVC（默认挂载点 `/mnt/{name}` 或显式 `mountPath`）；
+  - `cloudDisk: {name}` → 挂载同空间 `CloudDisk` 底层 PVC；
+  - `objectMount: {name}` → `InferService` 通过 GeeseFS Native Sidecar 直接挂载同空间 `ObjectMount` CR 声明的对象存储桶（支持只读/读写、可选本地磁盘缓存、内存上限与匿名公开桶）；
+  - `publicData: {name}` → 强制以 `readOnly: true` 挂载公共只读数据；
+  - `modelVersion` / `datasetVersion` → 解析对应版本 CR 挂载路径，强制 `readOnly: true` 挂载；
+  - `pvc` → 兼容挂载同空间用户已有标准 PVC（统一由 `pkg/kubeutil` 拦截受管平台 PVC 前缀绕过）。
 
 ## 4. 异常故障模式与验证矩阵
 

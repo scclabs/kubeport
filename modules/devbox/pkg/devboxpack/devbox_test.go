@@ -27,7 +27,6 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
-	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -188,7 +187,9 @@ func TestWorkspaceMountOverrideAndDisable(t *testing.T) {
 	}
 
 	db2 := baseDevBox()
-	db2.Spec.PersistWorkspace = kubeutil.PtrTo(false)
+	db2.Spec.SystemDisk = &devboxv1alpha1.SystemDiskSpec{
+		PersistWorkspace: kubeutil.PtrTo(false),
+	}
 	pod2, err := Pod(db2, baseInput())
 	if err != nil {
 		t.Fatalf("Pod with PersistWorkspace=false: %v", err)
@@ -233,56 +234,56 @@ func TestPodHashIgnoresTransientRebaseAndStatusDigest(t *testing.T) {
 }
 
 func TestResolveVolumeMountAndSecurityGuards(t *testing.T) {
-	bad := []struct {
-		vol  devboxv1alpha1.DevBoxVolume
-		kind string
-	}{
-		{devboxv1alpha1.DevBoxVolume{Name: ""}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", SubPath: "../escape"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", SubPath: "/abs"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "relative"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/mnt/.kp-rootdisk/foo"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/tmp"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "kp-sharedvolume-team-fs"}, "pvc"},
-		{devboxv1alpha1.DevBoxVolume{Name: "kp-publicdata-imagenet"}, "pvc"},
+	db := baseDevBox()
+	bad := []devboxv1alpha1.DevBoxVolume{
+		{ClaimName: ""},
+		{ClaimName: "pvc-1", SubPath: "../escape"},
+		{ClaimName: "pvc-1", SubPath: "/abs"},
+		{ClaimName: "pvc-1", MountPath: "relative"},
+		{ClaimName: "pvc-1", MountPath: "/"},
+		{ClaimName: "pvc-1", MountPath: "/mnt/.kp-rootdisk/foo"},
+		{ClaimName: "pvc-1", MountPath: "/tmp"},
+		{ClaimName: SystemDiskClaimName(db)},
 	}
-	for i, tc := range bad {
-		if _, err := ResolveVolumeMount(0, tc.vol, tc.kind, "acme", nil, nil); err == nil {
-			t.Errorf("case %d (%+v): expected validation error", i, tc.vol)
+	for i, v := range bad {
+		if _, err := ResolveVolumeMount(0, v, db, nil); err == nil {
+			t.Errorf("case %d (%+v): expected validation error", i, v)
 		}
 	}
 
-	sv := &storagev1alpha1.SharedVolume{
-		Spec: storagev1alpha1.SharedVolumeSpec{
-			MountPath:       "/mnt/shared",
-			SubPathTemplate: "tenants/{workspace}",
-			ReadOnly:        true,
+	svPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kp-sharedvolume-team-fs",
+			Namespace: "acme",
+			Annotations: map[string]string{
+				wellknown.AnnotationVolumeDefaultMountPath: "/mnt/shared",
+				wellknown.AnnotationVolumeSubPathPrefix:    "tenants/acme",
+				wellknown.AnnotationVolumeReadOnly:         "true",
+			},
 		},
 	}
-	rvSV, err := ResolveVolumeMount(0, devboxv1alpha1.DevBoxVolume{Kind: "sharedVolume", Name: "team-fs"}, "sharedVolume", "acme", sv, nil)
+	rvSV, err := ResolveVolumeMount(0, devboxv1alpha1.DevBoxVolume{ClaimName: "kp-sharedvolume-team-fs", SubPath: "experiments"}, db, svPVC)
 	if err != nil {
-		t.Fatalf("ResolveVolumeMount sharedVolume: %v", err)
+		t.Fatalf("ResolveVolumeMount sharedVolume PVC: %v", err)
 	}
-	if rvSV.ClaimName != "kp-sharedvolume-team-fs" || rvSV.MountPath != "/mnt/shared" || rvSV.SubPath != "tenants/acme" || !rvSV.ReadOnly {
+	if rvSV.ClaimName != "kp-sharedvolume-team-fs" || rvSV.MountPath != "/mnt/shared" || rvSV.SubPath != "tenants/acme/experiments" || !rvSV.ReadOnly {
 		t.Fatalf("unexpected sharedVolume mount: %+v", rvSV)
 	}
 
-	pd := &storagev1alpha1.PublicData{Spec: storagev1alpha1.PublicDataSpec{MountPath: "/mnt/public/imagenet"}}
-	rvPD, err := ResolveVolumeMount(1, devboxv1alpha1.DevBoxVolume{Kind: "publicData", Name: "imagenet"}, "publicData", "acme", nil, pd)
+	rvPD, err := ResolveVolumeMount(1, devboxv1alpha1.DevBoxVolume{ClaimName: "kp-publicdata-imagenet", MountPath: "/mnt/public/imagenet"}, db, nil)
 	if err != nil {
-		t.Fatalf("ResolveVolumeMount publicData: %v", err)
+		t.Fatalf("ResolveVolumeMount publicData PVC: %v", err)
 	}
 	if rvPD.ClaimName != "kp-publicdata-imagenet" || rvPD.MountPath != "/mnt/public/imagenet" || !rvPD.ReadOnly {
 		t.Fatalf("unexpected publicData mount: %+v", rvPD)
 	}
 
-	rvCD, err := ResolveVolumeMount(2, devboxv1alpha1.DevBoxVolume{Kind: "cloudDisk", Name: "scratch", MountPath: "/scratch"}, "cloudDisk", "acme", nil, nil)
+	rvPVC, err := ResolveVolumeMount(2, devboxv1alpha1.DevBoxVolume{ClaimName: "kp-clouddisk-scratch", MountPath: "/scratch"}, db, nil)
 	if err != nil {
-		t.Fatalf("ResolveVolumeMount cloudDisk: %v", err)
+		t.Fatalf("ResolveVolumeMount cloudDisk PVC: %v", err)
 	}
-	if rvCD.ClaimName != "kp-clouddisk-scratch" || rvCD.MountPath != "/scratch" || rvCD.ReadOnly {
-		t.Fatalf("unexpected cloudDisk mount: %+v", rvCD)
+	if rvPVC.ClaimName != "kp-clouddisk-scratch" || rvPVC.MountPath != "/scratch" || rvPVC.ReadOnly {
+		t.Fatalf("unexpected cloudDisk mount: %+v", rvPVC)
 	}
 
 	if err := ValidateResolvedVolumes([]ResolvedVolume{
@@ -350,7 +351,7 @@ func TestAuthorizedKeysDataMergesDedupesAndValidates(t *testing.T) {
 	l1 := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s1.PublicKey())))
 	l2 := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s2.PublicKey())))
 
-	data, err := AuthorizedKeysData([]byte("# comment\n"+l1+"\n\n"), []string{l1, l2})
+	data, err := AuthorizedKeysData([]string{"# comment", "", l1, l1, l2})
 	if err != nil {
 		t.Fatalf("AuthorizedKeysData: %v", err)
 	}
@@ -359,14 +360,48 @@ func TestAuthorizedKeysDataMergesDedupesAndValidates(t *testing.T) {
 		t.Fatalf("expected 2 deduplicated keys, got %d (%q)", len(lines), string(data))
 	}
 
-	if _, err := AuthorizedKeysData([]byte("not-a-valid-ssh-key"), nil); err == nil {
+	if _, err := AuthorizedKeysData([]string{"not-a-valid-ssh-key"}); err == nil {
 		t.Fatal("expected error for invalid key line")
+	}
+}
+
+func TestEffectiveSystemDiskStorageClassAndSize(t *testing.T) {
+	t.Cleanup(func() { SetDefaultSystemDiskStorageClass("") })
+
+	db := baseDevBox()
+	SetDefaultSystemDiskStorageClass("gp3-default")
+	if got := EffectiveSystemDiskStorageClass(db); got != "gp3-default" {
+		t.Fatalf("EffectiveSystemDiskStorageClass default = %q, want gp3-default", got)
+	}
+	if got := ExplicitSystemDiskStorageClass(db); got != "" {
+		t.Fatalf("ExplicitSystemDiskStorageClass = %q, want empty", got)
+	}
+	pvcDefault := SystemDiskPVC(db, baseInput())
+	if pvcDefault.Spec.StorageClassName == nil || *pvcDefault.Spec.StorageClassName != "gp3-default" {
+		t.Fatalf("PVC StorageClassName = %v, want gp3-default", pvcDefault.Spec.StorageClassName)
+	}
+
+	db.Spec.SystemDisk = &devboxv1alpha1.SystemDiskSpec{
+		SizeGiB:          250,
+		StorageClassName: "local-nvme",
+	}
+	if got := EffectiveSystemDiskStorageClass(db); got != "local-nvme" {
+		t.Fatalf("EffectiveSystemDiskStorageClass explicit = %q, want local-nvme", got)
+	}
+	pvcExplicit := SystemDiskPVC(db, baseInput())
+	if pvcExplicit.Spec.StorageClassName == nil || *pvcExplicit.Spec.StorageClassName != "local-nvme" {
+		t.Fatalf("PVC explicit StorageClassName = %v, want local-nvme", pvcExplicit.Spec.StorageClassName)
+	}
+	if got := SystemDiskGiB(db, nil); got != 250 {
+		t.Fatalf("SystemDiskGiB = %d, want 250", got)
 	}
 }
 
 func TestPodLabelsAndServicePorts(t *testing.T) {
 	db := baseDevBox()
-	db.Spec.ExtraPorts = []int32{8888, 22, 8888}
+	db.Spec.Access = &devboxv1alpha1.DevBoxAccess{
+		Ports: []devboxv1alpha1.DevBoxPort{{Name: "jupyter", Port: 8888, Protocol: "HTTP"}},
+	}
 	in := baseInput()
 	in.EffectiveQueue = "dev-q"
 
@@ -392,7 +427,8 @@ func TestIdleDeadlineAndSuspension(t *testing.T) {
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	db := baseDevBox()
 	db.CreationTimestamp = metav1.NewTime(now.Add(-45 * time.Minute))
-	db.Spec.IdleShutdownMinutes = 30
+	var thirty int32 = 30
+	db.Spec.Lifecycle = &devboxv1alpha1.DevBoxLifecycle{IdleShutdownMinutes: &thirty}
 	if !RequireSuspended(db, now) {
 		t.Fatal("expected expired idle deadline to require suspension")
 	}
@@ -402,7 +438,8 @@ func TestIdleDeadlineAndSuspension(t *testing.T) {
 		t.Fatal("recent activity should keep DevBox running")
 	}
 
-	db.Spec.IdleShutdownMinutes = 0
+	var zero int32
+	db.Spec.Lifecycle = &devboxv1alpha1.DevBoxLifecycle{IdleShutdownMinutes: &zero}
 	db.Status.LastActiveAt = kubeutil.PtrTo(metav1.NewTime(now.Add(-5 * time.Hour)))
 	if RequireSuspended(db, now) {
 		t.Fatal("idleShutdownMinutes=0 should never auto-suspend")

@@ -91,7 +91,7 @@ graph TB
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |
-| **配套底座服务** | `modules/workspace` | `workspace.scclabs.dev` | `Workspace`（含 `computeQuotas` / `spotQuota` / `subQueues` / `status.queues`）、`ResourcePool`、`InstanceType`、`SSHKey` | **Core（配套底座）** |
+| **配套底座服务** | `modules/workspace` | `workspace.scclabs.dev` | `Workspace`（含 `computeQuotas` / `spotQuota` / `subQueues` / `status.queues`）、`ResourcePool`、`InstanceType` | **Core（配套底座）** |
 | **配套底座服务** | `modules/storage` | `storage.scclabs.dev` | `SharedVolume`、`CloudDisk`、`ObjectMount`、`PublicData` | **Core（配套底座）** |
 | **配套底座服务** | `modules/image` | `image.scclabs.dev` | `ClusterImage`、`ImageRegistry`、`ImageRepository`、`ImageBuild` | **Core（配套底座）** |
 | **配套底座服务** | `modules/catalog` | `catalog.scclabs.dev` | `Model`、`ModelVersion`、`Dataset`、`DatasetVersion` | **Core（配套底座）** |

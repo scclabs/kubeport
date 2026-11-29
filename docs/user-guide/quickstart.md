@@ -8,7 +8,7 @@
 
 ```mermaid
 graph LR
-    Step1["1. 初始化工作空间 & 登记公钥<br/>(Workspace + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
+    Step1["1. 初始化隔离工作空间<br/>(Workspace)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
     Step2 --> Step3["3. 系统盘 upper/ 增量转镜像<br/>(DevBox :commitImage)"]
     Step3 --> Step4["4. 多机 RDMA 训练刷盘权重<br/>(TrainJob -> SharedVolume)"]
     Step4 --> Step5["5. 原地只读挂载权重提供服务<br/>(InferService + GatewayRoute)"]
@@ -24,7 +24,6 @@ graph LR
   # 如管理多个独立集群，可通过 kpctl config use-context 切换目标集群
   $ kpctl cluster capacity
   $ kpctl apply -f workspace.yaml
-  $ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key
   ```
 - **等价 `kp-apiserver` REST API（`POST /v1/workspaces`）**：
   ```bash
@@ -36,7 +35,7 @@ graph LR
       "displayName": "大模型研发空间"
     }'
   ```
-  控制面创建 `Workspace` 后，自动在集群内完成命名空间、物理配额、`ondemand` 队列、网络隔离与 `kubeport-ssh-authorized-keys` 同步。
+  控制面创建 `Workspace` 后，自动在集群内完成命名空间、物理配额、`ondemand` 队列与网络隔离策略投影。
 
 ## 3. 第二步：上传代码并拉起持久化开发机（`DevBox`）
 
@@ -47,21 +46,22 @@ $ kpctl --workspace team-nlp storage cp ./finetune.py shared-lustre:/code/finetu
 $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 ```
 
-接着即可直接零配置拉起开发机（自动匹配工作空间默认镜像、CPU 规格与资源池），或显式指定 GPU 资源池、规格及存储卷：
+接着即可直接零配置拉起开发机（自动匹配工作空间默认镜像、CPU 规格与资源池，并默认读取本机 `~/.ssh/id_ed25519.pub`），或显式指定 GPU 资源池、规格及存储卷：
 
 - **使用 `kpctl` CLI 创建并直连 SSH**（`ssh` 支持自动唤醒休眠状态的开发机，除非显式传入 `--no-wake`）：
   ```console
   # 最简零配置一键拉起：
   $ kpctl --workspace team-nlp devbox create qwen-dev --wait
 
-  # 或显式指定资源池 (-p)、规格 (-t)、镜像及共享存储卷 (-v)：
+  # 或显式指定资源池 (-p)、规格 (-t)、镜像、公钥及共享存储卷 PVC (-v)：
   $ kpctl --workspace team-nlp devbox create qwen-dev \
       -p h800-rdma \
       -t gpu-h800-1x \
       --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
       --system-disk-gib 100 \
       --idle-shutdown 60 \
-      -v shared-lustre:/workspace/shared \
+      --ssh-key-file ~/.ssh/id_ed25519.pub \
+      -v kp-sharedvolume-shared-lustre:/workspace/shared \
       --wait
   $ kpctl --workspace team-nlp devbox ssh qwen-dev
   ```
@@ -77,10 +77,15 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
       "resourcePool": "h800-rdma",
       "instanceType": "gpu-h800-1x",
       "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
-      "systemDiskGiB": 100,
-      "idleShutdownMinutes": 60,
+      "systemDisk": { "sizeGiB": 100 },
+      "access": {
+        "ssh": {
+          "publicKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... dev@laptop"]
+        }
+      },
+      "lifecycle": { "idleShutdownMinutes": 60 },
       "volumes": [
-        { "name": "shared-lustre", "mountPath": "/workspace/shared" }
+        { "claimName": "kp-sharedvolume-shared-lustre", "mountPath": "/workspace/shared" }
       ]
     }'
   ```

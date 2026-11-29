@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
 )
 
 func TestClaimNameIsTheCrossModuleContract(t *testing.T) {
@@ -139,5 +140,41 @@ func TestSyncPodUsesSharedVolumeWhenNamed(t *testing.T) {
 	}
 	if pod.Name != "kp-sync-openwebtext" {
 		t.Fatalf("pod name = %q", pod.Name)
+	}
+}
+
+func TestSharedVolumeClaimAnnotations(t *testing.T) {
+	sv := &storagev1alpha1.SharedVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-data"},
+		Spec: storagev1alpha1.SharedVolumeSpec{
+			Backend:          storagev1alpha1.BackendLustre,
+			StorageClassName: "lustre",
+			Capacity:         "2Ti",
+			ReadOnly:         true,
+			MountPath:        "/mnt/shared",
+			SubPathTemplate:  "/tenants/{workspace}/",
+		},
+	}
+	pvc := SharedVolumeClaim(sv, "Acme_Team")
+	if pvc.Name != "kp-sharedvolume-team-data" {
+		t.Fatalf("pvc name = %q", pvc.Name)
+	}
+	if got := pvc.Annotations[wellknown.AnnotationVolumeReadOnly]; got != "true" {
+		t.Fatalf("read-only annotation = %q, want true", got)
+	}
+	if got := pvc.Annotations[wellknown.AnnotationVolumeDefaultMountPath]; got != "/mnt/shared" {
+		t.Fatalf("default-mount-path annotation = %q, want /mnt/shared", got)
+	}
+	wantPrefix := "tenants/" + wellknown.SanitizeName("Acme_Team")
+	if got := pvc.Annotations[wellknown.AnnotationVolumeSubPathPrefix]; got != wantPrefix {
+		t.Fatalf("subpath-prefix annotation = %q, want %q", got, wantPrefix)
+	}
+
+	plain := SharedVolumeClaim(&storagev1alpha1.SharedVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "plain"},
+		Spec:       storagev1alpha1.SharedVolumeSpec{Backend: storagev1alpha1.BackendLustre, StorageClassName: "lustre"},
+	}, "acme")
+	if len(plain.Annotations) != 0 {
+		t.Fatalf("expected no annotations on plain SharedVolumeClaim, got %v", plain.Annotations)
 	}
 }

@@ -13,4 +13,4 @@
    - Dynamic Discovery: 30s-TTL + refresh-on-miss Kubernetes Discovery & OpenAPI v3 catalog filtering out `Secret`, `Node`, RBAC, admission webhook, and certificate resources.
    - Generic Actions & Telemetry: Server-Side Apply (`/v1/namespaces/{ns}/apply`), `:suspend` / `:unsuspend` / `:scale`, and 2-hop `ownerReferences` + label-based Pod resolution for `:logs` and `:exec`.
 3. **Standalone Cluster Execution Plane (Separate Repositories)**:
-   - Cluster operators (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`) reconcile independently on cluster CRDs (`*.wutz.dev/v1alpha1`) and Kueue queues.
+   - Cluster operators (`workspace`, `devpilot`, `sshgateway`, `fileserver`, `kubemeter`, `trainpilot`, `imagebuild`, `modeldock`, `inferpilot`, `volumetrash`) reconcile independently on cluster CRDs (`*.wutz.dev/v1alpha1`) and Kueue queues.

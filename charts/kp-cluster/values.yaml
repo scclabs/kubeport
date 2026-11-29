@@ -46,7 +46,12 @@ api:
       - devpilot.wutz.dev
       - sshgateway.wutz.dev
       - fileserver.wutz.dev
-      - kubemeter.wutz.dev
+      - metering.wutz.dev
+      - trainpilot.wutz.dev
+      - imagebuild.wutz.dev
+      - modeldock.wutz.dev
+      - inferpilot.wutz.dev
+      - volumetrash.wutz.dev
       - kueue.x-k8s.io
       - leaderworkerset.x-k8s.io
       - gateway.networking.k8s.io

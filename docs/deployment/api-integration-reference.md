@@ -6,7 +6,7 @@
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `GET` | `/healthz`、`/readyz`、`/version` | 存活检查、就绪检查与构建版本元数据 |
+| `GET` | `/healthz`、`/readyz`、`/v1/version` | 存活检查、就绪检查与构建版本元数据 |
 | `GET` | `/.well-known/jwks.json` | 用于离线校验 STS JWT 的 Ed25519 公钥集合 |
 | `GET` | `/v1/kinds` | 核心资源与动态发现的 CRD 类型列表 |
 | `GET` | `/v1/openapi.json` | 运行时动态生成的 OpenAPI 3.1 规范文档 |

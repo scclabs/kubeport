@@ -1,10 +1,10 @@
 dependencies:
 - name: workspace
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.6.0
+  version: 0.6.1
 - name: devbox
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.4.0
+  version: 0.4.1
 - name: sshgw
   repository: oci://ghcr.io/scclabs/charts
   version: 0.5.0
@@ -29,5 +29,5 @@ dependencies:
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
   version: 0.1.1
-digest: sha256:0ff180d7d59188d83268d682b50fb996719dbb1003e05db203761bd56616eac3
-generated: "2026-11-29T19:46:08.325653+08:00"
+digest: sha256:6cc65596bfca7cc0e4d2c692a6f88c7561d8fa3e83de7d2eefdcefd75737efa3
+generated: "2026-11-29T20:46:25.702388+08:00"

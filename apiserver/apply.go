@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -54,6 +55,23 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
 		return
+	}
+	pathNS := strings.TrimSpace(chi.URLParam(r, "namespace"))
+	if pathNS == "" {
+		pathNS = strings.TrimSpace(chi.URLParam(r, "workspace"))
+	}
+	if pathNS != "" {
+		if hdrNS := strings.TrimSpace(r.Header.Get(api.HeaderNamespace)); hdrNS != "" && hdrNS != pathNS {
+			writeErr(w, api.BadRequest(
+				fmt.Sprintf("header %s %q disagrees with path namespace %q", api.HeaderNamespace, hdrNS, pathNS),
+				"omit "+api.HeaderNamespace+" or match the URL namespace",
+			))
+			return
+		}
+		if !p.AllowsNamespace(pathNS) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+pathNS, ""))
+			return
+		}
 	}
 	raw, err := readBody(w, r)
 	if err != nil {

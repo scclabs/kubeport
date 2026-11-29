@@ -191,6 +191,56 @@ func TestApplyMultiDocNamespaceIsolationAndDryRun(t *testing.T) {
 	if strings.Contains(string(lastPatchBody), `"status"`) || strings.Contains(string(lastPatchBody), `"managedFields"`) {
 		t.Fatalf("expected status/managedFields stripped, got %s", lastPatchBody)
 	}
+
+	// Canonical namespaced apply route (/v1/namespaces/{ns}/apply) and workspace alias
+	// accept raw YAML, inject the URL namespace when metadata.namespace is omitted,
+	// and reject conflicting metadata.namespace or X-Kubeport-Namespace headers.
+	devboxYAML := "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\nspec:\n  image: ubuntu:24.04\n"
+	for _, path := range []string{"/v1/namespaces/team-a/apply", "/v1/workspaces/team-a/apply"} {
+		before := len(patchedPaths)
+		nsReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, strings.NewReader(devboxYAML))
+		nsReq.Header.Set("Authorization", "Bearer "+westSecret)
+		nsReq.Header.Set("Content-Type", "application/yaml")
+		nsResp, err := http.DefaultClient.Do(nsReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsBody, _ := io.ReadAll(nsResp.Body)
+		_ = nsResp.Body.Close()
+		if nsResp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s = %d (%s), want 200", path, nsResp.StatusCode, nsBody)
+		}
+		if len(patchedPaths) != before+1 || !strings.Contains(patchedPaths[len(patchedPaths)-1], "/namespaces/team-a/devboxes/box-1") {
+			t.Fatalf("POST %s patched unexpected path %v", path, patchedPaths)
+		}
+	}
+
+	mismatchReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/namespaces/team-a/apply",
+		strings.NewReader("apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n  namespace: team-b\n"))
+	mismatchReq.Header.Set("Authorization", "Bearer "+westSecret)
+	mismatchReq.Header.Set("Content-Type", "application/yaml")
+	mismatchResp, err := http.DefaultClient.Do(mismatchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = mismatchResp.Body.Close()
+	if mismatchResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("namespaced apply metadata mismatch = %d, want 400", mismatchResp.StatusCode)
+	}
+
+	hdrMismatchReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/namespaces/team-a/apply",
+		strings.NewReader(devboxYAML))
+	hdrMismatchReq.Header.Set("Authorization", "Bearer "+westSecret)
+	hdrMismatchReq.Header.Set("Content-Type", "application/yaml")
+	hdrMismatchReq.Header.Set("X-Kubeport-Namespace", "team-b")
+	hdrMismatchResp, err := http.DefaultClient.Do(hdrMismatchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hdrMismatchResp.Body.Close()
+	if hdrMismatchResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("namespaced apply header mismatch = %d, want 400", hdrMismatchResp.StatusCode)
+	}
 }
 
 func TestValidResourceNameAndBoundedBuffer(t *testing.T) {

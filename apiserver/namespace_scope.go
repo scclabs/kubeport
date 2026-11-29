@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,11 +30,14 @@ import (
 
 var namespaceGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
 
-// resolveRequestedNamespace resolves the target namespace from headers or query
-// parameters, giving X-Kubeport-Namespace / ?namespace= precedence over the
-// compatible X-Kubeport-Workspace / ?workspace= aliases.
+// resolveRequestedNamespace resolves the target namespace from path parameters,
+// headers, or query parameters, giving URL path params precedence and
+// X-Kubeport-Namespace / ?namespace= precedence over the compatible
+// X-Kubeport-Workspace / ?workspace= aliases.
 func resolveRequestedNamespace(r *http.Request) string {
 	for _, v := range []string{
+		chi.URLParam(r, "namespace"),
+		chi.URLParam(r, "workspace"),
 		r.Header.Get(api.HeaderNamespace),
 		r.URL.Query().Get("namespace"),
 		r.Header.Get(api.HeaderWorkspace),

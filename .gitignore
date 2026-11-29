@@ -28,6 +28,9 @@ web/dist/
 web/console/dist/
 web/.vite/
 
+# Helm chart downloaded dependency archives (keep Chart.lock tracked)
+charts/*/charts/
+
 # Claude Code agent worktrees: full checkouts of this repo, never source
 .claude/worktrees/
 

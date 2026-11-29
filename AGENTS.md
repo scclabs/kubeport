@@ -14,7 +14,7 @@ Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 - `apiserver/` — 无状态单集群 REST API 服务、动态 CRD/OpenAPI v3 发现、fail-closed 命名空间/工作空间鉴权、Ed25519 STS、Server-Side Apply、Pod 日志/Exec 与内嵌 Inspector（`/` & `/docs`）。**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`。
 - `cli/` — `kpctl` CLI 与 `kpctl mcp serve` STDIO MCP 服务（`ui`、`apiclient`、`cmd`、`mcp`）。
 - `cmd/` — 薄二进制入口（`kp-apiserver`、`kpctl`），通过链接器注入 `pkg/version.{Version,Commit,BuildDate}`。
-- `charts/kp-cluster/` — 部署 `kp-apiserver` 的 Helm Chart，通过 `api.rbac.allowedAPIGroups` 配置允许暴露的非敏感 API Group（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`）。
+- `charts/kp-cluster/` — 伞状 Helm Chart：部署无状态 `kp-apiserver` 并通过 OCI 依赖默认聚合 10 个独立算子 Subchart（支持 `<subchart>.enabled` 独立开关），通过 `api.rbac.allowedAPIGroups` 配置允许暴露的非敏感 API Group（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`）。
 
 ## 目录结构
 
@@ -31,7 +31,7 @@ cli/               kpctl CLI 与 MCP 服务
   cmd/             Cobra 子命令（auth、config、cluster、get、describe、delete、apply、logs、exec、version）
   mcp/             STDIO JSON-RPC MCP 服务（kp_kinds、kp_schema、kp_list、kp_get、kp_apply、kp_delete、kp_action、kp_logs、kp_exec）
 cmd/               kp-apiserver 与 kpctl 程序入口
-charts/kp-cluster/ kp-apiserver 部署 Helm Chart
+charts/kp-cluster/ 伞状全栈 Chart（含 kp-apiserver 与 10 个可开关 OCI Subchart）
 test/boundary/     包边界约束与构建版本注入校验测试
 ```
 
@@ -44,7 +44,7 @@ make verify     # 强校验 gofmt 干净与 go vet 通过
 make build      # 构建 bin/kpctl 与 bin/kp-apiserver
 make test       # 运行单元测试与架构边界测试
 make lint       # 运行 golangci-lint（含 depguard 边界检查）
-helm lint charts/kp-cluster && helm template kp charts/kp-cluster >/dev/null
+helm dependency build charts/kp-cluster && helm lint charts/kp-cluster && helm template kp charts/kp-cluster >/dev/null
 ```
 
 ## 核心开发约定

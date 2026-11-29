@@ -115,6 +115,7 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
           for chart in charts/*/; do
             name="$(basename "$chart")"
+            helm dependency build "$chart"
             helm package "$chart" --version "$version" --app-version "$version" --destination /tmp/charts
             helm push "/tmp/charts/${name}-${version}.tgz" "oci://${REGISTRY}/scclabs/charts"
           done

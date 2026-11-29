@@ -1,0 +1,84 @@
+# `kp-cluster` 伞状 Helm Chart
+
+`kp-cluster` 是 KubePort 官方的单集群全栈交付 Helm Chart：内置无状态 REST API 网关（`kp-apiserver`）与零构建 OpenAPI 3.1 Web Inspector（`/` 与 `/docs`），并通过 OCI Helm 依赖默认聚合全套 10 个独立云原生 AI 算力生态 Operator Subchart，支持按组件独立开关（`<subchart>.enabled`）。
+
+## 聚合 Subchart 清单
+
+| 组件名称 | OCI 仓库 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
+| --- | --- | --- | --- | --- | --- |
+| `workspace` | `oci://ghcr.io/scclabs/charts/workspace` | `0.6.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
+| `devbox` | `oci://ghcr.io/scclabs/charts/devbox` | `0.4.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
+| `sshgw` | `oci://ghcr.io/scclabs/charts/sshgw` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
+| `fileserver` | `oci://ghcr.io/scclabs/charts/fileserver` | `0.4.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
+| `voltrash` | `oci://ghcr.io/scclabs/charts/voltrash` | `0.3.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
+| `imgbuild` | `oci://ghcr.io/scclabs/charts/imgbuild` | `0.3.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
+| `modelhub` | `oci://ghcr.io/scclabs/charts/modelhub` | `0.1.0` | `modelhub.scclabs.dev/v1alpha1` | `ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository` | `modelhub.enabled` |
+| `metering` | `oci://ghcr.io/scclabs/charts/metering` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
+| `trainjob` | `oci://ghcr.io/scclabs/charts/trainjob` | `0.2.1` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
+| `infersvc` | `oci://ghcr.io/scclabs/charts/infersvc` | `0.1.1` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
+
+## 安装指南
+
+### 1. 全栈部署（API 网关 + 全部 10 个算子）
+
+```bash
+kubectl create namespace kubeport-system
+kubectl -n kubeport-system create secret generic kp-api-keys \
+  --from-file=keys.yaml=./keys.yaml
+
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
+  --version 0.2.0 \
+  --namespace kubeport-system \
+  --set api.clusterName=prod-cluster \
+  --set api.keysSecret=kp-api-keys \
+  --wait --timeout 10m
+```
+
+### 2. 按需开关或仅部署网关模式
+
+任意子组件均可直接通过 `--set <subchart>.enabled=false` 独立关闭；若集群已单独维护各 Operator，可仅部署无状态网关：
+
+```bash
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
+  --version 0.2.0 \
+  --namespace kubeport-system \
+  --set api.clusterName=prod-cluster \
+  --set api.keysSecret=kp-api-keys \
+  --set workspace.enabled=false \
+  --set devbox.enabled=false \
+  --set sshgw.enabled=false \
+  --set fileserver.enabled=false \
+  --set voltrash.enabled=false \
+  --set imgbuild.enabled=false \
+  --set modelhub.enabled=false \
+  --set metering.enabled=false \
+  --set trainjob.enabled=false \
+  --set infersvc.enabled=false
+```
+
+### 3. 从源码本地构建依赖并渲染
+
+```bash
+helm dependency build charts/kp-cluster
+helm lint charts/kp-cluster
+helm template kp charts/kp-cluster -n kubeport-system >/dev/null
+```
+
+## 核心配置说明（`api.*`）
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `api.enabled` | `true` | 是否部署无状态 `kp-apiserver` 网关 |
+| `api.replicas` | `1` | 网关副本数；大于 `1` 时须提供 `api.sts.signingKeySecret` |
+| `api.clusterName` | `""` | `/v1/overview` 上报的逻辑集群名称（默认取 Release 名） |
+| `api.externalURL` | `""` | 网关对外完整 URL，写入 OpenAPI 3.1 Inspector 的 `servers` 字段 |
+| `api.enableConsole` | `true` | 是否在 `/` 与 `/docs` 启用内嵌 OpenAPI 3.1 Web Inspector |
+| `api.allowRawPods` | `false` | 是否允许直接创建/Patch/Apply 裸 `Pod`（默认 `false` 返回 `403`） |
+| `api.keysSecret` | `""` | 包含静态 API Key 配置（键名 `api.keysSecretKey`）的 Secret 名称 |
+| `api.trustedJwksUrl` | `""` | 上游可信 Bearer JWT 的 JWKS 公钥端点 URL |
+| `api.trustedJwtIssuer` | `""` | 上游可信 Bearer JWT 的 `iss` 声明校验值 |
+| `api.allowAnonymous` | `false` | 仅限本地调试：未配置鉴权源时是否允许匿名访问 |
+| `api.sts.signingKeySecret` | `""` | `/v1/sts/token` 使用的 Ed25519 PKCS#8 PEM 私钥 Secret 名称 |
+| `api.rbac.allowedAPIGroups` | 见 `values.yaml` | 授予 `kp-apiserver` 动态读写权限的非敏感 API Group（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`） |
+| `api.gateway.enabled` | `false` | 是否生成 `gateway.networking.k8s.io/v1` `HTTPRoute` |
+| `<subchart>.enabled` | `true` | 对应 Subchart（`workspace`、`devbox`、`sshgw` 等）总开关，所有 Subchart 参数均嵌套在各自组件键下 |

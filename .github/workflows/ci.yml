@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 env:
   GOPRIVATE: github.com/scclabs/*
@@ -63,7 +64,12 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
-      - name: lint and render kp-cluster chart
+      - name: login ghcr for oci dependencies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: build chart dependencies, lint and render kp-cluster chart
         run: |
+          helm dependency build charts/kp-cluster
           helm lint charts/kp-cluster
-          helm template kp charts/kp-cluster >/dev/null
+          helm template kp charts/kp-cluster -n kubeport-system >/dev/null

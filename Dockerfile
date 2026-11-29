@@ -24,6 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -o /out/app ./cmd/${BIN}
 
 FROM gcr.io/distroless/static:nonroot
+LABEL org.opencontainers.image.source="https://github.com/scclabs/kubeport"
 ARG BIN=kp-apiserver
 COPY --from=builder /out/app /usr/local/bin/app
 USER 65532:65532

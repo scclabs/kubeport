@@ -14,32 +14,30 @@
 
 image:
   registry: ghcr.io/scclabs/kubeport
-  tag: ""          # defaults to .Chart.AppVersion
+  tag: ""          # 为空时默认跟随 .Chart.AppVersion
   pullPolicy: IfNotPresent
 
-# Stateless single-cluster REST API server and embedded Inspector (kp-apiserver).
-# Discovers cluster CRDs and OpenAPI v3 schemas dynamically and serves /v1/*
-# endpoints, Ed25519 STS + JWKS, kpctl, and the zero-build OpenAPI 3.1 Inspector
-# directly against kube-apiserver with zero external database.
+# 无状态单集群 REST API 网关与内嵌 OpenAPI 3.1 Inspector（kp-apiserver）。
+# 运行时动态发现集群 CRD 与 OpenAPI v3 Schema，零外部数据库依赖地对外提供
+# /v1/* REST 接口、Ed25519 STS + JWKS、kpctl 服务端以及 Web Inspector。
 api:
   enabled: true
-  # Optional image tag override for kp-apiserver (defaults to image.tag).
+  # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
   imageTag: ""
-  # Default to 1 replica so ephemeral STS keys remain consistent when
-  # api.sts.signingKeySecret is unset. Set api.sts.signingKeySecret before
-  # scaling api.replicas > 1.
+  # 未配置 api.sts.signingKeySecret 时默认 1 副本，保证临时 STS 密钥一致；
+  # 扩容至 api.replicas > 1 前请先通过 Secret 提供共享 Ed25519 私钥。
   replicas: 1
   listenAddr: ":8080"
-  # Logical cluster name reported by /v1/overview. Empty defaults to .Release.Name.
+  # /v1/overview 上报的逻辑集群名；为空时默认取 .Release.Name。
   clusterName: ""
   displayName: ""
   region: ""
-  # Set false for a headless API-only deployment (disables the embedded / and /docs inspector).
+  # 设为 false 可关闭内嵌 / 与 /docs Web Inspector，仅保留纯 API 网关模式。
   enableConsole: true
-  # Set true to allow direct Pod create/patch/apply mutations through kp-apiserver.
+  # 设为 true 可允许通过 kp-apiserver 直接创建、Patch 或 Apply 裸 Pod（默认关闭并拒绝）。
   allowRawPods: false
-  # Configurable non-secret, non-RBAC API groups exposed by dynamic CRD discovery
-  # and granted in kp-apiserver's ClusterRole.
+  # 声明允许通过动态发现暴露并授予 kp-apiserver ClusterRole 的非敏感 API Group。
+  # 严禁在此包含 secrets 或 rbac.authorization.k8s.io。
   rbac:
     allowedAPIGroups:
       - workspace.scclabs.dev
@@ -53,32 +51,35 @@ api:
       - infer.scclabs.dev
       - voltrash.scclabs.dev
       - kueue.x-k8s.io
+      - trainer.kubeflow.org
+      - jobset.x-k8s.io
       - leaderworkerset.x-k8s.io
+      - inference.networking.k8s.io
       - gateway.networking.k8s.io
       - apps
       - batch
-  # Authentication Secret references.
+  # 静态 API Key Secret 引用配置。
   keysSecret: ""
   keysSecretKey: keys.yaml
-  # Upstream delegated Bearer JWT verification via JWKS.
+  # 上游委派 Bearer JWT（JWKS）校验配置。
   trustedJwksUrl: ""
   trustedJwtIssuer: ""
   allowAnonymous: false
   externalURL: ""
-  # Optional Ed25519 PKCS#8 private key PEM for data-plane STS JWT issuance.
+  # 可选：数据面 Ed25519 PKCS#8 PEM 私钥 Secret，用于 /v1/sts/token 签发。
   sts:
     signingKeySecret: ""
     signingKeySecretKey: sts.key
   service:
     type: ClusterIP
     port: 80
-  # Expose kp-apiserver via Kubernetes Gateway API (gateway.networking.k8s.io/v1 HTTPRoute).
+  # 通过 Kubernetes Gateway API（gateway.networking.k8s.io/v1 HTTPRoute）暴露 kp-apiserver。
   gateway:
     enabled: false
-    # Parent Gateway name and namespace (defaults to release namespace when empty).
+    # 父 Gateway 名称与命名空间（为空时默认取 Release 命名空间）。
     parentName: default
     parentNamespace: ""
-    # Optional Gateway listener sectionName (e.g. "https" or "http").
+    # 可选：Gateway Listener 的 sectionName（如 "https" 或 "http"）。
     sectionName: ""
     host: kubeport.example.com
     annotations: {}
@@ -96,3 +97,55 @@ tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
+
+# ---------------------------------------------------------------------------
+# 生态独立算子 Subcharts（可通过 <name>.enabled=false 按需关闭任意组件）
+# ---------------------------------------------------------------------------
+
+# 1. 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
+workspace:
+  enabled: true
+  # 可通过 platform.config 在 Release 命名空间渲染 workspace-platform ConfigMap：
+  # platform:
+  #   config:
+  #     ingress:
+  #       className: nginx
+  #       domain: dev.example.com
+  #       port: 443
+  #     trashRetention: 24h
+
+# 2. 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
+devbox:
+  enabled: true
+
+# 3. 基于 sshpiper 的多租户 SSH 网关算子
+sshgw:
+  enabled: true
+
+# 4. 基于 dufs 的按需文件服务算子
+fileserver:
+  enabled: true
+
+# 5. PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
+voltrash:
+  enabled: true
+
+# 6. 基于无根 BuildKit 的集群内镜像构建算子
+imgbuild:
+  enabled: true
+
+# 7. 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
+modelhub:
+  enabled: true
+
+# 8. 基于申请配额与 UTC 窗口切片的算力/存储计量算子
+metering:
+  enabled: true
+
+# 9. 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
+trainjob:
+  enabled: true
+
+# 10. 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
+infersvc:
+  enabled: true

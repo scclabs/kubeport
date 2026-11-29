@@ -8,19 +8,19 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 
 | 仓库 | 定位范围 | 用途说明 |
 | --- | --- | --- |
-| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群 API 网关、CLI 与 MCP | 无状态 REST 服务（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`）、Ed25519 STS 与边缘前向鉴权（`/v1/auth/verify`）、通用 CLI 与 STDIO MCP 服务端（`kpctl`）以及集群部署 Helm Chart（`charts/kp-cluster`）。 |
+| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群 API 网关、CLI 与 MCP | 无状态 REST 服务（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`）、Ed25519 STS 与边缘前向鉴权（`/v1/auth/verify`）、通用 CLI 与 STDIO MCP 服务端（`kpctl`）以及聚合全套算子的伞状 Helm Chart（`charts/kp-cluster`）。 |
 
 ---
 
 ## 2. 独立集群 Operator 子项目（`*.scclabs.dev`）
 
-以下每个 Operator 均在独立仓库中维护并在 Kubernetes 执行面自治运行（对应 [charts/kp-cluster/values.yaml](../../charts/kp-cluster/values.yaml) 中的 `allowedAPIGroups`），由 `kp-apiserver` 在运行时动态发现：
+以下每个 Operator 均在独立仓库中维护并在 Kubernetes 执行面自治运行，同时作为 OCI Subchart 聚合于 [`charts/kp-cluster`](../../charts/kp-cluster/README.md)（对应 [charts/kp-cluster/values.yaml](../../charts/kp-cluster/values.yaml) 中的 `allowedAPIGroups` 与 `<subchart>.enabled`），并由 `kp-apiserver` 在运行时动态发现：
 
 | 子项目仓库 | API Group / CRD | 用途说明 |
 | --- | --- | --- |
-| [`scclabs/workspace`](https://github.com/scclabs/workspace) | `workspace.scclabs.dev/v1alpha1`（`Workspace`、`InstanceType`、`PublicDataset`、`StorageConfig`） | 编排多租户隔离命名空间、`ResourceQuota`/`LimitRange`、`CiliumNetworkPolicy`/`NetworkPolicy` 网络隔离、Kueue 队列体系（`ClusterQueue`、`LocalQueue`、`ResourceFlavor`、`Cohort`）、共享 RWX 存储与公共数据集。 |
-| [`scclabs/devbox`](https://github.com/scclabs/devbox) | `devbox.scclabs.dev/v1alpha1`（`DevBox`、`Environment`、`DevImage`） | 管理交互式 AI 容器开发环境，支持停止时通过 containerd 提交保存容器 rootfs 快照、PVC `subPath` 工作区持久化以及一次性基础镜像重基。 |
-| [`scclabs/sshgw`](https://github.com/scclabs/sshgw) | `sshgw.scclabs.dev/v1alpha1`（`SSHGateway`、`SSHRoute`） | 基于 `sshpiper` 为 DevBox 与训练工作负载提供多租户 SSH 反向代理入口，支持公钥鉴权、源 IP CIDR 访问控制列表与真实客户端 IP 保留（`externalTrafficPolicy: Local`）。 |
+| [`scclabs/workspace`](https://github.com/scclabs/workspace) | `workspace.scclabs.dev/v1alpha1`（`Workspace`、`ResourcePool`、`InstanceType`） | 编排多租户隔离命名空间、`ResourceQuota`/`LimitRange`、`CiliumNetworkPolicy`/`NetworkPolicy` 网络隔离、Kueue 队列体系（`ClusterQueue`、`LocalQueue`、`ResourceFlavor`、`Cohort`）、共享 RWX 存储与 `workspace-platform` 平台配置。 |
+| [`scclabs/devbox`](https://github.com/scclabs/devbox) | `devbox.scclabs.dev/v1alpha1`（`DevBox`、`DevBoxCommit`、`ImagePrewarm`） | 管理交互式 AI 容器开发环境，支持 OverlayFS 初始化启动、基于 containerd/BuildKit 的在线镜像快照提交（`DevBoxCommit`）、基础镜像无 GPU 预拉取（`ImagePrewarm`）及工作区持久化。 |
+| [`scclabs/sshgw`](https://github.com/scclabs/sshgw) | `sshgw.scclabs.dev/v1alpha1`（`SSHGatewayClass`、`SSHGateway`、`SSHRoute`） | 基于 `sshpiper` 为 DevBox 与训练工作负载提供多租户 SSH 反向代理入口，支持网关类型声明、公钥鉴权、源 IP CIDR 访问控制列表与真实客户端 IP 保留（`externalTrafficPolicy: Local`）。 |
 | [`scclabs/fileserver`](https://github.com/scclabs/fileserver) | `fileserver.scclabs.dev/v1alpha1`（`FileServer`） | 基于 `dufs` 按需将命名空间内 PVC 暴露为 HTTPS/WebDAV 文件服务，支持显式 `volumeMounts`/`subPath` 声明、外部前向鉴权与闲置自动缩容至 0。 |
 | [`scclabs/metering`](https://github.com/scclabs/metering) | `metering.scclabs.dev/v1alpha1`（`ResourceMeter`、`ResourceUsage`） | 计量 CPU、内存、GPU、RDMA 与 PVC 物理用量，支持确定性 UTC 小时窗口切片、KEP-753 原地扩缩容有效资源计算以及 Spot/Workspace 多维账单归属。 |
 | [`scclabs/trainjob`](https://github.com/scclabs/trainjob) | `trainjob.scclabs.dev/v1alpha1`（`TrainTask`、`TrainTaskGroup`、`BenchmarkSuite`） | 基于 Kubeflow Trainer v2 与 Kueue 成组调度编排分布式训练、Grid/Random 超参扫描与多机 NCCL 基准压测，提供故障自动重启、异常节点隔离与按运行段计量能力。 |

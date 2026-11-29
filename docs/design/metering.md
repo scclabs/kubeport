@@ -3,7 +3,7 @@
 - **API Group / Version**：`metering.scclabs.dev/v1alpha1`（仅包含单一不可变 **`UsageRecord`** + `UsageRecordStatus`；`modules/metering` 采集 Pods / Bound PVCs / `SandboxClaim` / 专属 `HTTPGateway` 与 `SSHGateway` 生成纯物理消耗流水，由无状态单集群 `kp-apiserver` 经 `GET /v1/metering` 与 `GET /v1/metering/records` 对外暴露，**零外部数据库、零商业定价依赖**）
 - **职责边界（单集群纯物理事实 vs 上层商业评级扣费）**：
   - **单集群底座极简契约**：`UsageRecord`、`GET /v1/metering` 与 `GET /v1/metering/records` **严格不含 `unitPrice`/`amount`/`currency` 价格或货币字段**，也**不内置定价表（原 `BillingRule` 已移出）或钱包（`WorkspaceWallet`）**——仅记录客观物理消耗事实并原样透传 `instanceType`、`resourcePool`、`billingMode` 与 `externalLabels`；
-  - **上层商业评级与欠费冻结**：费率匹配、增量去重扣费、余额扣减与参考行情同步由独立子项目 **[`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)** 承担；当上层认定欠费或违规时，可调用单集群 `POST /v1/workspaces/{ws}:suspend`（保留存储仅清零计算 Pod）执行强隔离冻结与 `:unsuspend` 恢复。
+  - **上层商业评级与欠费冻结**：费率匹配、增量去重扣费、余额扣减与参考行情同步由独立仓库 **[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md)** 承担；当上层认定欠费或违规时，可调用单集群 `POST /v1/workspaces/{ws}:suspend`（保留存储仅清零计算 Pod）执行强隔离冻结与 `:unsuspend` 恢复。
 
 ---
 
@@ -62,4 +62,4 @@ graph LR
 | `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | `from`、`to`、`metric`、`page_size`、`page_token` | **纯物理流水游标导出（`MeteringPage`）**：严格不含价格/金额字段，附带 `instanceType`、`resourcePool`、`billingMode` 与 `externalLabels`，专供 `kubeport-cloud` 及上层计费系统消费。 |
 | `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | `reason`（可选） | 工作空间级保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并在 `pkg/tenancy` 强制将 `hard["pods"]` 收紧为 `0`，**完整保留持久化存储配额与用户数据**。 |
 
-> **商业定价、钱包与发票结算**：已完整拆分并沉淀于独立子项目 [**`kubeport-cloud/`**](../../kubeport-cloud/docs/api-and-reconciliation.md)，由其后台 `ReconcileMetering` 增量去重拉取 `/v1/metering/records` 并对接 PostgreSQL 钱包与定价规则表完成商业结算。
+> **商业定价、钱包与发票结算**：已完整拆分并沉淀于独立仓库 [**`scclabs/kubeport-cloud`**](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md)，由其后台 `ReconcileMetering` 增量去重拉取 `/v1/metering/records` 并对接 PostgreSQL 钱包与定价规则表完成商业结算。

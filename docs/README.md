@@ -1,9 +1,9 @@
 # KubePort 文档中心导航索引
 
-欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库。本项目坚持**“极简单集群底座 (`./`) vs. 多集群商业控制面与控制台 (`../kubeport-cloud/`)”**的双层模块化演进原则：
+欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库。本项目坚持**“极简单集群底座 (`scclabs/kubeport`) vs. 多集群商业控制面与控制台 (`scclabs/kubeport-cloud`)”**的双层模块化演进原则：
 
 - **层 1 · 单集群底座 (`charts/kp-cluster` + 无状态 `kp-apiserver`，31 个 CRD)**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator 与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零中心联邦库、零反向隧道**即可提供 `/v1` REST API（OpenAPI 3.1）、内置零构建 **Cluster & OpenAPI Inspector**（`/` 与 `/docs`，便于单集群接口验证）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权、单一 `Workspace` 隔离、`spec.computeQuotas` 逻辑配额与内建 `ondemand`/`spot`（及 `subQueues`）队列、`ResourcePool` N+1 热备预留、`externalLabels` 透传、`:suspend` 保盘冻结，以及**零定价、纯物理的 `UsageRecord` 计量 Outbox**（`/v1/metering` & `/v1/metering/records`）；
-- **层 2 · 多集群商业控制面与 Web 控制台（独立子项目 [`kubeport-cloud/`](../kubeport-cloud/README.md)）**：多集群聚合与反向代理、统一账号/API Key/JWKS 身份签发与多租户 RBAC、工作空间内嵌钱包与子钱包划拨、公开云参考定价、按天保底配额 `ResourcePoolOrder`（幂等 `PATCH Workspace.spec.computeQuotas`）、增量去重扣费、OpenAI 兼容 AI Gateway（`/ai/v1`）与完整 **React Web 控制台**均已独立拆分至 `kubeport-cloud/` 维护，仅通过标准 REST API + 60 秒 JWT 与下层单集群对接；
+- **层 2 · 多集群商业控制面与 Web 控制台（独立仓库 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)）**：多集群聚合与反向代理、统一账号/API Key/JWKS 身份签发与多租户 RBAC、工作空间内嵌钱包与子钱包划拨、公开云参考定价、按天保底配额 `ResourcePoolOrder`（幂等 `PATCH Workspace.spec.computeQuotas`）、增量去重扣费、OpenAI 兼容 AI Gateway（`/ai/v1`）与完整 **React Web 控制台**均已独立拆分至 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud) 维护，仅通过标准 REST API + 60 秒 JWT 与下层单集群对接；
 - **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由无状态 `kp-apiserver` 以自身最小权限 ServiceAccount 驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**。
 
 ## 1. 按读者角色推荐阅读路线
@@ -16,8 +16,8 @@
   1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [API Server 与客户端设计 (`apiserver` & `kpctl`)](./design/apiserver-and-clients.md)
 - **算法工程师与 AI Agent 开发者**：
   1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [工作空间、算力池与队列](./user-guide/workspace-and-resources.md) $\rightarrow$ 3. [交互式开发机 (`DevBox`)](./user-guide/devbox.md) $\rightarrow$ 4. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 5. [推理服务部署与弹性伸缩](./user-guide/inference.md) $\rightarrow$ 6. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
-- **多集群商业控制面与控制台团队（[`kubeport-cloud/`](../kubeport-cloud/README.md)）**：
-  1. [`kubeport-cloud` 架构设计](../kubeport-cloud/docs/architecture.md) $\rightarrow$ 2. [Huma OpenAPI 接口与故障一致性模型](../kubeport-cloud/docs/api-and-reconciliation.md) $\rightarrow$ 3. [AI Gateway 与按 Token 计费结算设计](../kubeport-cloud/docs/ai-gateway.md)
+- **多集群商业控制面与控制台团队（[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)）**：
+  1. [`kubeport-cloud` 架构设计](https://github.com/scclabs/kubeport-cloud/blob/main/docs/architecture.md) $\rightarrow$ 2. [Huma OpenAPI 接口与故障一致性模型](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md) $\rightarrow$ 3. [AI Gateway 与按 Token 计费结算设计](https://github.com/scclabs/kubeport-cloud/blob/main/docs/ai-gateway.md)
 
 ## 2. 总体架构、安全与部署运维指南
 
@@ -54,7 +54,7 @@
 | **配套底座** | [镜像船坞与构建设计 (`modules/image`)](./design/image.md) | 主空间统一提交的五模 `ImageBuild`（`BuildKit`/`Snapshot`/`Import`/`Commit`/`BaseImageScript`）、集群级 `ImageRegistry` + 空间级 `ImageRepository`、Harbor 配额与级联 GC、节点预热 `ClusterImage` |
 | **配套底座** | [模型与数据集目录设计 (`modules/catalog`)](./design/catalog.md) | 不可变版本目录与校验字段、公共资产跨空间只读共享、物化条件追踪与防碎片调度 |
 | **配套底座** | [网络与对外服务网关设计 (`modules/gateway`)](./design/gateway-and-network.md) | 共享/专属 `SSHGateway` & `HTTPGateway`、端口映射 `SSHRoute` + `pkg/sshacl` ACL、七层 [Gateway API](https://gateway-api.sigs.k8s.io/) `GatewayRoute`（`/v1/auth/verify`）、`NetworkAccessPolicy` 与静态 `kp-fileagent` |
-| **配套底座** | [资源计量设计 (`modules/metering`)](./design/metering.md) | 单集群不可变物理 `UsageRecord` + `UsageRecordStatus`（覆盖 `gpu-hour`/`cpu-hour`/`storage-gib-hour`/`sandbox-second`/`gateway-hour` 与零 `float64`，严格零定价；商业定价与扣费由 [`kubeport-cloud`](../kubeport-cloud/README.md) 承担） |
-| **API Server 与客户端** | [API Server 与客户端设计 (`apiserver/` & `cli/`)](./design/apiserver-and-clients.md) | **零库无状态单集群网关 + 内置 Inspector**：Trusted JWKS + API Key 认证、最小权限 ServiceAccount 代理、Ed25519 STS、24h 内存幂等缓存、内置 `/` & `/docs` Inspector 及 `kpctl`/MCP（完整 React 控制台归属 [`kubeport-cloud`](../kubeport-cloud/README.md)） |
+| **配套底座** | [资源计量设计 (`modules/metering`)](./design/metering.md) | 单集群不可变物理 `UsageRecord` + `UsageRecordStatus`（覆盖 `gpu-hour`/`cpu-hour`/`storage-gib-hour`/`sandbox-second`/`gateway-hour` 与零 `float64`，严格零定价；商业定价与扣费由 [`kubeport-cloud`](https://github.com/scclabs/kubeport-cloud) 承担） |
+| **API Server 与客户端** | [API Server 与客户端设计 (`apiserver/` & `cli/`)](./design/apiserver-and-clients.md) | **零库无状态单集群网关 + 内置 Inspector**：Trusted JWKS + API Key 认证、最小权限 ServiceAccount 代理、Ed25519 STS、24h 内存幂等缓存、内置 `/` & `/docs` Inspector 及 `kpctl`/MCP（完整 React 控制台归属 [`kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)） |
 | **实验前瞻** | [实验性：后训练强化学习架构设计 (`modules/rl`)](./design/experimental-rl.md) | Rollout + Sandbox Env + Trainer 三角色协同、权重同步契约、`preemptible` 抢占式混部与规划中的多角色联合准入防死锁 |
 | **实验前瞻** | [实验性：高密度安全沙箱架构设计 (`modules/sandbox`)](./design/experimental-sandbox.md) | gVisor/Kata 常驻温池、CAS 原子申领与用完即毁、`template-hash` 注解滚动刷新与规划中 `sandbox-agent` 守护演进 |

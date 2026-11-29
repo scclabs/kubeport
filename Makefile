@@ -88,14 +88,6 @@ build: ## Build every binary into bin/.
 		CGO_ENABLED=0 $(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; \
 	done
 
-.PHONY: cloud-build
-cloud-build: ## Build kubeport-cloud binary and console bundle (subproject).
-	$(MAKE) -C kubeport-cloud build
-
-.PHONY: cloud-test
-cloud-test: ## Run kubeport-cloud Go and frontend tests (subproject).
-	$(MAKE) -C kubeport-cloud test
-
 .PHONY: run-apiserver
 run-apiserver: ## Run kp-apiserver locally.
 	$(GO) run ./cmd/kp-apiserver $(APISERVER_ARGS)

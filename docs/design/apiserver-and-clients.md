@@ -1,14 +1,14 @@
 # API Server 与客户端设计（`apiserver/` & `cli/`）
 
-> **架构基线（极简无状态单集群 API Server + 独立多集群商业控制面 `kubeport-cloud/`）**：
+> **架构基线（极简无状态单集群 API Server + 独立多集群商业控制面 `scclabs/kubeport-cloud`）**：
 > - 随算力集群部署的无状态 `kp-apiserver` + 集群内 11 个自治 Operators（`charts/kp-cluster` · **31 个 CRD**）+ API Key / **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）+ 最小权限 ServiceAccount + 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库、零商业钱包/定价/用户 Secret、零反向隧道**；
-> - **开发调试与轻量单集群界面**：默认内嵌零构建 **Cluster & OpenAPI 3.1 Inspector**（`GET /` 与 `GET /docs`，无 `node_modules` 依赖），供人类在开发验证阶段直接交互调试接口；完整多租户 **React Web 控制台**与多集群商业管理已抽离至独立子项目 **[`kubeport-cloud/`](../../kubeport-cloud/README.md)**。
+> - **开发调试与轻量单集群界面**：默认内嵌零构建 **Cluster & OpenAPI 3.1 Inspector**（`GET /` 与 `GET /docs`，无 `node_modules` 依赖），供人类在开发验证阶段直接交互调试接口；完整多租户 **React Web 控制台**与多集群商业管理已抽离至独立仓库 **[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)**。
 > - **纯物理对外契约**：统一暴露 Google AIP `/v1` RESTful JSON + OpenAPI 3.1、15 分钟 Ed25519 STS 令牌、`externalLabels` 透传以及**零定价纯物理计量（`/v1/metering` 与 `/v1/metering/records`）**。
 
 - **核心组件**：
   - `cmd/kp-apiserver`：多副本无状态单集群 REST API Server 与内置 `/` & `/docs` Inspector（通过 `charts/kp-cluster` `--set api.enabled=true` 部署，可 `--enable-console=false` 关闭 Inspector 仅提供无头 REST API）；
   - `cli/`（`cmd/kpctl` 命令行与内置 MCP Server，支持 `kpctl config set-context / use-context` 在多个独立单集群或 `kp-cloud` 间切换）；
-  - **独立 Web 控制台与商业控制面**：见同仓嵌套子项目 [`kubeport-cloud/web`](../../kubeport-cloud/web) 与 [`kubeport-cloud/`](../../kubeport-cloud/README.md)。
+  - **独立 Web 控制台与商业控制面**：见独立仓库 [`scclabs/kubeport-cloud/web`](https://github.com/scclabs/kubeport-cloud/tree/main/web) 与 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)。
 - **核心架构定位（平台唯一对外集成入口）**：
   - **私有化终端用户、内部研发团队与上层公有云产品后端统一且仅通过 `kp-apiserver` 暴露的 Google AIP `/v1` RESTful JSON + OpenAPI 3.1 接口对接**（不提供 gRPC / ConnectRPC，底层 K8s Operator 与 CRD 不对外开放直连），同时持短效 Ed25519 STS 令牌直连边缘数据面；
   - `kp-apiserver` 严守**“零外部数据库、单一 `Workspace` 隔离、`UsageRecord` 纯物理计量零定价、大带宽数据流不经 API Server”**的工程边界。
@@ -58,7 +58,7 @@ graph TB
 
 1. **单集群语义控制面（`apiserver/apiserver.go`）**：`kp-apiserver` 直接使用集群内 `InClusterConfig`（或本地 kubeconfig）连接当前唯一算力集群（默认名 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `gpu-bj-1`），通过 `GET /v1/overview` 与 `GET /v1/inventory` 对外提供集群概览与实时离散库存。
 2. **单一 `Workspace` 物理隔离**：
-   - `Workspace` 是集群内的物理租户与资源配额隔离边界（支持 Namespace、`ResourceQuota`、`kp-ws-baseline-ingress`、统一根 `Cohort` `root-gpu-pool` 借用与 `spec.suspend` 保盘冻结），而多租户用户、角色与权限控制统一上收至 [`kubeport-cloud/`](../../kubeport-cloud/README.md)。
+   - `Workspace` 是集群内的物理租户与资源配额隔离边界（支持 Namespace、`ResourceQuota`、`kp-ws-baseline-ingress`、统一根 `Cohort` `root-gpu-pool` 借用与 `spec.suspend` 保盘冻结），而多租户用户、角色与权限控制统一上收至 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)。
 3. **产品无关技术原语**：
    - **可配置品牌与 CLI 提示**：通过 `--brand-name` / `KP_APISERVER_BRAND_NAME` 与 `--cli-binary` / `KP_APISERVER_CLI_BINARY` 定制标识（`GET /v1/version` 返回 `brand` 字段，错误提示自动使用定制 CLI 名称）；
    - **不透明业务标签透传（`externalLabels`）**：创建/更新 `Workspace` 与工作负载时可写入任意 `externalLabels`，在列表、详情及计量流水 `UsageRecord` 中原样透传；
@@ -83,4 +83,4 @@ graph TB
 ### 3.2 内置 Cluster & OpenAPI Inspector（`/` & `/docs`）与独立控制台
 
 - **单集群开发调试零构建 Inspector**：`kp-apiserver` 内嵌单页原生 HTML 应用（`apiserver/server/inspector.html`），无需 Node/Bun 构建也不拉取任何外部 CDN，启动 `--enable-console=true` 后即可直接在浏览器打开 `/` 或 `/docs` 完成单集群登录凭证校验、实时节点/库存浏览、`UsageRecord` 物理流水查看与 OpenAPI 3.1 接口调试；
-- **生产多集群 React Web 控制台**：面向多集群统一入口、工作空间内钱包、包节点购买资源组、账号管理与定价规则维护的完整 React 控制台位于独立子项目 **[`kubeport-cloud/web`](../../kubeport-cloud/web)**，由 `kp-cloud` 托管并经 60 秒委派 JWT 与任意数量的 `kp-apiserver` 协同工作。
+- **生产多集群 React Web 控制台**：面向多集群统一入口、工作空间内钱包、包节点购买资源组、账号管理与定价规则维护的完整 React 控制台位于独立仓库 **[`scclabs/kubeport-cloud/web`](https://github.com/scclabs/kubeport-cloud/tree/main/web)**，由 `kp-cloud` 托管并经 60 秒委派 JWT 与任意数量的 `kp-apiserver` 协同工作。

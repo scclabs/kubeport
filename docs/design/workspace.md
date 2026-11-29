@@ -31,7 +31,7 @@ modules/workspace/
 
 ## 2. 单一 `Workspace` 物理隔离边界
 
-`Workspace`（Cluster-Scoped）是 KubePort 唯一的租户与项目隔离边界（多租户用户、角色与成员授权由上层 [`kubeport-cloud/`](../../kubeport-cloud/README.md) 统一管理，单集群底座仅专注物理隔离与配额边界）：
+`Workspace`（Cluster-Scoped）是 KubePort 唯一的租户与项目隔离边界（多租户用户、角色与成员授权由上层 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud) 统一管理，单集群底座仅专注物理隔离与配额边界）：
 
 1. **运行时与构建命名空间投影**：`WorkspaceReconciler` 1:1 物化工作空间命名空间 `{name}`（携带 `workspace.scclabs.dev/name` 标签，通过 `wellknown.WorkspaceNamespace` 解析）并附加 finalizer，确保命名空间下托管对象全部清理后才放行删除。
 2. **物理配额上限与保盘冻结（`:suspend` / `:unsuspend`）**：

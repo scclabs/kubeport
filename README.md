@@ -15,15 +15,15 @@
    - 11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator 负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；
    - SSH、在线推理、流式文件与日志/指标大带宽流量直连集群边缘网关，旁路 API Server 零中转瓶颈。
 
-## 多集群商业控制面与 Web 控制台子项目（[`kubeport-cloud/`](./kubeport-cloud/README.md)）
+## 多集群商业控制面与 Web 控制台（[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)）
 
-多集群聚合、完整商业计费系统与完整版 React 管理控制台已彻底解耦并独立沉淀为子项目 **[`kubeport-cloud/`](./kubeport-cloud/README.md)**（独立 Go Module：`github.com/scclabs/kubeport/kubeport-cloud`，基于 `chi/v5` + `Huma v2` + PostgreSQL，仅向下引入本仓库 `apis/` 契约并经 REST 对接单集群 `kp-apiserver`）：
+多集群聚合、完整商业计费系统与完整版 React 管理控制台已彻底解耦并独立至仓库 **[`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)**（独立 Go Module：`github.com/scclabs/kubeport-cloud`，基于 `chi/v5` + `Huma v2` + PostgreSQL，仅向下引入本仓库 `apis/` 契约并经 REST 对接单集群 `kp-apiserver`）：
 
 - **统一 IAM 与 Ed25519 JWKS 委派**：集中账号/API Key 管理，签发 60 秒委派 JWT 直通多个单集群 `kp-apiserver`（零反向隧道）；
 - **多集群聚合与透传代理**：集群注册与 `/v1/overview`、`/v1/inventory` 扇出聚合，`X-Kubeport-Cluster` 多集群透传代理；
-- **工作空间内嵌钱包 + GPU 保底配额订购 + AI Gateway**：`Workspace` 嵌入式主钱包与成员子钱包划拨（`:transfer`）、公开云行情定价与增量去重扣费、`ResourcePoolOrder` 按天 GPU 保底配额下单（幂等 `PATCH Workspace.spec.computeQuotas`）、OpenAI 兼容 AI Gateway（`/ai/v1` + 按 Token 结算）以及完整 **React Web 控制台（[`kubeport-cloud/web`](./kubeport-cloud/web)）**。
+- **工作空间内嵌钱包 + GPU 保底配额订购 + AI Gateway**：`Workspace` 嵌入式主钱包与成员子钱包划拨（`:transfer`）、公开云行情定价与增量去重扣费、`ResourcePoolOrder` 按天 GPU 保底配额下单（幂等 `PATCH Workspace.spec.computeQuotas`）、OpenAI 兼容 AI Gateway（`/ai/v1` + 按 Token 结算）以及完整 **React Web 控制台（[`kubeport-cloud/web`](https://github.com/scclabs/kubeport-cloud/tree/main/web)）**。
 
-> 详见子项目文档：[`kubeport-cloud/README.md`](./kubeport-cloud/README.md) · [`kubeport-cloud/docs/architecture.md`](./kubeport-cloud/docs/architecture.md) · [`kubeport-cloud/docs/api-and-reconciliation.md`](./kubeport-cloud/docs/api-and-reconciliation.md) · [`kubeport-cloud/docs/ai-gateway.md`](./kubeport-cloud/docs/ai-gateway.md)
+> 详见独立仓库文档：[`README.md`](https://github.com/scclabs/kubeport-cloud/blob/main/README.md) · [`docs/architecture.md`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/architecture.md) · [`docs/api-and-reconciliation.md`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md) · [`docs/ai-gateway.md`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/ai-gateway.md)
 
 ## 模块全景与演进成熟度
 

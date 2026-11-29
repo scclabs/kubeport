@@ -4,8 +4,8 @@
 # Three go-side tiers, each in its own job so they fail independently and the
 # fast ones finish first:
 #
-#   go / apis / lint / web   compile, unit tests, generated-file drift, arch
-#                            firewall, console typecheck. No cluster.
+#   go / apis / lint         compile, unit tests, generated-file drift, arch
+#                            firewall. No cluster.
 #   integration              envtest: a real kube-apiserver+etcd with the CRDs
 #                            the chart ships. Cluster, but no kubelet and no
 #                            RBAC enforcement — hence the tier below.
@@ -269,35 +269,3 @@ jobs:
             /tmp/e2e.log
             /tmp/diagnostics.log
           retention-days: 7
-
-  kubeport-cloud:
-    name: cloud control plane & console
-    runs-on: bz1
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: kubeport-cloud/go.mod
-          cache: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - name: go vet, test, and build
-        working-directory: kubeport-cloud
-        run: |
-          go vet ./...
-          go test ./...
-          go build ./cmd/kp-cloud
-      - name: web install
-        working-directory: kubeport-cloud/web
-        run: bun install --frozen-lockfile
-      - name: web typecheck
-        working-directory: kubeport-cloud/web
-        run: bun run --bun tsc --noEmit
-      - name: web test
-        working-directory: kubeport-cloud/web
-        run: bun test
-      - name: web build
-        working-directory: kubeport-cloud/web
-        run: bun run build

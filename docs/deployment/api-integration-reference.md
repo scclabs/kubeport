@@ -5,7 +5,7 @@
 > **接口边界与单集群契约说明**：
 > - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1` HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json` 及零构建开发调试 `/` & `/docs` Inspector，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、**31 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
-> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、31 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/v1/workspaces/{workspace}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）。用户管理、商业钱包、定价与保底配额订单见 [`kubeport-cloud/`](../../kubeport-cloud/README.md)。
+> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、31 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/v1/workspaces/{workspace}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）。用户管理、商业钱包、定价与保底配额订单见 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud)。
 
 ---
 
@@ -72,7 +72,7 @@
 | `GET\|POST /v1/auth/verify` | 已认证主体 | 边缘网关（如 Envoy `SecurityPolicy`）转发鉴权端点：校验凭证及可选 `workspace` 成员资格（通过返回 `200`，附带身份响应头）。 |
 | `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发 15 分钟短效 Ed25519 STS JWT（参数 `workspace`、`kind`、`name`、`uid`、`scope`、`audience`、`ttl_seconds`）。 |
 | `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`）。 |
-| `POST /v1/apply` | 集群写入凭证（上层 RBAC 由 `kubeport-cloud` 裁决） | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON 并校验目标 `workspace` 物理归属。用户账号/角色与 API Key 集中管理请见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。 |
+| `POST /v1/apply` | 集群写入凭证（上层 RBAC 由 `kubeport-cloud` 裁决） | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON 并校验目标 `workspace` 物理归属。用户账号/角色与 API Key 集中管理请见 [`scclabs/kubeport-cloud`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md)。 |
 
 ---
 
@@ -194,7 +194,7 @@ Content-Type: application/json
 }
 ```
 
-> 商业用户、空间钱包充值、公开云定价与资源组按天订购接口，请参考 [`kubeport-cloud/docs/api-and-reconciliation.md`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
+> 商业用户、空间钱包充值、公开云定价与资源组按天订购接口，请参考 [`kubeport-cloud/docs/api-and-reconciliation.md`](https://github.com/scclabs/kubeport-cloud/blob/main/docs/api-and-reconciliation.md)。
 
 ### 3.2 创建 `DevBox` 与固化镜像（`:commitImage`）
 

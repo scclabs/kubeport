@@ -20,7 +20,7 @@ jobs:
 
   images:
     needs: ci
-    runs-on: bz1
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +59,7 @@ jobs:
 
   binaries:
     needs: ci
-    runs-on: bz1
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -101,7 +101,7 @@ jobs:
             dist/checksums.txt
 
   charts:
-    runs-on: bz1
+    runs-on: ubuntu-latest
     needs: [images]
     steps:
       - uses: actions/checkout@v4

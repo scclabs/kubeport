@@ -10,7 +10,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys \
   --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.0 \
+  --version 0.2.1 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -23,7 +23,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.0 \
+  --version 0.2.1 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \

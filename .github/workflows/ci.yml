@@ -10,9 +10,6 @@ permissions:
   contents: read
   packages: read
 
-env:
-  GOPRIVATE: github.com/scclabs/*
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -20,7 +17,7 @@ concurrency:
 jobs:
   go:
     name: build + unit
-    runs-on: bz1
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +35,7 @@ jobs:
         run: make test
 
   lint:
-    runs-on: bz1
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +54,7 @@ jobs:
         run: make lint
 
   helm:
-    runs-on: bz1
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

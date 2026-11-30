@@ -37,7 +37,6 @@ kpctl infer scale qwen --replicas 2
 kpctl usage --group-by workload
 kpctl diagnose devbox/pt-dev
 
-# 7. 集群管理员 raw 透传与 Agent STDIO MCP 服务
-kpctl raw get pods -n team-a
+# 7. Agent STDIO MCP 服务（仅领域工具）
 KP_AGENT=1 kpctl mcp serve
 ```

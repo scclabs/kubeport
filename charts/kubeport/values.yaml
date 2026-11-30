@@ -18,8 +18,9 @@ image:
   pullPolicy: IfNotPresent
 
 # 无状态单集群 REST API 网关与内嵌 OpenAPI 3.1 Inspector（kp-apiserver）。
-# 运行时动态发现集群 CRD 与 OpenAPI v3 Schema，零外部数据库依赖地对外提供
-# /v1/* REST 接口、Ed25519 STS + JWKS、kpctl 服务端以及 Web Inspector。
+# 对外只提供由 pkg/domain/v1 DTO 静态生成的强类型 Domain API；CRD Discovery
+# 仅用于能力探测。零外部数据库依赖地提供 /v1/* REST 接口、Ed25519 STS + JWKS、
+# kpctl 服务端以及 Web Inspector。
 api:
   enabled: true
   # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
@@ -34,8 +35,6 @@ api:
   region: ""
   # 设为 false 可关闭内嵌 / 与 /docs Web Inspector，仅保留纯 API 网关模式。
   enableConsole: true
-  # 设为 true 可允许通过 kp-apiserver 直接创建、Patch 或 Apply 裸 Pod（默认关闭并拒绝）。
-  allowRawPods: false
   # 多副本运行时启用 Lease 选主协调器。
   leaderElect: true
   # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
@@ -44,26 +43,49 @@ api:
   # 可选：覆盖默认块存储类与默认镜像仓库前缀。
   defaultStorageClass: ""
   defaultRegistry: ""
-  # 声明允许通过动态发现暴露并授予 kp-apiserver ClusterRole 的非敏感 API Group。
-  # 严禁在此包含 secrets 或 rbac.authorization.k8s.io。
+  # RBAC 采用"领域写 + 只读下游"的最小权限模型，严禁包含 secrets 或
+  # rbac.authorization.k8s.io。writeResources 与 writeAPIGroups 共同决定
+  # kp-apiserver 通过分权 SSA 实际写入的领域资源；readOnlyAPIGroups 仅授予
+  # get/list/watch，用于状态投影、槽位计算与诊断。
   rbac:
-    allowedAPIGroups:
+    writeAPIGroups:
       - workspace.scclabs.dev
       - devbox.scclabs.dev
       - sshgw.scclabs.dev
       - fileserver.scclabs.dev
-      - metering.scclabs.dev
-      - trainjob.scclabs.dev
       - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
+      - trainjob.scclabs.dev
       - infer.scclabs.dev
-      - voltrash.scclabs.dev
+    writeResources:
+      - workspaces
+      - devboxes
+      - devboxcommits
+      - imageprewarms
+      - sshroutes
+      - fileservers
+      - imagebuilds
+      - modelartifacts
+      - modelcaches
+      - modelexports
+      - traintasks
+      - traintaskgroups
+      - benchmarksuites
+      - inferenceservices
+      - modelroutes
+      - tokenratelimitpolicies
+      - lorabindings
+      - rolloutchannels
+    readOnlyAPIGroups:
+      - workspace.scclabs.dev
+      - devbox.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io
       - leaderworkerset.x-k8s.io
       - inference.networking.k8s.io
       - gateway.networking.k8s.io
+      - metering.scclabs.dev
       - apps
       - batch
   # 静态 API Key Secret 引用配置。

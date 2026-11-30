@@ -59,17 +59,17 @@ func NewRoot(attrs *ui.Attributes) *cobra.Command {
 		Use:   "kpctl",
 		Short: "kubeport stateless Kubernetes & AI workload CLI",
 		Long: strings.TrimSpace(`
-kpctl drives a Kubernetes cluster through kp-apiserver (and switches between
-clusters with named contexts) using dynamic CRD + OpenAPI v3 discovery for core
-objects and any installed AI/ML operators.
+kpctl drives a Kubernetes cluster through kp-apiserver's strongly typed domain
+API (and switches between clusters with named contexts). There is no generic
+collection, bare-Pod, or multi-document apply surface: every write goes through
+a product-domain command.
 
 Machine mode: every command accepts -o json|yaml|jsonl and honors KP_AGENT=1,
 which disables colour, spinners and every y/N prompt. Failures print a
 structured object on stderr: {"code","message","hint","retryable"}.
 
-Schema: 'kpctl kinds' lists core and discovered CRDs, 'kpctl schema KIND' prints
-a kind's OpenAPI v3 schema and example manifest, and any command accepts
---help-json to print its exact flag types, defaults, enums and required markers.
+Every command accepts --help-json to print its exact flag types, defaults,
+enums and required markers.
 `),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -110,18 +110,11 @@ a kind's OpenAPI v3 schema and example manifest, and any command accepts
 		cmd.NewInferCommand(attrs),
 		cmd.NewUsageCommand(attrs),
 		cmd.NewDiagnoseCommand(attrs),
-		cmd.NewRawCommand(attrs),
 		cmd.NewAuthCommand(attrs),
 		cmd.NewConfigCommand(attrs),
 		cmd.NewClusterCommand(attrs),
-		cmd.NewGetCommand(attrs),
-		cmd.NewDescribeCommand(attrs),
-		cmd.NewDeleteCommand(attrs),
-		cmd.NewApplyCommand(attrs),
 		cmd.NewLogsCommand(attrs),
 		cmd.NewExecCommand(attrs),
-		NewKindsCommand(attrs),
-		NewSchemaCommand(attrs),
 		NewMCPCommand(attrs),
 		cmd.NewVersionCommand(attrs),
 	)

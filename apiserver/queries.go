@@ -17,79 +17,97 @@ package apiserver
 import (
 	"context"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-type kindItem struct {
-	Name          string   `json:"name"`
-	Kind          string   `json:"kind"`
-	Group         string   `json:"group"`
-	Version       string   `json:"version"`
-	Plural        string   `json:"plural"`
-	Namespaced    bool     `json:"namespaced"`
-	ClusterScoped bool     `json:"clusterScoped"`
-	APIResource   string   `json:"apiResource"`
-	Aliases       []string `json:"aliases,omitempty"`
-	ReadOnly      bool     `json:"readOnly,omitempty"`
-	BuiltIn       bool     `json:"builtIn,omitempty"`
+// domainCountGVRs lists every composed domain collection surfaced by the
+// overview endpoints. Counting reads the shared informer cache only.
+var domainCountGVRs = []struct {
+	key string
+	gvr schema.GroupVersionResource
+}{
+	{"devboxes", cache.GVRDevBoxes},
+	{"imagebuilds", cache.GVRImageBuilds},
+	{"models", cache.GVRModelArtifacts},
+	{"traintasks", cache.GVRTrainTasks},
+	{"traintaskgroups", cache.GVRTrainTaskGroups},
+	{"benchmarks", cache.GVRBenchmarkSuites},
+	{"inferenceservices", cache.GVRInferenceSvcs},
 }
 
-func kindItems(cat *kinds.Catalog) []kindItem {
-	all := cat.All()
-	items := make([]kindItem, 0, len(all))
-	for i := range all {
-		k := &all[i]
-		items = append(items, kindItem{
-			Name:          k.Name,
-			Kind:          k.Kind,
-			Group:         k.Group,
-			Version:       k.Version,
-			Plural:        k.Plural,
-			Namespaced:    k.Namespaced,
-			ClusterScoped: k.ClusterScoped,
-			APIResource:   k.APIResource(),
-			Aliases:       k.Aliases,
-			ReadOnly:      k.ReadOnly,
-			BuiltIn:       k.BuiltIn,
-		})
-	}
-	return items
-}
-
-type clusterView struct {
-	Cluster string         `json:"cluster"`
-	Ready   bool           `json:"ready"`
-	Objects map[string]any `json:"objects,omitempty"`
-	Error   string         `json:"error,omitempty"`
-}
-
-type namespaceSummary struct {
-	Namespace string        `json:"namespace"`
-	Workspace string        `json:"workspace,omitempty"`
-	Clusters  []clusterView `json:"clusters"`
-}
-
-func (s *Server) namespaceSummaryOf(ctx context.Context, ns string) *namespaceSummary {
-	view := clusterView{Cluster: s.cfg.ClusterName, Ready: true}
-	sc, err := s.scope(ctx, s.cfg.ClusterName)
-	if err != nil {
-		view.Error = err.Error()
-	} else {
-		counts := map[string]any{}
-		all := s.kinds.All()
-		for i := range all {
-			k := &all[i]
-			if !k.Namespaced {
-				continue
-			}
-			res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
-			if list, listErr := res.List(ctx, metav1.ListOptions{Limit: 500}); listErr == nil {
-				counts[k.Plural] = len(list.Items)
-			}
+func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
+	counts := make(map[string]int, len(domainCountGVRs))
+	for _, entry := range domainCountGVRs {
+		items, err := s.cache.List(ctx, entry.gvr, ns)
+		if err != nil {
+			continue
 		}
-		view.Objects = counts
+		counts[entry.key] = len(items)
 	}
-	return &namespaceSummary{Namespace: ns, Workspace: ns, Clusters: []clusterView{view}}
+	return counts
+}
+
+func (s *Server) volumeCount(ctx context.Context, ns string) int {
+	pvcs, err := s.cache.List(ctx, cache.GVRPVCs, ns)
+	if err != nil {
+		return 0
+	}
+	active := 0
+	for i := range pvcs {
+		if !compiler.IsTrashedPVC(&pvcs[i]) && !compiler.IsInternalOrSystemPVC(&pvcs[i]) {
+			active++
+		}
+	}
+	return active
+}
+
+func (s *Server) countNamespaces(ctx context.Context) int {
+	items, err := s.cache.List(ctx, cache.GVRNamespaces, "")
+	if err != nil {
+		return 0
+	}
+	return len(items)
+}
+
+func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string) map[string]int {
+	if ns == "" && !p.AllowsNamespace("*") {
+		return nil
+	}
+	pods, err := s.cache.List(ctx, cache.GVRPods, ns)
+	if err != nil {
+		return nil
+	}
+	running := 0
+	for i := range pods {
+		if pods[i].GetDeletionTimestamp() != nil {
+			continue
+		}
+		phase, _ := unstructuredNestedString(pods[i].Object, "status", "phase")
+		if phase == "Running" {
+			running++
+		}
+	}
+	return map[string]int{"running": running, "total": len(pods)}
+}
+
+// unstructuredNestedString is a tiny local reader so the overview helpers keep
+// zero dependency on client-go typed structs.
+func unstructuredNestedString(obj map[string]any, fields ...string) (value string, found bool) {
+	cur := any(obj)
+	for _, field := range fields {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		cur, ok = m[field]
+		if !ok {
+			return "", false
+		}
+	}
+	s, ok := cur.(string)
+	return s, ok
 }

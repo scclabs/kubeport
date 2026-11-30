@@ -383,6 +383,19 @@ type ModelCacheRequest struct {
 	PVCName             string `json:"pvcName,omitempty"`
 }
 
+// ModelRegisterRequest registers an externally published OCI/ModelPack artifact
+// so it can be cached, mounted, and referenced like an exported artifact.
+type ModelRegisterRequest struct {
+	Name           string            `json:"name"`
+	Repository     string            `json:"repository"`
+	VersionTag     string            `json:"versionTag,omitempty"`
+	OCIDigest      string            `json:"ociDigest"`
+	ArtifactType   string            `json:"artifactType,omitempty" enum:"FullWeight,LoRAAdapter,DraftModel"`
+	Stage          string            `json:"stage,omitempty" enum:"Staging,Verified,Production"`
+	Description    string            `json:"description,omitempty"`
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+}
+
 // ModelExportRequest archives files from a PVC volume into ModelHub OCI registry.
 type ModelExportRequest struct {
 	Name             string            `json:"name,omitempty"`
@@ -486,19 +499,28 @@ type TrainTaskGroupCreateRequest struct {
 	ExternalLabels map[string]string       `json:"externalLabels,omitempty"`
 }
 
+// TrainTaskTrialView summarizes one child trial of a TrainTaskGroup sweep.
+type TrainTaskTrialView struct {
+	Name         string `json:"name"`
+	Phase        string `json:"phase,omitempty"`
+	DesiredState string `json:"desiredState,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
 // TrainTaskGroupView projects a TrainTaskGroup CR.
 type TrainTaskGroupView struct {
-	Name           string            `json:"name"`
-	Namespace      string            `json:"namespace"`
-	Phase          string            `json:"phase,omitempty"`
-	TotalTasks     int               `json:"totalTasks,omitempty"`
-	RunningTasks   int               `json:"runningTasks,omitempty"`
-	SucceededTasks int               `json:"succeededTasks,omitempty"`
-	FailedTasks    int               `json:"failedTasks,omitempty"`
-	QueuedTasks    int               `json:"queuedTasks,omitempty"`
-	Conditions     []ConditionView   `json:"conditions,omitempty"`
-	CreatedAt      string            `json:"createdAt,omitempty"`
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+	Name           string               `json:"name"`
+	Namespace      string               `json:"namespace"`
+	Phase          string               `json:"phase,omitempty"`
+	TotalTasks     int                  `json:"totalTasks,omitempty"`
+	RunningTasks   int                  `json:"runningTasks,omitempty"`
+	SucceededTasks int                  `json:"succeededTasks,omitempty"`
+	FailedTasks    int                  `json:"failedTasks,omitempty"`
+	QueuedTasks    int                  `json:"queuedTasks,omitempty"`
+	Conditions     []ConditionView      `json:"conditions,omitempty"`
+	Trials         []TrainTaskTrialView `json:"trials,omitempty"`
+	CreatedAt      string               `json:"createdAt,omitempty"`
+	ExternalLabels map[string]string    `json:"externalLabels,omitempty"`
 }
 
 // BenchmarkCreateRequest submits a BenchmarkSuite with optional preset defaults.

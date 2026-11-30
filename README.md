@@ -2,7 +2,7 @@
 
 **KubePort** 是一套面向云原生 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` 与 `/docs`），以及面向开发者与 AI Agent 的 CLI / MCP 客户端（`kpctl`）。
 
-`kp-apiserver` 在**零编译期算子代码耦合**的前提下，通过 Kubernetes Discovery / OpenAPI v3、SharedInformer 缓存与纯函数领域编译器（`pkg/domain/compiler`），向上提供**能力自适应、开箱即用**的领域编排 API，同时对集群管理员保留完整动态 CRD 发现与 `/v1/raw/...` 逃生通道。
+`kp-apiserver` 在**零编译期算子代码耦合**的前提下，通过 SharedInformer 缓存与纯函数领域编译器（`pkg/domain/compiler`），向上提供**能力自适应、开箱即用**的强类型 Domain API。对外契约是唯一且确定性的：不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply。
 
 ## 架构概览
 
@@ -11,12 +11,12 @@
   - **单命令多资源组合**：自动将 `InstanceType` 物理规格与 `ResourcePool` 调度约束展开至 `DevBox` / `TrainTask` / `InferenceService`；`Volume` 生命周期自动联动维护 `FileServer/default` 与回收站软删保留期；`DevBox`（`--ssh`）自动投影 `SSHRoute`；`InferenceService` 一次性编排主推理工作负载、`ModelRoute`、`TokenRateLimitPolicy` 与 `LoRABinding`。
   - **分权 Server-Side Apply（`apiserver/ssa`）与自愈（`apiserver/reconciler`）**：按独立 `fieldManager`（如 `kubeport-core` / `kubeport-instancetype` / `kubeport-ssh`）管理字段所有权，GPU→CPU 降配自动剥离残留 `gpuModel`、`nodeSelector`、`tolerations`；并由 Lease 选主的后台自愈协调器保障跨资源投影最终一致。
   - **集群级幂等与 N 跳诊断**：基于目标对象 annotation 实现多副本安全的 `Idempotency-Key` SHA-256 校验与重放；基于任意深度 `ownerReferences` + 标签图实现 `:logs`、`:exec` 与 `:diagnose` 4 维排障诊断。
-- **集群动态发现与管理员逃生舱（`apiserver/{discovery,raw}`）**：
+- **认证、能力探测与纯 Domain 边界（`apiserver/{auth,discovery,sts}`）**：
   - 支持静态 Bearer API Key（`--keys-file`）、可信 JWKS JWT（`--trusted-jwks-url`、`--trusted-jwt-issuer`）、可选 Kubernetes User Impersonation（`--enable-impersonation`）、Ed25519 STS 令牌签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）与 `/v1/auth/verify` 前向鉴权。
-  - 始终排除 `Secret`、`Node`、RBAC、准入 Webhook 与证书 API；集群管理员可通过 `/v1/raw/...` 直接访问动态发现的全量 CRD 与多文档 `Server-Side Apply`，普通受限租户调用 `/v1/raw/...` 返回 `403 FORBIDDEN_RAW_ACCESS`。
+  - 能力探测始终排除 `Secret`、`Node`、RBAC、准入 Webhook 与证书 API；网关本身不暴露 `/v1/raw/...`、`/v1/apply`、`/v1/kinds` 或通用集合路由，任何租户（包括集群管理员）访问均返回 `404`。
 - **`kpctl` CLI 与 MCP Server（`cmd/kpctl`、`cli/`）**：
-  - 提供开箱即用领域子命令（`capabilities`、`types`、`volume`、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose`）与管理员 `raw` 子命令，完整支持 `-n`/`KP_NAMESPACE` 与 `KP_AGENT=1` 结构化 JSON 模式。
-  - 内置能力自适应 STDIO MCP 服务（`kpctl mcp serve`），按 `/v1/capabilities` 与 `/v1/whoami` 动态暴露最多 **12** 个标准工具（`kp_capabilities`、`kp_instancetypes_list`、`kp_volume_manage`、`kp_volume_transfer`、`kp_devbox_manage`、`kp_imagebuild_manage`、`kp_model_manage`、`kp_traintask_manage`、`kp_infer_manage`、`kp_workload_diagnose`、`kp_workload_logs_exec` 及仅对管理员可见的 `kp_raw_admin`）。
+  - 提供开箱即用领域子命令（`capabilities`、`types`、`volume`、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose`、`logs`、`exec`），完整支持 `-n`/`KP_NAMESPACE` 与 `KP_AGENT=1` 结构化 JSON 模式；不存在通用 `get`/`describe`/`delete`/`apply`/`raw` 命令。
+  - 内置能力自适应 STDIO MCP 服务（`kpctl mcp serve`），按 `/v1/capabilities` 与 `/v1/whoami` 动态暴露最多 **11** 个标准工具（`kp_capabilities`、`kp_instancetypes_list`、`kp_volume_manage`、`kp_volume_transfer`、`kp_devbox_manage`、`kp_imagebuild_manage`、`kp_model_manage`、`kp_traintask_manage`、`kp_infer_manage`、`kp_workload_diagnose`、`kp_workload_logs_exec`）。
 - **伞状全栈交付（`charts/kubeport`）**：
   - 默认聚合部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及全部 10 个独立自治的 `*.scclabs.dev` Operator Subchart（支持 `<subchart>.enabled=false` 按需裁剪）。
 

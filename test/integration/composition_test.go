@@ -444,23 +444,22 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 
 	srv1, h1 := startGateway(t, k8sSrv.URL, true)
 
-	// Scenario 6a: Scoped tenant cannot access /v1/raw/... (403 FORBIDDEN_RAW_ACCESS), while admin can read allowed raw resources.
-	st, _, rawErr := callGW(t, h1, http.MethodGet, "/v1/raw/namespaces/team-a/pods", intTenantSecret, nil)
-	if st != http.StatusForbidden {
-		t.Fatalf("tenant /v1/raw status = %d (%s), want 403", st, string(rawErr))
-	}
-	var errObj api.Error
-	_ = json.Unmarshal(rawErr, &errObj)
-	if errObj.Code != api.CodeForbiddenRawAccess {
-		t.Fatalf("error code = %q, want FORBIDDEN_RAW_ACCESS", errObj.Code)
-	}
-	st, _, rawAdmin := callGW(t, h1, http.MethodGet, "/v1/raw/namespaces/team-a/pods", intAdminSecret, nil)
-	if st != http.StatusOK {
-		t.Fatalf("admin /v1/raw/pods status = %d (%s), want 200", st, string(rawAdmin))
+	// Scenario 6a: the raw passthrough surface is gone for every principal;
+	// tenants and administrators alike receive a plain 404.
+	for _, secret := range []string{intTenantSecret, intAdminSecret} {
+		st, _, rawErr := callGW(t, h1, http.MethodGet, "/v1/raw/namespaces/team-a/pods", secret, nil)
+		if st != http.StatusNotFound {
+			t.Fatalf("/v1/raw with %q status = %d (%s), want 404", secret, st, string(rawErr))
+		}
+		var errObj api.Error
+		_ = json.Unmarshal(rawErr, &errObj)
+		if errObj.Code != api.CodeNotFound {
+			t.Fatalf("error code = %q, want NOT_FOUND", errObj.Code)
+		}
 	}
 
 	// Scenario 2: Volume create -> FileServer/default mount + Scenario 6b cross-instance idempotency.
-	st, _, _ = callGW(t, h1, http.MethodPut, "/v1/namespaces/team-a/ssh-keys", intTenantSecret, domainv1.SSHKeysUpdateRequest{
+	st, _, _ := callGW(t, h1, http.MethodPut, "/v1/namespaces/team-a/ssh-keys", intTenantSecret, domainv1.SSHKeysUpdateRequest{
 		Keys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOk4P2hQ5f9e2H7x6vJ5v5y8k4mW8r6Y3t2q1w9e8r7t dev@int"},
 	})
 	if st != http.StatusOK {
@@ -601,5 +600,25 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	st, _, delRes := callGW(t, minH, http.MethodDelete, "/v1/namespaces/team-a/volumes/tmp", intTenantSecret, nil)
 	if st != http.StatusOK || !strings.Contains(string(delRes), `"deleted":true`) {
 		t.Fatalf("expected direct physical delete fallback when voltrash disabled, got %d (%s)", st, string(delRes))
+	}
+
+	// Without the workspace operator, Workspaces degrade to native Namespace +
+	// optional ResourceQuota management under the same domain contract.
+	maxPods := 10
+	st, _, wsRaw := callGW(t, minH, http.MethodPost, "/v1/workspaces", intAdminSecret, domainv1.WorkspaceCreateRequest{
+		Name: "native-ws", DisplayName: "Native Workspace", MaxPods: &maxPods,
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("native workspace create = %d (%s), want 201", st, string(wsRaw))
+	}
+	if !strings.Contains(string(wsRaw), `"name":"native-ws"`) || !strings.Contains(string(wsRaw), `"namespace":"native-ws"`) {
+		t.Fatalf("unexpected native workspace view: %s", string(wsRaw))
+	}
+	if st, _, _ := callGW(t, minH, http.MethodPost, "/v1/workspaces", intTenantSecret, domainv1.WorkspaceCreateRequest{Name: "tenant-ws"}); st != http.StatusForbidden {
+		t.Fatalf("tenant native workspace create = %d, want 403", st)
+	}
+	st, _, delWS := callGW(t, minH, http.MethodDelete, "/v1/workspaces/native-ws", intAdminSecret, nil)
+	if st != http.StatusOK || !strings.Contains(string(delWS), `"deleted":true`) {
+		t.Fatalf("native workspace delete = %d (%s), want 200 deleted=true", st, string(delWS))
 	}
 }

@@ -22,11 +22,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
@@ -36,7 +37,11 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.requireFeature(w, r, "workspaces") {
+	if h.deps.SyncDiscovery != nil {
+		h.deps.SyncDiscovery(r.Context(), false)
+	}
+	if !h.deps.Cache.FeatureEnabled(r.Context(), "workspaces") {
+		h.workspacesNative(w, r, p)
 		return
 	}
 	name := strings.Trim(chi.URLParam(r, "name"), "/")
@@ -95,11 +100,11 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 			h.writeErr(w, api.BadRequest("workspace name is required", ""))
 			return
 		}
-		if err := raw.ValidateExternalLabels(req.ExternalLabels); err != nil {
+		if err := api.ValidateExternalLabels(req.ExternalLabels); err != nil {
 			h.writeErr(w, err)
 			return
 		}
-		obj := buildWorkspaceObject(&req, raw.SanitizeIdentity(p.QualifiedUser()))
+		obj := buildWorkspaceObject(&req, api.SanitizeIdentity(p.QualifiedUser()))
 		exec := h.systemSSA()
 		created, replayed, err := exec.CreateOrReplay(r.Context(), gvr, "", obj, wellknown.FieldManagerCore, idemKey, reqHash)
 		if err != nil {
@@ -141,6 +146,183 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		h.writeErr(w, api.MethodNotAllowed(r.Method))
+	}
+}
+
+// nativeResourceQuotaGVR is the core ResourceQuota kind used when the workspace
+// operator is disabled and the gateway degrades to native Namespace management.
+var nativeResourceQuotaGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}
+
+// workspacesNative is the capability-degraded Workspace API. Without the
+// workspace operator there is no Workspace CR, so the gateway manages native
+// Namespaces (plus an optional ResourceQuota) under the same domain contract.
+func (h *Handler) workspacesNative(w http.ResponseWriter, r *http.Request, p *identity.Principal) {
+	name := strings.Trim(chi.URLParam(r, "name"), "/")
+
+	switch r.Method {
+	case http.MethodGet:
+		if name != "" {
+			nsObj, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRNamespaces, "", name)
+			if err != nil {
+				h.writeErr(w, err)
+				return
+			}
+			if !p.IsClusterAdmin() && !p.AllowsNamespace(name) {
+				h.writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in workspace "+name, ""))
+				return
+			}
+			h.writeJSON(w, http.StatusOK, projectNativeWorkspaceView(nsObj))
+			return
+		}
+		items, err := h.deps.Cache.List(r.Context(), cache.GVRNamespaces, "")
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		views := make([]domainv1.WorkspaceView, 0, len(items))
+		for i := range items {
+			view := projectNativeWorkspaceView(&items[i])
+			if !p.IsClusterAdmin() && !p.AllowsNamespace(view.Name) {
+				continue
+			}
+			views = append(views, view)
+		}
+		h.writeJSON(w, http.StatusOK, map[string]any{"kind": "Workspace", "items": views, "total": len(views)})
+
+	case http.MethodPost:
+		if !p.IsClusterAdmin() {
+			h.writeErr(w, api.Forbidden("only cluster-admin callers can create or update Workspaces", ""))
+			return
+		}
+		var req domainv1.WorkspaceCreateRequest
+		idemKey, reqHash, err := h.readJSONBody(r, &req)
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			h.writeErr(w, api.BadRequest("workspace name is required", ""))
+			return
+		}
+		if err := api.ValidateExternalLabels(req.ExternalLabels); err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		targetNS := strings.TrimSpace(req.Namespace)
+		if targetNS == "" {
+			targetNS = strings.TrimSpace(req.Name)
+		}
+		nsObj := buildNativeNamespaceObject(&req, targetNS, api.SanitizeIdentity(p.QualifiedUser()))
+		created, replayed, err := h.systemSSA().CreateOrReplay(r.Context(), cache.GVRNamespaces, "", nsObj, wellknown.FieldManagerCore, idemKey, reqHash)
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		if quota := buildNativeResourceQuota(&req, targetNS); quota != nil {
+			if _, qErr := h.systemSSA().ApplyProjection(r.Context(), nativeResourceQuotaGVR, targetNS, quota); qErr != nil {
+				h.writeErr(w, qErr)
+				return
+			}
+		}
+		view := projectNativeWorkspaceView(created)
+		view.Namespace = targetNS
+		h.writeCreatedOrReplay(w, replayed, view)
+
+	case http.MethodDelete:
+		if !p.IsClusterAdmin() {
+			h.writeErr(w, api.Forbidden("only cluster-admin callers can delete Workspaces", ""))
+			return
+		}
+		if name == "" {
+			h.writeErr(w, api.BadRequest("workspace name is required", ""))
+			return
+		}
+		deleted, err := h.systemSSA().DeleteIfExists(r.Context(), cache.GVRNamespaces, "", name)
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		h.writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "kind": "Workspace", "name": name})
+
+	default:
+		h.writeErr(w, api.MethodNotAllowed(r.Method))
+	}
+}
+
+func buildNativeNamespaceObject(req *domainv1.WorkspaceCreateRequest, nsName, actor string) *unstructured.Unstructured {
+	labels := map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue}
+	if req.DisplayName != "" {
+		labels["kubeport.scclabs.dev/display-name"] = wellknown.SanitizeName(req.DisplayName)
+	}
+	ann := map[string]any{}
+	if actor != "" {
+		ann[wellknown.AnnotationCreatedBy] = actor
+	}
+	annAny := map[string]any{}
+	for k, v := range wellknown.ApplyExternalLabels(nil, req.ExternalLabels) {
+		annAny[k] = v
+	}
+	for k, v := range ann {
+		annAny[k] = v
+	}
+	meta := map[string]any{
+		"name":   nsName,
+		"labels": labels,
+	}
+	if len(annAny) > 0 {
+		meta["annotations"] = annAny
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Namespace",
+		"metadata":   meta,
+	}}
+}
+
+func buildNativeResourceQuota(req *domainv1.WorkspaceCreateRequest, nsName string) *unstructured.Unstructured {
+	hard := map[string]any{}
+	if req.MaxPods != nil {
+		hard["pods"] = fmt.Sprintf("%d", *req.MaxPods)
+	}
+	if req.MaxStorageGiB != nil {
+		hard["requests.storage"] = fmt.Sprintf("%dGi", *req.MaxStorageGiB)
+	}
+	if len(hard) == 0 {
+		return nil
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ResourceQuota",
+		"metadata": map[string]any{
+			"name":      "kubeport-quota",
+			"namespace": nsName,
+			"labels":    map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue},
+		},
+		"spec": map[string]any{"hard": hard},
+	}}
+}
+
+func projectNativeWorkspaceView(u *unstructured.Unstructured) domainv1.WorkspaceView {
+	if u == nil {
+		return domainv1.WorkspaceView{}
+	}
+	labels := u.GetLabels()
+	display := labels["kubeport.scclabs.dev/display-name"]
+	phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
+	if phase == "" {
+		phase = "Active"
+	}
+	var createdAt string
+	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
+		createdAt = ts.UTC().Format(time.RFC3339)
+	}
+	return domainv1.WorkspaceView{
+		Name:           u.GetName(),
+		Namespace:      u.GetName(),
+		DisplayName:    display,
+		Phase:          phase,
+		CreatedAt:      createdAt,
+		ExternalLabels: wellknown.ExtractExternalLabels(u.GetAnnotations()),
 	}
 }
 

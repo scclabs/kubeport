@@ -47,7 +47,6 @@ func TestMCPToolsCatalog(t *testing.T) {
 		"kp_infer_manage",
 		"kp_workload_diagnose",
 		"kp_workload_logs_exec",
-		"kp_raw_admin",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("MCPTools() = %v, want %v", got, want)
@@ -76,8 +75,6 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 			_, _ = io.WriteString(w, `{"name":"qwen","desiredReplicas":3}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1:diagnose":
 			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/raw/namespaces/acme/pods":
-			_, _ = io.WriteString(w, `{"items":[]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -86,13 +83,13 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Agent: true}
 
-	// Tenant key omits disabled features (fileSession/imageBuilds/models/trainTasks) AND kp_raw_admin.
+	// Tenant key omits disabled features (fileSession/imageBuilds/models/trainTasks).
 	tenantTools := ResolveMCPTools(t.Context(), a)
 	var names []string
 	for _, tl := range tenantTools {
 		names = append(names, tl.Name)
 	}
-	for _, forbidden := range []string{"kp_raw_admin", "kp_volume_transfer", "kp_imagebuild_manage", "kp_model_manage", "kp_traintask_manage"} {
+	for _, forbidden := range []string{"kp_volume_transfer", "kp_imagebuild_manage", "kp_model_manage", "kp_traintask_manage"} {
 		if slices.Contains(names, forbidden) {
 			t.Fatalf("tenant tools should omit %s, got %v", forbidden, names)
 		}
@@ -101,7 +98,7 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		t.Fatalf("expected enabled domain tools, got %v", names)
 	}
 
-	// Admin key restores kp_raw_admin dynamically.
+	// Admin key keeps the same closed domain tool set — there is no raw tool.
 	isAdmin = true
 	requests := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
@@ -110,7 +107,6 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_devbox_manage","arguments":{"action":"create","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c7g"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_infer_manage","arguments":{"action":"scale","name":"qwen","replicas":3}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_workload_diagnose","arguments":{"kind":"DevBox","name":"box-1"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_raw_admin","arguments":{"action":"list","kind":"Pod"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -118,8 +114,8 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		t.Fatalf("Serve: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("got %d responses, want 6:\n%s", len(lines), out.String())
+	if len(lines) != 5 {
+		t.Fatalf("got %d responses, want 5:\n%s", len(lines), out.String())
 	}
 	var listResp struct {
 		Result struct {
@@ -129,14 +125,10 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	hasRaw := false
 	for _, tl := range listResp.Result.Tools {
 		if tl.Name == "kp_raw_admin" {
-			hasRaw = true
+			t.Fatalf("kp_raw_admin must never be exposed")
 		}
-	}
-	if !hasRaw {
-		t.Fatalf("expected kp_raw_admin for admin principal")
 	}
 	if !slices.Contains(seen, "POST /v1/namespaces/acme/inferenceservices/qwen:scale") {
 		t.Fatalf("missing inference scale call in %v", seen)

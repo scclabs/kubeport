@@ -550,6 +550,32 @@ func CompileDevBoxCommit(
 	return commitObj, prewarmObj, nil
 }
 
+// ProjectDevBoxCommitView formats one DevBoxCommit CR into a DevBoxCommitView DTO.
+func ProjectDevBoxCommitView(obj *unstructured.Unstructured) domainv1.DevBoxCommitView {
+	if obj == nil {
+		return domainv1.DevBoxCommitView{}
+	}
+	boxName, _, _ := unstructured.NestedString(obj.Object, "spec", "devBoxName")
+	repo, _, _ := unstructured.NestedString(obj.Object, "spec", "destination", "repository")
+	tags, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "destination", "tags")
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	digest, _, _ := unstructured.NestedString(obj.Object, "status", "digest")
+	prewarm, _, _ := unstructured.NestedString(obj.Object, "status", "prewarmName")
+	if prewarm == "" {
+		prewarm, _, _ = unstructured.NestedString(obj.Object, "spec", "prewarmName")
+	}
+	return domainv1.DevBoxCommitView{
+		CommitName:  obj.GetName(),
+		DevBoxName:  boxName,
+		Namespace:   obj.GetNamespace(),
+		Repository:  repo,
+		Tags:        tags,
+		Phase:       phase,
+		Digest:      digest,
+		PrewarmName: prewarm,
+	}
+}
+
 // ProjectDevBoxView aggregates DevBox status, flavor metadata, volumes, and SSHRoute command.
 func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) domainv1.DevBoxView {
 	if box == nil {

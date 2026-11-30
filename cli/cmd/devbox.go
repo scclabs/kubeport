@@ -15,13 +15,16 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 )
@@ -231,6 +234,13 @@ func newDevBoxCommit(a *ui.Attributes) *cobra.Command {
 			if err := cl.Post(cmd.Context(), cl.NamespacedPath(true, "devboxes", args[0])+":commit", req, &out); err != nil {
 				return err
 			}
+			if a.Wait {
+				waited, err := waitDevBoxCommit(cmd.Context(), cl, args[0], out.CommitName, a.Timeout.Duration)
+				if err != nil {
+					return err
+				}
+				out = waited
+			}
 			return emit(a, out)
 		}),
 	}
@@ -244,6 +254,40 @@ func newDevBoxCommit(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&comment, "comment", "", "OCI image commit comment")
 	_ = c.MarkFlagRequired("repository")
 	return c
+}
+
+func waitDevBoxCommit(ctx context.Context, cl *apiclient.Client, boxName, commitName string, timeout time.Duration) (domainv1.DevBoxCommitView, error) {
+	if timeout <= 0 {
+		timeout = ui.DefaultWaitTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	path := cl.NamespacedPath(true, "devboxes", boxName, "commits", commitName)
+	for {
+		var view domainv1.DevBoxCommitView
+		if err := cl.Get(ctx, path, &view); err == nil {
+			switch strings.ToLower(view.Phase) {
+			case "ready", "succeeded", "completed", "done":
+				return view, nil
+			case "failed", "error":
+				return view, &ui.Error{
+					Code:    "COMMIT_FAILED",
+					Message: fmt.Sprintf("DevBoxCommit %s entered phase %q", commitName, view.Phase),
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return domainv1.DevBoxCommitView{}, &ui.Error{
+				Code:      "WAIT_TIMEOUT",
+				Message:   "timed out waiting for DevBoxCommit " + commitName,
+				Retryable: true,
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return domainv1.DevBoxCommitView{}, ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
 }
 
 func newDevBoxLogs(a *ui.Attributes) *cobra.Command {

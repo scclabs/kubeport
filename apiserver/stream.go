@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -166,18 +165,6 @@ func validResourceName(name string) bool {
 		}
 	}
 	return !strings.Contains(name, "..")
-}
-
-func listPodsFor(ctx context.Context, cfg *rest.Config, ns string) ([]corev1.Pod, error) {
-	cs, err := clientsetFor(cfg)
-	if err != nil {
-		return nil, err
-	}
-	pods, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 200})
-	if err != nil {
-		return nil, err
-	}
-	return pods.Items, nil
 }
 
 func clientsetFor(cfg *rest.Config) (kubernetes.Interface, error) {

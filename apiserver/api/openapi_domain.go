@@ -14,13 +14,10 @@
 
 package api
 
-import (
-	"maps"
-
-	"github.com/scclabs/kubeport/pkg/kinds"
-)
-
-func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xTagGroups *[]map[string]any) {
+// registerDomainOpenAPI adds the product-domain composition paths to a static
+// OpenAPI document. It is intentionally fed no discovery catalog: the domain
+// contract is fixed and versioned with the gateway itself.
+func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]any) {
 	paths["/v1/capabilities"] = map[string]any{
 		"get": operationWithDesc("Capabilities", "Get cluster capabilities", "Discover active operator modules, feature flags, and platform defaults.",
 			"Returns runtime CRD capability matrix and discovered StorageClass / Ingress / SSHGateway defaults.",
@@ -29,10 +26,15 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 	paths["/v1/workspaces"] = map[string]any{
 		"get": operation("Workspaces", "List Workspaces", nil, map[string]any{"200": jsonResponse("Workspaces.", listSchemaRef("WorkspaceView"))}),
 		"post": operationWithDescAndExample("Workspaces", "Create or update Workspace", "Provision Workspace CR and LocalQueue.",
-			"Cluster-admin operation that creates/updates Workspace CR and initializes FileServer/default.",
+			"Cluster-admin operation that creates/updates a Workspace CR and initializes FileServer/default. "+
+				"When the workspace operator is disabled, the gateway degrades to managing native Namespaces (plus an optional ResourceQuota).",
 			[]any{idempotencyKeyParam()},
 			jsonRequestBody("#/components/schemas/WorkspaceCreateRequest", map[string]any{"name": "team-a", "displayName": "Team A"}),
 			map[string]any{"201": jsonResponse("Workspace.", map[string]any{"$ref": "#/components/schemas/WorkspaceView"})}),
+	}
+	paths["/v1/workspaces/{name}"] = map[string]any{
+		"get":    operation("Workspaces", "Get Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Workspace.", map[string]any{"$ref": "#/components/schemas/WorkspaceView"})}),
+		"delete": operation("Workspaces", "Delete Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"})}),
 	}
 	paths["/v1/instancetypes"] = map[string]any{
 		"get": operation("InstanceTypes", "List all InstanceTypes", nil, map[string]any{"200": jsonResponse("InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
@@ -94,6 +96,15 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 			jsonRequestBody("#/components/schemas/DevBoxCommitRequest", map[string]any{"repository": "my-env", "tag": "v1"}),
 			map[string]any{"201": jsonResponse("DevBoxCommit status.", map[string]any{"$ref": "#/components/schemas/DevBoxCommitView"})}),
 	}
+	paths["/v1/namespaces/{namespace}/devboxes/{name}/commits"] = map[string]any{
+		"get": operation("DevBoxes", "List DevBox commits", []any{namespacePathParam(), nameParam()},
+			map[string]any{"200": jsonResponse("DevBoxCommit list.", listSchemaRef("DevBoxCommitView"))}),
+	}
+	paths["/v1/namespaces/{namespace}/devboxes/{name}/commits/{commit}"] = map[string]any{
+		"get": operation("DevBoxes", "Get one DevBox commit", []any{namespacePathParam(), nameParam(),
+			map[string]any{"name": "commit", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+			map[string]any{"200": jsonResponse("DevBoxCommit status.", map[string]any{"$ref": "#/components/schemas/DevBoxCommitView"})}),
+	}
 	for _, act := range []string{"stop", "start", "restart", "reset-rootdisk"} {
 		paths["/v1/namespaces/{namespace}/devboxes/{name}:"+act] = map[string]any{
 			"post": operation("DevBoxes", "DevBox :"+act, []any{namespacePathParam(), nameParam()},
@@ -101,14 +112,24 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 		}
 	}
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/devboxes", "DevBoxes")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/devboxes", "DevBoxes", "DevBox")
 
 	mergeDomainItemOps(paths, "/v1/namespaces/{namespace}/imagebuilds", "ImageBuilds", "ImageBuild", "ImageBuildCreateRequest", "ImageBuildView",
 		map[string]any{"name": "trainer-img", "outputImage": "my-trainer:v1", "dockerfile": "FROM ubuntu:24.04"})
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/imagebuilds", "ImageBuilds")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/imagebuilds", "ImageBuilds", "ImageBuild")
 
 	paths["/v1/namespaces/{namespace}/models"] = map[string]any{
 		"get": operation("Models", "List Models and cache status", []any{namespacePathParam()},
 			map[string]any{"200": jsonResponse("Model views.", listSchemaRef("ModelView"))}),
+		"post": operationWithDescAndExample("Models", "Register an external OCI model artifact", "Create a ModelArtifact referencing an external OCI/ModelPack image.",
+			"Registers weights already published to an OCI registry so they can be warmed with :cache and mounted through modelMounts.",
+			[]any{namespacePathParam(), idempotencyKeyParam()},
+			jsonRequestBody("#/components/schemas/ModelRegisterRequest", map[string]any{"name": "qwen2.5-7b", "repository": "registry.example.com/models/qwen2.5-7b", "versionTag": "v1", "ociDigest": "sha256:...", "artifactType": "FullWeight"}),
+			map[string]any{
+				"201": jsonResponse("Registered model.", map[string]any{"$ref": "#/components/schemas/ModelView"}),
+				"409": errorResponse("Conflict or idempotency mismatch."),
+			}),
 	}
 	paths["/v1/namespaces/{namespace}/models/{name}"] = map[string]any{
 		"get": operation("Models", "Get Model or ModelExport status", []any{namespacePathParam(), nameParam()},
@@ -136,11 +157,17 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 			map[string]any{"200": jsonResponse("Stopped TrainTask.", map[string]any{"$ref": "#/components/schemas/TrainTaskView"})}),
 	}
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/traintasks", "TrainTasks")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/traintasks", "TrainTasks", "TrainTask")
 
 	mergeDomainItemOps(paths, "/v1/namespaces/{namespace}/traintaskgroups", "TrainTaskGroups", "TrainTaskGroup", "TrainTaskGroupCreateRequest", "TrainTaskGroupView",
 		map[string]any{"name": "sweep-lr"})
+	addDiagnosePath(paths, "/v1/namespaces/{namespace}/traintaskgroups", "TrainTaskGroups")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/traintaskgroups", "TrainTaskGroups", "TrainTaskGroup")
+
 	mergeDomainItemOps(paths, "/v1/namespaces/{namespace}/benchmarks", "Benchmarks", "BenchmarkSuite", "BenchmarkCreateRequest", "BenchmarkView",
 		map[string]any{"name": "nccl-check", "preset": "nccl", "nodes": 2})
+	addDiagnosePath(paths, "/v1/namespaces/{namespace}/benchmarks", "Benchmarks")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/benchmarks", "Benchmarks", "BenchmarkSuite")
 
 	mergeDomainItemOps(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices", "InferenceService", "InferenceCreateRequest", "InferenceView",
 		map[string]any{"name": "qwen-svc", "image": "vllm/vllm-openai:v0.6.0", "instanceType": "gpu-5090-rdma-1x", "route": map[string]any{"enabled": true}})
@@ -164,30 +191,12 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 			map[string]any{"200": jsonResponse("Rollout InferenceView.", map[string]any{"$ref": "#/components/schemas/InferenceView"})}),
 	}
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices", "InferenceService")
 
 	paths["/v1/namespaces/{namespace}/usage"] = map[string]any{
 		"get": operation("Usage", "Aggregate namespace usage metrics",
 			[]any{namespacePathParam(), queryParam("from", "RFC3339 start"), queryParam("to", "RFC3339 end"), queryParam("groupBy", "workload | kind | instanceType")},
 			map[string]any{"200": jsonResponse("Usage metrics summary.", map[string]any{"$ref": "#/components/schemas/UsageQueryResponse"})}),
-	}
-
-	// Raw (Admin) endpoints for cluster-wide escape hatch (/v1/raw/...).
-	paths["/v1/raw/apply"] = paths["/v1/apply"]
-	paths["/v1/raw/namespaces/{namespace}/apply"] = paths["/v1/namespaces/{namespace}/apply"]
-	for i := range allKinds {
-		k := &allKinds[i]
-		v1Path := "/v1/" + k.Plural
-		rawPath := "/v1/raw/" + k.Plural
-		if k.Namespaced {
-			v1Path = "/v1/namespaces/{namespace}/" + k.Plural
-			rawPath = "/v1/raw/namespaces/{namespace}/" + k.Plural
-		}
-		if col, ok := paths[v1Path].(map[string]any); ok {
-			paths[rawPath] = cloneRawOps(col, "RawAdmin")
-		}
-		if item, ok := paths[v1Path+"/{name}"].(map[string]any); ok {
-			paths[rawPath+"/{name}"] = cloneRawOps(item, "RawAdmin")
-		}
 	}
 
 	*tags = append(*tags,
@@ -198,13 +207,12 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 		map[string]any{"name": "Volumes", "description": "PVC + FileServer auto-mount + VolTrash recycle bin"},
 		map[string]any{"name": "DevBoxes", "description": "Composed interactive DevBox orchestration"},
 		map[string]any{"name": "ImageBuilds", "description": "In-cluster BuildKit image builds & prewarming"},
-		map[string]any{"name": "Models", "description": "ModelRegistry/ModelCache warmup & ModelExport"},
+		map[string]any{"name": "Models", "description": "ModelArtifact registration, ModelCache warmup & ModelExport"},
 		map[string]any{"name": "TrainTasks", "description": "Distributed TrainTask composition"},
 		map[string]any{"name": "TrainTaskGroups", "description": "Hyperparameter sweeps & TrainTask groups"},
 		map[string]any{"name": "Benchmarks", "description": "Cluster NCCL & storage benchmarks"},
 		map[string]any{"name": "InferenceServices", "description": "5-in-1 MaaS inference orchestration"},
 		map[string]any{"name": "Usage", "description": "Namespace metering aggregation"},
-		map[string]any{"name": "RawAdmin", "description": "Cluster-admin dynamic CRD escape hatch (/v1/raw/...)"},
 	)
 
 	*xTagGroups = append(*xTagGroups,
@@ -215,10 +223,6 @@ func registerDomainOpenAPI(paths map[string]any, allKinds []kinds.Kind, tags, xT
 				"DevBoxes", "ImageBuilds", "Models", "TrainTasks", "TrainTaskGroups",
 				"Benchmarks", "InferenceServices", "Usage",
 			},
-		},
-		map[string]any{
-			"name": "Raw (Admin)",
-			"tags": []string{"RawAdmin"},
 		},
 	)
 }
@@ -252,39 +256,22 @@ func addDiagnosePath(paths map[string]any, basePath, tag string) {
 	}
 }
 
-func ensurePathMap(paths map[string]any, p string) map[string]any {
-	if cur, ok := paths[p].(map[string]any); ok {
-		return cur
+func addLogsExecPaths(paths map[string]any, basePath, tag, kindName string) {
+	paths[basePath+"/{name}:logs"] = map[string]any{
+		"get": operation(tag, "Stream "+kindName+" logs", append([]any{namespacePathParam(), nameParam()},
+			queryParam("pod", "target pod name override"),
+			queryParam("container", "container name"),
+			queryParam("rank", "worker rank for multi-pod workloads"),
+			queryParam("replica", "replica index"),
+			queryParam("tailLines", "trailing lines (default 200)"),
+			queryParam("follow", "stream live logs when true"),
+		), map[string]any{"200": map[string]any{"description": "Plain-text log stream"}}),
 	}
-	m := map[string]any{}
-	paths[p] = m
-	return m
-}
-
-func listSchemaRef(viewSchema string) map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"kind":  map[string]any{"type": "string"},
-			"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/" + viewSchema}},
-			"total": map[string]any{"type": "integer"},
-		},
+	paths[basePath+"/{name}:exec"] = map[string]any{
+		"post": operationWithDescAndExample(tag, "Exec command in "+kindName, "Run one non-interactive command in a workload pod.",
+			"Resolves the owning pod (optionally by pod/rank/replica) and runs the command in its container.",
+			[]any{namespacePathParam(), nameParam()},
+			jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"uname", "-a"}}),
+			map[string]any{"200": jsonResponse("Stdout, stderr, exitCode.", map[string]any{"type": "object"})}),
 	}
-}
-
-func cloneRawOps(src map[string]any, tag string) map[string]any {
-	out := make(map[string]any, len(src))
-	for method, rawOp := range src {
-		opMap, ok := rawOp.(map[string]any)
-		if !ok {
-			continue
-		}
-		cp := maps.Clone(opMap)
-		cp["tags"] = []string{tag}
-		if oid, ok := cp["operationId"].(string); ok {
-			cp["operationId"] = "raw_" + oid
-		}
-		out[method] = cp
-	}
-	return out
 }

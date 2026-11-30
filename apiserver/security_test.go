@@ -21,17 +21,13 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-func TestRawEndpointsRequireClusterAdmin(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
+func TestPrimitiveSurfacesAreAbsent(t *testing.T) {
+	k8sSrv := newFakeLocalAPIServer(t)
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "admin"}, Hash: identity.HashToken(testSecret)},
 		{Principal: identity.Principal{User: "bob", KeyID: "tenant", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
@@ -39,67 +35,43 @@ func TestRawEndpointsRequireClusterAdmin(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Cluster admin can read /v1/raw/...
-	if st, _ := getStatus(t, srv, "/v1/raw/namespaces/team-a/devboxes", testSecret); st != http.StatusOK {
-		t.Fatalf("admin GET /v1/raw/namespaces/team-a/devboxes = %d, want 200", st)
-	}
-
-	// Non-admin tenant receives 403 FORBIDDEN_RAW_ACCESS even in their own namespace.
+	// The gateway exposes only the strongly typed domain API. Raw passthrough,
+	// dynamic kind catalogs, generic collections and multi-document apply are
+	// absent for every principal, including cluster admins.
 	for _, p := range []string{
 		"/v1/raw/namespaces/team-a/devboxes",
-		"/v1/raw/workspaces/team-a/devboxes",
 		"/v1/raw/workspaces",
+		"/v1/raw/namespaces/team-a/apply",
+		"/v1/kinds",
+		"/v1/schema",
+		"/v1/devboxes",
+		"/v1/namespaces/team-a/secrets",
+		"/v1/namespaces/team-a/pods",
 	} {
-		st, body := getStatus(t, srv, p, westSecret)
-		if st != http.StatusForbidden {
-			t.Fatalf("tenant GET %s = %d (%s), want 403", p, st, body)
+		for _, secret := range []string{testSecret, westSecret} {
+			st, body := getStatus(t, srv, p, secret)
+			if st != http.StatusNotFound {
+				t.Fatalf("GET %s = %d (%s), want 404", p, st, body)
+			}
+			var errDoc api.Error
+			if json.Unmarshal(body, &errDoc) != nil || errDoc.Code != api.CodeNotFound {
+				t.Fatalf("GET %s code = %q, want %s (%s)", p, errDoc.Code, api.CodeNotFound, body)
+			}
 		}
-		var errDoc api.Error
-		if json.Unmarshal(body, &errDoc) != nil || errDoc.Code != api.CodeForbiddenRawAccess {
-			t.Fatalf("tenant GET %s code = %q, want %s", p, errDoc.Code, api.CodeForbiddenRawAccess)
+	}
+
+	for _, p := range []string{"/v1/apply", "/v1/namespaces/team-a/apply", "/v1/raw/namespaces/team-a/apply"} {
+		st, body := postJSONStatus(t, srv, p, testSecret, map[string]any{
+			"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n",
+		})
+		if st != http.StatusNotFound {
+			t.Fatalf("POST %s = %d (%s), want 404", p, st, body)
 		}
-	}
-
-	if st, body := postJSONStatus(t, srv, "/v1/raw/namespaces/team-a/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n",
-	}); st != http.StatusForbidden || !strings.Contains(string(body), api.CodeForbiddenRawAccess) {
-		t.Fatalf("tenant POST /v1/raw/.../apply = %d (%s), want 403 FORBIDDEN_RAW_ACCESS", st, body)
-	}
-}
-
-func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
-	obj := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "devbox.scclabs.dev/v1alpha1",
-			"kind":       "DevBox",
-			"metadata": map[string]any{
-				"name":              "box-1",
-				"namespace":         "team-a",
-				"uid":               "u-1",
-				"generation":        int64(3),
-				"resourceVersion":   "42",
-				"creationTimestamp": "2026-01-01T00:00:00Z",
-				"finalizers":        []any{"devbox.scclabs.dev/finalizer"},
-			},
-			"spec":   map[string]any{"image": "ubuntu:24.04"},
-			"status": map[string]any{"phase": "Running"},
-		},
-	}
-	obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", UID: "u1"}})
-
-	if err := raw.SanitizeAndBindManifest(obj, true); err != nil {
-		t.Fatalf("SanitizeAndBindManifest: %v", err)
-	}
-	if _, hasStatus := obj.Object["status"]; hasStatus {
-		t.Fatalf("expected status stripped: %+v", obj.Object["status"])
-	}
-	if len(obj.GetFinalizers()) != 0 || len(obj.GetOwnerReferences()) != 0 || obj.GetUID() != "" {
-		t.Fatalf("expected owner/server metadata stripped: %+v", obj.Object["metadata"])
 	}
 }
 
 func TestSecurityHeadersMiddleware(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
+	k8sSrv := newFakeLocalAPIServer(t)
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := httptest.NewServer(newTestHTTPServer(t, s).Config.Handler)
 	defer srv.Close()
@@ -123,7 +95,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 }
 
 func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
+	k8sSrv := newFakeLocalAPIServer(t)
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
@@ -231,13 +203,13 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 		t.Fatalf("devbox :logs = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Direct Pod :logs works cleanly too.
+	// Bare Pods have no route: troubleshooting goes through domain workloads.
 	reqPod := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/pods/direct-pod:logs", http.NoBody)
 	reqPod.Header.Set("Authorization", "Bearer "+westSecret)
 	recPod := httptest.NewRecorder()
 	handler.ServeHTTP(recPod, reqPod)
-	if recPod.Code != http.StatusOK || !strings.Contains(recPod.Body.String(), "hello direct pod") {
-		t.Fatalf("pod :logs = %d %s", recPod.Code, recPod.Body.String())
+	if recPod.Code != http.StatusNotFound {
+		t.Fatalf("bare pod :logs = %d, want 404", recPod.Code)
 	}
 
 	// Non-owned pod kp-apiserver cannot be read via devboxes/:logs.

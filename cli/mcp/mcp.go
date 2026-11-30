@@ -29,13 +29,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
-	"github.com/scclabs/kubeport/pkg/kinds"
-	"github.com/scclabs/kubeport/pkg/schema"
 	"github.com/scclabs/kubeport/pkg/version"
 )
 
@@ -179,7 +176,7 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 	}
 }
 
-// MCPTools returns the complete catalog of 12 cohesive KubePort domain MCP tools.
+// MCPTools returns the complete catalog of 11 cohesive KubePort domain MCP tools.
 func MCPTools() []Tool {
 	return []Tool{
 		{
@@ -246,12 +243,12 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_model_manage",
-			Description: "List ModelArtifacts/ModelCaches, prewarm a ModelCache, export PVC weights to ModelHub, or delete caches/exports.",
+			Description: "List models, register an external OCI artifact, prewarm a ModelCache, export PVC weights to ModelHub, or delete caches/exports.",
 			InputSchema: objSchema(map[string]any{
-				"action":    enumProp("list", "get", "cache", "export", "delete"),
+				"action":    enumProp("list", "get", "register", "cache", "export", "delete"),
 				"namespace": strProp("target namespace"),
 				"name":      strProp("model artifact, cache, or export name"),
-				"spec":      map[string]any{"type": "object", "description": "ModelCacheRequest or ModelExportRequest fields"},
+				"spec":      map[string]any{"type": "object", "description": "ModelRegisterRequest, ModelCacheRequest, or ModelExportRequest fields"},
 			}, "action"),
 		},
 		{
@@ -279,7 +276,7 @@ func MCPTools() []Tool {
 			Name:        "kp_workload_diagnose",
 			Description: "Aggregate 4-dimensional troubleshooting context (conditions, Kueue admission, pods/crash logs, Warning Events) or metering usage summary.",
 			InputSchema: objSchema(map[string]any{
-				"kind":      enumProp("DevBox", "TrainTask", "InferenceService", "ImageBuild", "Usage"),
+				"kind":      enumProp("DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService", "ImageBuild", "Usage"),
 				"namespace": strProp("target namespace"),
 				"name":      strProp("workload name (required except kind=Usage)"),
 				"groupBy":   enumProp("workload", "kind", "instanceType"),
@@ -290,7 +287,7 @@ func MCPTools() []Tool {
 			Description: "Read pod logs or run a non-interactive diagnostic command inside a Pod or higher-level workload (resolved across multi-hop TrainJob/JobSet/Job).",
 			InputSchema: objSchema(map[string]any{
 				"mode":           enumProp("logs", "exec"),
-				"kind":           strProp("workload kind (DevBox, TrainTask, InferenceService, ImageBuild, Pod)"),
+				"kind":           strProp("workload kind (DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, ImageBuild)"),
 				"name":           strProp("workload name"),
 				"namespace":      strProp("target namespace"),
 				"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -301,18 +298,6 @@ func MCPTools() []Tool {
 				"replica":        map[string]any{"type": "integer"},
 				"timeoutSeconds": map[string]any{"type": "integer"},
 			}, "mode", "name"),
-		},
-		{
-			Name:        "kp_raw_admin",
-			Description: "Cluster-admin escape hatch for raw CRD discovery, OpenAPI schemas, CRUD, and multi-doc YAML apply via /v1/raw/... (hidden for tenant keys).",
-			InputSchema: objSchema(map[string]any{
-				"action":        enumProp("kinds", "schema", "list", "get", "apply", "delete"),
-				"kind":          strProp("Kubernetes Kind or plural"),
-				"name":          strProp("resource name"),
-				"namespace":     strProp("optional target namespace"),
-				"labelSelector": strProp("optional label selector"),
-				"manifest":      strProp("YAML or JSON manifest string for apply"),
-			}, "action"),
 		},
 	}
 }
@@ -329,11 +314,6 @@ func ResolveMCPTools(ctx context.Context, a *ui.Attributes) []Tool {
 	if cErr := cl.Get(ctx, "/v1/capabilities", &caps); cErr != nil || len(caps.Features) == 0 {
 		return all
 	}
-	var who struct {
-		IsClusterAdmin bool `json:"isClusterAdmin"`
-	}
-	_ = cl.Get(ctx, "/v1/whoami", &who)
-
 	featureMap := map[string]string{
 		"kp_instancetypes_list": "instanceTypes",
 		"kp_volume_transfer":    "fileSession",
@@ -346,9 +326,6 @@ func ResolveMCPTools(ctx context.Context, a *ui.Attributes) []Tool {
 
 	out := make([]Tool, 0, len(all))
 	for _, t := range all {
-		if t.Name == "kp_raw_admin" && !who.IsClusterAdmin {
-			continue
-		}
 		if feat, gated := featureMap[t.Name]; gated && !caps.Features[feat] {
 			continue
 		}
@@ -431,9 +408,6 @@ func callTool(ctx context.Context, a *ui.Attributes, name string, raw json.RawMe
 
 	case "kp_workload_logs_exec":
 		return callLogsOrExec(ctx, cl, args)
-
-	case "kp_raw_admin":
-		return callRawAdmin(ctx, cl, &scoped, args)
 
 	default:
 		return nil, &ui.Error{Code: "UNKNOWN_TOOL", Message: "unknown tool " + name}
@@ -586,6 +560,11 @@ func callModelManage(ctx context.Context, cl *apiclient.Client, args map[string]
 		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "models"), nil)
 	case "get":
 		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "models", mName), nil)
+	case "register":
+		if mName != "" && spec["name"] == nil {
+			spec["name"] = mName
+		}
+		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "models"), spec)
 	case "cache":
 		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "models", mName)+":cache", spec)
 	case "export":
@@ -676,7 +655,10 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 	if kindArg == "" {
 		kindArg = "Pod"
 	}
-	k := resolveMCPKind(ctx, cl, kindArg)
+	kindName, plural, err := resolveMCPKind(kindArg)
+	if err != nil {
+		return nil, err
+	}
 	switch mode {
 	case "logs":
 		q := url.Values{}
@@ -695,7 +677,7 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 		if rp, ok := intArg(args, "replica"); ok {
 			q.Set("replica", strconv.Itoa(rp))
 		}
-		p := cl.NamespacedPath(k.Namespaced, k.Plural, wName) + ":logs"
+		p := cl.NamespacedPath(true, plural, wName) + ":logs"
 		if enc := q.Encode(); enc != "" {
 			p += "?" + enc
 		}
@@ -708,7 +690,7 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 		if err != nil {
 			return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
 		}
-		return map[string]any{"kind": k.Kind, "name": wName, "logs": string(raw)}, nil
+		return map[string]any{"kind": kindName, "name": wName, "logs": string(raw)}, nil
 
 	case "exec":
 		cmds, err := parseStringSlice(args["command"])
@@ -727,7 +709,7 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 			}
 		}
 		var out any
-		err = cl.Post(ctx, cl.NamespacedPath(k.Namespaced, k.Plural, wName)+":exec", body, &out)
+		err = cl.Post(ctx, cl.NamespacedPath(true, plural, wName)+":exec", body, &out)
 		return out, err
 
 	default:
@@ -735,112 +717,29 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 	}
 }
 
-func callRawAdmin(ctx context.Context, cl *apiclient.Client, a *ui.Attributes, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	kindArg := strArg(args, "kind")
-	switch act {
-	case "kinds":
-		return doJSON(ctx, cl, http.MethodGet, "/v1/kinds", nil)
-	case "schema", "list", "get", "delete":
-		if kindArg == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "kind is required for raw " + act}
-		}
-		if act == "schema" {
-			return callSchemaTool(ctx, a, kindArg)
-		}
-		k := resolveMCPKind(ctx, cl, kindArg)
-		switch act {
-		case "list":
-			p := "/v1/raw" + strings.TrimPrefix(cl.NamespacedPath(k.Namespaced && cl.TargetNamespace() != "", k.Plural), "/v1")
-			if ls := strArg(args, "labelSelector"); ls != "" {
-				p += "?labelSelector=" + url.QueryEscape(ls)
-			}
-			return doJSON(ctx, cl, http.MethodGet, p, nil)
-		case "get":
-			p := "/v1/raw" + strings.TrimPrefix(cl.NamespacedPath(k.Namespaced, k.Plural, strArg(args, "name")), "/v1")
-			return doJSON(ctx, cl, http.MethodGet, p, nil)
-		default: // delete
-			p := "/v1/raw" + strings.TrimPrefix(cl.NamespacedPath(k.Namespaced, k.Plural, strArg(args, "name")), "/v1")
-			return doJSON(ctx, cl, http.MethodDelete, p, nil)
-		}
-	case "apply":
-		manifest := strArg(args, "manifest")
-		if objMap, ok := args["object"].(map[string]any); ok && len(objMap) > 0 {
-			b, _ := yaml.Marshal(objMap)
-			manifest = string(b)
-		}
-		if manifest == "" {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "manifest (or object) is required for raw apply"}
-		}
-		p := "/v1/raw/apply"
-		if cl.TargetNamespace() != "" {
-			p = "/v1/raw" + strings.TrimPrefix(cl.NamespacedPath(true, "apply"), "/v1")
-		}
-		var out any
-		err := cl.DoRaw(ctx, http.MethodPost, p, []byte(manifest), "application/yaml", &out)
-		return out, err
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown raw action: " + act}
-	}
+// mcpDomainKinds is the closed workload-kind registry for logs/exec.
+var mcpDomainKinds = map[string]struct {
+	kind   string
+	plural string
+}{
+	"devbox":           {"DevBox", "devboxes"},
+	"traintask":        {"TrainTask", "traintasks"},
+	"traintaskgroup":   {"TrainTaskGroup", "traintaskgroups"},
+	"benchmark":        {"BenchmarkSuite", "benchmarks"},
+	"benchmarksuite":   {"BenchmarkSuite", "benchmarks"},
+	"benchmarks":       {"BenchmarkSuite", "benchmarks"},
+	"inferenceservice": {"InferenceService", "inferenceservices"},
+	"imagebuild":       {"ImageBuild", "imagebuilds"},
 }
 
-func callSchemaTool(ctx context.Context, a *ui.Attributes, kindName string) (any, error) {
-	kindCat := kinds.NewCatalog()
-	cat := schema.NewCatalog()
-	if cl, err := apiclient.NewClient(a); err == nil {
-		var kindsResp struct {
-			Items []kinds.Kind `json:"items"`
-		}
-		if err := cl.Get(ctx, "/v1/kinds", &kindsResp); err == nil && len(kindsResp.Items) > 0 {
-			kindCat = kinds.NewCatalog(kindsResp.Items...)
-			var oapiDoc struct {
-				Components struct {
-					Schemas map[string]map[string]any `json:"schemas"`
-				} `json:"components"`
-			}
-			_ = cl.Get(ctx, "/v1/openapi.json", &oapiDoc)
-			entries := make([]schema.SchemaEntry, 0, len(kindsResp.Items))
-			for i := range kindsResp.Items {
-				k := &kindsResp.Items[i]
-				rawSchema := oapiDoc.Components.Schemas[k.Kind]
-				if rawSchema != nil {
-					entries = append(entries, schema.FromOpenAPIv3Schema(*k, rawSchema))
-				} else {
-					entries = append(entries, schema.FromOpenAPIv3Schema(*k, nil))
-				}
-			}
-			cat = schema.NewCatalog(entries...)
-		}
+func resolveMCPKind(resourceArg string) (kind, plural string, err error) {
+	if k, ok := mcpDomainKinds[strings.ToLower(strings.TrimSpace(resourceArg))]; ok {
+		return k.kind, k.plural, nil
 	}
-	entry, ok := cat.Lookup(kindName, kindCat)
-	if !ok {
-		return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: fmt.Sprintf("unknown kind %q", kindName)}
-	}
-	return entry, nil
-}
-
-func resolveMCPKind(ctx context.Context, cl *apiclient.Client, resourceArg string) kinds.Kind {
-	cat := kinds.NewCatalog()
-	if cl != nil {
-		var resp struct {
-			Items []kinds.Kind `json:"items"`
-		}
-		if err := cl.Get(ctx, "/v1/kinds", &resp); err == nil && len(resp.Items) > 0 {
-			cat = kinds.NewCatalog(resp.Items...)
-		}
-	}
-	if k, ok := cat.Lookup(resourceArg); ok {
-		return k
-	}
-	lower := strings.ToLower(strings.TrimSpace(resourceArg))
-	plural := lower
-	if !strings.HasSuffix(plural, "s") {
-		plural += "s"
-	}
-	return kinds.Kind{
-		Kind:       resourceArg,
-		Plural:     plural,
-		Namespaced: plural != "workspaces" && plural != "namespaces" && plural != "nodes",
+	return "", "", &ui.Error{
+		Code:    "UNKNOWN_RESOURCE",
+		Message: "unknown workload kind " + resourceArg,
+		Hint:    "logs/exec support DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, and ImageBuild",
 	}
 }
 

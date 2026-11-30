@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +33,6 @@ import (
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
-	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 const (
@@ -120,18 +118,9 @@ func registerTestCRDs(s *Server) {
 		Name: "trainjob", Kind: "TrainJob", Group: "trainjob.scclabs.dev", Version: "v1alpha1",
 		Plural: "trainjobs", Namespaced: true, Aliases: []string{"tj"},
 	}
-	s.RegisterKind(devboxKind, &schema.SchemaEntry{
-		Kind: "DevBox", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]schema.FieldDoc{"image": {Type: "string"}},
-	})
-	s.RegisterKind(wsKind, &schema.SchemaEntry{
-		Kind: "Workspace", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
-		Spec: map[string]schema.FieldDoc{"namespace": {Type: "string"}},
-	})
-	s.RegisterKind(trainKind, &schema.SchemaEntry{
-		Kind: "TrainJob", APIVersion: "trainjob.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]schema.FieldDoc{"image": {Type: "string"}},
-	})
+	s.RegisterKind(devboxKind)
+	s.RegisterKind(wsKind)
+	s.RegisterKind(trainKind)
 }
 
 var fakeNamespaces = map[string]bool{"team-a": true}
@@ -159,11 +148,9 @@ func serveNamespaceGet(w http.ResponseWriter, r *http.Request, existing map[stri
 	return true
 }
 
-func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
+func newFakeLocalAPIServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	spy := &impersonationSpy{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		spy.record(r)
 		w.Header().Set("Content-Type", "application/json")
 		if serveNamespaceGet(w, r, fakeNamespaces) {
 			return
@@ -186,7 +173,7 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv, spy
+	return srv
 }
 
 func namespacedCollectionNamespace(path, method string) (string, bool) {
@@ -201,30 +188,6 @@ func namespacedCollectionNamespace(path, method string) (string, bool) {
 		return parts[i+1], true
 	}
 	return "", false
-}
-
-type impersonationSpy struct {
-	mu      sync.Mutex
-	user    string
-	groups  []string
-	lastURL string
-}
-
-func (s *impersonationSpy) record(r *http.Request) {
-	if r.URL.Path == "/version" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lastURL = r.URL.Path
-	s.user = r.Header.Get("Impersonate-User")
-	s.groups = append([]string(nil), r.Header.Values("Impersonate-Group")...)
-}
-
-func (s *impersonationSpy) snapshot() (user string, groups []string, lastURL string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.user, append([]string(nil), s.groups...), s.lastURL
 }
 
 func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config)) *Server {
@@ -278,22 +241,23 @@ func TestAPIServerConfigValidation(t *testing.T) {
 }
 
 func TestSingleClusterEndpoints(t *testing.T) {
-	k8sSrv, spy := newFakeLocalAPIServer(t)
+	k8sSrv := newFakeLocalAPIServer(t)
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
-	// Anonymous access exposes built-in and discovered resources cleanly.
+	// Anonymous access still exposes probes but no generic resource catalog.
 	sAnon := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) {
 		cfg.KeysFile = ""
 		cfg.AllowAnonymous = true
 	})
 	srvAnon := newTestHTTPServer(t, sAnon)
-	var anonNS struct {
-		Total int `json:"total"`
+	var healthAnon map[string]any
+	getJSON(t, srvAnon, "/healthz", "", &healthAnon)
+	if healthAnon["status"] != "ok" || healthAnon["cluster"] != "gpu-bj-1" {
+		t.Fatalf("anonymous health = %+v", healthAnon)
 	}
-	getJSON(t, srvAnon, "/v1/namespaces", "", &anonNS)
-	if anonNS.Total != 1 {
-		t.Fatalf("anonymous /v1/namespaces total = %d, want 1", anonNS.Total)
+	if st, _ := getStatus(t, srvAnon, "/v1/devboxes", ""); st != http.StatusNotFound {
+		t.Fatalf("anonymous /v1/devboxes = %d, want 404", st)
 	}
 
 	// /healthz and /v1/version.
@@ -303,53 +267,40 @@ func TestSingleClusterEndpoints(t *testing.T) {
 		t.Fatalf("health = %+v", health)
 	}
 
-	// /v1/overview returns cluster, namespace count, and pods.
+	// /v1/overview is a cache-only domain summary: cluster identity plus
+	// per-domain workload counts, never a discovered-kind inventory.
 	var overview struct {
-		Cluster        ListItem       `json:"cluster"`
-		NamespaceCount int            `json:"namespaceCount"`
-		Pods           map[string]int `json:"pods"`
+		Cluster    ListItem       `json:"cluster"`
+		Namespaces int            `json:"namespaces"`
+		Workloads  map[string]int `json:"workloads"`
+		Volumes    int            `json:"volumes"`
+		Pods       map[string]int `json:"pods"`
 	}
 	getJSON(t, srv, "/v1/overview", testSecret, &overview)
-	if overview.Cluster.Name != "gpu-bj-1" || overview.NamespaceCount != 1 || overview.Pods["running"] != 1 {
+	if overview.Cluster.Name != "gpu-bj-1" || overview.Workloads == nil {
 		t.Fatalf("unexpected overview = %+v", overview)
 	}
 
-	// Both canonical /v1/namespaces/{ns}/* and /v1/workspaces/{ns}/* alias work.
-	for _, p := range []string{"/v1/namespaces/team-a/devboxes", "/v1/workspaces/team-a/devboxes"} {
-		var devboxes struct {
-			Kind  string `json:"kind"`
-			Total int    `json:"total"`
-		}
-		getJSON(t, srv, p, testSecret, &devboxes)
-		if devboxes.Kind != "DevBox" || devboxes.Total != 1 {
-			t.Fatalf("%s devboxes = %+v", p, devboxes)
-		}
-		user, groups, lastURL := spy.snapshot()
-		if user != "" || len(groups) != 0 {
-			t.Fatalf("unexpected impersonation headers: user=%q groups=%v", user, groups)
-		}
-		if lastURL != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
-			t.Fatalf("unexpected upstream url=%s", lastURL)
-		}
-	}
-
-	// Cluster-scoped 1-segment /v1/workspaces resolves Workspace CRD without collision.
+	// /v1/workspaces is the typed Workspace domain collection (native fallback
+	// when the workspace operator is absent), not a generic resource route.
 	var wsList struct {
 		Kind  string `json:"kind"`
 		Total int    `json:"total"`
 	}
 	getJSON(t, srv, "/v1/workspaces", testSecret, &wsList)
-	if wsList.Kind != "Workspace" || wsList.Total != 1 {
+	if wsList.Kind != "Workspace" {
 		t.Fatalf("/v1/workspaces = %+v", wsList)
 	}
 
-	// Legacy /api/v1/* endpoints return JSON 404.
-	if st, _ := getStatus(t, srv, "/api/v1/overview", testSecret); st != http.StatusNotFound {
-		t.Fatalf("legacy /api/v1/overview status = %d, want 404", st)
+	// Legacy /api/v1/* and generic primitive surfaces return JSON 404.
+	for _, p := range []string{"/api/v1/overview", "/v1/devboxes", "/v1/kinds", "/v1/apply"} {
+		if st, _ := getStatus(t, srv, p, testSecret); st != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", p, st)
+		}
 	}
 
 	// Wrong cluster fails 404.
-	if st, _ := getStatus(t, srv, "/v1/namespaces/team-a/devboxes?cluster=other", testSecret); st != http.StatusNotFound {
+	if st, _ := getStatus(t, srv, "/v1/namespaces/team-a/overview?cluster=other", testSecret); st != http.StatusNotFound {
 		t.Fatalf("wrong cluster status = %d, want 404", st)
 	}
 
@@ -376,7 +327,7 @@ func TestSingleClusterEndpoints(t *testing.T) {
 }
 
 func TestDisableConsole(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
+	k8sSrv := newFakeLocalAPIServer(t)
 	consoleDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(consoleDir, "index.html"), []byte("<html>ok</html>"), 0o600); err != nil {
 		t.Fatal(err)

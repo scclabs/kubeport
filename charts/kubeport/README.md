@@ -70,7 +70,6 @@ helm template kp charts/kubeport -n kubeport-system >/dev/null
 | `api.clusterName` | `""` | `/v1/overview` 与 `/v1/capabilities` 上报的逻辑集群名（默认取 Release 名） |
 | `api.externalURL` | `""` | 网关对外完整 URL，写入 OpenAPI 3.1 `servers` 与 STS JWT `iss` |
 | `api.enableConsole` | `true` | 是否在 `/` 与 `/docs` 启用内嵌 OpenAPI 3.1 Web Inspector |
-| `api.allowRawPods` | `false` | 是否允许直接创建/Patch/Apply 裸 `Pod`（默认 `false` 返回 `403`） |
 | `api.leaderElect` | `true` | 多副本运行时是否启用基于 `Lease` 的后台自愈协调选主 |
 | `api.impersonation.enabled` | `false` | 开启 Kubernetes User Impersonation 并配合 `templates/tenant-rbac.yaml`（`kubeport:namespace-member`）实施集群级二次 RBAC 隔离 |
 | `api.defaultStorageClass` | `""` | 覆盖默认的块存储 `StorageClass`（供 DevBox rootDisk 与 Volume 默认使用） |
@@ -80,6 +79,8 @@ helm template kp charts/kubeport -n kubeport-system >/dev/null
 | `api.trustedJwtIssuer` | `""` | 上游可信 Bearer JWT 的 `iss` 声明校验值 |
 | `api.allowAnonymous` | `false` | 仅限本地调试：未配置鉴权源时是否允许匿名访问 |
 | `api.sts.signingKeySecret` | `""` | `/v1/sts/token` 使用的 Ed25519 PKCS#8 PEM 私钥 Secret 名称 |
-| `api.rbac.allowedAPIGroups` | 见 `values.yaml` | 授予 `kp-apiserver` 动态读写权限的非敏感 API Group（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`） |
+| `api.rbac.writeAPIGroups` | 见 `values.yaml` | 授予领域写权限的算子 API Group 白名单（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`） |
+| `api.rbac.writeResources` | 见 `values.yaml` | 与 `writeAPIGroups` 配套的精确领域资源白名单（不使用通配符） |
+| `api.rbac.readOnlyAPIGroups` | 见 `values.yaml` | 供网关解析下游状态的只读 API Group（调度、网络、批处理等） |
 | `api.gateway.enabled` | `false` | 是否生成 `gateway.networking.k8s.io/v1` `HTTPRoute` |
 | `<subchart>.enabled` | `true` | 对应 Subchart（`workspace`、`devbox`、`sshgw` 等）总开关，Subchart 参数均嵌套在各自组件键下 |

@@ -56,13 +56,11 @@ type Routes struct {
 	// The semantic API's own metadata and identity.
 	Version      http.HandlerFunc
 	Capabilities http.HandlerFunc
-	ListKinds    http.HandlerFunc
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthVerify   http.HandlerFunc
 
-	// Manifest apply and single-cluster views.
-	Apply             http.HandlerFunc
+	// Single-cluster and namespace overview views.
 	Overview          http.HandlerFunc
 	NamespaceOverview http.HandlerFunc
 
@@ -79,15 +77,6 @@ type Routes struct {
 	Benchmarks        http.HandlerFunc
 	InferenceServices http.HandlerFunc
 	Usage             http.HandlerFunc
-
-	// Cluster-admin raw CRD escape hatch (/v1/raw/...).
-	RawApply               http.HandlerFunc
-	RawNamespaceCollection http.HandlerFunc
-	RawCollection          http.HandlerFunc
-
-	// Canonical Google AIP /v1 REST routes.
-	V1NamespaceCollection http.HandlerFunc
-	V1Collection          http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -190,7 +179,6 @@ func (s *Server) router() http.Handler {
 		if rt.Capabilities != nil {
 			r.Get("/capabilities", rt.Capabilities)
 		}
-		r.Get("/kinds", rt.ListKinds)
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
 		if rt.JWKS != nil {
@@ -204,31 +192,6 @@ func (s *Server) router() http.Handler {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
 		}
-		if rt.Apply != nil {
-			r.Post("/apply", rt.Apply)
-			r.Post("/namespaces/{namespace}/apply", rt.Apply)
-			r.Post("/workspaces/{workspace}/apply", rt.Apply)
-		}
-		if rt.RawApply != nil || rt.RawNamespaceCollection != nil || rt.RawCollection != nil {
-			r.Route("/raw", func(r chi.Router) {
-				if rt.RawApply != nil {
-					r.Post("/apply", rt.RawApply)
-					r.Post("/namespaces/{namespace}/apply", rt.RawApply)
-					r.Post("/workspaces/{workspace}/apply", rt.RawApply)
-				}
-				if rt.RawNamespaceCollection != nil {
-					r.HandleFunc("/namespaces/{namespace}/{collection}", rt.RawNamespaceCollection)
-					r.HandleFunc("/namespaces/{namespace}/{collection}/*", rt.RawNamespaceCollection)
-					r.HandleFunc("/workspaces/{workspace}/{collection}", rt.RawNamespaceCollection)
-					r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.RawNamespaceCollection)
-				}
-				if rt.RawCollection != nil {
-					r.HandleFunc("/{collection}", rt.RawCollection)
-					r.HandleFunc("/{collection}/*", rt.RawCollection)
-				}
-			})
-		}
-
 		r.Get("/overview", rt.Overview)
 
 		if rt.Workspaces != nil {
@@ -241,6 +204,9 @@ func (s *Server) router() http.Handler {
 		}
 
 		mountDomainNamespace := func(prefix string) {
+			if rt.NamespaceOverview != nil {
+				r.Get(prefix+"/overview", rt.NamespaceOverview)
+			}
 			if rt.InstanceTypes != nil {
 				r.HandleFunc(prefix+"/instancetypes", rt.InstanceTypes)
 				r.HandleFunc(prefix+"/instancetypes/{name}", rt.InstanceTypes)
@@ -289,23 +255,11 @@ func (s *Server) router() http.Handler {
 		mountDomainNamespace("/namespaces/{namespace}")
 		mountDomainNamespace("/workspaces/{workspace}")
 
-		// Canonical namespace-scoped AIP collections and overview.
-		if rt.NamespaceOverview != nil {
-			r.Get("/namespaces/{namespace}/overview", rt.NamespaceOverview)
-			// Compatible 3+-segment workspace aliases forwarding to the namespace handlers.
-			r.Get("/workspaces/{workspace}/overview", rt.NamespaceOverview)
-		}
-		if rt.V1NamespaceCollection != nil {
-			r.HandleFunc("/namespaces/{namespace}/{collection}", rt.V1NamespaceCollection)
-			r.HandleFunc("/namespaces/{namespace}/{collection}/*", rt.V1NamespaceCollection)
-			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1NamespaceCollection)
-			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1NamespaceCollection)
-		}
-
-		if rt.V1Collection != nil {
-			r.HandleFunc("/{collection}", rt.V1Collection)
-			r.HandleFunc("/{collection}/*", rt.V1Collection)
-		}
+		// Unknown /v1 paths fail with the gateway's structured error envelope.
+		r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+			api.WriteErr(w, api.NotFound("no such endpoint: "+req.URL.Path,
+				"this gateway exposes only the domain API; see GET /v1/openapi.json"), s.mapError)
+		})
 	})
 
 	// Legacy /api/v1 routes were removed; always return structured JSON 404

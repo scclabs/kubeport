@@ -208,3 +208,89 @@ func TestFailClosedNamespaceAuthorizationAndRawPodGate(t *testing.T) {
 		t.Fatalf("POST /v1/namespaces/team-a/events = %d (%s), want 403", st, body)
 	}
 }
+
+func TestListNamespacesKubeportScopeFilter(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/namespaces":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"v1","kind":"NamespaceList",
+				"items":[
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"default"}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kube-system"}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"cert-manager"}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"anytls"}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kubeport-system"}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"ws-managed","labels":{"app.kubernetes.io/managed-by":"workspace"}}},
+					{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"team-a"}}
+				]
+			}`))
+		case "/apis/devbox.scclabs.dev/v1alpha1/devboxes":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList",
+				"items":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"}}]
+			}`))
+		default:
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+		}
+	}))
+	defer k8sSrv.Close()
+
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "scoped", Namespaces: []string{"anytls"}}, Hash: identity.HashToken(westSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv := newTestHTTPServer(t, s)
+
+	var allResp struct {
+		Scope string `json:"scope"`
+		Total int    `json:"total"`
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	getJSON(t, srv, "/v1/namespaces", testSecret, &allResp)
+	if allResp.Total != 7 || allResp.Scope != "" {
+		t.Fatalf("GET /v1/namespaces = (total=%d scope=%q), want total=7 scope=\"\"", allResp.Total, allResp.Scope)
+	}
+
+	var kpResp struct {
+		Scope string `json:"scope"`
+		Total int    `json:"total"`
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	getJSON(t, srv, "/v1/namespaces?scope=kubeport", testSecret, &kpResp)
+	if kpResp.Scope != "kubeport" || kpResp.Total != 3 {
+		t.Fatalf("GET /v1/namespaces?scope=kubeport = %+v, want scope=kubeport total=3", kpResp)
+	}
+	got := map[string]bool{}
+	for _, it := range kpResp.Items {
+		got[it.Name] = true
+	}
+	for _, want := range []string{"kubeport-system", "team-a", "ws-managed"} {
+		if !got[want] {
+			t.Fatalf("expected %q in ?scope=kubeport results, got %+v", want, got)
+		}
+	}
+	for _, hidden := range []string{"default", "kube-system", "cert-manager", "anytls"} {
+		if got[hidden] {
+			t.Fatalf("expected unrelated namespace %q to be hidden, got %+v", hidden, got)
+		}
+	}
+
+	var scopedResp struct {
+		Scope string `json:"scope"`
+		Total int    `json:"total"`
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	getJSON(t, srv, "/v1/namespaces?scope=kubeport", westSecret, &scopedResp)
+	if scopedResp.Total != 1 || scopedResp.Items[0].Name != "anytls" {
+		t.Fatalf("scoped GET /v1/namespaces?scope=kubeport = %+v, want only [anytls]", scopedResp)
+	}
+}

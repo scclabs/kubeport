@@ -133,7 +133,7 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 
 	switch {
 	case r.Method == http.MethodGet && name == "":
-		s.listKind(w, r, c, kind, target)
+		s.listKind(w, r, c, kind, sc, target)
 	case r.Method == http.MethodGet && action == "logs":
 		s.streamLogs(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet:
@@ -187,12 +187,17 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	}
 }
 
-func (s *Server) listKind(w http.ResponseWriter, r *http.Request, _ *call, kind *kinds.Kind, res dynamic.ResourceInterface) {
+func (s *Server) listKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, sc *scoped, res dynamic.ResourceInterface) {
 	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
 	list, err := res.List(r.Context(), opts)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
+	}
+	scopeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	kubeportScope := kind.Group == "" && kind.Kind == "Namespace" && scopeFilter == "kubeport"
+	if kubeportScope {
+		list.Items = s.filterKubeportNamespaces(r.Context(), c, sc, list.Items)
 	}
 	if r.URL.Query().Get("view") == "full" {
 		writeJSON(w, http.StatusOK, list)
@@ -202,7 +207,11 @@ func (s *Server) listKind(w http.ResponseWriter, r *http.Request, _ *call, kind 
 	for i := range list.Items {
 		items = append(items, projectList(kind, &list.Items[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": items, "total": len(items)})
+	resp := map[string]any{"kind": kind.Kind, "items": items, "total": len(items)}
+	if kubeportScope {
+		resp["scope"] = "kubeport"
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, _ *scoped, res dynamic.NamespaceableResourceInterface, ns string) {
@@ -584,6 +593,11 @@ func projectList(kind *kinds.Kind, u *unstructured.Unstructured) any {
 		"labels":    u.GetLabels(),
 		"phase":     status["phase"],
 		"status":    status,
+	}
+	if ann := u.GetAnnotations(); ann != nil {
+		if createdBy := strings.TrimSpace(ann[wellknown.AnnotationCreatedBy]); createdBy != "" {
+			out["createdBy"] = createdBy
+		}
 	}
 	if ext := wellknown.ExtractExternalLabels(u.GetAnnotations()); len(ext) > 0 {
 		out["externalLabels"] = ext

@@ -37,6 +37,36 @@ LDFLAGS := -s -w \
 
 BINARIES := kpctl kp-apiserver
 
+LISTEN_ADDR    ?= 127.0.0.1:8080
+CLUSTER_NAME   ?= $(or $(shell kubectl config current-context 2>/dev/null),local)
+KEYS_FILE      ?= $(KP_APISERVER_KEYS_FILE)
+INSPECTOR_FILE ?= apiserver/server/inspector.html
+API_ARGS       ?= $(DEV_APISERVER_ARGS)
+
+define RUN_API_ENV
+allow_anon="$${KP_APISERVER_ALLOW_ANONYMOUS:-}"; \
+if [ -z "$$allow_anon" ]; then \
+	if [ -n "$(KEYS_FILE)" ] || [ -n "$${KP_APISERVER_TRUSTED_JWKS_URL:-}" ]; then \
+		allow_anon=false; \
+	else \
+		case " $(API_ARGS) " in \
+			*--keys-file*|*--trusted-jwks-url*) allow_anon=false ;; \
+			*) allow_anon=true ;; \
+		esac; \
+	fi; \
+fi; \
+auth_mode="anonymous=$$allow_anon"; \
+if [ -n "$(KEYS_FILE)" ]; then auth_mode="keys=$(KEYS_FILE)"; fi; \
+echo "kp-apiserver dev: http://$(LISTEN_ADDR) (cluster=$(CLUSTER_NAME), $$auth_mode)"; \
+export KP_APISERVER_DEBUG="$${KP_APISERVER_DEBUG:-true}" \
+	KP_APISERVER_LISTEN_ADDR="$(LISTEN_ADDR)" \
+	KP_APISERVER_CLUSTER_NAME="$(CLUSTER_NAME)" \
+	KP_APISERVER_INSPECTOR_FILE="$(INSPECTOR_FILE)" \
+	KP_APISERVER_KEYS_FILE="$(KEYS_FILE)" \
+	KP_APISERVER_ALLOW_ANONYMOUS="$$allow_anon" \
+	API_ARGS='$(API_ARGS)';
+endef
+
 ##@ Build & Run
 
 .PHONY: build
@@ -47,13 +77,19 @@ $(BINARIES):
 	@mkdir -p $(LOCALBIN)
 	$(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/$@ ./cmd/$@
 
+.PHONY: ensure-air
+ensure-air:
+	@command -v "$(AIR)" >/dev/null 2>&1 || [ -x "$(AIR)" ] || $(MAKE) $(LOCALBIN)/air
+
 .PHONY: run-api
 run-api: ## Run the stateless single-cluster kp-apiserver locally (debug).
-	$(GO) run $(GOFLAGS) ./cmd/kp-apiserver --debug --allow-anonymous
+	@$(RUN_API_ENV) exec $(GO) run $(GOFLAGS) ./cmd/kp-apiserver $(API_ARGS)
 
-.PHONY: watch-api
-watch-api: $(AIR) ## Hot-reload kp-apiserver via air when files change.
-	$(AIR) -c .air.apiserver.toml
+.PHONY: watch-api dev-apiserver
+watch-api: ensure-air ## Hot-reload kp-apiserver and inspector.html via air.
+	@$(RUN_API_ENV) exec "$(AIR)" -c .air.apiserver.toml
+
+dev-apiserver: watch-api
 
 .PHONY: clean
 clean: ## Remove compiled binaries.

@@ -81,11 +81,11 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if strings.Contains(body, `<script src="https://`) || strings.Contains(body, `<link rel="stylesheet" href="https://`) {
 			t.Fatalf("GET %s must remain self-contained without external CDNs", p)
 		}
-		if strings.Contains(body, "renderMeterWorkspaceChips") {
-			t.Fatalf("GET %s still references removed renderMeterWorkspaceChips", p)
+		if strings.Contains(body, "renderMeterWorkspaceChips") || strings.Contains(body, "data-toggle-sys-ns") {
+			t.Fatalf("GET %s still references removed renderMeterWorkspaceChips or system-namespace toggle", p)
 		}
-		if !strings.Contains(body, "classifyNamespace") || !strings.Contains(body, "data-toggle-sys-ns") {
-			t.Fatalf("GET %s missing namespace classification and system filter toggle", p)
+		if !strings.Contains(body, "/v1/namespaces?scope=kubeport") || !strings.Contains(body, "isProjectNamespace") {
+			t.Fatalf("GET %s missing project-scoped namespace filtering", p)
 		}
 	}
 

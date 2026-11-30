@@ -4,13 +4,13 @@ dependencies:
   version: 0.7.0
 - name: devbox
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.5.0
+  version: 0.6.0
 - name: sshgw
   repository: oci://ghcr.io/scclabs/charts
   version: 0.5.0
 - name: fileserver
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.4.0
+  version: 0.5.0
 - name: voltrash
   repository: oci://ghcr.io/scclabs/charts
   version: 0.3.0
@@ -25,9 +25,9 @@ dependencies:
   version: 0.2.0
 - name: trainjob
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.2
+  version: 0.3.0
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.1.1
-digest: sha256:3042810f202aa5771d7c80955649b5ce8f5ea452380a4ae53b0285e3c02f0647
-generated: "2026-11-30T21:00:35.201668+08:00"
+  version: 0.2.0
+digest: sha256:8ac3b2ca51f8ac4cd1bf3370749d7de5541b5cefc23e9c62118e6d1340b818c4
+generated: "2026-12-01T00:35:28.825217+08:00"

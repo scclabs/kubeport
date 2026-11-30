@@ -25,7 +25,6 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -72,7 +71,7 @@ func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped
 }
 
 func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
-	rawBody, err := raw.ReadBody(r)
+	rawBody, err := api.ReadBody(r)
 	if err != nil {
 		writeErr(w, err)
 		return nil, false

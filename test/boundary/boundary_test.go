@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/scclabs/kubeport/apiserver/api"
 )
 
 const modulePath = "github.com/scclabs/kubeport"
@@ -91,6 +93,36 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
+// TestDomainOnlySurface ensures the gateway cannot regress into a generic
+// Kubernetes proxy: neither the deleted raw/schema packages nor primitive
+// routes may reappear in the statically generated contract.
+func TestDomainOnlySurface(t *testing.T) {
+	root := repoRoot(t)
+	for _, removed := range []string{
+		filepath.Join("apiserver", "raw"),
+		filepath.Join("pkg", "schema"),
+	} {
+		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
+			t.Errorf("%s must remain deleted; the gateway exposes only the domain API", removed)
+		}
+	}
+
+	doc := api.Build()
+	paths, ok := doc["paths"].(map[string]any)
+	if !ok {
+		t.Fatal("OpenAPI document has no paths")
+	}
+	for p := range paths {
+		if strings.HasPrefix(p, "/v1/raw") || p == "/v1/apply" || strings.HasPrefix(p, "/v1/apply/") ||
+			p == "/v1/kinds" || p == "/v1/schema" {
+			t.Errorf("primitive route %q must not be documented", p)
+		}
+	}
+	if _, ok := paths["/v1/namespaces/{namespace}/devboxes"]; !ok {
+		t.Error("domain contract must document /v1/namespaces/{namespace}/devboxes")
+	}
+}
+
 // TestChartLeastPrivilegeClusterRole ensures charts/kubeport never grants
 // Secrets or RBAC privilege-escalation permissions to kp-apiserver.
 func TestChartLeastPrivilegeClusterRole(t *testing.T) {
@@ -112,6 +144,12 @@ func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 				if strings.Contains(rulesBody, forbidden) {
 					t.Errorf("apiserver ClusterRole rules must not reference %q", forbidden)
 				}
+			}
+			// Read-only wildcard resources are allowed only because the
+			// apiGroups list is an explicit non-sensitive operator allowlist;
+			// write verbs must always name concrete resources.
+			if strings.Contains(rulesBody, "verbs: [\"*\"]") {
+				t.Error("apiserver ClusterRole must not grant wildcard verbs")
 			}
 		}
 	}

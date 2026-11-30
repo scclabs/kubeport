@@ -22,7 +22,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -98,7 +97,7 @@ func (h *Handler) createImageBuild(w http.ResponseWriter, r *http.Request, p *id
 		return
 	}
 	caps := h.deps.Cache.Capabilities(r.Context())
-	obj, err := compiler.CompileImageBuild(ns, &req, &caps.Defaults, raw.SanitizeIdentity(p.QualifiedUser()))
+	obj, err := compiler.CompileImageBuild(ns, &req, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return

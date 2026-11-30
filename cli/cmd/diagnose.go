@@ -33,9 +33,14 @@ func NewDiagnoseCommand(a *ui.Attributes) *cobra.Command {
   kpctl diagnose inferenceservice qwen -n team-a`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			resArg, name, err := parseResourceArgs("", args, true)
-			if err != nil {
-				return err
+			resArg, name := "", ""
+			if len(args) == 2 {
+				resArg, name = args[0], args[1]
+			} else if kind, n, ok := strings.Cut(strings.TrimSpace(args[0]), "/"); ok {
+				resArg, name = kind, n
+			}
+			if resArg == "" || name == "" {
+				return &ui.Error{Code: "INVALID_ARGS", Message: "use `kpctl diagnose KIND/NAME` or `kpctl diagnose KIND NAME`"}
 			}
 			cl, err := requireNSClient(a)
 			if err != nil {
@@ -61,6 +66,10 @@ func resolveDiagnosePlural(kindArg string) string {
 		return "inferenceservices"
 	case "ib", "image", "imagebuild", "imagebuilds":
 		return "imagebuilds"
+	case "ttg", "traintaskgroup", "traintaskgroups", "group":
+		return "traintaskgroups"
+	case "bench", "benchmark", "benchmarks", "benchmarksuite", "benchmarksuites":
+		return "benchmarks"
 	default:
 		k := strings.ToLower(strings.TrimSpace(kindArg))
 		if !strings.HasSuffix(k, "s") {

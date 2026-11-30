@@ -8,23 +8,37 @@ metadata:
     app.kubernetes.io/component: apiserver
 rules:
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "services", "pods/log"]
+    resources: ["persistentvolumeclaims", "pods/log"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["pods", "events", "resourcequotas"]
+    resources: ["pods", "services", "events", "resourcequotas"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
+  # Tenant-writable domain resources only. Billing/metering, workspace
+  # inventory, and downstream operator control planes are strictly read-only.
   - apiGroups:
       - devbox.scclabs.dev
       - sshgw.scclabs.dev
-      - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
       - trainjob.scclabs.dev
       - infer.scclabs.dev
-      - metering.scclabs.dev
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups:
+      - workspace.scclabs.dev
+      - fileserver.scclabs.dev
+      - metering.scclabs.dev
+      - kueue.x-k8s.io
+      - trainer.kubeflow.org
+      - jobset.x-k8s.io
+      - leaderworkerset.x-k8s.io
+      - inference.networking.k8s.io
+      - gateway.networking.k8s.io
+      - apps
+      - batch
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
 {{- end }}

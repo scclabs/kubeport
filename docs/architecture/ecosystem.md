@@ -8,7 +8,7 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 
 | 仓库 | 定位范围 | 用途说明 |
 | --- | --- | --- |
-| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群领域编排网关、CLI 与 MCP | 无状态领域组合编排 REST 服务（`kp-apiserver`）、能力自适应 `/v1/capabilities`、分权 SSA 与 `Lease` 自愈、管理员 `/v1/raw/...` 逃生舱、内嵌 OpenAPI 3.1 Inspector、Ed25519 STS、领域/管理 CLI 与 12 个能力自适应 MCP 工具（`kpctl`），以及聚合 10 个算子 Subchart 的 `charts/kubeport`。 |
+| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群领域编排网关、CLI 与 MCP | 无状态领域组合编排 REST 服务（`kp-apiserver`）、能力自适应 `/v1/capabilities`、分权 SSA 与 `Lease` 自愈、纯 Domain OpenAPI 3.1 契约、内嵌 Inspector、Ed25519 STS、领域 CLI 与 11 个能力自适应 MCP 工具（`kpctl`），以及聚合 10 个算子 Subchart 的 `charts/kubeport`。 |
 
 ---
 
@@ -41,7 +41,7 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 | `kube-openapi` & `gnostic-models` | [`kubernetes/kube-openapi`](https://github.com/kubernetes/kube-openapi) / [`google/gnostic-models`](https://github.com/google/gnostic-models) | 解析集群 OpenAPI v3 Schema，在运行时动态合成 `/v1/openapi.json`（OpenAPI 3.1）并驱动 `kpctl schema` 与内嵌 Inspector。 |
 | `chi` | [`go-chi/chi`](https://github.com/go-chi/chi) | `apiserver/server` 使用的轻量级可组合 HTTP 路由器与中间件链。 |
 | `cobra` & `pflag` | [`spf13/cobra`](https://github.com/spf13/cobra) / [`spf13/pflag`](https://github.com/spf13/pflag) | 为 `kpctl` 与 `kp-apiserver` 提供 CLI 子命令树与 POSIX 命令行参数解析。 |
-| `sigs.k8s.io/yaml` | [`kubernetes-sigs/yaml`](https://github.com/kubernetes-sigs/yaml) | 为多文档 `kpctl apply` 与 `-o yaml` 输出提供 YAML/JSON 序列化与反序列化。 |
+| `sigs.k8s.io/yaml` | [`kubernetes-sigs/yaml`](https://github.com/kubernetes-sigs/yaml) | 为配置文件与 `-o yaml` 输出提供 YAML/JSON 序列化与反序列化。 |
 | `spdystream` & `gorilla/websocket` | [`moby/spdystream`](https://github.com/moby/spdystream) / [`gorilla/websocket`](https://github.com/gorilla/websocket) | 支撑 `client-go` `remotecommand` `:exec` 流式复用传输的底层协议依赖。 |
 | Model Context Protocol (MCP) | [`modelcontextprotocol/modelcontextprotocol`](https://github.com/modelcontextprotocol/modelcontextprotocol) | `kpctl mcp serve` 为 AI 编程 Agent 实现的 STDIO JSON-RPC 工具调用协议规范。 |
 | Helm | [`helm/helm`](https://github.com/helm/helm) | `charts/kubeport` 与各独立算子 Chart 的打包、校验与渲染部署引擎。 |

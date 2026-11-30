@@ -58,7 +58,6 @@ const (
 const (
 	CodeUnauthenticated     = "UNAUTHENTICATED"
 	CodeForbidden           = "FORBIDDEN"
-	CodeForbiddenRawAccess  = "FORBIDDEN_RAW_ACCESS"
 	CodeCapabilityDisabled  = "CAPABILITY_DISABLED"
 	CodeVolumeInUse         = "VOLUME_IN_USE"
 	CodeIdempotencyConflict = "IDEMPOTENCY_CONFLICT"

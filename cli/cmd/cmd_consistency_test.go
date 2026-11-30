@@ -20,92 +20,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/scclabs/kubeport/cli/ui"
 )
-
-func TestUniversalGetDescribeDeleteUseDiscoveredKinds(t *testing.T) {
-	var seen []string
-	var headers []string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r.Method+" "+r.URL.RequestURI())
-		headers = append(headers, r.Header.Get("X-Kubeport-Namespace"))
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/v1/kinds" {
-			_, _ = io.WriteString(w, `{"items":[`+
-				`{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true},`+
-				`{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
-				`{"kind":"Workspace","group":"workspace.scclabs.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
-				`]}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"metadata":{"name":"box-1","namespace":"acme"}}`)
-	}))
-	defer srv.Close()
-
-	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Output: "json"}
-
-	getNS := NewGetCommand(a)
-	getNS.SetArgs([]string{"devbox", "box-1"})
-	if err := getNS.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("get devbox: %v", err)
-	}
-
-	getAll := NewGetCommand(a)
-	getAll.SetArgs([]string{"devbox", "--all-namespaces", "-l", "team=ml"})
-	if err := getAll.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("get devbox -A: %v", err)
-	}
-
-	getCluster := NewGetCommand(a)
-	getCluster.SetArgs([]string{"workspaces", "acme"})
-	if err := getCluster.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("get workspaces: %v", err)
-	}
-
-	descCmd := NewDescribeCommand(a)
-	descCmd.SetArgs([]string{"pod/worker-0"})
-	if err := descCmd.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("describe pod/worker-0: %v", err)
-	}
-
-	delCmd := NewDeleteCommand(a)
-	delCmd.SetArgs([]string{"devbox", "box-1"})
-	if err := delCmd.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("delete devbox: %v", err)
-	}
-
-	want := []string{
-		"GET /v1/kinds",
-		"GET /v1/namespaces/acme/devboxes/box-1",
-		"GET /v1/kinds",
-		"GET /v1/devboxes?labelSelector=team%3Dml",
-		"GET /v1/kinds",
-		"GET /v1/workspaces/acme",
-		"GET /v1/kinds",
-		"GET /v1/namespaces/acme/pods/worker-0",
-		"GET /v1/kinds",
-		"DELETE /v1/namespaces/acme/devboxes/box-1",
-	}
-	if len(seen) != len(want) {
-		t.Fatalf("seen = %+v, want %+v", seen, want)
-	}
-	for i := range want {
-		if seen[i] != want[i] {
-			t.Fatalf("call[%d] = %q, want %q", i, seen[i], want[i])
-		}
-		if headers[i] != "acme" {
-			t.Fatalf("header[%d] X-Kubeport-Namespace = %q, want acme", i, headers[i])
-		}
-	}
-}
 
 func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 	var seen []string
@@ -113,14 +33,6 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.RequestURI())
-		if r.URL.Path == "/v1/kinds" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"items":[`+
-				`{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true},`+
-				`{"kind":"TrainJob","group":"train.scclabs.dev","version":"v1alpha1","plural":"trainjobs","singular":"trainjob","namespaced":true}`+
-				`]}`)
-			return
-		}
 		if strings.HasSuffix(r.URL.Path, ":logs") {
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = io.WriteString(w, "epoch 1 loss=0.42\n")
@@ -141,7 +53,7 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 	var logBuf bytes.Buffer
 	logsCmd := NewLogsCommand(a)
 	logsCmd.SetOut(&logBuf)
-	logsCmd.SetArgs([]string{"trainjob/job-1", "--tail", "25", "--rank", "0", "-c", "trainer"})
+	logsCmd.SetArgs([]string{"traintask", "job-1", "--tail", "25", "--rank", "0", "-c", "trainer"})
 	if err := logsCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("logs: %v", err)
 	}
@@ -150,7 +62,7 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 	}
 
 	execCmd := NewExecCommand(a)
-	execCmd.SetArgs([]string{"trainjob", "job-1", "--rank", "2", "--", "nvidia-smi", "-q"})
+	execCmd.SetArgs([]string{"traintask", "job-1", "--rank", "2", "--", "nvidia-smi", "-q"})
 	if err := execCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("exec: %v", err)
 	}
@@ -162,10 +74,8 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 	}
 
 	want := []string{
-		"GET /v1/kinds",
-		"GET /v1/namespaces/team-a/trainjobs/job-1:logs?container=trainer&rank=0&tailLines=25",
-		"GET /v1/kinds",
-		"POST /v1/namespaces/team-a/trainjobs/job-1:exec",
+		"GET /v1/namespaces/team-a/traintasks/job-1:logs?container=trainer&rank=0&tailLines=25",
+		"POST /v1/namespaces/team-a/traintasks/job-1:exec",
 	}
 	if len(seen) != len(want) {
 		t.Fatalf("seen = %+v, want %+v", seen, want)
@@ -174,62 +84,6 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 		if seen[i] != want[i] {
 			t.Fatalf("call[%d] = %q, want %q", i, seen[i], want[i])
 		}
-	}
-}
-
-func TestApplyMultiDocYAMLAndWaitPolling(t *testing.T) {
-	var applyBody string
-	var applyCT string
-	var polls atomic.Int32
-	var seen []string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r.Method+" "+r.URL.RequestURI())
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/apply":
-			applyCT = r.Header.Get("Content-Type")
-			b, _ := io.ReadAll(r.Body)
-			applyBody = string(b)
-			_, _ = io.WriteString(w, `{"items":[{"kind":"Pod","metadata":{"name":"p1","namespace":"acme"},"status":{"phase":"Pending"}}]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/kinds":
-			_, _ = io.WriteString(w, `{"items":[{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true}]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/pods/p1":
-			if polls.Add(1) >= 1 {
-				_, _ = io.WriteString(w, `{"kind":"Pod","metadata":{"name":"p1","namespace":"acme"},"status":{"phase":"Running"}}`)
-				return
-			}
-			_, _ = io.WriteString(w, `{"kind":"Pod","metadata":{"name":"p1","namespace":"acme"},"status":{"phase":"Pending"}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	dir := t.TempDir()
-	manifestPath := filepath.Join(dir, "pod.yaml")
-	if err := os.WriteFile(manifestPath, []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	a := &ui.Attributes{
-		ServerURL: srv.URL,
-		APIKey:    "kp_test",
-		Namespace: "acme",
-		Output:    "json",
-		Wait:      true,
-		Timeout:   ui.Duration{Duration: 5 * time.Second},
-	}
-	c := NewApplyCommand(a)
-	c.SetArgs([]string{"-f", manifestPath})
-	if err := c.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("apply --wait: %v", err)
-	}
-	if applyCT != "application/yaml" || !strings.Contains(applyBody, "name: p1") {
-		t.Fatalf("unexpected apply request CT=%q body=%q", applyCT, applyBody)
-	}
-	if len(seen) < 3 || seen[0] != "POST /v1/namespaces/acme/apply" || seen[2] != "GET /v1/namespaces/acme/pods/p1" {
-		t.Fatalf("unexpected apply/wait calls: %+v", seen)
 	}
 }
 
@@ -307,10 +161,6 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 			_, _ = io.WriteString(w, `{"name":"qwen-svc","namespace":"acme","desiredReplicas":1}`)
 		case "/v1/namespaces/acme/devboxes/box-1:diagnose":
 			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
-		case "/v1/raw/namespaces/acme/devboxes":
-			_, _ = io.WriteString(w, `{"items":[]}`)
-		case "/v1/kinds":
-			_, _ = io.WriteString(w, `{"items":[{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -350,11 +200,6 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 			c.SetArgs([]string{"devbox/box-1"})
 			return c.ExecuteContext(t.Context())
 		}, "diagnose"},
-		{func() error {
-			c := NewRawCommand(a)
-			c.SetArgs([]string{"get", "devbox"})
-			return c.ExecuteContext(t.Context())
-		}, "raw get"},
 	} {
 		if err := run.cmd(); err != nil {
 			t.Fatalf("%s: %v", run.desc, err)
@@ -364,7 +209,7 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 	if seen[0] != "GET /v1/version" {
 		t.Fatalf("expected GET /v1/version, got %s", seen[0])
 	}
-	wantSuffix := "GET /v1/raw/namespaces/acme/devboxes"
+	wantSuffix := "GET /v1/namespaces/acme/devboxes/box-1:diagnose"
 	if seen[len(seen)-1] != wantSuffix {
 		t.Fatalf("last call = %s, want %s", seen[len(seen)-1], wantSuffix)
 	}

@@ -24,7 +24,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -70,7 +69,7 @@ func (h *Handler) SSHKeys(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// ConfigMap/kubeport-ssh-keys is an internal platform ConfigMap managed by
-		// kp-apiserver (never exposed in /v1/kinds).
+		// kp-apiserver (internal only; no generic resource route exposes it).
 		cm, getErr := h.deps.Cache.GetFresh(r.Context(), cache.GVRConfigMaps, ns, wellknown.UserSSHKeysConfigMap)
 		if getErr != nil && !apierrors.IsNotFound(getErr) {
 			h.writeErr(w, getErr)
@@ -139,7 +138,7 @@ func (h *Handler) loadUserSSHKeys(ctx context.Context, ns, userKey string) ([]st
 }
 
 func sshKeysConfigMapKey(p *identity.Principal) string {
-	id := raw.SanitizeIdentity(p.QualifiedUser())
+	id := api.SanitizeIdentity(p.QualifiedUser())
 	// ConfigMap keys permit [-._a-zA-Z0-9]. Replace '@' and ':' safely.
 	id = strings.ReplaceAll(id, "@", "_at_")
 	id = strings.ReplaceAll(id, ":", "_")

@@ -1,8 +1,9 @@
 # KubePort 开箱即用（Out-of-the-Box）编排网关架构规划与落地方案
 
-> **实施状态：已全面落地与实测通过（Phase 0–3 已完成）**
-> - 已交付范围：`pkg/domain/{v1,compiler}` 纯函数编译器、`apiserver/cache`（SharedInformer + `/v1/capabilities` + N 跳 `ownergraph`）、`apiserver/ssa`（分权 `fieldManager` + annotation 级幂等）、`apiserver/reconciler`（Lease 自愈）、`apiserver/handlers` 全部领域组合端点与 `:diagnose`、`apiserver/raw` 管理员隔离、OpenAPI 3.1 `Domain API` + `Raw (Admin)`、Helm `tenant-rbac` Impersonation，以及 `kpctl` 领域子命令与 12 个能力自适应 MCP 工具。
-> - `bz1-dev1` 实集群联调关键收敛项：`TrainTask` 初次创建将 `coreSpec + itSpec` 合并为单次原子 SSA Apply 以满足 `vtraintask` 校验 Webhook 对同 `runID` 算力字段不可变约束；`Pending` 态 PVC 调用 `:expand` 前置拦截返回 `409 VOLUME_NOT_BOUND`；`InferenceService` 写操作通过 `ListFresh` 实时读取伴生资源消除 Watch 延迟；`kp_raw_admin` 对空 `kind` 显式返回 `INVALID_PARAMS`。
+> **实施状态：已全面落地并完成 Domain-only 收敛（Phase 0–3 已完成）**
+> - 已交付范围：`pkg/domain/{v1,compiler}` 纯函数编译器、`apiserver/cache`（SharedInformer + `/v1/capabilities` + N 跳 `ownergraph`）、`apiserver/ssa`（分权 `fieldManager` + annotation 级幂等）、`apiserver/reconciler`（Lease 自愈）、`apiserver/handlers` 全部领域组合端点与 `:diagnose`、静态 Domain OpenAPI 3.1、Helm `tenant-rbac` Impersonation，以及 `kpctl` 领域子命令与 11 个能力自适应 MCP 工具。
+> - **后续架构决议**：本文早期设计的 `/v1/raw/...` 管理员逃生舱、多文档 Apply、动态 Kind/OpenAPI 目录与 `kp_raw_admin` MCP 工具已在 Domain-only 收敛中**全部移除**；当前实现只暴露强类型领域 API，未知路径统一返回 `404 NOT_FOUND`。文中涉及 raw 的段落仅保留为演进历史。
+> - `bz1-dev1` 实集群联调关键收敛项：`TrainTask` 初次创建将 `coreSpec + itSpec` 合并为单次原子 SSA Apply 以满足 `vtraintask` 校验 Webhook 对同 `runID` 算力字段不可变约束；`Pending` 态 PVC 调用 `:expand` 前置拦截返回 `409 VOLUME_NOT_BOUND`；`InferenceService` 写操作通过 `ListFresh` 实时读取伴生资源消除 Watch 延迟。
 
 > **设计边界声明**：本文档完全基于 `scclabs/kubeport` 现网代码库、标准 Kubernetes 原语以及 `charts/kubeport` 聚合的 10 个通用自治 `*.scclabs.dev` Operator 子项目推导，不绑定任何特定商业云产品形态；所有底层算子继续保持**单职责、零横向 CRD 依赖、可独立开关部署**的纯粹云原生设计。
 
@@ -36,7 +37,7 @@
 │                  kp-apiserver（零外部数据库 · 无状态领域编排网关）               │
 │  ┌────────────────────────────────────────────────────┬───────────────────┐  │
 │  │ 产品领域编排层 (/v1/namespaces/{ns}/...)            │ 原语逃生舱         │  │
-│  │ workspaces · instancetypes · volumes · devboxes    │ /v1/raw/...       │  │
+│  │ workspaces · instancetypes · volumes · devboxes    │  typed Domain API │  │
 │  │ imagebuilds · models · traintasks · inferences     │ (仅集群管理员开放) │  │
 │  └─────────────────────────┬──────────────────────────┴─────────┬─────────┘  │
 │                            ▼                                    │            │
@@ -65,7 +66,7 @@
 2. **能力自适应降级（Capability-Aware Degradation）**：由于 `charts/kubeport` 允许通过 `--set <subchart>.enabled=false` 独立关闭任意子组件，`kp-apiserver` 根据运行时 CRD 发现结果动态裁剪编排行为（见 2.4 节），绝不硬编码假设全部 10 个算子同时存在。
 3. **零外部数据库（Kubernetes Etcd 唯一状态源）**：所有编排意图（如原 `instanceType` 名称、存储卷软删状态、跨副本幂等键与摘要）均通过 `pkg/wellknown` 标准标签和注解持久化在主 K8s 资源上。
 4. **声明式全量投影替代多步命令式修改**：跨资源联动（如 `Volume` 软删后卸载 `FileServer`、为 `DevBox` 创建 `SSHRoute`）统一采用**纯函数计算期望全集 + Server-Side Apply（独立 `fieldManager`）+ 轻量 Lease 自愈巡检**，杜绝请求中途失败遗留脏状态。
-5. **双层 API 隔离（80/20 原则）**：普通命名空间调用方默认仅访问强语义、带前置防呆校验的领域 API；动态发现的原语透传接口收敛至 `/v1/raw/...`，默认仅对集群管理员（`AllowsNamespace("*")`）开放。
+5. **单一 Domain API 边界**：所有调用方仅访问强语义、带前置防呆校验的领域 API。早期设想的原语透传层已被彻底移除，不存在管理员透传例外。
 
 ---
 
@@ -330,9 +331,9 @@ POST /volumes ──► PVC (volume-state=Active) ──► SSA 同步挂载至 
 
 为彻底解决现网“单一宽泛 `ClusterRole` + 纯应用层 `namespace_scope.go` 拦截”的安全短板，实施三层加固：
 
-1. **锁定 `/v1/raw/...` 管理员边界**：
-   - 将原 `kindapi.go` 动态透传路由迁入 `/v1/raw/...`（含 `/v1/raw/namespaces/{ns}/{collection}` 与 `/v1/raw/apply`）。
-   - 仅当调用方具备集群管理员权限（`Principal.AllowsNamespace("*")`）时放行 `/v1/raw/...`；普通命名空间受限 API Key / JWT 访问 `/v1/raw/...` 一律返回 `403 FORBIDDEN_RAW_ACCESS`，强制所有普通用户与业务 Agent 流量经过领域编排层（从而无法绕过 `InstanceType` 配比、无法挂载或篡改 `Trashed` PVC、无法创建裸 `Pod`）。
+1. **移除原语透传层（已落地）**：
+   - 动态 `kindapi.go` 透传路由、`/v1/raw/apply`、`/v1/kinds` 与 `/v1/schema` 已全部删除。
+   - 所有用户与业务 Agent 流量必须经过领域编排层（从而无法绕过 `InstanceType` 配比、无法挂载或篡改 `Trashed` PVC、无法创建裸 `Pod`），未知路径统一返回 `404 NOT_FOUND`。
 2. **引入 Kubernetes User Impersonation 二次强隔离**：
    - 在 `charts/kubeport` 中新增可选开启（推荐生产默认开启）的租户聚合 `ClusterRole`（`kubeport:namespace-member`，仅包含工作负载与 PVC 的命名空间内常规动词，物理排除 `secrets`、`resourcequotas`、`limitranges` 与裸 `Pod` 写入），由 `Workspace` 控制器或命名空间引导逻辑绑定至组 `kubeport:ns:{namespace}`。
    - `kp-apiserver` 执行租户主资源读写时，构造携带 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}` 的客户端请求 `kube-apiserver`；网关自身的 ServiceAccount 权限仅用于只读 Informer 同步（集群级 `InstanceType`/`ModelCache` 目录查询）与受控伴生投影（如同步 `FileServer/default`），实现应用层与 K8s RBAC 双重纵深防御。
@@ -354,7 +355,7 @@ POST /volumes ──► PVC (volume-state=Active) ──► SSA 同步挂载至 
 
 ### 5.1 `kpctl` 领域子命令设计（零 YAML 开箱即用）
 
-将高频操作从手写多份 CRD YAML 升级为直觉化的领域命令，同时将原有动态通用命令完整保留在 `kpctl raw`（及向后兼容顶层只读 `get`/`logs`/`exec`）：
+将高频操作从手写多份 CRD YAML 升级为直觉化的领域命令；最终仅保留领域命令与 `logs`/`exec` 排障命令：
 
 ```text
 kpctl
@@ -390,7 +391,7 @@ kpctl
 | `kp_infer_manage` | 单次调用组合部署 `InferenceService` + 路由 + 限流 + LoRA 及扩缩容 | 将最多 5 个关联 CRD 的编排压缩为 1 个自洽工具调用 |
 | `kp_workload_diagnose` | 对任意异常负载一次性提取状态、排队原因、崩溃日志与 Warning Events | 1 次调用替代原本多次跨资源排查，且自动穿透多跳 JobSet/LWS 拓扑 |
 | `kp_workload_logs_exec` | 按工作负载名、`role`、`rank` 读取日志或执行非交互排障命令 | 原生支持 Kubeflow Trainer / JobSet / LWS 多跳 Pod 定位 |
-| `kp_raw_admin` | 仅当当前凭证拥有管理员权限时暴露：底层动态 CRD 查询与 SSA Apply | 保留平台运维 Agent 对 `ResourcePool`、`ClusterQueue` 等管理原语的完整操控力 |
+| ~~`kp_raw_admin`~~ | 已移除：不再暴露底层动态 CRD 查询与 SSA Apply | Domain-only 收敛后由领域工具覆盖运维场景 |
 
 ---
 
@@ -418,14 +419,13 @@ github.com/scclabs/kubeport/
 │   │       └── diagnose.go             # 聚合 Conditions、Kueue Workload、Pod 状态与 Warning Events 的诊断组装器
 │   └── version/
 ├── apiserver/                          # 无状态 HTTP 网关、缓存索引与自愈协调实现（严禁导入 cli 与 controller-runtime）
-│   ├── api/                            # 统一错误响应 + 融合【领域强类型 DTO + 管理员 /v1/raw 动态 Schema】的 OpenAPI 3.1 构建器
+│   ├── api/                            # 统一错误响应 + 纯领域强类型 DTO 的静态 OpenAPI 3.1 构建器
 │   ├── auth/                           # 静态 API Key、可信 JWKS JWT 校验与 K8s Impersonation RESTConfig 构造器
 │   ├── sts/                            # Ed25519 短效 STS JWT 签发与 /.well-known/jwks.json
 │   ├── cache/                          # 【新增】DynamicSharedInformer 内存索引、能力探测矩阵与 N 跳 OwnerRef Pod 定位图
 │   ├── ssa/                            # 【新增】支持 core / instancetype / projection 三类 fieldManager 与注解幂等的 SSA 执行器
 │   ├── reconciler/                     # 【新增】基于 Lease 选主的后台轻量投影自愈协程（FileServer 同步与伴生资源补齐）
 │   ├── handlers/                       # 【新增】workspaces / volumes / devboxes / imagebuilds / models / train / infer / usage 路由处理器
-│   ├── raw/                            # 原 kindapi.go / apply.go 迁入，收敛服务于管理员 /v1/raw/... 路由
 │   └── server/                         # chi HTTP 路由组装与内嵌 OpenAPI 3.1 Web Inspector
 ├── cli/                                # kpctl 客户端与 MCP 服务端
 │   ├── apiclient/                      # REST / 流式日志 / STS WebDAV 文件传输客户端
@@ -452,7 +452,7 @@ github.com/scclabs/kubeport/
 
 | 阶段 | 里程碑目标 | 具体改造模块与核心产出 | 验收标准（DoD） |
 | --- | --- | --- | --- |
-| **Phase 0：缓存、SSA 与安全底座** | 夯实零数据库多副本编排基础设施并补齐多跳寻址 | 1. 扩充 `pkg/wellknown` 标准标签、注解与 3 类 `fieldManager` 常量；<br>2. 实现 `apiserver/cache`（受控 Dynamic Informer、`/v1/capabilities` 能力矩阵、支持 Kubeflow `TrainJob` / `JobSet` / `LWS` 的 N 跳 Pod 反向索引）；<br>3. 实现 `apiserver/ssa` 执行器与双注解无状态幂等，删除单机内存 `apiserver/idempotency.go`；<br>4. 将动态透传接口迁至管理员专属 `/v1/raw/...`，在 `charts/kubeport` 增加 `Lease` 权限与可选 K8s Impersonation 支持。 | `make verify build test lint` 全通过；多副本幂等重放与冲突单测通过；4 跳 `TrainTask -> Pod` `:logs`/`:exec` 寻址单测通过；普通租户调 `/v1/raw` 严格返回 `403`。 |
+| **Phase 0：缓存、SSA 与安全底座** | 夯实零数据库多副本编排基础设施并补齐多跳寻址 | 1. 扩充 `pkg/wellknown` 标准标签、注解与 3 类 `fieldManager` 常量；<br>2. 实现 `apiserver/cache`（受控 Dynamic Informer、`/v1/capabilities` 能力矩阵、支持 Kubeflow `TrainJob` / `JobSet` / `LWS` 的 N 跳 Pod 反向索引）；<br>3. 实现 `apiserver/ssa` 执行器与双注解无状态幂等，删除单机内存 `apiserver/idempotency.go`；<br>4. 移除动态透传接口，在 `charts/kubeport` 增加 `Lease` 权限与可选 K8s Impersonation 支持。 | `make verify build test lint` 全通过；多副本幂等重放与冲突单测通过；4 跳 `TrainTask -> Pod` `:logs`/`:exec` 寻址单测通过；任意调用方访问已移除的原语路径严格返回 `404`。 |
 | **Phase 1：规格展开、Volume 回收站联动与 DevBox 闭环** | 优先落地你最关注的两个核心开箱即用场景 | 1. 实现 `pkg/domain/compiler/{instancetype,volume,devbox}.go` 纯函数及完整边界单测；<br>2. 实现 `apiserver/reconciler`（Lease 选主 + `ReconcileManagedFileServer` 与 `SSHRoute` 伴生自愈）；<br>3. 上线 `workspaces`、`instancetypes`（含实时节点槽位计算）、`ssh-keys`、`volumes`（软删标 + `FileServer` 自动卸载 + `:restore` + `:file-session` STS）与 `devboxes`（`instanceType` 内聚展开 + `:resize` 无残留变配 + `SSHRoute` 合成 + `:commit`）。 | `envtest` 集成测试验证：① 创建 `DevBox` 仅传 `instanceType` 即正确展开资源并自动生成 `SSHRoute`，`:resize` 至 0 卡干净剥离旧 GPU/拓扑字段；② `DELETE /volumes/{x}` 自动标记 `Trashed` 并从 `FileServer.spec.volumeMounts` 移除卸载，`:restore` 自动重挂；③ 模拟写 `FileServer` 失败后后台协调器秒级自愈收敛；④ 关闭任意算子 Subchart 时接口按能力矩阵优雅降级。 |
 | **Phase 2：模型挂载、训推编排与可观测诊断闭环** | 完成剩余 5 个算子的开箱即用产品封装与 OpenAPI 融合 | 1. 实现 `pkg/domain/compiler/{imagebuild,model,train,infer,diagnose}.go`；<br>2. 上线 `imagebuilds`、`models`（含全工作负载 `modelMounts` 零拷贝 `subPath` 解析与 `:export`）、`traintasks`/`traintaskgroups`/`benchmarks`、`inferenceservices`（五合一伴生路由/限流/LoRA 投影）以及 `usage` 汇总与通用 `:diagnose` 端点；<br>3. 升级 `apiserver/api/openapi.go` 输出强类型领域 Schema，驱动内嵌 Web Inspector 直接生成表单化调试界面。 | `/v1/openapi.json` 完整呈现全部领域 DTO Schema；单次调用 `POST /inferenceservices` 成功创建主服务与关联 `ModelRoute` / `TokenRateLimitPolicy` / `LoRABinding`，更新移除限流配置时自动清理多余子 CR。 |
 | **Phase 3：`kpctl` 领域命令与自适应 MCP 交付** | 打通开发者 CLI、AI Agent 工具集与文档闭环 | 1. 在 `cli/cmd` 新增 `capabilities`、`types`、`volume`（含流式 `cp`/`ls`）、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose` 与 `raw` 子命令；<br>2. 升级 `cli/mcp` 实现基于 `/v1/capabilities` 自适应暴露的 12 个领域工具；<br>3. 同步更新 `README.md`、`AGENTS.md` 与 `docs/` 全套说明文档。 | 在 K3s / Kind 环境执行 `helm install kp` 后，全程仅用 `kpctl` 与 MCP 工具（零 `kubectl`、零手写底层 CRD YAML）跑通“建卷传文件 -> 按规格起 DevBox -> 固化镜像 -> 训推发布 -> 软删卷自动卸载回收”端到端验收流水线。 |

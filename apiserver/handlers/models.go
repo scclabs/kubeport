@@ -24,7 +24,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -59,6 +58,8 @@ func (h *Handler) ModelsCollection(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && name == "":
 		items := h.loadModelViews(r.Context(), ns)
 		h.writeJSON(w, http.StatusOK, map[string]any{"kind": "Model", "items": items, "total": len(items)})
+	case r.Method == http.MethodPost && name == "":
+		h.registerModel(w, r, p, ns)
 	case r.Method == http.MethodGet && name != "" && action == "":
 		h.getModel(w, r, ns, name)
 	case r.Method == http.MethodPost && name != "" && action == "cache":
@@ -82,6 +83,45 @@ func (h *Handler) loadModelViews(ctx context.Context, ns string) []domainv1.Mode
 		caches, _ = h.deps.Cache.ListFresh(ctx, cache.GVRModelCaches, ns)
 	}
 	return compiler.AggregateModelsView(repos, artifacts, caches)
+}
+
+func (h *Handler) registerModel(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
+	if !h.deps.Cache.HasKind("modelhub.scclabs.dev", "modelartifacts") {
+		h.writeErr(w, &api.Error{
+			Status:  http.StatusNotImplemented,
+			Code:    api.CodeCapabilityDisabled,
+			Message: "ModelArtifact CRD is not installed on this cluster",
+			Hint:    "enable the modelhub operator subchart in charts/kubeport",
+		})
+		return
+	}
+	var req domainv1.ModelRegisterRequest
+	idemKey, reqHash, err := h.readJSONBody(r, &req)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	obj, err := compiler.CompileModelArtifact(ns, &req, api.SanitizeIdentity(p.QualifiedUser()))
+	if err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		return
+	}
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	created, replayed, err := exec.CreateOrReplay(r.Context(), cache.GVRModelArtifacts, ns, obj, wellknown.FieldManagerCore, idemKey, reqHash)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	views := compiler.AggregateModelsView(nil, []unstructured.Unstructured{*created}, nil)
+	out := domainv1.ModelView{Name: created.GetName(), Namespace: ns, CacheState: "Uncached"}
+	if len(views) > 0 {
+		out = views[0]
+	}
+	h.writeCreatedOrReplay(w, replayed, out)
 }
 
 func (h *Handler) getModel(w http.ResponseWriter, r *http.Request, ns, name string) {
@@ -116,7 +156,7 @@ func (h *Handler) cacheModel(w http.ResponseWriter, r *http.Request, p *identity
 			artifact = a
 		}
 	}
-	mcObj, err := compiler.CompileModelCache(ns, name, &req, artifact, raw.SanitizeIdentity(p.QualifiedUser()))
+	mcObj, err := compiler.CompileModelCache(ns, name, &req, artifact, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -165,7 +205,7 @@ func (h *Handler) exportModel(w http.ResponseWriter, r *http.Request, p *identit
 		h.writeErr(w, err)
 		return
 	}
-	expObj, err := compiler.CompileModelExport(ns, &req, raw.SanitizeIdentity(p.QualifiedUser()))
+	expObj, err := compiler.CompileModelExport(ns, &req, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return

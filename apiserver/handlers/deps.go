@@ -32,7 +32,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
@@ -91,7 +90,7 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (*identity.Prin
 }
 
 func (h *Handler) requireNamespace(w http.ResponseWriter, r *http.Request, p *identity.Principal) (string, bool) {
-	ns := raw.ResolveRequestedNamespace(r)
+	ns := api.ResolveRequestedNamespace(r)
 	if ns == "" {
 		h.writeErr(w, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/..."))
 		return "", false
@@ -138,20 +137,20 @@ func (h *Handler) systemSSA() *ssa.Executor {
 }
 
 func (h *Handler) readJSONBody(r *http.Request, dst any) (idemKey, reqHash string, err error) {
-	body, err := raw.ReadBody(r)
+	body, err := api.ReadBody(r)
 	if err != nil {
 		return "", "", err
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
 		return "", "", api.BadRequest("invalid JSON body: "+err.Error(), "")
 	}
-	idemKey = raw.ReadIdempotencyKey(r)
+	idemKey = api.ReadIdempotencyKey(r)
 	reqHash = compiler.CanonicalJSONHash(body)
 	return idemKey, reqHash, nil
 }
 
 func (h *Handler) readOptionalJSONBody(r *http.Request, dst any) error {
-	body, err := raw.ReadBodyOptional(r)
+	body, err := api.ReadBodyOptional(r)
 	if err != nil {
 		return err
 	}

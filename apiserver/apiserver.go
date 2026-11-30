@@ -26,7 +26,6 @@ import (
 	"sync"
 	"time"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -36,14 +35,12 @@ import (
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/handlers"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
-	"github.com/scclabs/kubeport/pkg/schema"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
@@ -69,9 +66,6 @@ type Config struct {
 	KeysFile string
 	// AllowAnonymous admits requests without a token (private networks only).
 	AllowAnonymous bool
-	// AllowRawPods permits POST/PATCH/DELETE on core/v1 Pods (default false).
-	// Reads, :logs, and :exec on Pods are always enabled.
-	AllowRawPods bool
 	// ConsoleURL is the API server's external URL used as the STS JWT issuer.
 	ConsoleURL string
 	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS JWT issuance.
@@ -106,8 +100,6 @@ type Config struct {
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
 	Catalog *kinds.Catalog
-	// Schemas optionally pre-seeds OpenAPI/kpctl schemas (defaults to CoreSchemas).
-	Schemas *schema.Catalog
 	// Discovery optionally overrides Kubernetes API discovery (for tests).
 	Discovery discovery.DiscoveryInterface
 }
@@ -119,11 +111,9 @@ type Server struct {
 	keys       *auth.Store
 	sts        *sts.Issuer
 	kinds      *kinds.Catalog
-	schemas    *schema.Catalog
 	cache      *cache.Store
 	reconciler *reconciler.Reconciler
 	handlers   *handlers.Handler
-	raw        *raw.Handler
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -187,10 +177,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if kindCat == nil {
 		kindCat = kinds.NewCatalog()
 	}
-	schemaCat := cfg.Schemas
-	if schemaCat == nil {
-		schemaCat = schema.NewCatalog()
-	}
 	if cfg.SystemNamespace == "" {
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
@@ -225,7 +211,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		keys:       keys,
 		sts:        stsIssuer,
 		kinds:      kindCat,
-		schemas:    schemaCat,
 		cache:      cacheStore,
 		reconciler: rec,
 		localCfg:   localCfg,
@@ -277,45 +262,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		MapError: FromAPI,
 	})
 	rec.RegisterHook(s.handlers.ReconcileExtras)
-	s.raw = raw.NewHandler(&raw.Deps{
-		ClusterName:  cfg.ClusterName,
-		CLIBinary:    cfg.CLIBinary,
-		AllowRawPods: cfg.AllowRawPods,
-		Authenticate: s.authenticate,
-		LookupKind:   s.lookupKind,
-		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
-			return s.requireNamespaceExists(ctx, cluster, ns)
-		},
-		DynamicFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error) {
-			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
-			if sErr != nil {
-				return nil, sErr
-			}
-			return sc.dyn, nil
-		},
-		KindsCatalog: func() *kinds.Catalog { return s.kinds },
-		FilterKubeportNS: func(ctx context.Context, p *identity.Principal, items []unstructured.Unstructured) []unstructured.Unstructured {
-			sc, _ := s.scope(ctx, cfg.ClusterName)
-			return s.filterKubeportNamespaces(ctx, p, sc, items)
-		},
-		StreamLogs: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
-			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
-			if sErr != nil {
-				writeErr(w, FromAPI(sErr))
-				return
-			}
-			s.streamLogs(w, r, sc, kind, name, ns)
-		},
-		ExecWorkload: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
-			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
-			if sErr != nil {
-				writeErr(w, FromAPI(sErr))
-				return
-			}
-			s.execWorkload(w, r, sc, kind, name, ns)
-		},
-		MapError: FromAPI,
-	})
 	return s, nil
 }
 

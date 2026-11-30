@@ -302,6 +302,64 @@ func CompileModelExport(ns string, req *domainv1.ModelExportRequest, actor strin
 	}, nil
 }
 
+// CompileModelArtifact builds a ModelArtifact CR registering an externally
+// published OCI/ModelPack artifact.
+func CompileModelArtifact(ns string, req *domainv1.ModelRegisterRequest, actor string) (*unstructured.Unstructured, error) {
+	if req == nil {
+		return nil, fmt.Errorf("model register request is required")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, fmt.Errorf("model name is required")
+	}
+	repo := strings.TrimSpace(req.Repository)
+	if repo == "" {
+		return nil, fmt.Errorf("repository is required")
+	}
+	digest := strings.TrimSpace(req.OCIDigest)
+	if digest == "" {
+		return nil, fmt.Errorf("ociDigest is required for an externally registered artifact")
+	}
+	if err := wellknown.ValidateExternalLabels(req.ExternalLabels); err != nil {
+		return nil, err
+	}
+
+	spec := map[string]any{
+		"repositoryRef": repo,
+		"ociDigest":     digest,
+	}
+	if tag := strings.TrimSpace(req.VersionTag); tag != "" {
+		spec["versionTag"] = tag
+	}
+	if req.ArtifactType != "" {
+		spec["artifactType"] = req.ArtifactType
+	}
+	if req.Stage != "" {
+		spec["stage"] = req.Stage
+	}
+
+	ann := buildAnnotationsAny(actor, req.ExternalLabels, nil)
+	meta := map[string]any{
+		"name":      name,
+		"namespace": ns,
+		"labels": map[string]any{
+			wellknown.LabelManagedBy: wellknown.ManagedByValue,
+		},
+	}
+	if len(ann) > 0 {
+		meta["annotations"] = ann
+	}
+
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "modelhub.scclabs.dev/v1alpha1",
+			"kind":       "ModelArtifact",
+			"metadata":   meta,
+			"spec":       spec,
+		},
+	}, nil
+}
+
 // ProjectModelExportView formats a ModelExport CR into a ModelExportView DTO.
 func ProjectModelExportView(obj *unstructured.Unstructured) domainv1.ModelExportView {
 	srcVol, _, _ := unstructured.NestedString(obj.Object, "spec", "source", "pvcSource", "claimName")

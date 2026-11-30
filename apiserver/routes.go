@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -47,19 +46,18 @@ func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) listKinds(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
-		return
-	}
-	s.syncDiscovery(r.Context(), false)
-	items := kindItems(s.kinds)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
-}
-
 func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
 	p, err := s.authenticate(r)
 	if err != nil {
 		writeErr(w, api.Unauthenticated(err.Error(), "run `"+s.cliBinary()+" auth login`"))
+		return nil, false
+	}
+	cluster := r.Header.Get(api.HeaderCluster)
+	if cluster == "" {
+		cluster = r.URL.Query().Get("cluster")
+	}
+	if cluster != "" && s.cfg.ClusterName != "" && cluster != s.cfg.ClusterName {
+		writeErr(w, api.NotFound("cluster "+cluster+" not found", "omit ?cluster or target "+s.cfg.ClusterName))
 		return nil, false
 	}
 	return p, true
@@ -90,43 +88,24 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.syncDiscovery(r.Context(), false)
 
-	item := s.localClusterItem(r.Context())
-	allKinds := s.kinds.All()
-	out := map[string]any{
-		"cluster":        item,
-		"kindCount":      len(allKinds),
-		"crdGroups":      discoveredGroupSummary(allKinds),
-		"apiGroupCounts": discoveredGroupSummary(allKinds),
-	}
-	if nsCount, err := listNamespacesCount(r.Context(), s); err == nil {
-		out["namespaceCount"] = nsCount
-	}
-
 	ns := resolveRequestedNamespace(r)
 	if ns != "" && !p.AllowsNamespace(ns) {
 		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
 		return
 	}
-	podNS := metav1.NamespaceAll
 	if ns != "" {
 		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
-		podNS = ns
 	}
-	if p.AllowsNamespace("*") || podNS != metav1.NamespaceAll {
-		if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
-			if pods, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
-				running := 0
-				for i := range pods {
-					if pods[i].DeletionTimestamp == nil && pods[i].Status.Phase == "Running" {
-						running++
-					}
-				}
-				out["pods"] = map[string]any{"running": running, "total": len(pods)}
-			}
-		}
+
+	out := map[string]any{
+		"cluster":    s.localClusterItem(r.Context()),
+		"namespaces": s.countNamespaces(r.Context()),
+		"workloads":  s.domainCounts(r.Context(), ns),
+		"volumes":    s.volumeCount(r.Context(), ns),
+		"pods":       s.podCounts(r.Context(), p, ns),
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -153,7 +132,12 @@ func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.syncDiscovery(r.Context(), false)
-	out := s.namespaceSummaryOf(r.Context(), ns)
+	out := map[string]any{
+		"namespace": ns,
+		"workloads": s.domainCounts(r.Context(), ns),
+		"volumes":   s.volumeCount(r.Context(), ns),
+		"pods":      s.podCounts(r.Context(), p, ns),
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

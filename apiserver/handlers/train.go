@@ -15,6 +15,7 @@
 package handlers
 
 import (
+	"context"
 	"maps"
 	"net/http"
 
@@ -23,7 +24,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -111,7 +111,7 @@ func (h *Handler) createTrainTask(w http.ResponseWriter, r *http.Request, p *ide
 		return
 	}
 	defaultQueue := h.resolveDefaultQueue(r.Context(), ns)
-	coreObj, itObj, err := compiler.CompileTrainTask(ns, &req, it, pool, models, defaultQueue, raw.SanitizeIdentity(p.QualifiedUser()))
+	coreObj, itObj, err := compiler.CompileTrainTask(ns, &req, it, pool, models, defaultQueue, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -194,6 +194,7 @@ func (h *Handler) TrainTaskGroupsCollection(w http.ResponseWriter, r *http.Reque
 		for i := range items {
 			views = append(views, compiler.ProjectTrainTaskGroupView(&items[i]))
 		}
+		attachGroupTrials(views, h.loadGroupTrials(r.Context(), ns))
 		h.writeJSON(w, http.StatusOK, map[string]any{"kind": "TrainTaskGroup", "items": views, "total": len(views)})
 	case r.Method == http.MethodPost && name == "":
 		h.createTrainTaskGroup(w, r, p, ns)
@@ -203,7 +204,15 @@ func (h *Handler) TrainTaskGroupsCollection(w http.ResponseWriter, r *http.Reque
 			h.writeErr(w, err)
 			return
 		}
-		h.writeJSON(w, http.StatusOK, compiler.ProjectTrainTaskGroupView(grp))
+		views := []domainv1.TrainTaskGroupView{compiler.ProjectTrainTaskGroupView(grp)}
+		attachGroupTrials(views, h.loadGroupTrials(r.Context(), ns))
+		h.writeJSON(w, http.StatusOK, views[0])
+	case r.Method == http.MethodGet && name != "" && action == "logs":
+		h.deps.StreamLogs(w, r, p, h.kindFor(r.Context(), "TrainTaskGroup", cache.GVRTrainTaskGroups, "TrainTaskGroup"), name, ns)
+	case r.Method == http.MethodPost && name != "" && action == "exec":
+		h.deps.ExecWorkload(w, r, p, h.kindFor(r.Context(), "TrainTaskGroup", cache.GVRTrainTaskGroups, "TrainTaskGroup"), name, ns)
+	case r.Method == http.MethodGet && name != "" && action == "diagnose":
+		h.handleDiagnose(w, r, p, ns, "TrainTaskGroup", cache.GVRTrainTaskGroups, name)
 	case r.Method == http.MethodDelete && name != "" && action == "":
 		h.deleteNamespacedGVR(w, r, p, cache.GVRTrainTaskGroups, ns, name)
 	default:
@@ -245,7 +254,7 @@ func (h *Handler) createTrainTaskGroup(w http.ResponseWriter, r *http.Request, p
 		return merged, nil
 	}
 
-	grpObj, err := compiler.CompileTrainTaskGroup(ns, &req, resolveSpec, raw.SanitizeIdentity(p.QualifiedUser()))
+	grpObj, err := compiler.CompileTrainTaskGroup(ns, &req, resolveSpec, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -299,6 +308,12 @@ func (h *Handler) BenchmarksCollection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.writeJSON(w, http.StatusOK, compiler.ProjectBenchmarkView(bm))
+	case r.Method == http.MethodGet && name != "" && action == "logs":
+		h.deps.StreamLogs(w, r, p, h.kindFor(r.Context(), "BenchmarkSuite", cache.GVRBenchmarkSuites, "BenchmarkSuite"), name, ns)
+	case r.Method == http.MethodPost && name != "" && action == "exec":
+		h.deps.ExecWorkload(w, r, p, h.kindFor(r.Context(), "BenchmarkSuite", cache.GVRBenchmarkSuites, "BenchmarkSuite"), name, ns)
+	case r.Method == http.MethodGet && name != "" && action == "diagnose":
+		h.handleDiagnose(w, r, p, ns, "BenchmarkSuite", cache.GVRBenchmarkSuites, name)
 	case r.Method == http.MethodDelete && name != "" && action == "":
 		h.deleteNamespacedGVR(w, r, p, cache.GVRBenchmarkSuites, ns, name)
 	default:
@@ -326,7 +341,7 @@ func (h *Handler) createBenchmark(w http.ResponseWriter, r *http.Request, p *ide
 		h.writeErr(w, err)
 		return
 	}
-	obj, err := compiler.CompileBenchmarkSuite(ns, &req, it, pool, h.resolveDefaultQueue(r.Context(), ns), raw.SanitizeIdentity(p.QualifiedUser()))
+	obj, err := compiler.CompileBenchmarkSuite(ns, &req, it, pool, h.resolveDefaultQueue(r.Context(), ns), api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -342,6 +357,42 @@ func (h *Handler) createBenchmark(w http.ResponseWriter, r *http.Request, p *ide
 		return
 	}
 	h.writeCreatedOrReplay(w, replayed, compiler.ProjectBenchmarkView(created))
+}
+
+// loadGroupTrials groups child TrainTask trials by their owning TrainTaskGroup.
+func (h *Handler) loadGroupTrials(ctx context.Context, ns string) map[string][]domainv1.TrainTaskTrialView {
+	out := map[string][]domainv1.TrainTaskTrialView{}
+	tasks, err := h.deps.Cache.List(ctx, cache.GVRTrainTasks, ns)
+	if err != nil {
+		return out
+	}
+	for i := range tasks {
+		task := &tasks[i]
+		owner := ""
+		for _, ref := range task.GetOwnerReferences() {
+			if ref.Kind == "TrainTaskGroup" {
+				owner = ref.Name
+				break
+			}
+		}
+		if owner == "" {
+			continue
+		}
+		view := compiler.ProjectTrainTaskView(task)
+		out[owner] = append(out[owner], domainv1.TrainTaskTrialView{
+			Name:         view.Name,
+			Phase:        view.Phase,
+			DesiredState: view.DesiredState,
+			Message:      view.Message,
+		})
+	}
+	return out
+}
+
+func attachGroupTrials(views []domainv1.TrainTaskGroupView, trials map[string][]domainv1.TrainTaskTrialView) {
+	for i := range views {
+		views[i].Trials = trials[views[i].Name]
+	}
 }
 
 func (h *Handler) deleteNamespacedGVR(w http.ResponseWriter, r *http.Request, p *identity.Principal, gvr schema.GroupVersionResource, ns, name string) {

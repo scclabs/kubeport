@@ -1231,7 +1231,6 @@
       <button data-tab="overview" onclick="switchTab('overview', this)" data-i18n="nav.overview">Overview</button>
       <button data-tab="openapi" onclick="switchTab('openapi', this)" data-i18n="nav.openapi">OpenAPI</button>
       <button data-tab="workloads" onclick="switchTab('workloads', this)" data-i18n="nav.workloads">Resources</button>
-      <button data-tab="apply" onclick="switchTab('apply', this)" data-i18n="nav.apply">Apply</button>
       <button data-tab="guide" onclick="switchTab('guide', this)" data-i18n="nav.guide">Guide</button>
     </nav>
     <div class="header-controls">
@@ -1337,51 +1336,6 @@
   </section>
 
 
-  <!-- Tab 5: Apply Manifest -->
-  <section id="tab-apply" style="display:none">
-    <div class="card">
-      <div class="row between mb-12">
-        <div>
-          <strong>POST /v1/apply (Server-Side Apply)</strong>
-          <div class="muted" style="font-size:12px" data-i18n="app.sub">Strips status &amp; server metadata fields, then applies YAML/JSON directly to the cluster.</div>
-        </div>
-        <div class="row">
-          <select id="apply-tpl" onchange="pickApplyTemplate()" style="min-width:210px"></select>
-          <input id="apply-idem" placeholder="Idempotency-Key (optional)" style="width:200px;font-family:var(--font-mono)" />
-          <button class="sm" type="button" onclick="genApplyIdem()" title="Generate UUID">UUID</button>
-          <label class="check-pill" title="Validate server-side without persisting (?dryRun=true)">
-            <input type="checkbox" id="apply-dryrun" />
-            <span data-i18n="app.dryRun">Dry Run</span>
-          </label>
-          <button class="primary" id="apply-submit-btn" onclick="applyManifest()" data-i18n="app.submit">Apply Manifest</button>
-        </div>
-      </div>
-      <div class="callout mb-12" data-i18n="app.hint">
-        Namespaced resources automatically bind to the active namespace (X-Kubeport-Namespace) if metadata.namespace is omitted.
-      </div>
-      <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: workspace-data
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 100Gi</textarea>
-      <div class="row between mt-12 mb-8">
-        <span class="pill" id="apply-status">ready</span>
-      </div>
-      <div class="code-shell">
-        <div class="code-head">
-          <span>Apply Result</span>
-          <button type="button" class="xs" onclick="copyText(document.getElementById('apply-out').textContent, this)" data-i18n="btn.copy">Copy</button>
-        </div>
-        <pre id="apply-out">{}</pre>
-      </div>
-    </div>
-  </section>
-
   <!-- Tab 6: Help & Guide -->
   <section id="tab-guide" style="display:none">
     <div id="guide-content"></div>
@@ -1463,7 +1417,6 @@ const I18N = {
     'nav.openapi': 'OpenAPI',
     'nav.workloads': 'Resources',
     'nav.metering': 'Metering',
-    'nav.apply': 'Apply',
     'nav.guide': 'Guide',
     'btn.query': 'Query',
     'btn.clear': 'Clear',
@@ -1496,7 +1449,6 @@ const I18N = {
     'nav.openapi': 'OpenAPI',
     'nav.workloads': '资源',
     'nav.metering': '计量',
-    'nav.apply': 'Apply',
     'nav.guide': '指南',
     'btn.query': '查询',
     'btn.clear': '清空',
@@ -2866,9 +2818,6 @@ function exampleForEndpoint(ep, mediaObj) {
   const ex = JSON.parse(JSON.stringify(base));
   const ws = activeEndpointWorkspace(ep);
   if (ws) {
-    if ((ep.path === '/v1/apply' || ep.path === '/v1/namespaces/{namespace}/apply') && ex && typeof ex.manifest === 'string') {
-      ex.manifest = ex.manifest.replace(/(\bnamespace:\s*)default\b/, `$1${ws}`);
-    }
     if (ex && typeof ex === 'object' && ex.metadata && typeof ex.metadata.namespace === 'string') {
       ex.metadata.namespace = ws;
     }
@@ -2907,7 +2856,7 @@ function formatTryBody() {
 function acceptsWorkspaceHeader(ep) {
   if (!ep || ep.path.includes('{namespace}') || ep.path.includes('{workspace}')) return false;
   if ((ep.parameters || []).some(p => p.in === 'header' && (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace'))) return true;
-  return ep.path === '/v1/apply' || ep.path === '/v1/overview' || ep.path === '/v1/auth/verify';
+  return ep.path === '/v1/overview' || ep.path === '/v1/auth/verify';
 }
 
 function buildResolvedRequest() {
@@ -3028,11 +2977,10 @@ async function executeTry() {
 
 /* Resources & Schemas Tab */
 async function loadKinds() {
-  const res = await api('/v1/kinds');
   const sel = document.getElementById('kind-select');
-  if (res.ok && res.data && Array.isArray(res.data.items)) {
-    state.kinds = res.data.items;
-  } else if (state.openapi && state.openapi.tags) {
+  // The gateway exposes only the typed domain API, so the explorer's kind
+  // catalog comes from the static OpenAPI tags — never from a live kind list.
+  if (state.openapi && state.openapi.tags) {
     state.kinds = state.openapi.tags.filter(t => t['x-plural']).map(t => ({
       name: t.name.toLowerCase(),
       kind: t.name,
@@ -3043,6 +2991,8 @@ async function loadKinds() {
       clusterScoped: t['x-scope'] === 'Cluster-scoped',
       aliases: t['x-aliases'] || []
     }));
+  } else {
+    state.kinds = [];
   }
 
   const kindMap = new Map(state.kinds.map(k => [k.kind, k]));
@@ -3121,26 +3071,10 @@ function renderKindSchemaPanel() {
   panel.innerHTML = `
     <div class="row between mb-12">
       <div><strong>${esc(k.kind)}</strong> <span class="muted">(${esc(k.group)}/${esc(k.version)})</span></div>
-      ${yamlEx ? `<button type="button" class="sm primary" data-apply-kind="${esc(k.kind)}">${tr('Open in Apply Manifest', '在 Apply 页面打开')}</button>` : ''}
     </div>
     <div class="mb-16">${renderSchemaTable(spec)}</div>
     ${yamlEx ? `<div class="code-shell"><div class="code-head"><span>Example YAML</span><button type="button" class="xs" data-copy-text="${esc(yamlEx)}">${tr('Copy', '复制')}</button></div><pre>${esc(yamlEx)}</pre></div>` : ''}
   `;
-}
-
-function openExampleInApply(kindName) {
-  const s = state.openapi && state.openapi.components && state.openapi.components.schemas && state.openapi.components.schemas[kindName];
-  if (s && s.example) {
-    const ex = JSON.parse(JSON.stringify(s.example));
-    if (store.ws) {
-      if (ex.metadata && ex.metadata.namespace) ex.metadata.namespace = store.ws;
-      if (ex.spec && typeof ex.spec.workspace === 'string') ex.spec.workspace = store.ws;
-    }
-    document.getElementById('apply-body').value = toYAML(ex);
-    const tpl = document.getElementById('apply-tpl');
-    if (tpl) tpl.value = kindName;
-    switchTab('apply', document.querySelector('nav.tabs button[data-tab="apply"]'));
-  }
 }
 
 async function fetchKind() {
@@ -3198,74 +3132,6 @@ function inspectKindItem(name) {
   fetchKind();
 }
 
-/* Apply Tab */
-function populateApplyTemplates() {
-  const sel = document.getElementById('apply-tpl');
-  if (!sel || !state.openapi || !state.openapi.components || !state.openapi.components.schemas) return;
-  const schemas = state.openapi.components.schemas;
-  let html = `<option value="">${tr('-- Pick a CRD Template --', '-- 选择资源 YAML 模板 --')}</option>`;
-  for (const grp of state.groups) {
-    const opts = (grp.tags || []).filter(t => schemas[t] && schemas[t].example).map(t => `<option value="${esc(t)}">${esc(t)}</option>`);
-    if (opts.length) html += `<optgroup label="${esc(grp.name)}">${opts.join('')}</optgroup>`;
-  }
-  sel.innerHTML = html;
-}
-
-function pickApplyTemplate() {
-  const kindName = document.getElementById('apply-tpl').value;
-  if (!kindName || !state.openapi) return;
-  const s = state.openapi.components.schemas[kindName];
-  if (s && s.example) {
-    const ex = JSON.parse(JSON.stringify(s.example));
-    if (store.ws) {
-      if (ex.metadata && ex.metadata.namespace) ex.metadata.namespace = store.ws;
-      if (ex.spec && typeof ex.spec.workspace === 'string') ex.spec.workspace = store.ws;
-    }
-    document.getElementById('apply-body').value = toYAML(ex);
-  }
-}
-
-function genApplyIdem() {
-  document.getElementById('apply-idem').value = uuid4();
-}
-
-function handleYamlTab(e) {
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const ta = e.target;
-    const start = ta.selectionStart;
-    ta.value = ta.value.substring(0, start) + '  ' + ta.value.substring(ta.selectionEnd);
-    ta.selectionStart = ta.selectionEnd = start + 2;
-  }
-}
-
-async function applyManifest() {
-  const raw = document.getElementById('apply-body').value;
-  const idem = document.getElementById('apply-idem').value.trim();
-  const dryRun = !!(document.getElementById('apply-dryrun') && document.getElementById('apply-dryrun').checked);
-  const btn = document.getElementById('apply-submit-btn');
-  const stEl = document.getElementById('apply-status');
-  const headers = { 'Content-Type': 'application/json' };
-  if (idem) headers['Idempotency-Key'] = idem;
-  if (btn) btn.disabled = true;
-  stEl.textContent = tr('applying...', '提交中...');
-  stEl.className = 'pill accent';
-  try {
-    const path = dryRun ? '/v1/apply?dryRun=true' : '/v1/apply';
-    const res = await api(path, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ manifest: raw })
-    });
-    stEl.textContent = `HTTP ${res.status} (${res.ms} ms)${dryRun ? ' · dry-run' : ''}`;
-    stEl.className = 'pill ' + (res.ok ? 'ok' : 'err');
-    document.getElementById('apply-out').innerHTML = highlightJSON(res.data);
-    showToast(res.ok ? tr('Apply succeeded', 'Apply 执行成功') : tr(`Apply failed (${res.status})`, `Apply 失败 (${res.status})`), res.ok ? 'ok' : 'err');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
 /* Command Palette (Cmd+K / Ctrl+K) */
 function openCmdPalette() {
   state.cmdOpen = true;
@@ -3289,7 +3155,6 @@ function buildCmdItems(q) {
     { id: 'overview', label: tr('Overview & Capacity', '集群概览与容量'), hint: 'Tab' },
     { id: 'openapi', label: tr('OpenAPI Explorer', 'OpenAPI 接口浏览器'), hint: 'Tab' },
     { id: 'workloads', label: tr('Resources & Schemas', '集群资源与 CRD 模型'), hint: 'Tab' },
-    { id: 'apply', label: tr('Apply Manifest', '声明式 Apply'), hint: 'Tab' },
     { id: 'guide', label: tr('Help & Guide', '开发手册与指南'), hint: 'Tab' }
   ];
   for (const t of tabs) {
@@ -3368,10 +3233,10 @@ function renderGuide() {
   const zh = state.lang === 'zh';
   const origin = location.origin;
   const ws = store.ws || 'default';
-  const recipe1 = `curl -s "${origin}/v1/kinds" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/namespaces?scope=kubeport" -H "Authorization: Bearer <TOKEN>"`;
+  const recipe1 = `curl -s "${origin}/v1/overview" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/openapi.json"`;
   const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","rootDisk":{"size":"20Gi","storageClassName":"block-nvme"}}}'`;
   const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"namespace":"${ws}","audience":"fileserver","scope":"files:rw","ttl_seconds":900}'`;
-  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake watch-api\n\n# With API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-raw-pods"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
+  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake watch-api\n\n# With API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-anonymous"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
   document.getElementById('guide-content').innerHTML = `
     <div class="callout mb-16">
@@ -3509,7 +3374,7 @@ function restoreEndpointFromHash() {
 function initInitialTab() {
   const h = (location.hash || '').replace(/^#/, '');
   const hashTab = h.split('/')[0];
-  const validTabs = new Set(['overview', 'openapi', 'workloads', 'apply', 'guide']);
+  const validTabs = new Set(['overview', 'openapi', 'workloads', 'guide']);
   let initial = validTabs.has(hashTab) ? hashTab : (location.pathname.startsWith('/docs') ? 'openapi' : 'overview');
   switchTab(initial, document.querySelector(`#main-nav button[data-tab="${initial}"]`), false);
 }
@@ -3540,8 +3405,6 @@ document.addEventListener('click', e => {
   if (copyBtn) { copyText(copyBtn.getAttribute('data-copy-text'), copyBtn); return; }
   const actBtn = e.target.closest('[data-act-idx]');
   if (actBtn) { pickActionChip(Number(actBtn.getAttribute('data-act-idx')), actBtn.getAttribute('data-act-name')); return; }
-  const applyBtn = e.target.closest('[data-apply-kind]');
-  if (applyBtn) { openExampleInApply(applyBtn.getAttribute('data-apply-kind')); return; }
   const inspBtn = e.target.closest('[data-inspect-name]');
   if (inspBtn) { inspectKindItem(inspBtn.getAttribute('data-inspect-name')); }
 });

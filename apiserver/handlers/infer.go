@@ -23,7 +23,6 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
@@ -151,7 +150,7 @@ func (h *Handler) createInferenceService(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *Handler) patchInferenceService(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
-	bodyBytes, err := raw.ReadBody(r)
+	bodyBytes, err := api.ReadBody(r)
 	if err != nil {
 		h.writeErr(w, err)
 		return
@@ -338,7 +337,7 @@ func (h *Handler) prepareInferenceBundle(
 		pool,
 		models,
 		h.resolveDefaultQueue(ctx, ns),
-		raw.SanitizeIdentity(p.QualifiedUser()),
+		api.SanitizeIdentity(p.QualifiedUser()),
 		parentUID,
 		parentGen,
 	)

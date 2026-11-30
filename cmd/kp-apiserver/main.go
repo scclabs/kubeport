@@ -45,7 +45,6 @@ func main() {
 		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
 		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
 		anon                = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		allowRawPods        = flag.Bool("allow-raw-pods", envBoolOr("KP_APISERVER_ALLOW_RAW_PODS", false), "allow POST/PATCH/DELETE on core v1 Pods (reads, :logs, and :exec remain enabled)")
 		stsKey              = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		brandName           = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
 		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
@@ -100,7 +99,6 @@ func main() {
 		KeysFile:            *keysFile,
 		ConsoleURL:          *externalURL,
 		AllowAnonymous:      *anon,
-		AllowRawPods:        *allowRawPods,
 		STSSigningKey:       stsSigningKey,
 		BrandName:           *brandName,
 		CLIBinary:           *cliBinary,

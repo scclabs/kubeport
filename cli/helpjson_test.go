@@ -174,12 +174,12 @@ func TestHelpJSONParentCommand(t *testing.T) {
 // TestHelpJSONRequiredFlag covers cobra's MarkFlagRequired state and the
 // "(required)" marker in help text.
 func TestHelpJSONRequiredFlag(t *testing.T) {
-	doc, err := captureHelpJSON(t, "apply", "--help-json")
+	doc, err := captureHelpJSON(t, "devbox", "create", "--help-json")
 	if err != nil && !errors.Is(err, errHelpJSON) {
 		t.Fatalf("execute: %v", err)
 	}
-	if f := findFlag(t, &doc, "file"); !f.Required {
-		t.Error(`file should be required on kpctl apply`)
+	if f := findFlag(t, &doc, "image"); !f.Required {
+		t.Error(`image should be required on kpctl devbox create`)
 	}
 
 	// MarkFlagRequired is the other source.

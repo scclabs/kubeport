@@ -17,15 +17,17 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -44,6 +46,19 @@ func (h *Handler) DevBoxesCollection(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.requireFeature(w, r, "devboxes") {
 		return
+	}
+
+	// /devboxes/{name}/commits[/{commit}] is a read-only sub-collection.
+	if tail := strings.Trim(chi.URLParam(r, "*"), "/"); strings.Contains(tail, "/") {
+		parts := strings.Split(tail, "/")
+		if parts[1] == "commits" {
+			commitName := ""
+			if len(parts) >= 3 {
+				commitName = parts[2]
+			}
+			h.handleDevBoxCommits(w, r, ns, parts[0], commitName)
+			return
+		}
 	}
 
 	name, action := nameAndAction(r)
@@ -71,6 +86,57 @@ func (h *Handler) DevBoxesCollection(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.writeErr(w, api.MethodNotAllowed(r.Method))
 	}
+}
+
+func (h *Handler) handleDevBoxCommits(w http.ResponseWriter, r *http.Request, ns, boxName, commitName string) {
+	if r.Method != http.MethodGet {
+		h.writeErr(w, api.MethodNotAllowed(r.Method))
+		return
+	}
+	if _, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxes, ns, boxName); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if commitName != "" {
+		obj, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxCommits, ns, commitName)
+		if err != nil {
+			h.writeErr(w, err)
+			return
+		}
+		if !commitBelongsToBox(obj, boxName) {
+			h.writeErr(w, api.NotFound("DevBoxCommit "+commitName+" not found for DevBox "+boxName, ""))
+			return
+		}
+		h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxCommitView(obj))
+		return
+	}
+	items, err := h.deps.Cache.ListFresh(r.Context(), cache.GVRDevBoxCommits, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	views := make([]domainv1.DevBoxCommitView, 0, len(items))
+	for i := range items {
+		if !commitBelongsToBox(&items[i], boxName) {
+			continue
+		}
+		views = append(views, compiler.ProjectDevBoxCommitView(&items[i]))
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].CommitName > views[j].CommitName })
+	h.writeJSON(w, http.StatusOK, map[string]any{"kind": "DevBoxCommit", "items": views, "total": len(views)})
+}
+
+func commitBelongsToBox(obj *unstructured.Unstructured, boxName string) bool {
+	if obj == nil {
+		return false
+	}
+	if specBox, _, _ := unstructured.NestedString(obj.Object, "spec", "devBoxName"); specBox == boxName {
+		return true
+	}
+	if obj.GetLabels()[wellknown.LabelDevBoxName] == boxName {
+		return true
+	}
+	return strings.HasPrefix(obj.GetName(), boxName+"-")
 }
 
 func (h *Handler) listDevBoxes(w http.ResponseWriter, r *http.Request, ns string) {
@@ -153,7 +219,7 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 	}
 
 	caps := h.deps.Cache.Capabilities(r.Context())
-	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, mergedSSHKeys, &caps.Defaults, raw.SanitizeIdentity(p.QualifiedUser()))
+	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, mergedSSHKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -269,7 +335,7 @@ func (h *Handler) commitDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		return
 	}
 	caps := h.deps.Cache.Capabilities(r.Context())
-	commitObj, prewarmObj, err := compiler.CompileDevBoxCommit(ns, name, &req, &caps.Defaults, raw.SanitizeIdentity(p.QualifiedUser()))
+	commitObj, prewarmObj, err := compiler.CompileDevBoxCommit(ns, name, &req, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return

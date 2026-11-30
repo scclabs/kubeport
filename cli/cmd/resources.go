@@ -15,7 +15,6 @@
 package cmd
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,130 +26,55 @@ import (
 
 	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
-	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/version"
 )
 
-// Emit exports emit for commands living in package cli (schema, kinds).
-func Emit(a *ui.Attributes, v any) error { return emit(a, v) }
-
-// NewGetCommand builds `kpctl get <resource> [name]`.
-func NewGetCommand(a *ui.Attributes) *cobra.Command {
-	var selector string
-	var allNamespaces bool
-	c := &cobra.Command{
-		Use:   "get RESOURCE [NAME]",
-		Short: "List or fetch one Kubernetes resource of any core or discovered CRD kind",
-		Example: `  kpctl get pods -n acme
-  kpctl get devbox my-box -n acme
-  kpctl get workspaces
-  kpctl get trainjobs --all-namespaces`,
-		Args: cobra.RangeArgs(1, 2),
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			resArg, name, err := parseResourceArgs("", cmd.Flags().Args(), false)
-			if err != nil {
-				return err
-			}
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			k := resolveResourceKind(cmd.Context(), cl, resArg)
-			path := resourceEndpointPath(cl, &k, name, allNamespaces)
-			if selector != "" && name == "" {
-				path += "?labelSelector=" + url.QueryEscape(selector)
-			}
-			var out any
-			if err := cl.Get(cmd.Context(), path, &out); err != nil {
-				return err
-			}
-			return emit(a, out)
-		}),
-	}
-	c.Flags().StringVarP(&selector, "selector", "l", "", "label selector filter (e.g. app=train)")
-	c.Flags().BoolVarP(&allNamespaces, "all-namespaces", "A", false, "list across all permitted namespaces")
-	return c
+// domainKinds is the closed set of higher-level workload resources that expose
+// pod log and exec sub-resources. The gateway intentionally has no generic
+// collection or bare-Pod routes, so this map is the CLI's only kind registry.
+var domainKinds = map[string]domainKind{
+	"devbox":            {kind: "DevBox", plural: "devboxes"},
+	"devboxes":          {kind: "DevBox", plural: "devboxes"},
+	"traintask":         {kind: "TrainTask", plural: "traintasks"},
+	"traintasks":        {kind: "TrainTask", plural: "traintasks"},
+	"traintaskgroup":    {kind: "TrainTaskGroup", plural: "traintaskgroups"},
+	"traintaskgroups":   {kind: "TrainTaskGroup", plural: "traintaskgroups"},
+	"benchmark":         {kind: "BenchmarkSuite", plural: "benchmarks"},
+	"benchmark suite":   {kind: "BenchmarkSuite", plural: "benchmarks"},
+	"benchmarks":        {kind: "BenchmarkSuite", plural: "benchmarks"},
+	"benchmarksuite":    {kind: "BenchmarkSuite", plural: "benchmarks"},
+	"benchmarksuites":   {kind: "BenchmarkSuite", plural: "benchmarks"},
+	"inferenceservice":  {kind: "InferenceService", plural: "inferenceservices"},
+	"inferenceservices": {kind: "InferenceService", plural: "inferenceservices"},
+	"infer":             {kind: "InferenceService", plural: "inferenceservices"},
+	"imagebuild":        {kind: "ImageBuild", plural: "imagebuilds"},
+	"imagebuilds":       {kind: "ImageBuild", plural: "imagebuilds"},
 }
 
-// NewDescribeCommand builds `kpctl describe <resource> <name>`.
-func NewDescribeCommand(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:     "describe RESOURCE [NAME]",
-		Aliases: []string{"desc"},
-		Short:   "Show full details of a Kubernetes resource",
-		Args:    cobra.RangeArgs(1, 2),
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			resArg, name, err := parseResourceArgs("", cmd.Flags().Args(), true)
-			if err != nil {
-				return err
-			}
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			k := resolveResourceKind(cmd.Context(), cl, resArg)
-			path := resourceEndpointPath(cl, &k, name, false)
-			var out any
-			if err := cl.Get(cmd.Context(), path, &out); err != nil {
-				return err
-			}
-			if a.Output == "" || a.Output == "table" {
-				// Describe prints the complete object rather than a one-line table.
-				aCopy := *a
-				aCopy.Output = "yaml"
-				return emit(&aCopy, out)
-			}
-			return emit(a, out)
-		}),
-	}
+type domainKind struct {
+	kind   string
+	plural string
 }
 
-// NewDeleteCommand builds `kpctl delete <resource> <name>`.
-func NewDeleteCommand(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:   "delete RESOURCE [NAME]",
-		Short: "Delete one Kubernetes resource by kind and name",
-		Example: `  kpctl delete devbox my-box -n acme
-  kpctl delete pod/worker-0 -n acme`,
-		Args: cobra.RangeArgs(1, 2),
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			resArg, name, err := parseResourceArgs("", cmd.Flags().Args(), true)
-			if err != nil {
-				return err
-			}
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			k := resolveResourceKind(cmd.Context(), cl, resArg)
-			path := resourceEndpointPath(cl, &k, name, false)
-			var out any
-			if err := cl.Delete(cmd.Context(), path, &out); err != nil {
-				return err
-			}
-			if out == nil {
-				out = map[string]any{"deleted": true, "kind": k.Kind, "name": name}
-			}
-			return emit(a, out)
-		}),
-	}
-}
+func (d domainKind) namespaced() bool { return true }
 
-// NewLogsCommand builds `kpctl logs [resource/]name`.
+// NewLogsCommand builds `kpctl logs RESOURCE NAME`.
 func NewLogsCommand(a *ui.Attributes) *cobra.Command {
-	var kindFlag, container string
+	var container string
 	var tailLines int64
 	var follow, previous bool
 	var rank, replica int
+	var pod string
 	c := &cobra.Command{
-		Use:   "logs [RESOURCE] NAME",
-		Short: "Stream or fetch logs from a Pod or higher-level workload resource",
-		Example: `  kpctl logs my-pod -n acme
-  kpctl logs devbox/my-box -n acme --tail 100
-  kpctl logs trainjob job-1 -n acme --rank 0 --follow`,
-		Args: cobra.RangeArgs(1, 2),
+		Use:   "logs RESOURCE NAME",
+		Short: "Stream or fetch logs from a domain workload's pod",
+		Example: `  kpctl logs devbox/my-box -n acme --tail 100
+  kpctl logs traintask/job-1 -n acme --rank 0 --follow
+  kpctl logs inferenceservice/qwen -n acme --pod qwen-0`,
+		Args: cobra.ExactArgs(2),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			resArg, name, err := parseResourceArgs(kindFlag, cmd.Flags().Args(), true)
+			resArg, name := cmd.Flags().Args()[0], cmd.Flags().Args()[1]
+			k, err := resolveDomainKind(resArg)
 			if err != nil {
 				return err
 			}
@@ -158,11 +82,13 @@ func NewLogsCommand(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			k := resolveResourceKind(cmd.Context(), cl, resArg)
-			base := resourceEndpointPath(cl, &k, name, false)
+			base := resourceEndpointPath(cl, k, name)
 			q := url.Values{}
 			if container != "" {
 				q.Set("container", container)
+			}
+			if pod != "" {
+				q.Set("pod", pod)
 			}
 			if tailLines > 0 {
 				q.Set("tailLines", strconv.FormatInt(tailLines, 10))
@@ -192,8 +118,8 @@ func NewLogsCommand(a *ui.Attributes) *cobra.Command {
 			return err
 		}),
 	}
-	c.Flags().StringVarP(&kindFlag, "kind", "k", "pod", "resource kind or plural when passing a bare name")
 	c.Flags().StringVarP(&container, "container", "c", "", "container name")
+	c.Flags().StringVar(&pod, "pod", "", "target a specific pod of the workload")
 	c.Flags().Int64Var(&tailLines, "tail", 0, "lines of recent log output to display")
 	c.Flags().BoolVarP(&follow, "follow", "f", false, "stream new log lines")
 	c.Flags().BoolVarP(&previous, "previous", "p", false, "print logs for the previous terminated container")
@@ -202,17 +128,16 @@ func NewLogsCommand(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-// NewExecCommand builds `kpctl exec [resource/]name -- <cmd...>`.
+// NewExecCommand builds `kpctl exec RESOURCE NAME -- <cmd...>`.
 func NewExecCommand(a *ui.Attributes) *cobra.Command {
-	var kindFlag, container string
+	var container, pod string
 	var execTimeout time.Duration
 	var rank, replica int
 	c := &cobra.Command{
-		Use:   "exec [RESOURCE] NAME -- COMMAND [ARG...]",
-		Short: "Execute a non-interactive command inside a Pod or workload container",
-		Example: `  kpctl exec my-pod -n acme -- ls -la
-  kpctl exec devbox/my-box -n acme -- nvidia-smi
-  kpctl exec trainjob job-1 -n acme --rank 0 -- ps aux`,
+		Use:   "exec RESOURCE NAME -- COMMAND [ARG...]",
+		Short: "Execute a non-interactive command inside a domain workload's pod",
+		Example: `  kpctl exec devbox/my-box -n acme -- nvidia-smi
+  kpctl exec traintask/job-1 -n acme --rank 0 -- ps aux`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			args := cmd.Flags().Args()
@@ -222,16 +147,16 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 				targetArgs = args[:dashAt]
 				commandArgs = args[dashAt:]
 			} else {
-				targetArgs = args[:1]
-				commandArgs = args[1:]
+				targetArgs = args[:2]
+				commandArgs = args[2:]
 			}
-			if len(targetArgs) == 0 || len(targetArgs) > 2 || len(commandArgs) == 0 {
+			if len(targetArgs) != 2 || len(commandArgs) == 0 {
 				return &ui.Error{
 					Code:    "INVALID_ARGS",
-					Message: "expected `[RESOURCE] NAME -- COMMAND [ARG...]`",
+					Message: "expected `RESOURCE NAME -- COMMAND [ARG...]`",
 				}
 			}
-			resArg, name, err := parseResourceArgs(kindFlag, targetArgs, true)
+			k, err := resolveDomainKind(targetArgs[0])
 			if err != nil {
 				return err
 			}
@@ -239,13 +164,15 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			k := resolveResourceKind(cmd.Context(), cl, resArg)
-			path := resourceEndpointPath(cl, &k, name, false) + ":exec"
+			path := resourceEndpointPath(cl, k, targetArgs[1]) + ":exec"
 			reqBody := map[string]any{
 				"command": commandArgs,
 			}
 			if container != "" {
 				reqBody["container"] = container
+			}
+			if pod != "" {
+				reqBody["pod"] = pod
 			}
 			if execTimeout > 0 {
 				reqBody["timeoutSeconds"] = int(execTimeout.Seconds())
@@ -263,8 +190,8 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 			return emit(a, out)
 		}),
 	}
-	c.Flags().StringVarP(&kindFlag, "kind", "k", "pod", "resource kind or plural when passing a bare name")
 	c.Flags().StringVarP(&container, "container", "c", "", "container name")
+	c.Flags().StringVar(&pod, "pod", "", "target a specific pod of the workload")
 	c.Flags().DurationVar(&execTimeout, "exec-timeout", 0, "command execution timeout")
 	c.Flags().IntVar(&rank, "rank", 0, "optional worker rank for multi-pod workloads")
 	c.Flags().IntVar(&replica, "replica", 0, "optional replica index")
@@ -301,72 +228,21 @@ func NewVersionCommand(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-func parseResourceArgs(defaultKind string, args []string, requireName bool) (resource, name string, err error) {
-	if len(args) == 0 {
-		return "", "", &ui.Error{Code: "INVALID_ARGS", Message: "resource argument is required"}
+func resolveDomainKind(resourceArg string) (domainKind, error) {
+	key := strings.ToLower(strings.TrimSpace(resourceArg))
+	if k, ok := domainKinds[key]; ok {
+		return k, nil
 	}
-	switch len(args) {
-	case 1:
-		switch {
-		case strings.Contains(args[0], "/"):
-			parts := strings.SplitN(args[0], "/", 2)
-			resource = strings.TrimSpace(parts[0])
-			name = strings.TrimSpace(parts[1])
-		case defaultKind != "":
-			resource = defaultKind
-			name = strings.TrimSpace(args[0])
-		default:
-			resource = strings.TrimSpace(args[0])
-		}
-	default:
-		resource = strings.TrimSpace(args[0])
-		name = strings.TrimSpace(args[1])
-	}
-	if resource == "" {
-		return "", "", &ui.Error{Code: "INVALID_ARGS", Message: "resource kind is required"}
-	}
-	if requireName && name == "" {
-		return "", "", &ui.Error{Code: "INVALID_ARGS", Message: "resource name is required"}
-	}
-	return resource, name, nil
-}
-
-func fetchKindCatalog(ctx context.Context, cl *apiclient.Client) *kinds.Catalog {
-	cat := kinds.NewCatalog()
-	if cl == nil {
-		return cat
-	}
-	var resp struct {
-		Items []kinds.Kind `json:"items"`
-	}
-	if err := cl.Get(ctx, "/v1/kinds", &resp); err == nil && len(resp.Items) > 0 {
-		return kinds.NewCatalog(resp.Items...)
-	}
-	return cat
-}
-
-func resolveResourceKind(ctx context.Context, cl *apiclient.Client, resourceArg string) kinds.Kind {
-	cat := fetchKindCatalog(ctx, cl)
-	if k, ok := cat.Lookup(resourceArg); ok {
-		return k
-	}
-	lower := strings.ToLower(strings.TrimSpace(resourceArg))
-	plural := lower
-	if !strings.HasSuffix(plural, "s") {
-		plural += "s"
-	}
-	namespaced := plural != "workspaces" && plural != "namespaces" && plural != "nodes" && plural != "persistentvolumes" && plural != "storageclasses"
-	return kinds.Kind{
-		Kind:       resourceArg,
-		Plural:     plural,
-		Namespaced: namespaced,
+	return domainKind{}, &ui.Error{
+		Code:    "UNKNOWN_RESOURCE",
+		Message: "unknown workload resource " + resourceArg,
+		Hint:    "logs/exec support devbox, traintask, traintaskgroup, benchmark, inferenceservice, and imagebuild",
 	}
 }
 
-func resourceEndpointPath(cl *apiclient.Client, k *kinds.Kind, name string, allNamespaces bool) string {
-	useNS := k.Namespaced && !allNamespaces
+func resourceEndpointPath(cl *apiclient.Client, k domainKind, name string) string {
 	if name != "" {
-		return cl.NamespacedPath(useNS, k.Plural, name)
+		return cl.NamespacedPath(k.namespaced(), k.plural, name)
 	}
-	return cl.NamespacedPath(useNS, k.Plural)
+	return cl.NamespacedPath(k.namespaced(), k.plural)
 }

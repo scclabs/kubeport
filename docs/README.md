@@ -8,7 +8,7 @@
   - [安全与鉴权模型](./architecture/security-and-admission.md)
 - 详细设计
   - [API Server、动态发现与客户端设计（`apiserver` & `cli`）](./design/apiserver-and-clients.md)
-  - [开箱即用编排网关架构规划与落地方案](./design/out-of-the-box-orchestration-plan.md)
+  - [领域编排引擎设计](./design/orchestration-engine.md)
 - 部署与集成
   - [单集群部署指南](./deployment/standalone-and-demo.md)
   - [REST API 集成参考（`/v1`）](./deployment/api-integration-reference.md)

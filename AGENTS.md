@@ -14,7 +14,7 @@ Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 - `apiserver/` — 无状态单集群 Domain REST 网关、仅用于能力探测的 CRD Discovery、SharedInformer 缓存、分权 SSA、Lease 自愈协调器、领域编排处理器、Ed25519 STS、领域工作负载 `:logs`/`:exec`/`:diagnose` 与内嵌 Inspector。**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`。
 - `cli/` — `kpctl` 领域/管理 CLI 与能力自适应 STDIO MCP 服务（`ui`、`apiclient`、`cmd`、`mcp`）。
 - `cmd/` — 薄二进制入口（`kp-apiserver`、`kpctl`），通过链接器注入 `pkg/version.{Version,Commit,BuildDate}`。
-- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及 10 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`api.rbac.allowedAPIGroups` 严禁包含 `secrets` 或 `rbac.authorization.k8s.io`。
+- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及 10 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`api.rbac.writeAPIGroups` 与 `api.rbac.writeResources` 严禁包含 `secrets` 或 `rbac.authorization.k8s.io`。
 
 ## 目录结构
 

@@ -1,6 +1,6 @@
 # 子项目与开源生态目录
 
-KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群 Kubernetes REST API 网关与 CLI/MCP 控制入口，在编译期与集群 Operator 及数据面运行时保持彻底解耦，通过 Kubernetes Discovery 与 OpenAPI v3 在运行时动态发现已安装的 `*.scclabs.dev` 及上游生态 CRD。
+KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群 Kubernetes REST API 网关与 CLI/MCP 控制入口，在编译期与集群 Operator 及数据面运行时保持彻底解耦。网关通过 Kubernetes Discovery 在运行时发现已安装的 `*.scclabs.dev` 及上游生态 CRD，仅用于 `/v1/capabilities` 能力探测；对外 OpenAPI 3.1 契约完全由 `pkg/domain/v1` DTO 静态生成，与集群安装了哪些算子无关。
 
 ---
 
@@ -14,7 +14,7 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 
 ## 2. 独立集群 Operator 子项目（`*.scclabs.dev`）
 
-以下每个 Operator 均在独立仓库中维护并在 Kubernetes 执行面自治运行，同时作为 OCI Subchart 聚合于 [`charts/kubeport`](../../charts/kubeport/README.md)（对应 [charts/kubeport/values.yaml](../../charts/kubeport/values.yaml) 中的 `allowedAPIGroups` 与 `<subchart>.enabled`），并由 `kp-apiserver` 在运行时动态发现：
+以下每个 Operator 均在独立仓库中维护并在 Kubernetes 执行面自治运行，同时作为 OCI Subchart 聚合于 [`charts/kubeport`](../../charts/kubeport/README.md)（对应 [charts/kubeport/values.yaml](../../charts/kubeport/values.yaml) 中的 `api.rbac.writeResources` 与 `<subchart>.enabled`），并由 `kp-apiserver` 在运行时通过 Discovery 探测：
 
 | 子项目仓库 | API Group / CRD | 用途说明 |
 | --- | --- | --- |
@@ -38,7 +38,6 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 | 项目 / 模块 | 仓库链接 | 在 `kubeport` 中的用途 |
 | --- | --- | --- |
 | Kubernetes / `client-go` / `api` / `apimachinery` | [`kubernetes/kubernetes`](https://github.com/kubernetes/kubernetes)（[`client-go`](https://github.com/kubernetes/client-go)） | 为 `kp-apiserver` 提供核心资源 CRUD、Discovery + Dynamic 客户端、Server-Side Apply、Pod 日志流及 SPDY/WebSocket `:exec` 传输通道。 |
-| `kube-openapi` & `gnostic-models` | [`kubernetes/kube-openapi`](https://github.com/kubernetes/kube-openapi) / [`google/gnostic-models`](https://github.com/google/gnostic-models) | 解析集群 OpenAPI v3 Schema，在运行时动态合成 `/v1/openapi.json`（OpenAPI 3.1）并驱动 `kpctl schema` 与内嵌 Inspector。 |
 | `chi` | [`go-chi/chi`](https://github.com/go-chi/chi) | `apiserver/server` 使用的轻量级可组合 HTTP 路由器与中间件链。 |
 | `cobra` & `pflag` | [`spf13/cobra`](https://github.com/spf13/cobra) / [`spf13/pflag`](https://github.com/spf13/pflag) | 为 `kpctl` 与 `kp-apiserver` 提供 CLI 子命令树与 POSIX 命令行参数解析。 |
 | `sigs.k8s.io/yaml` | [`kubernetes-sigs/yaml`](https://github.com/kubernetes-sigs/yaml) | 为配置文件与 `-o yaml` 输出提供 YAML/JSON 序列化与反序列化。 |

@@ -10,7 +10,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys \
   --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.4 \
+  --version 0.2.5 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -23,7 +23,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.4 \
+  --version 0.2.5 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -57,4 +57,5 @@ go run ./cmd/kp-apiserver \
 - `--system-namespace`：平台配置 `workspace-platform` 与选主 `Lease` 所在命名空间（默认 `kubeport-system`）。
 - `--leader-elect`：多副本运行 FileServer 同步等自愈协调器时开启 `Lease` 选主。
 - `--enable-impersonation`：为受限命名空间调用向 `kube-apiserver` 附加 `Impersonate-User`/`Impersonate-Group` 头。
+- `--enable-console`：是否在 `/` 与 `/docs` 提供内嵌 Inspector（默认开启；无头部署可设为 `false`）。
 - `--default-storage-class` / `--default-registry`：覆盖集群默认块存储类与默认 OCI 镜像仓库前缀。

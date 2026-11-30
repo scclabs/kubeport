@@ -6,7 +6,7 @@
 
 | 组件名称 | OCI 仓库 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
 | --- | --- | --- | --- | --- | --- |
-| `workspace` | `oci://ghcr.io/scclabs/charts/workspace` | `0.6.1` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
+| `workspace` | `oci://ghcr.io/scclabs/charts/workspace` | `0.7.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
 | `devbox` | `oci://ghcr.io/scclabs/charts/devbox` | `0.4.2` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
 | `sshgw` | `oci://ghcr.io/scclabs/charts/sshgw` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
 | `fileserver` | `oci://ghcr.io/scclabs/charts/fileserver` | `0.4.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
@@ -27,7 +27,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys \
   --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.4 \
+  --version 0.2.5 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -40,7 +40,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.4 \
+  --version 0.2.5 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \

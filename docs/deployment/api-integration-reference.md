@@ -37,9 +37,11 @@
 | **InferenceService** | `/v1/namespaces/{ns}/inferenceservices[/{name}]` | `GET` / `POST` / `PATCH` / `PUT` / `DELETE`（5 合 1 编排主负载、`ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`；`PATCH` 清空伴生字段自动清理对应 CR）；`POST :scale`/`:suspend`/`:unsuspend`/`:rollout`；`GET :logs`、`POST :exec`、`GET :diagnose` |
 | **Usage** | `/v1/namespaces/{ns}/usage` | `GET` 物理用量汇总（支持 `?from=`、`?to=` RFC3339 与 `?groupBy=workload\|kind\|instanceType`） |
 
+DevBox 的 SSH 公钥只随创建请求的 `ssh.authorizedKeys` 传入，网关不维护独立的公钥目录；`kpctl devbox create` 未指定 `--ssh-key` 时读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`，并会合并 `sshgw-identity` 平台公钥以支持 SSH 网关登录。
+
 ## 3. 纯 Domain 边界
 
-网关**不提供** `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或任意通用集合路由，也不提供多文档 YAML/JSON Apply。任何未在本文档中列出的 `/v1/...` 路径（无论调用方是否为集群管理员）统一返回：
+网关**不提供** `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或任意通用集合路由，也不提供多文档 YAML/JSON Apply。任何未在本文档中列出的 `/v1/...` 路径（包括集群管理员调用）统一返回：
 
 ```json
 {"code":"NOT_FOUND","message":"no such endpoint: /v1/...","hint":"this gateway exposes only the domain API; see GET /v1/openapi.json","retryable":false}

@@ -7,7 +7,7 @@
 1. **客户端与 Agent 层（`kpctl`、MCP、内嵌 Inspector）**：
    - `kpctl` 提供面向开发、存储、构建、模型、训练、推理、计量与排障的开箱即用领域子命令；不存在通用 `get/describe/delete/apply/raw` 透传命令。
    - `kpctl mcp serve` 按 `/v1/capabilities` 与 `/v1/whoami` 运行时能力自适应暴露最多 11 个标准 STDIO MCP 领域工具。
-   - 单文件零构建 OpenAPI 3.1 Inspector 直接内嵌运行于 `kp-apiserver` 的 `/` 与 `/docs`，同时展示 Domain API 与 Raw (Admin) 规范。
+   - 单文件零构建 OpenAPI 3.1 Inspector 直接内嵌运行于 `kp-apiserver` 的 `/` 与 `/docs`，只展示由 `pkg/domain/v1` DTO 生成的强类型 Domain API 规范。
 2. **无状态领域编排网关层（`kp-apiserver`）**：
    - **能力自适应与纯函数编译（`apiserver/cache` & `pkg/domain/compiler`）**：启动即通过 SharedInformer 与 Discovery 探测已安装算子与 `workspace-platform` / `StorageClass` 默认配置（`GET /v1/capabilities`）；用户请求在无状态内存中经纯函数编译器展开为一份或多份底层 Kubernetes 资源，并在可选模块缺失时自动降级（如 `voltrash` 禁用时直接物理删卷）或返回 `501 CAPABILITY_DISABLED`。
    - **分权 SSA 与自愈（`apiserver/ssa` & `apiserver/reconciler`）**：不同关注面使用独立 `fieldManager` 执行 Server-Side Apply（例如 GPU→CPU 降配自动干净剥离残留 GPU 字段与 `nodeSelector`/`tolerations`）；由 `Lease` 选主的后台自愈协调器确保跨算子投影（如 `FileServer/default` 挂载清单）最终一致。

@@ -1,0 +1,33 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+*/ -}}
+{{- if .Values.api.enabled }}
+{{- $storage := .Values.api.storage | default dict }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kp-storage-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+data:
+  config.yaml: |
+    storage:
+      mode: {{ $storage.mode | default "auto" }}
+      {{- with $storage.defaultBlockClass }}
+      defaultBlockClass: {{ . | quote }}
+      {{- end }}
+      {{- with $storage.defaultSharedClass }}
+      defaultSharedClass: {{ . | quote }}
+      {{- end }}
+      {{- with $storage.exclude }}
+      exclude:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $storage.classes }}
+      classes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -84,3 +84,72 @@ func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", caps.Defaults)
 	}
 }
+
+func TestSharedStorageClassNeverFallsBackToBlock(t *testing.T) {
+	scs := `{
+		"apiVersion":"storage.k8s.io/v1","kind":"StorageClassList",
+		"items":[
+			{"metadata":{"name":"block-nvme","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rbd.csi.ceph.com"},
+			{"metadata":{"name":"shared-vast-cs"},"provisioner":"csi.vastdata.com"}
+		]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/storage.k8s.io/v1/storageclasses" {
+			_, _ = w.Write([]byte(scs))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(&StoreConfig{Dynamic: dyn})
+	pc := st.PlatformConfig(t.Context())
+	if pc.StorageClass != "block-nvme" {
+		t.Fatalf("StorageClass = %q, want block-nvme", pc.StorageClass)
+	}
+	if pc.SharedStorageClass != "shared-vast-cs" {
+		t.Fatalf("SharedStorageClass = %q, want shared-vast-cs (auto-detected RWX)", pc.SharedStorageClass)
+	}
+	catalog := st.StorageClasses(t.Context())
+	if len(catalog) != 2 {
+		t.Fatalf("catalog = %+v, want 2 classes", catalog)
+	}
+	for i := range catalog {
+		if catalog[i].Name == "shared-vast-cs" && !catalog[i].IsDefaultShared {
+			t.Fatalf("shared-vast-cs should be marked default shared: %+v", catalog[i])
+		}
+	}
+}
+
+func TestSharedStorageClassStaysEmptyWithoutRWX(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/storage.k8s.io/v1/storageclasses" {
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"storage.k8s.io/v1","kind":"StorageClassList",
+				"items":[{"metadata":{"name":"block-nvme","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rbd.csi.ceph.com"}]
+			}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(&StoreConfig{Dynamic: dyn})
+	pc := st.PlatformConfig(t.Context())
+	if pc.StorageClass != "block-nvme" {
+		t.Fatalf("StorageClass = %q, want block-nvme", pc.StorageClass)
+	}
+	if pc.SharedStorageClass != "" {
+		t.Fatalf("SharedStorageClass = %q, want empty when no RWX class exists", pc.SharedStorageClass)
+	}
+}

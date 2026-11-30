@@ -35,7 +35,7 @@ SharedInformer 缓存（apiserver/cache）
 编译器包零 IO、零网络、零 `client-go` 依赖，输入请求 DTO 与只读依赖快照，输出待 Apply 对象集合与 `*View` 投影结果，支持毫秒级表驱动单测：
 
 - **算力与槽位**：解析 `InstanceType` 物理规格并按节点可分配资源计算实时可调度槽位。
-- **存储与文件服务**：生成 PVC 创建、软删与恢复补丁，全量派生 `FileServer/default.spec.volumeMounts`。
+- **存储与文件服务**：将 `StorageClass` 投影为不含 CSI `parameters` 的安全目录（访问模式、供给器启发式、`usableFor`、扩容能力、默认块/共享类），按 `auto`/`allowlist` 模式与注解覆盖生成；据此校验卷请求、生成 PVC 创建/软删/恢复/扩容补丁，并仅把 RWX 卷派生进 `FileServer/default.spec.volumeMounts`。
 - **DevBox 与接入路由**：展开规格并校验卷/模型挂载，规范化调用方 `ssh.authorizedKeys`，投影 `SSHRoute` 与 Gateway API `HTTPRoute`/`GRPCRoute`，并在读取时合成外部访问视图（DevBox 不创建 Ingress）。
 - **构建与模型**：转换 `ImageBuild` 配方并补全默认仓库；解析 `ModelCache` 零拷贝 `subPath` 挂载并构造 `ModelExport`。
 - **训练与推理**：展开 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`；五合一合成与按需清理 `InferenceService`、`ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`。
@@ -55,7 +55,7 @@ SharedInformer 缓存（apiserver/cache）
 
 ## 4. 缓存与 8 跳 Pod 拓扑（`apiserver/cache`）
 
-缓存层基于 `client-go/dynamic/dynamicinformer` 建立本地索引，覆盖核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim`、`Event`、`Node`、`ConfigMap`）、工作负载中间层（`ReplicaSet`、`StatefulSet`、`Deployment`、`Job`），以及发现到的 `*.scclabs.dev`、`apps`、`batch`、`kueue.x-k8s.io`、`trainer.kubeflow.org`、`jobset.x-k8s.io`、`leaderworkerset.x-k8s.io`、`gateway.networking.k8s.io`、`networking.k8s.io`。
+缓存层基于 `client-go/dynamic/dynamicinformer` 建立本地索引，覆盖核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim`、`Event`、`Node`、`ConfigMap`、`ResourceQuota`）、只读 `storage.k8s.io/v1` `StorageClass`，工作负载中间层（`ReplicaSet`、`StatefulSet`、`Deployment`、`Job`），以及发现到的 `*.scclabs.dev`、`apps`、`batch`、`kueue.x-k8s.io`、`trainer.kubeflow.org`、`jobset.x-k8s.io`、`leaderworkerset.x-k8s.io`、`gateway.networking.k8s.io`、`networking.k8s.io`。
 
 缓存额外维护 `UID -> []ChildObject` 归属邻接表，沿 `ownerReferences` 最多遍历 **8 跳**，直接在内存中解析分布式工作负载（如 `TrainTask -> TrainJob -> JobSet -> Job -> Pod`、`InferenceService -> LeaderWorkerSet / Deployment -> StatefulSet / ReplicaSet -> Pod`、`TrainTaskGroup`、`BenchmarkSuite`），结合 `?pod=`/`?rank=`/`?replica=` 与 `rank`/`replica`/`role` 标签选定目标 Pod 驱动 `:logs`、`:exec` 与 `:diagnose`。
 
@@ -63,13 +63,13 @@ SharedInformer 缓存（apiserver/cache）
 
 网关内嵌轻量协调循环，通过 `coordination.k8s.io/v1` 的 `Lease/kp-apiserver-reconciler` 选主（Informer 事件 250ms 去抖 + 60s 周期巡检兜底），多副本下仅 Leader 执行补齐收敛：
 
-1. **托管文件服务**：扫描活跃 PVC，排除删除中、已软删（`kubeport.scclabs.dev/volume-state=Trashed` 或 `voltrash.scclabs.dev/*`）及 `rootdisk` 等内部卷，生成确定性 `FileServer/default.spec.volumeMounts`；活跃卷为 0 时清空挂载以触发缩容。
+1. **托管文件服务**：扫描活跃 PVC，排除删除中、已软删（`kubeport.scclabs.dev/volume-state=Trashed` 或 `voltrash.scclabs.dev/*`）、`rootdisk` 等内部卷，以及显式声明为非 RWX 的卷（避免 ReadWriteOnce 卷触发 Multi-Attach），生成确定性 `FileServer/default.spec.volumeMounts`；活跃卷为 0 时清空挂载以触发缩容。
 2. **DevBox 访问面**：按集群能力与 `api.devbox.*` 配置补齐或清理 `SSHRoute`、`HTTPRoute`/`GRPCRoute`，并维护 `sshgw-identity` 公钥合并。
 3. **推理伴生资源**：校验带 `kubeport.scclabs.dev/managed-by=kp-apiserver` 的 `InferenceService`，重跑编译器补齐缺失或代际落后的 `ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`。
 
 ## 6. 能力矩阵（`GET /v1/capabilities`）
 
-接口返回 `modules`（算子可用性）、`features`（端点可用性）与 `defaults`（默认存储类、共享存储类、回收站保留期、镜像仓库、Gateway API 域名/端口、SSH 网关、DevBox rootDisk 默认值、HTTP 开关与父网关），`kpctl` 与 MCP 据此裁剪命令与工具：
+接口返回 `modules`（算子可用性）、`features`（端点可用性，含 `storageClasses`）与 `defaults`（默认存储类、共享存储类、回收站保留期、镜像仓库、Gateway API 域名/端口、SSH 网关、DevBox rootDisk 默认值、HTTP 开关与父网关），`kpctl` 与 MCP 据此裁剪命令与工具。共享存储类只会自动选中真实支持 `ReadWriteMany` 的类；不存在时保持为空，新建卷按块存储（RWO）处理并默认不暴露到 FileServer。
 
 | 模块 | 探测依据 | 启用时的编排行为 | 缺失时的降级 |
 | --- | --- | --- | --- |
@@ -95,6 +95,9 @@ SharedInformer 缓存（apiserver/cache）
 | `LabelVolumeState` / `LabelVolumeRole` | `kubeport.scclabs.dev/volume-state` / `volume-role` | 卷状态（`Active`/`Trashed`）与角色（`data`/`rootdisk`/`modelcache`） |
 | `LabelParentKind` / `LabelParentName` | `kubeport.scclabs.dev/parent-*` | 伴生资源归属主资源 |
 | `LabelFileServerIgnore` | `fileserver.scclabs.dev/ignore` | 阻止已软删卷继续挂载 |
+| `LabelDefaultFileServerExpose` | `kubeport.scclabs.dev/expose-fileserver` | 卷是否暴露到托管 `FileServer`（RWO 卷默认 `false`） |
+| `AnnotationDisplayName` / `AnnotationDescription` | `kubeport.scclabs.dev/display-name` / `description` | Volume 可编辑的展示名与描述 |
+| `AnnotationStorageClass*` | `kubeport.scclabs.dev/storage-class-*` | 以注解覆盖存储目录（启用、展示名、访问模式、`usableFor`、大小上下限、默认类等），可与 Helm ConfigMap 策略叠加 |
 | `AnnotationIdempotencyKey` / `Hash` | `kubeport.scclabs.dev/idempotency-*` | 跨副本 `Idempotency-Key` 与请求 SHA-256 摘要 |
 | `AnnotationParentGen` | `kubeport.scclabs.dev/parent-generation` | 伴生资源代际对齐 |
 | `AnnotationTrashedAt` / `TrashRetention` | `voltrash.scclabs.dev/*` | 回收站软删时间戳与保留期 |

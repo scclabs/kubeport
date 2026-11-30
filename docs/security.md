@@ -17,4 +17,5 @@
    - 网关只通过领域工作负载的 `:logs`、`:exec` 与 `:diagnose` 暴露容器排障入口（支持 `?pod=`/`?rank=`/`?replica=`），不提供裸 `Pod` 写操作路由。
 5. **敏感资源与 RBAC 隔离**：
    - 能力探测跳过核心 v1 Group 及 `rbac.authorization.k8s.io`、`admissionregistration.k8s.io`、`authentication.k8s.io`、`authorization.k8s.io`、`certificates.k8s.io`、`coordination.k8s.io`、`apiextensions.k8s.io`、`apiregistration.k8s.io`、`storage.k8s.io`、`scheduling.k8s.io`、`policy`、`node.k8s.io`、`events.k8s.io`、`discovery.k8s.io`、`flowcontrol.apiserver.k8s.io`。
+   - 存储目录是唯一的例外读取：缓存以只读 `get/list/watch` 订阅 `storage.k8s.io/v1` `StorageClass`，但对外只投影名称、供给器、访问模式、扩容能力、绑定/回收策略与白名单注解，**永不返回 `StorageClass.parameters`**（其中可能含凭据与后端拓扑）。
    - 缓存只订阅固定非敏感核心资源与工作负载中间层；Helm `ClusterRole` 严禁授予 `secrets` 或 `rbac.authorization.k8s.io` 权限，写权限严格限定于领域资源白名单。

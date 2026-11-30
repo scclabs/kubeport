@@ -37,6 +37,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/yaml"
 
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
@@ -44,14 +45,15 @@ import (
 
 // Core & well-known GroupVersionResources used across composition handlers.
 var (
-	GVRNamespaces   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
-	GVRPods         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
-	GVRServices     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
-	GVRPVCs         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}
-	GVREvents       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
-	GVRNodes        = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
-	GVRConfigMaps   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
-	GVRStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
+	GVRNamespaces     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
+	GVRPods           = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+	GVRServices       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	GVRPVCs           = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}
+	GVREvents         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
+	GVRNodes          = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
+	GVRConfigMaps     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+	GVRStorageClass   = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
+	GVRResourceQuotas = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}
 
 	GVRReplicaSets  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}
 	GVRStatefulSets = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
@@ -101,6 +103,7 @@ type PlatformConfig struct {
 	FileServerAuthMode  string
 	SSHGatewayName      string
 	SSHGatewayNamespace string
+	Storage             domainv1.StorageCatalogConfig
 
 	// DevBox northbound assembly and storage settings. Explicit API-server flags
 	// win; empty values fall back to the platform ConfigMap or live discovery.
@@ -224,6 +227,8 @@ func (s *Store) SyncInformers() {
 		GVREvents,
 		GVRNodes,
 		GVRConfigMaps,
+		GVRResourceQuotas,
+		GVRStorageClass,
 		GVRReplicaSets,
 		GVRStatefulSets,
 		GVRDeployments,
@@ -529,11 +534,31 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 		}
 	}
 
+	if cm, err := s.Get(ctx, GVRConfigMaps, pc.SystemNamespace, wellknown.StorageConfigCM); err == nil && cm != nil {
+		if raw, ok, _ := unstructured.NestedString(cm.Object, "data", "config.yaml"); ok && raw != "" {
+			var doc struct {
+				Storage domainv1.StorageCatalogConfig `yaml:"storage"`
+			}
+			if yaml.Unmarshal([]byte(raw), &doc) == nil {
+				pc.Storage = doc.Storage
+				if pc.StorageClass == "" {
+					pc.StorageClass = strings.TrimSpace(doc.Storage.DefaultBlockClass)
+				}
+				if pc.SharedStorageClass == "" {
+					pc.SharedStorageClass = strings.TrimSpace(doc.Storage.DefaultSharedClass)
+				}
+			}
+		}
+	}
+
 	if pc.StorageClass == "" {
 		pc.StorageClass = s.detectDefaultStorageClass(ctx)
 	}
 	if pc.SharedStorageClass == "" {
-		pc.SharedStorageClass = pc.StorageClass
+		// Only fall back to a class that actually provisions ReadWriteMany.
+		// Reusing a block-class default here would create permanently Pending
+		// RWX PVCs for callers that omit accessMode.
+		pc.SharedStorageClass = s.detectSharedStorageClass(ctx, &pc.Storage)
 	}
 	if pc.TrashRetention == "" {
 		pc.TrashRetention = "24h"
@@ -606,6 +631,41 @@ func (s *Store) detectDefaultStorageClass(ctx context.Context) string {
 	return scs[0].GetName()
 }
 
+// detectSharedStorageClass returns a ReadWriteMany-capable class for implicit
+// shared volumes. It returns "" when the cluster has no shared filesystem
+// class, letting callers fall back to ReadWriteOnce instead of creating a PVC
+// that can never bind.
+func (s *Store) detectSharedStorageClass(ctx context.Context, cfg *domainv1.StorageCatalogConfig) string {
+	scs, err := s.ListFresh(ctx, GVRStorageClass, "")
+	if err != nil || len(scs) == 0 {
+		return ""
+	}
+	catalog := compiler.BuildStorageClassCatalog(scs, cfg, "", "")
+	if cfg != nil {
+		if c, ok := compiler.FindStorageClass(catalog, cfg.DefaultSharedClass); ok &&
+			compiler.StorageClassSupportsMode(&c, "ReadWriteMany") {
+			return c.Name
+		}
+	}
+	for i := range catalog {
+		if compiler.StorageClassSupportsMode(&catalog[i], "ReadWriteMany") {
+			return catalog[i].Name
+		}
+	}
+	return ""
+}
+
+// StorageClasses projects the live StorageClass catalog with the Helm-managed
+// policy overlay and platform defaults applied.
+func (s *Store) StorageClasses(ctx context.Context) []domainv1.StorageClassView {
+	scs, err := s.List(ctx, GVRStorageClass, "")
+	if err != nil {
+		return nil
+	}
+	pc := s.PlatformConfig(ctx)
+	return compiler.BuildStorageClassCatalog(scs, &pc.Storage, pc.StorageClass, pc.SharedStorageClass)
+}
+
 func (s *Store) detectVolTrash(ctx context.Context, sysNS string) bool {
 	if s.cfg.EnableVolTrash != nil {
 		return *s.cfg.EnableVolTrash
@@ -629,7 +689,7 @@ func (s *Store) FeatureEnabled(ctx context.Context, feature string) bool {
 		return s.HasKind("workspace.scclabs.dev", "workspaces")
 	case "instanceTypes":
 		return s.HasKind("workspace.scclabs.dev", "instancetypes")
-	case "volumes", "diagnose":
+	case "volumes", "diagnose", "storageClasses":
 		return true
 	case "volumeTrash":
 		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
@@ -707,6 +767,7 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 		"workspaces":      s.HasKind("workspace.scclabs.dev", "workspaces"),
 		"instanceTypes":   s.HasKind("workspace.scclabs.dev", "instancetypes"),
 		"volumes":         true,
+		"storageClasses":  true,
 		"volumeTrash":     voltrashOn,
 		"fileSession":     fileserverOn,
 		"devboxes":        devboxOn,

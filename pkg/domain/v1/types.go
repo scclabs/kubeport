@@ -47,6 +47,33 @@ type CapabilitiesResponse struct {
 	Defaults PlatformDefaults `json:"defaults"`
 }
 
+// StorageClassPolicy curates discovery metadata for one StorageClass. It is
+// sourced from the Helm-managed kp-storage-config ConfigMap.
+type StorageClassPolicy struct {
+	Name          string   `json:"name" yaml:"name"`
+	DisplayName   string   `json:"displayName,omitempty" yaml:"displayName,omitempty"`
+	Description   string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Tier          string   `json:"tier,omitempty" yaml:"tier,omitempty"`
+	AccessModes   []string `json:"accessModes,omitempty" yaml:"accessModes,omitempty"`
+	UsableFor     []string `json:"usableFor,omitempty" yaml:"usableFor,omitempty"`
+	MinSize       string   `json:"minSize,omitempty" yaml:"minSize,omitempty"`
+	MaxSize       string   `json:"maxSize,omitempty" yaml:"maxSize,omitempty"`
+	DefaultBlock  bool     `json:"defaultBlock,omitempty" yaml:"defaultBlock,omitempty"`
+	DefaultShared bool     `json:"defaultShared,omitempty" yaml:"defaultShared,omitempty"`
+}
+
+// StorageCatalogConfig controls how the gateway advertises StorageClasses.
+// Mode "auto" exposes every cluster StorageClass (minus Exclude and classes
+// annotated enabled=false) and overlays Class metadata; mode "allowlist"
+// exposes only Classes that also exist in the cluster.
+type StorageCatalogConfig struct {
+	Mode               string               `json:"mode,omitempty" yaml:"mode,omitempty" enum:"auto,allowlist"`
+	DefaultBlockClass  string               `json:"defaultBlockClass,omitempty" yaml:"defaultBlockClass,omitempty"`
+	DefaultSharedClass string               `json:"defaultSharedClass,omitempty" yaml:"defaultSharedClass,omitempty"`
+	Exclude            []string             `json:"exclude,omitempty" yaml:"exclude,omitempty"`
+	Classes            []StorageClassPolicy `json:"classes,omitempty" yaml:"classes,omitempty"`
+}
+
 // ResourceSpec specifies explicit CPU/memory/GPU resources when InstanceType
 // is omitted or when workspace.scclabs.dev is disabled.
 type ResourceSpec struct {
@@ -144,6 +171,33 @@ type InstanceTypeView struct {
 	Phase            string   `json:"phase,omitempty"`
 }
 
+// StorageClassView is the curated storage catalog entry exposed to tenants.
+// It intentionally never carries the underlying CSI parameters, which may
+// contain cluster identifiers or storage credentials.
+type StorageClassView struct {
+	Name                 string   `json:"name"`
+	DisplayName          string   `json:"displayName,omitempty"`
+	Description          string   `json:"description,omitempty"`
+	Tier                 string   `json:"tier,omitempty"`
+	Provisioner          string   `json:"provisioner,omitempty"`
+	SupportedAccessModes []string `json:"supportedAccessModes,omitempty"`
+	DefaultAccessMode    string   `json:"defaultAccessMode,omitempty"`
+	UsableFor            []string `json:"usableFor,omitempty"`
+	AllowVolumeExpansion bool     `json:"allowVolumeExpansion"`
+	VolumeBindingMode    string   `json:"volumeBindingMode,omitempty"`
+	ReclaimPolicy        string   `json:"reclaimPolicy,omitempty"`
+	IsDefaultBlock       bool     `json:"isDefaultBlock"`
+	IsDefaultShared      bool     `json:"isDefaultShared"`
+	MinSize              string   `json:"minSize,omitempty"`
+	MaxSize              string   `json:"maxSize,omitempty"`
+}
+
+// StorageClassListResponse lists the storage catalog visible to the caller.
+type StorageClassListResponse struct {
+	Items []StorageClassView `json:"items"`
+	Total int                `json:"total"`
+}
+
 // --- Volumes & FileServer ---
 
 // VolumeCreateRequest creates a namespace data PersistentVolumeClaim and syncs FileServer.
@@ -153,7 +207,16 @@ type VolumeCreateRequest struct {
 	StorageClass       string            `json:"storageClass,omitempty"`
 	AccessMode         string            `json:"accessMode,omitempty" enum:"ReadWriteMany,ReadWriteOnce,ReadOnlyMany"`
 	ExposeInFileServer *bool             `json:"exposeInFileServer,omitempty"`
+	DisplayName        string            `json:"displayName,omitempty"`
+	Description        string            `json:"description,omitempty"`
 	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
+}
+
+// VolumeUpdateRequest patches mutable volume metadata without replacing the PVC.
+type VolumeUpdateRequest struct {
+	DisplayName        *string `json:"displayName,omitempty"`
+	Description        *string `json:"description,omitempty"`
+	ExposeInFileServer *bool   `json:"exposeInFileServer,omitempty"`
 }
 
 // VolumeExpandRequest grows a volume's storage request.
@@ -165,17 +228,45 @@ type VolumeExpandRequest struct {
 type VolumeView struct {
 	Name               string            `json:"name"`
 	Namespace          string            `json:"namespace"`
+	DisplayName        string            `json:"displayName,omitempty"`
+	Description        string            `json:"description,omitempty"`
 	State              string            `json:"state"`
 	Phase              string            `json:"phase,omitempty"`
 	Size               string            `json:"size,omitempty"`
+	RequestedSize      string            `json:"requestedSize,omitempty"`
+	Capacity           string            `json:"capacity,omitempty"`
+	Resizing           bool              `json:"resizing"`
 	StorageClass       string            `json:"storageClass,omitempty"`
 	AccessModes        []string          `json:"accessModes,omitempty"`
+	VolumeBindingMode  string            `json:"volumeBindingMode,omitempty"`
+	ReclaimPolicy      string            `json:"reclaimPolicy,omitempty"`
 	ExposeInFileServer bool              `json:"exposeInFileServer"`
 	MountedBy          []string          `json:"mountedBy,omitempty"`
+	ReferencedBy       []string          `json:"referencedBy,omitempty"`
+	Conditions         []ConditionView   `json:"conditions,omitempty"`
 	TrashedAt          string            `json:"trashedAt,omitempty"`
 	PurgeAfter         string            `json:"purgeAfter,omitempty"`
 	CreatedAt          string            `json:"createdAt,omitempty"`
 	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
+}
+
+// VolumeSummary aggregates namespace storage consumption for list responses.
+type VolumeSummary struct {
+	ActiveCount        int     `json:"activeCount"`
+	TrashedCount       int     `json:"trashedCount"`
+	ActiveCapacityGiB  float64 `json:"activeCapacityGiB"`
+	TrashedCapacityGiB float64 `json:"trashedCapacityGiB"`
+	QuotaLimitGiB      float64 `json:"quotaLimitGiB,omitempty"`
+	QuotaUsedGiB       float64 `json:"quotaUsedGiB,omitempty"`
+	QuotaRemainingGiB  float64 `json:"quotaRemainingGiB,omitempty"`
+}
+
+// VolumeListResponse lists namespace volumes together with capacity summary.
+type VolumeListResponse struct {
+	Items   []VolumeView  `json:"items"`
+	Total   int           `json:"total"`
+	State   string        `json:"state"`
+	Summary VolumeSummary `json:"summary"`
 }
 
 // FileSessionRequest mints a short-lived STS session for namespace FileServer access.

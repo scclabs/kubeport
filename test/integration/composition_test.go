@@ -459,12 +459,6 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	}
 
 	// Scenario 2: Volume create -> FileServer/default mount + Scenario 6b cross-instance idempotency.
-	st, _, _ := callGW(t, h1, http.MethodPut, "/v1/namespaces/team-a/ssh-keys", intTenantSecret, domainv1.SSHKeysUpdateRequest{
-		Keys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOk4P2hQ5f9e2H7x6vJ5v5y8k4mW8r6Y3t2q1w9e8r7t dev@int"},
-	})
-	if st != http.StatusOK {
-		t.Fatalf("ssh-keys PUT status = %d", st)
-	}
 	st, _, vRaw := callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/volumes", intTenantSecret, domainv1.VolumeCreateRequest{
 		Name: "datasets", Size: "20Gi",
 	}, "Idempotency-Key", "vol-idem-int")
@@ -491,7 +485,7 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	st, _, dbRaw := callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, domainv1.DevBoxCreateRequest{
 		Name: "pt-dev", Image: "pytorch:25.08", InstanceType: "gpu-5090-rdma-1x",
 		Volumes: []domainv1.VolumeMountSpec{{Name: "datasets", MountPath: "/data"}},
-		SSH:     &domainv1.DevBoxSSHConfig{Enabled: true},
+		SSH:     &domainv1.DevBoxSSHConfig{Enabled: true, AuthorizedKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOk4P2hQ5f9e2H7x6vJ5v5y8k4mW8r6Y3t2q1w9e8r7t dev@int"}},
 	})
 	if st != http.StatusCreated {
 		t.Fatalf("POST /devboxes = %d (%s)", st, string(dbRaw))

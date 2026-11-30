@@ -27,7 +27,6 @@
 | :--- | :--- | :--- |
 | **Workspace** | `/v1/workspaces[/{name}]` | `GET` 列表/详情（按权限过滤）；`POST` 创建 / `DELETE` 删除（需管理员） |
 | **InstanceType** | `/v1/instancetypes[/{name}]`<br>`/v1/namespaces/{ns}/instancetypes[/{name}]` | `GET` 算力规格、GPU/RDMA 型号与实时节点可调度槽位 |
-| **SSH Keys** | `/v1/namespaces/{ns}/ssh-keys` | `GET` / `PUT` 管理调用方在命名空间内的默认授权公钥 |
 | **Volume** | `/v1/namespaces/{ns}/volumes` (`?state=active\|trashed\|all`)<br>`/v1/namespaces/{ns}/volumes/{name}` | `POST` 建卷（同步挂载 `FileServer/default`）；`DELETE` 软删至回收站（或 `?purge=true` 物理删除，被挂载返回 `409 VOLUME_IN_USE`）；`POST :restore`；`POST :expand`（`Pending` 返回 `409 VOLUME_NOT_BOUND`）；`POST /volumes:file-session` 签发 WebDAV STS 会话 |
 | **DevBox** | `/v1/namespaces/{ns}/devboxes[/{name}]` | `GET` / `POST`（展开 `InstanceType` + 挂载卷/模型 + 伴生 `SSHRoute`）/ `DELETE`（级联清理 `SSHRoute`）；`POST :resize`（split-SSA 剥离 0-GPU 残留字段）；`POST :stop`/`:start`/`:restart`/`:reset-rootdisk`/`:commit`；`GET :logs`、`POST :exec`、`GET :diagnose` |
 | **ImageBuild** | `/v1/namespaces/{ns}/imagebuilds[/{name}]` | `GET` / `POST` / `DELETE`（无根 BuildKit 构建，支持 `prewarm`）；`GET :logs`、`POST :exec`、`GET :diagnose` |

@@ -3,6 +3,7 @@
 > **实施状态：已全面落地并完成 Domain-only 收敛（Phase 0–3 已完成）**
 > - 已交付范围：`pkg/domain/{v1,compiler}` 纯函数编译器、`apiserver/cache`（SharedInformer + `/v1/capabilities` + N 跳 `ownergraph`）、`apiserver/ssa`（分权 `fieldManager` + annotation 级幂等）、`apiserver/reconciler`（Lease 自愈）、`apiserver/handlers` 全部领域组合端点与 `:diagnose`、静态 Domain OpenAPI 3.1、Helm `tenant-rbac` Impersonation，以及 `kpctl` 领域子命令与 11 个能力自适应 MCP 工具。
 > - **后续架构决议**：本文早期设计的 `/v1/raw/...` 管理员逃生舱、多文档 Apply、动态 Kind/OpenAPI 目录与 `kp_raw_admin` MCP 工具已在 Domain-only 收敛中**全部移除**；当前实现只暴露强类型领域 API，未知路径统一返回 `404 NOT_FOUND`。文中涉及 raw 的段落仅保留为演进历史。
+> - **后续架构决议（SSH 公钥）**：早期基于 `ConfigMap/kubeport-ssh-keys` 的 `GET | PUT /v1/namespaces/{ns}/ssh-keys` 托管端点已**移除**；公钥只随 `DevBox` 创建通过 `ssh.authorizedKeys` 显式传入，`kpctl` 在未指定 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`。
 > - `bz1-dev1` 实集群联调关键收敛项：`TrainTask` 初次创建将 `coreSpec + itSpec` 合并为单次原子 SSA Apply 以满足 `vtraintask` 校验 Webhook 对同 `runID` 算力字段不可变约束；`Pending` 态 PVC 调用 `:expand` 前置拦截返回 `409 VOLUME_NOT_BOUND`；`InferenceService` 写操作通过 `ListFresh` 实时读取伴生资源消除 Watch 延迟。
 
 > **设计边界声明**：本文档完全基于 `scclabs/kubeport` 现网代码库、标准 Kubernetes 原语以及 `charts/kubeport` 聚合的 10 个通用自治 `*.scclabs.dev` Operator 子项目推导，不绑定任何特定商业云产品形态；所有底层算子继续保持**单职责、零横向 CRD 依赖、可独立开关部署**的纯粹云原生设计。
@@ -138,7 +139,6 @@ const (
 
 	// 命名空间内托管单例默认资源名
 	ManagedFileServerName = "default"
-	UserSSHKeysConfigMap  = "kubeport-ssh-keys"
 
 	// 分域 Server-Side Apply FieldManagers
 	FieldManagerCore         = "kp-apiserver-core"
@@ -182,8 +182,8 @@ const (
 #### 2. 工作空间一键初始化：`POST /v1/workspaces`（集群管理员）
 - 创建或更新 `workspace.scclabs.dev/v1alpha1` `Workspace` CR，并在底层 Namespace 就绪后由协调器自动初始化托管 `FileServer/default`（若集群已启用 `fileserver` 算子，自动写入 `/v1/auth/verify?namespace={ns}` 前向鉴权地址与 `scaleToZero` 配置）。
 
-#### 3. 免数据库 SSH 公钥偏好：`GET | PUT /v1/namespaces/{ns}/ssh-keys`
-- 将当前认证用户（`Principal.QualifiedUser()`）的常用 SSH 公钥经格式与强度校验（仅允许 `ssh-ed25519`、`ecdsa-*`、`ssh-rsa >= 2048`，剥离危险 `command=` 选项）后存入命名空间内受控 `ConfigMap/kubeport-ssh-keys`（该 ConfigMap 不通过动态发现对外暴露）。后续创建 `DevBox` 若未显式传公钥，自动读取注入。
+#### 3. SSH 公钥显式注入：`DevBox.spec.access.ssh.authorizedKeys`
+- 创建 `DevBox` 时由调用方在 `ssh.authorizedKeys` 中显式传入公钥，服务端经格式与强度校验（仅允许 `ssh-ed25519`、`ecdsa-*`、`ssh-rsa >= 2048`，剥离危险 `command=` 选项）后编译注入并据此合成 `SSHRoute`。网关不持久化用户公钥；`kpctl` 在未传 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`。
 
 ---
 
@@ -258,7 +258,7 @@ POST /volumes ──► PVC (volume-state=Active) ──► SSA 同步挂载至 
 #### 2. 网关编译与校验流程（`pkg/domain/compiler/devbox.go`）
 1. **规格编译**：查询 `InstanceType/gpu.h100.1x`，生成 `kp-apiserver-instancetype` 归属的算力与节点调度结构，并在 `DevBox` 打上 `kubeport.scclabs.dev/instance-type: gpu.h100.1x` 标签。
 2. **存储与模型校验**：检查 `volumes[]` 对应的 PVC 均存在且 `volume-state != Trashed`（若为 `ReadWriteOnce` 块卷，额外检查未被同命名空间其他运行中 `DevBox` 挂载）；查询每个 `modelMounts[]` 对应的 `ModelCache` CR，提取其就绪 CAS PVC 与 `subPath` 编译为只读挂载项。
-3. **SSH 公钥与 `SSHRoute` 自动合成**：若 `ssh.enabled` 为真，合并请求公钥与命名空间 `kubeport-ssh-keys` 中当前用户的托管公钥；在 `DevBox` Apply 成功后，若集群存在 `sshgw.scclabs.dev/SSHRoute`，自动以 `kp-apiserver-projection` Apply 同名 `SSHRoute`（带 `ownerReferences` 指向 `DevBox`）。
+3. **SSH 公钥与 `SSHRoute` 自动合成**：若 `ssh.enabled` 为真，校验请求显式传入的 `ssh.authorizedKeys`；在 `DevBox` Apply 成功后，若集群存在 `sshgw.scclabs.dev/SSHRoute`，自动以 `kp-apiserver-projection` Apply 同名 `SSHRoute`（带 `ownerReferences` 指向 `DevBox`）。
 4. **聚合读取视图（`GET /v1/namespaces/{ns}/devboxes/{name}`）**：一次性返回高层 `instanceType`、`powerState`（`Running`/`Stopped`）、细粒度阶段、挂载卷状态、以及由 `SSHRoute` 聚合出的即用型 `sshCommand`（如 `ssh acme-pt-dev@ssh.example.com -p 2222`）。
 
 #### 3. 生命周期与环境固化动作端点

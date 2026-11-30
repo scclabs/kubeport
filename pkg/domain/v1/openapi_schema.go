@@ -33,8 +33,6 @@ func DomainComponentSchemas() map[string]any {
 		WorkspaceCreateRequest{},
 		WorkspaceView{},
 		InstanceTypeView{},
-		SSHKeysUpdateRequest{},
-		SSHKeysView{},
 		VolumeCreateRequest{},
 		VolumeExpandRequest{},
 		VolumeView{},

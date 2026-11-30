@@ -17,7 +17,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 )
 
@@ -50,7 +53,6 @@ func NewDevBoxCommand(a *ui.Attributes) *cobra.Command {
 		newDevBoxCommit(a),
 		newDevBoxLogs(a),
 		newDevBoxExec(a),
-		newDevBoxSSHKeys(a),
 	)
 	return c
 }
@@ -59,7 +61,7 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	var image, instanceType, resourcePool, rootDiskSize, rootDiskSC, cpu, memory string
 	var gpus, idleMinutes int
 	var volumes, models, envs, sshKeys, ports []string
-	var sshEnabled, preemptible bool
+	var sshEnabled, preemptible, noDefaultSSHKeys bool
 
 	c := &cobra.Command{
 		Use:   "create NAME",
@@ -109,7 +111,11 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 				req.Resources = &domainv1.ResourceSpec{CPU: cpu, Memory: memory, GPUs: gpus}
 			}
 			if sshEnabled || len(sshKeys) > 0 {
-				req.SSH = &domainv1.DevBoxSSHConfig{Enabled: true, AuthorizedKeys: sshKeys}
+				authorizedKeys := append([]string(nil), sshKeys...)
+				if !noDefaultSSHKeys && len(authorizedKeys) == 0 {
+					authorizedKeys = defaultSSHPublicKeys()
+				}
+				req.SSH = &domainv1.DevBoxSSHConfig{Enabled: true, AuthorizedKeys: authorizedKeys}
 			}
 			var out domainv1.DevBoxView
 			if err := cl.Post(cmd.Context(), cl.NamespacedPath(true, "devboxes"), req, &out); err != nil {
@@ -131,7 +137,8 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringSliceVar(&envs, "env", nil, "environment variable KEY=VALUE")
 	c.Flags().StringSliceVar(&ports, "port", nil, "exposed port name:port")
 	c.Flags().BoolVar(&sshEnabled, "ssh", true, "enable SSH access and SSHRoute projection")
-	c.Flags().StringSliceVar(&sshKeys, "ssh-key", nil, "additional authorized SSH public keys")
+	c.Flags().StringSliceVar(&sshKeys, "ssh-key", nil, "authorized SSH public keys (defaults to ~/.ssh/id_{ed25519,ecdsa,rsa}.pub)")
+	c.Flags().BoolVar(&noDefaultSSHKeys, "no-default-ssh-keys", false, "do not auto-add ~/.ssh/id_{ed25519,ecdsa,rsa}.pub when --ssh-key is empty")
 	c.Flags().BoolVar(&preemptible, "preemptible", false, "mark DevBox as spot/preemptible")
 	c.Flags().IntVar(&idleMinutes, "idle-shutdown-minutes", 0, "auto-stop after N idle minutes")
 	_ = c.MarkFlagRequired("image")
@@ -157,7 +164,7 @@ func newDevBoxSSH(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{
 					Code:    "SSH_NOT_AVAILABLE",
 					Message: "DevBox " + args[0] + " does not have an active SSHGateway route command",
-					Hint:    "ensure ssh.enabled=true and an SSHGateway is configured, or use `kpctl devbox exec`",
+					Hint:    "ensure ssh.enabled=true with an authorized key (`--ssh-key` or ~/.ssh/id_ed25519.pub) and an SSHGateway is configured, or use `kpctl devbox exec`",
 				}
 			}
 			if dryRun || a.Agent {
@@ -326,44 +333,32 @@ func newDevBoxExec(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-func newDevBoxSSHKeys(a *ui.Attributes) *cobra.Command {
-	c := &cobra.Command{
-		Use:   "ssh-keys",
-		Short: "Inspect or save caller's default SSH public keys in the namespace",
+// defaultSSHPublicKeys returns the caller's standard OpenSSH public keys from
+// ~/.ssh so `kpctl devbox create` produces a working SSHRoute without a
+// separate key-registration round-trip.
+func defaultSSHPublicKeys() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
 	}
-	c.AddCommand(
-		&cobra.Command{
-			Use:   "get",
-			Short: "Show stored default SSH keys for the active namespace",
-			Args:  noArgs,
-			RunE: newRunE(a, func(cmd *cobra.Command) error {
-				cl, err := requireNSClient(a)
-				if err != nil {
-					return err
-				}
-				var out domainv1.SSHKeysView
-				if err := cl.Get(cmd.Context(), cl.NamespacedPath(true, "ssh-keys"), &out); err != nil {
-					return err
-				}
-				return emit(a, out)
-			}),
-		},
-		&cobra.Command{
-			Use:   "set KEY...",
-			Short: "Replace stored default SSH public keys for the active namespace",
-			Args:  cobra.MinimumNArgs(1),
-			RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-				cl, err := requireNSClient(a)
-				if err != nil {
-					return err
-				}
-				var out domainv1.SSHKeysView
-				if err := cl.Put(cmd.Context(), cl.NamespacedPath(true, "ssh-keys"), domainv1.SSHKeysUpdateRequest{Keys: args}, &out); err != nil {
-					return err
-				}
-				return emit(a, out)
-			}),
-		},
-	)
-	return c
+	return sshPublicKeysFromDir(filepath.Join(home, ".ssh"))
+}
+
+// sshPublicKeysFromDir loads id_ed25519.pub, id_ecdsa.pub and id_rsa.pub from
+// dir. Unreadable or unsupported keys are skipped so a stray file never breaks
+// creation.
+func sshPublicKeysFromDir(dir string) []string {
+	var keys []string
+	for _, name := range []string{"id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		key, err := compiler.ValidateSSHPublicKey(string(raw))
+		if err != nil {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys
 }

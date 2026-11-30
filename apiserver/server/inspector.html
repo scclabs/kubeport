@@ -2924,8 +2924,6 @@ function buildKpctlSnippet(ep) {
       return curlFallback('Workspace management is REST-only; kpctl has no workspace subcommand.');
     case 'InstanceTypes':
       return ep.path.endsWith('{name}') ? `kpctl types ${name}` : 'kpctl types';
-    case 'SSHKeys':
-      return ep.method === 'PUT' ? 'kpctl devbox ssh-keys set "$(cat ~/.ssh/id_ed25519.pub)"' : 'kpctl devbox ssh-keys get';
     case 'Volumes':
       if (ep.path.endsWith(':file-session')) return `kpctl volume session${nsFlag}`;
       if (ep.path.endsWith(':expand')) return `kpctl volume expand ${name} --size 200Gi${nsFlag}`;

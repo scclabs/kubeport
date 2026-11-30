@@ -19,7 +19,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/big"
-	"slices"
 	"strings"
 )
 
@@ -101,24 +100,6 @@ func ValidateAndNormalizeSSHKeys(keys []string) ([]string, error) {
 		}
 	}
 	return out, nil
-}
-
-// MergeSSHKeys combines explicit request keys and stored user keys without duplicates.
-func MergeSSHKeys(explicit, stored []string) []string {
-	out := make([]string, 0, len(explicit)+len(stored))
-	seen := map[string]bool{}
-	for _, list := range [][]string{explicit, stored} {
-		for _, k := range list {
-			k = strings.TrimSpace(k)
-			if k == "" || seen[k] {
-				continue
-			}
-			seen[k] = true
-			out = append(out, k)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 func readSSHString(b []byte) (val, rest []byte, err error) {

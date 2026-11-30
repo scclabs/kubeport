@@ -2,7 +2,7 @@
 
 `kp-apiserver` 是部署于 Kubernetes 集群内的无状态单集群 REST API 网关（`charts/kubeport`），零外部数据库依赖、零编译期算子 SDK 依赖：
 
-1. **产品领域编排 + 动态能力自检**：基于 `pkg/domain/compiler`、SharedInformer 缓存（`apiserver/cache`）、分权 Server-Side Apply（`apiserver/ssa`）与 Lease 自愈协调器（`apiserver/reconciler`），提供 `/v1/capabilities` 与端到端组合领域 API（`workspaces`、`instancetypes`、`ssh-keys`、`volumes`、`devboxes`、`imagebuilds`、`models`、`traintasks`、`traintaskgroups`、`benchmarks`、`inferenceservices`、`usage` 与 `:diagnose`）。
+1. **产品领域编排 + 动态能力自检**：基于 `pkg/domain/compiler`、SharedInformer 缓存（`apiserver/cache`）、分权 Server-Side Apply（`apiserver/ssa`）与 Lease 自愈协调器（`apiserver/reconciler`），提供 `/v1/capabilities` 与端到端组合领域 API（`workspaces`、`instancetypes`、`volumes`、`devboxes`、`imagebuilds`、`models`、`traintasks`、`traintaskgroups`、`benchmarks`、`inferenceservices`、`usage` 与 `:diagnose`）。
 2. **Fail-Closed AuthN / 命名空间 AuthZ / 可选 Impersonation**：支持静态 API Key（`--keys-file`）、可信 JWKS Bearer JWT（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、可选 K8s User Impersonation（`--enable-impersonation`）或 `--allow-anonymous`，严格校验目标命名空间权限与存在性。
 3. **纯 Domain 契约与内嵌 OpenAPI 3.1 Inspector**：`/v1/openapi.json` 完全由 `pkg/domain/v1` DTO 静态生成，不反映运行时 Discovery；CRD Discovery 仅用于 `/v1/capabilities` 能力探测与选择已安装算子。`/` 与 `/docs` 托管零构建 Web Inspector（可通过 `--enable-console=false` 关闭）。网关不存在 `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或通用集合路由。
 

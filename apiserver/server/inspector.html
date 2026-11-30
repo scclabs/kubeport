@@ -1262,32 +1262,6 @@
     <div id="overview-auth-hint" class="callout warn mb-16" style="display:none"></div>
     <div class="grid" id="overview-cards"></div>
     <div id="overview-ws-strip" class="ws-strip" style="display:none"></div>
-    <div class="card">
-      <div class="row between mb-12">
-        <div>
-          <strong data-i18n="ov.invTitle">Discovered API Groups &amp; Resources</strong>
-          <div class="muted" style="font-size:12px" data-i18n="ov.invSub">Built-in core kinds plus CustomResourceDefinitions discovered dynamically from the cluster (GET /v1/kinds).</div>
-        </div>
-        <div class="row">
-          <input id="inv-filter" placeholder="Filter group or kind..." oninput="renderInventory()" style="width:210px" />
-          <button onclick="loadOverview()" data-i18n="btn.refresh">Refresh</button>
-        </div>
-      </div>
-      <div style="overflow-x:auto">
-        <table>
-          <thead>
-            <tr>
-              <th>Kind</th>
-              <th>API Group</th>
-              <th>Plural</th>
-              <th>Scope</th>
-              <th>Aliases</th>
-            </tr>
-          </thead>
-          <tbody id="inv-body"><tr><td colspan="5" class="muted">Loading...</td></tr></tbody>
-        </table>
-      </div>
-    </div>
   </section>
 
   <!-- Tab 2: OpenAPI Explorer -->
@@ -1491,12 +1465,9 @@ const I18N = {
     'nav.metering': 'Metering',
     'nav.apply': 'Apply',
     'nav.guide': 'Guide',
-    'btn.refresh': 'Refresh',
     'btn.query': 'Query',
     'btn.clear': 'Clear',
     'btn.copy': 'Copy',
-    'ov.invTitle': 'Discovered API Groups & Resources',
-    'ov.invSub': 'Built-in core kinds plus CustomResourceDefinitions discovered live from Kubernetes.',
     'ov.colPool': 'Pool', 'ov.colFlavor': 'Flavor', 'ov.colGpus': 'GPUs', 'ov.colType': 'GPU Type', 'ov.colFree': 'Free GPU', 'ov.colStartable': 'Startable',
     'oa.expand': 'Expand', 'oa.collapse': 'Collapse',
     'oa.selectPrompt': 'Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.',
@@ -1527,12 +1498,9 @@ const I18N = {
     'nav.metering': '计量',
     'nav.apply': 'Apply',
     'nav.guide': '指南',
-    'btn.refresh': '刷新',
     'btn.query': '查询',
     'btn.clear': '清空',
     'btn.copy': '复制',
-    'ov.invTitle': '集群动态发现资源与 API 组 (Discovery & Kinds)',
-    'ov.invSub': '内置核心 Kubernetes 资源与集群运行时动态发现的 CRD（GET /v1/kinds）。',
     'ov.colPool': '资源池', 'ov.colFlavor': '实例规格', 'ov.colGpus': '总 GPU', 'ov.colType': 'GPU 型号', 'ov.colFree': '空闲 GPU', 'ov.colStartable': '可启动槽位',
     'oa.expand': '全部展开', 'oa.collapse': '全部折叠',
     'oa.selectPrompt': '从左侧分类目录中选择任意 API 接口，即可查看参数/字段模型、生成 curl / kpctl / fetch 示例并发起实时调试请求。',
@@ -2162,29 +2130,6 @@ async function loadOverview() {
       `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Discovered Kinds', '动态发现资源')}</div></div><div class="stat">${esc(kindCount)} <span class="muted" style="font-size:15px">/ ${esc(grpCount)} ${tr('groups', '组')}</span></div><div class="muted">${tr('Built-in core + live CRDs', '核心资源 + 运行时 CRD')}</div></div>`;
   } else {
     cards.innerHTML = `<div class="card"><div class="card-title">${tr('Overview', '集群概览')}</div><pre>${highlightJSON(ov.data)}</pre></div>`;
-  }
-  renderInventory();
-}
-
-function renderInventory() {
-  const q = (document.getElementById('inv-filter').value || '').trim().toLowerCase();
-  const tbody = document.getElementById('inv-body');
-  const rows = (state.kinds || []).filter(k =>
-    !q || (k.kind || '').toLowerCase().includes(q) || (k.group || 'core/v1').toLowerCase().includes(q) || (k.plural || '').toLowerCase().includes(q)
-  );
-  if (rows.length) {
-    tbody.innerHTML = rows.map(k => {
-      const grp = k.group ? `${k.group}/${k.version}` : 'v1';
-      return `<tr>
-        <td><b>${esc(k.kind)}</b></td>
-        <td><code class="inline">${esc(grp)}</code></td>
-        <td>${esc(k.plural)}</td>
-        <td><span class="pill ${k.namespaced ? 'accent' : 'purple'}">${k.namespaced ? 'Namespaced' : 'Cluster'}</span></td>
-        <td class="muted">${esc((k.aliases || []).join(', ') || '-')}</td>
-      </tr>`;
-    }).join('');
-  } else {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${tr('No kinds loaded yet.', '尚未加载资源列表。')}</td></tr>`;
   }
 }
 

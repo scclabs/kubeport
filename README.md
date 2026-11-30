@@ -15,13 +15,13 @@
   - 通用资源命令（`get`、`describe`、`delete`、`apply`、`logs`、`exec`、`kinds`、`schema`），全部由 `/v1/kinds` 与 `/v1/openapi.json` 动态驱动。
   - 以 `-n`/`--namespace`（`KP_NAMESPACE`）为一等目标隔离粒度，同时兼容 `--workspace` / `KP_WORKSPACE` 别名。
   - 内置 STDIO MCP Server（`kpctl mcp serve`），暴露 `kp_kinds`、`kp_schema`、`kp_list`、`kp_get`、`kp_apply`、`kp_delete`、`kp_action`、`kp_logs`、`kp_exec` 共 9 个标准化工具。
-- **全栈聚合交付与解耦演进（`charts/kp-cluster`）**：
+- **全栈聚合交付与解耦演进（`charts/kubeport`）**：
   - 全部 10 个独立仓库中的自治 Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`）在集群内独立调谐各自 `*.scclabs.dev/v1alpha1` CRD，并由 `kp-apiserver` 自动发现暴露。
-  - `charts/kp-cluster` 伞状 Chart 通过 OCI 依赖默认聚合 `kp-apiserver` 与全部 10 个算子 Subchart（支持按需 `<subchart>.enabled=false` 独立关闭），实现单命令全栈安装或纯网关部署。
+  - `charts/kubeport` 伞状 Chart 通过 OCI 依赖默认聚合 `kp-apiserver` 与全部 10 个算子 Subchart（支持按需 `<subchart>.enabled=false` 独立关闭），实现单命令全栈安装或纯网关部署。
 
 ## 子项目与开源生态
 
-完整依赖矩阵、伞状 Chart 用法与详细说明请参阅 [子项目与开源生态目录（ecosystem.md）](./docs/architecture/ecosystem.md) 与 [Helm Chart 说明（charts/kp-cluster/README.md）](./charts/kp-cluster/README.md)。
+完整依赖矩阵、伞状 Chart 用法与详细说明请参阅 [子项目与开源生态目录（ecosystem.md）](./docs/architecture/ecosystem.md) 与 [Helm Chart 说明（charts/kubeport/README.md）](./charts/kubeport/README.md)。
 
 ### 1. 独立算子子项目
 
@@ -45,7 +45,7 @@
 | Kueue | [`kubernetes-sigs/kueue`](https://github.com/kubernetes-sigs/kueue) | `kueue.x-k8s.io` | 租户配额管理、公平共享与成组调度（`ClusterQueue` / `LocalQueue` / `Cohort`），由 `workspace`/`devbox`/`trainjob`/`infersvc` 集成并由 `kp-apiserver` 发现 |
 | Kubeflow Trainer & JobSet | [`kubeflow/trainer`](https://github.com/kubeflow/trainer) / [`kubernetes-sigs/jobset`](https://github.com/kubernetes-sigs/jobset) | `trainer.kubeflow.org` / `jobset.x-k8s.io` | 为 `trainjob` 提供底层 `TrainJob` / `TrainingRuntime` 与多角色弹性作业组执行控制器 |
 | LeaderWorkerSet (LWS) | [`kubernetes-sigs/lws`](https://github.com/kubernetes-sigs/lws) | `leaderworkerset.x-k8s.io` | 供 `infersvc` 编排多机 TP/PP 大模型推理组的 Leader/Worker Pod 控制器，并由 `kp-apiserver` 暴露与追踪 |
-| Kubernetes Gateway API & Envoy AI Gateway | [`kubernetes-sigs/gateway-api`](https://github.com/kubernetes-sigs/gateway-api) / [`envoyproxy/ai-gateway`](https://github.com/envoyproxy/ai-gateway) | `gateway.networking.k8s.io` / `aigateway.envoyproxy.io` | 分别支撑 `charts/kp-cluster`（`api.gateway.enabled`）与 `infersvc` `ModelRoute` 的北向 `Gateway`/`HTTPRoute` 入口、`/v1/auth/verify` 前向鉴权及流式 Token 限速 |
+| Kubernetes Gateway API & Envoy AI Gateway | [`kubernetes-sigs/gateway-api`](https://github.com/kubernetes-sigs/gateway-api) / [`envoyproxy/ai-gateway`](https://github.com/envoyproxy/ai-gateway) | `gateway.networking.k8s.io` / `aigateway.envoyproxy.io` | 分别支撑 `charts/kubeport`（`api.gateway.enabled`）与 `infersvc` `ModelRoute` 的北向 `Gateway`/`HTTPRoute` 入口、`/v1/auth/verify` 前向鉴权及流式 Token 限速 |
 | Gateway API Inference Extension & `llm-d` | [`kubernetes-sigs/gateway-api-inference-extension`](https://github.com/kubernetes-sigs/gateway-api-inference-extension) / [`llm-d/llm-d`](https://github.com/llm-d/llm-d) | `inference.networking.k8s.io` | 提供 `InferencePool` 与 Endpoint Picker（EPP）KV Cache/LoRA 亲和路由控制器，由 `infersvc` 自动编排 |
 | Cilium | [`cilium/cilium`](https://github.com/cilium/cilium) | `cilium.io` | `workspace` 编排 `CiliumNetworkPolicy` 实现租户间 L3/L4 网络隔离所依赖的 eBPF 网络控制平面 |
 | KEDA | [`kedacore/keda`](https://github.com/kedacore/keda) | `keda.sh` | 供 `infersvc` 渲染基于 EPP 队列深度与 KV Cache 使用率的 `ScaledObject` 自动伸缩控制器规则（含缩容至 0） |
@@ -57,16 +57,16 @@
 make verify build test lint
 
 # 校验并渲染伞状 Helm Chart（需先拉取 OCI Subchart 依赖）
-helm dependency build charts/kp-cluster
-helm lint charts/kp-cluster
-helm template kp charts/kp-cluster -n kubeport-system >/dev/null
+helm dependency build charts/kubeport
+helm lint charts/kubeport
+helm template kp charts/kubeport -n kubeport-system >/dev/null
 ```
 
 使用官方 OCI 伞状 Chart 一键部署 `kp-apiserver` 与全部 10 个生态算子（亦可通过 `--set <subchart>.enabled=false` 按需裁剪）：
 
 ```bash
-helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.3 \
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.2.4 \
   --namespace kubeport-system --create-namespace \
   --set api.clusterName=local \
   --set api.keysSecret=kp-api-keys \

@@ -2,12 +2,13 @@
 Copyright 2026 The scclabs Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
-{{- define "kp-cluster.image" -}}
+{{- define "kubeport.image" -}}
+{{- $repo := .Values.image.repository | default "ghcr.io/scclabs/kubeport" -}}
 {{- $tag := .tag | default .Values.image.tag | default .Chart.AppVersion -}}
-{{- printf "%s/%s:%s" .Values.image.registry .name $tag -}}
+{{- printf "%s:%s" $repo $tag -}}
 {{- end -}}
 
-{{- define "kp-cluster.labels" -}}
+{{- define "kubeport.labels" -}}
 app.kubernetes.io/name: kubeport
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
@@ -16,7 +17,7 @@ app.kubernetes.io/part-of: kubeport
 {{- end -}}
 
 {{- /* apiserverURL returns the in-cluster service URL for kp-apiserver when api.enabled is true. */ -}}
-{{- define "kp-cluster.apiserverURL" -}}
+{{- define "kubeport.apiserverURL" -}}
 {{- if .Values.api.enabled -}}
 {{- $apiName := printf "%s-kp-apiserver" .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- $port := 8080 -}}

@@ -84,11 +84,11 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
-// TestChartLeastPrivilegeClusterRole ensures charts/kp-cluster never grants
+// TestChartLeastPrivilegeClusterRole ensures charts/kubeport never grants
 // Secrets or RBAC privilege-escalation permissions to kp-apiserver.
 func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "charts", "kp-cluster", "templates", "apiserver.yaml"))
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "apiserver.yaml"))
 	if err != nil {
 		t.Fatalf("read apiserver.yaml: %v", err)
 	}

@@ -15,7 +15,7 @@
 SHELL := /bin/bash
 
 MODULE   := github.com/scclabs/kubeport
-REGISTRY ?= ghcr.io/scclabs/kubeport
+IMAGE    ?= ghcr.io/scclabs/kubeport
 TAG      ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GO       ?= go
 GOFLAGS  ?=
@@ -92,13 +92,13 @@ $(LOCALBIN)/air: | $(LOCALBIN)
 
 .PHONY: images
 images: ## Build local kp-apiserver container image.
-	docker build --build-arg BIN=kp-apiserver --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/kp-apiserver:$(TAG) .
+	docker build --build-arg BIN=kp-apiserver --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(IMAGE):$(TAG) .
 
-.PHONY: chart-cluster
-chart-cluster: ## Package the kp-cluster Helm chart into dist/.
+.PHONY: chart
+chart: ## Package the kubeport Helm chart into dist/.
 	@mkdir -p dist
-	helm dependency build charts/kp-cluster
-	helm package charts/kp-cluster --destination dist
+	helm dependency build charts/kubeport
+	helm package charts/kubeport --destination dist
 
 .PHONY: help
 help: ## Show this help.

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 image:
-  registry: ghcr.io/scclabs/kubeport
+  repository: ghcr.io/scclabs/kubeport
   tag: ""          # 为空时默认跟随 .Chart.AppVersion
   pullPolicy: IfNotPresent
 

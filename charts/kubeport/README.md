@@ -1,6 +1,6 @@
-# `kp-cluster` 伞状 Helm Chart
+# `kubeport` 伞状 Helm Chart
 
-`kp-cluster` 是 KubePort 官方的单集群全栈交付 Helm Chart：内置无状态 REST API 网关（`kp-apiserver`）与零构建 OpenAPI 3.1 Web Inspector（`/` 与 `/docs`），并通过 OCI Helm 依赖默认聚合全套 10 个独立云原生 AI 算力生态 Operator Subchart，支持按组件独立开关（`<subchart>.enabled`）。
+`kubeport` 是 KubePort 官方的单集群全栈交付 Helm Chart：内置无状态 REST API 网关（`kp-apiserver`）与零构建 OpenAPI 3.1 Web Inspector（`/` 与 `/docs`），并通过 OCI Helm 依赖默认聚合全套 10 个独立云原生 AI 算力生态 Operator Subchart，支持按组件独立开关（`<subchart>.enabled`）。
 
 ## 聚合 Subchart 清单
 
@@ -26,8 +26,8 @@ kubectl create namespace kubeport-system
 kubectl -n kubeport-system create secret generic kp-api-keys \
   --from-file=keys.yaml=./keys.yaml
 
-helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.3 \
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.2.4 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -39,8 +39,8 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
 任意子组件均可直接通过 `--set <subchart>.enabled=false` 独立关闭；若集群已单独维护各 Operator，可仅部署无状态网关：
 
 ```bash
-helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
-  --version 0.2.3 \
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.2.4 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -59,15 +59,17 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kp-cluster \
 ### 3. 从源码本地构建依赖并渲染
 
 ```bash
-helm dependency build charts/kp-cluster
-helm lint charts/kp-cluster
-helm template kp charts/kp-cluster -n kubeport-system >/dev/null
+helm dependency build charts/kubeport
+helm lint charts/kubeport
+helm template kp charts/kubeport -n kubeport-system >/dev/null
 ```
 
-## 核心配置说明（`api.*`）
+## 核心配置说明（`image.*` 与 `api.*`）
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
+| `image.repository` | `ghcr.io/scclabs/kubeport` | `kp-apiserver` 容器镜像仓库 |
+| `image.tag` | `""` | 镜像标签（为空时默认跟随 `.Chart.AppVersion`） |
 | `api.enabled` | `true` | 是否部署无状态 `kp-apiserver` 网关 |
 | `api.replicas` | `1` | 网关副本数；大于 `1` 时须提供 `api.sts.signingKeySecret` |
 | `api.clusterName` | `""` | `/v1/overview` 上报的逻辑集群名称（默认取 Release 名） |

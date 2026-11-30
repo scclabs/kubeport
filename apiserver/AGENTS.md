@@ -1,6 +1,6 @@
 # apiserver — 无状态单集群 REST API 服务与 Inspector 宿主
 
-`kp-apiserver` 是部署于 Kubernetes 集群内的无状态单集群 REST API 网关（`charts/kp-cluster`），不依赖外部数据库、不内嵌算子逻辑，也无任何编译期 CRD 包依赖：
+`kp-apiserver` 是部署于 Kubernetes 集群内的无状态单集群 REST API 网关（`charts/kubeport`），不依赖外部数据库、不内嵌算子逻辑，也无任何编译期 CRD 包依赖：
 
 1. **动态 CRD 与 OpenAPI v3 发现**：以 30 秒 TTL 缓存结合未知资源按需刷新策略，发现集群核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim` 及只读 `Event`）和已安装的非 Secret/非 RBAC CRD，实时合成 `/v1/kinds` 与 `/v1/openapi.json`。
 2. **Fail-Closed AuthN 与命名空间 AuthZ**：使用静态 API Key（`--keys-file`）、可信 JWKS Bearer JWT（`--trusted-jwks-url` / `--trusted-jwt-issuer`）或显式 `--allow-anonymous` 进行认证，依据 `identity.Principal.AllowedNamespaces()` 严格限制访问范围并校验目标命名空间存在。

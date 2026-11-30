@@ -9,7 +9,7 @@
    - 当 `Principal` 携带显式命名空间受限集合（包括空集合 `[]`）时，任何跨命名空间访问一律返回 `403`。
    - 集群级写操作与集群范围全量列表查询仅对未受限（`*` / nil）的 `Principal` 放行。
    - 所有命名空间级写入前，强制校验目标 Kubernetes `Namespace` 真实存在。
-3. **敏感资源隔离排除（`apiserver/discovery.go` & `charts/kp-cluster`）**：
+3. **敏感资源隔离排除（`apiserver/discovery.go` & `charts/kubeport`）**：
    - 核心 v1 允许列表严格限定为 `{Namespace, Pod, Service, PersistentVolumeClaim, Event}`（其中 `Event` 仅允许只读）。
    - 动态发现自动跳过 `rbac.authorization.k8s.io`、`admissionregistration.k8s.io`、`authentication.k8s.io`、`authorization.k8s.io`、`certificates.k8s.io`、`coordination.k8s.io` 与 `apiregistration.k8s.io`。
    - Helm `ClusterRole` 模板严禁授予 `secrets` 或 `rbac.authorization.k8s.io` 权限。

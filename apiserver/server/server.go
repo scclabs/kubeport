@@ -37,6 +37,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/deprecation"
 )
 
 // Routes is every endpoint the API server exposes, as data.
@@ -77,6 +78,10 @@ type Routes struct {
 	Benchmarks        http.HandlerFunc
 	InferenceServices http.HandlerFunc
 	Usage             http.HandlerFunc
+
+	// Deprecation annotates and counts the domain write endpoints that move to
+	// native CRDs. Nil disables both /metrics and /v1/deprecations.
+	Deprecation *deprecation.Registry
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -165,10 +170,20 @@ func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
 	// Avoid chi's unconditional RealIP middleware so spoofable X-Forwarded-For headers are ignored.
-	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders, s.accessLog)
+	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders)
+	if rt.Deprecation != nil {
+		// Before the access log so a deprecated write is counted even if the
+		// handler panics further down the chain.
+		r.Use(rt.Deprecation.Middleware)
+	}
+	r.Use(s.accessLog)
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)
+	if rt.Deprecation != nil {
+		// Aggregate counters only: no tenant, key or path detail.
+		r.Get("/metrics", rt.Deprecation.ServeMetrics)
+	}
 	if rt.JWKS != nil {
 		r.Get("/.well-known/jwks.json", rt.JWKS)
 	}
@@ -181,6 +196,9 @@ func (s *Server) router() http.Handler {
 		}
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
+		if rt.Deprecation != nil {
+			r.Get("/deprecations", rt.Deprecation.ServeReport)
+		}
 		if rt.JWKS != nil {
 			r.Get("/.well-known/jwks.json", rt.JWKS)
 		}

@@ -14,6 +14,7 @@ auth/                静态 Bearer API Key、可信 JWKS JWT 校验与 K8s User 
 cache/               SharedInformer 实时缓存、/v1/capabilities 模块探针与 8 跳 ownerReferences Pod 图谱
 ssa/                 分权 fieldManager SSA 执行器、注解态跨副本 Idempotency-Key、级联安全删除
 reconciler/          Lease 选主定时后台自愈（FileServer 同步、DevBox 路由、推理伴生对象）
+deprecation/         领域写端点的 Deprecation/Sunset/Warning 标记、写入审计日志与 /metrics、/v1/deprecations 导出
 handlers/            产品领域 REST 处理器（Workspaces、InstanceTypes、Volumes、DevBoxes、Images、Models、Train、Infer、Usage、Diagnose）
 sts/                 Ed25519 STS JWT 签发/验签与 JWKS 公钥服务
 server/              chi HTTP 路由器、安全头/访问日志中间件与内嵌 inspector.html
@@ -28,3 +29,10 @@ v1.go                /v1/capabilities、/v1/sts/token 与 /.well-known/jwks.json
 http_table.go        构建并传递给 server/ 的 REST 路由映射表
 routes.go / queries.go / remote.go  /v1/whoami、概览查询与多集群头校验工具
 ```
+
+## 弃用与写入审计
+
+`deprecation/` 是领域写端点迁移到原生 CRD 的观测层（thin gateway 方案 D4=A）：
+
+- **标记**：命中的领域写请求返回 `Deprecation: true` 与 `Warning: 299`，`--deprecation-sunset` 配置后才加 `Sunset`（默认不加，日期即对客户的承诺）。只读族与 `:exec`/`:logs`/`:diagnose`/`volumes:file-session` 等永久动作**不得**纳入。
+- **计数与审计**：`/metrics` 与 `/v1/deprecations` 的计数是进程内的，重启归零；两周零流量门槛只能依据 `event=deprecated_write` 结构化日志审计，新增写端点时必须先在此包登记族与替代物。

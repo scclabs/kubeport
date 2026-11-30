@@ -36,6 +36,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/apiserver/deprecation"
 	"github.com/scclabs/kubeport/apiserver/handlers"
 	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/server"
@@ -94,6 +95,10 @@ type Config struct {
 	SystemNamespace string
 	// LeaderElect enables Lease leader election for background projection self-healing.
 	LeaderElect bool
+	// DeprecationSunset is advertised in the Sunset header on the domain write
+	// endpoints being retired (plan D4). Zero omits the header, which is the
+	// right setting until the zero-write window has been observed.
+	DeprecationSunset time.Time
 	// DefaultStorageClass overrides the default block StorageClass for DevBoxes/Volumes.
 	DefaultStorageClass string
 	// SharedStorageClass overrides the shared ReadWriteMany StorageClass.
@@ -143,6 +148,7 @@ type Server struct {
 	cache      *cache.Store
 	reconciler *reconciler.Reconciler
 	handlers   *handlers.Handler
+	condemned  *deprecation.Registry
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -269,8 +275,12 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	})
 
 	s := &Server{
-		cfg:        cfg,
-		log:        log,
+		cfg: cfg,
+		log: log,
+		condemned: deprecation.New(deprecation.Options{
+			Sunset: cfg.DeprecationSunset,
+			Logger: log,
+		}),
 		keys:       keys,
 		sts:        stsIssuer,
 		kinds:      kindCat,

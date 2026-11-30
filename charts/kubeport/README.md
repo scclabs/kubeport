@@ -96,6 +96,7 @@ go run ./cmd/kp-apiserver \
 | `api.keysSecret` / `keysSecretKey` | `""` / `keys.yaml` | 静态 API Key Secret 名称与键名 |
 | `api.trustedJwksUrl` / `trustedJwtIssuer` | `""` / `""` | 上游 Bearer JWT 的 JWKS 公钥 URL 与 `iss` 校验值 |
 | `api.allowAnonymous` | `false` | 仅限本地调试：未配置鉴权源时是否允许匿名访问 |
+| `api.deprecationSunset` | `""` | 弃用写端点的 `Sunset` 头（`YYYY-MM-DD` / RFC3339）；留空不发送，待 `event=deprecated_write` 两周为零后再填 |
 | `api.sts.signingKeySecret` | `""` | `/v1/sts/token` 使用的 Ed25519 PKCS#8 PEM 私钥 Secret |
 | `api.rbac.writeAPIGroups` / `writeResources` | 见 `values.yaml` | 领域写权限算子 API Group 与精确资源白名单（严禁含 `secrets` / `rbac.authorization.k8s.io`） |
 | `api.rbac.readOnlyAPIGroups` | 见 `values.yaml` | 供网关解析下游状态的只读 API Group |

@@ -1,88 +1,63 @@
 # KubePort (`kp-apiserver` & `kpctl`)
 
-**KubePort** 是一套轻量级、零外部数据库、无状态的单集群 Kubernetes REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` 与 `/docs`），以及面向开发者与 AI Agent 的 CLI / MCP 客户端（`kpctl`）。
+**KubePort** 是一套面向云原生 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` 与 `/docs`），以及面向开发者与 AI Agent 的 CLI / MCP 客户端（`kpctl`）。
 
-`kp-apiserver` 不在源码中硬编码或耦合任何集群 Operator，而是通过 Kubernetes Discovery 与 OpenAPI v3 在运行时**动态发现**集群中已安装的 CRD 及其 Schema，结合核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim` 及只读 `Event`），实施 fail-closed 的命名空间/工作空间鉴权与裸 `Pod` 变更保护，对外提供统一、简洁的 `/v1/namespaces/{namespace}/{collection}` REST 契约。
+`kp-apiserver` 在**零编译期算子代码耦合**的前提下，通过 Kubernetes Discovery / OpenAPI v3、SharedInformer 缓存与纯函数领域编译器（`pkg/domain/compiler`），向上提供**能力自适应、开箱即用**的领域编排 API，同时对集群管理员保留完整动态 CRD 发现与 `/v1/raw/...` 逃生通道。
 
 ## 架构概览
 
-- **`kp-apiserver`（`cmd/kp-apiserver`、`apiserver/`）**：
-  - 基于 `k8s.io/client-go`（`discovery`、`dynamic`、`openapi`、`typed`）实现——零 `controller-runtime` 与算子仓库 Go 依赖。
-  - 动态发现 CRD 与 OpenAPI v3 Schema（30 秒 TTL 缓存 + 未知 Kind/Collection 按需刷新），自动跳过 `Secret`、`Node` 等敏感核心资源及安全敏感 API Group（`rbac.authorization.k8s.io`、`admissionregistration.k8s.io`、`certificates.k8s.io` 等）。
-  - 默认开启 `--allow-raw-pods=false` 保护，禁止直接创建或修改裸 `Pod`（同时保留删除、`:logs` 与 `:exec` 调试能力）。
-  - 支持静态 API Key 文件（`--keys-file`）、上游可信 JWKS Bearer JWT（`--trusted-jwks-url`、`--trusted-jwt-issuer`）、Ed25519 STS 令牌签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）以及 `/v1/auth/verify` 边缘网关前向鉴权。
-- **`kpctl`（`cmd/kpctl`、`cli/`）**：
-  - 通用资源命令（`get`、`describe`、`delete`、`apply`、`logs`、`exec`、`kinds`、`schema`），全部由 `/v1/kinds` 与 `/v1/openapi.json` 动态驱动。
-  - 以 `-n`/`--namespace`（`KP_NAMESPACE`）为一等目标隔离粒度，同时兼容 `--workspace` / `KP_WORKSPACE` 别名。
-  - 内置 STDIO MCP Server（`kpctl mcp serve`），暴露 `kp_kinds`、`kp_schema`、`kp_list`、`kp_get`、`kp_apply`、`kp_delete`、`kp_action`、`kp_logs`、`kp_exec` 共 9 个标准化工具。
-- **全栈聚合交付与解耦演进（`charts/kubeport`）**：
-  - 全部 10 个独立仓库中的自治 Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`）在集群内独立调谐各自 `*.scclabs.dev/v1alpha1` CRD，并由 `kp-apiserver` 自动发现暴露。
-  - `charts/kubeport` 伞状 Chart 通过 OCI 依赖默认聚合 `kp-apiserver` 与全部 10 个算子 Subchart（支持按需 `<subchart>.enabled=false` 独立关闭），实现单命令全栈安装或纯网关部署。
+- **产品领域编排层（`pkg/domain/`、`apiserver/{cache,ssa,reconciler,handlers}`）**：
+  - **运行时能力自检（`GET /v1/capabilities`）**：按集群实际安装的算子 CRD 自动宣告模块可用性与默认存储/域名/回收站配置，缺失可选算子时优雅降级或返回 `501 CAPABILITY_DISABLED`。
+  - **单命令多资源组合**：自动将 `InstanceType` 物理规格与 `ResourcePool` 调度约束展开至 `DevBox` / `TrainTask` / `InferenceService`；`Volume` 生命周期自动联动维护 `FileServer/default` 与回收站软删保留期；`DevBox`（`--ssh`）自动投影 `SSHRoute`；`InferenceService` 一次性编排主推理工作负载、`ModelRoute`、`TokenRateLimitPolicy` 与 `LoRABinding`。
+  - **分权 Server-Side Apply（`apiserver/ssa`）与自愈（`apiserver/reconciler`）**：按独立 `fieldManager`（如 `kubeport-core` / `kubeport-instancetype` / `kubeport-ssh`）管理字段所有权，GPU→CPU 降配自动剥离残留 `gpuModel`、`nodeSelector`、`tolerations`；并由 Lease 选主的后台自愈协调器保障跨资源投影最终一致。
+  - **集群级幂等与 N 跳诊断**：基于目标对象 annotation 实现多副本安全的 `Idempotency-Key` SHA-256 校验与重放；基于任意深度 `ownerReferences` + 标签图实现 `:logs`、`:exec` 与 `:diagnose` 4 维排障诊断。
+- **集群动态发现与管理员逃生舱（`apiserver/{discovery,raw}`）**：
+  - 支持静态 Bearer API Key（`--keys-file`）、可信 JWKS JWT（`--trusted-jwks-url`、`--trusted-jwt-issuer`）、可选 Kubernetes User Impersonation（`--enable-impersonation`）、Ed25519 STS 令牌签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）与 `/v1/auth/verify` 前向鉴权。
+  - 始终排除 `Secret`、`Node`、RBAC、准入 Webhook 与证书 API；集群管理员可通过 `/v1/raw/...` 直接访问动态发现的全量 CRD 与多文档 `Server-Side Apply`，普通受限租户调用 `/v1/raw/...` 返回 `403 FORBIDDEN_RAW_ACCESS`。
+- **`kpctl` CLI 与 MCP Server（`cmd/kpctl`、`cli/`）**：
+  - 提供开箱即用领域子命令（`capabilities`、`types`、`volume`、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose`）与管理员 `raw` 子命令，完整支持 `-n`/`KP_NAMESPACE` 与 `KP_AGENT=1` 结构化 JSON 模式。
+  - 内置能力自适应 STDIO MCP 服务（`kpctl mcp serve`），按 `/v1/capabilities` 与 `/v1/whoami` 动态暴露最多 **12** 个标准工具（`kp_capabilities`、`kp_instancetypes_list`、`kp_volume_manage`、`kp_volume_transfer`、`kp_devbox_manage`、`kp_imagebuild_manage`、`kp_model_manage`、`kp_traintask_manage`、`kp_infer_manage`、`kp_workload_diagnose`、`kp_workload_logs_exec` 及仅对管理员可见的 `kp_raw_admin`）。
+- **伞状全栈交付（`charts/kubeport`）**：
+  - 默认聚合部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及全部 10 个独立自治的 `*.scclabs.dev` Operator Subchart（支持 `<subchart>.enabled=false` 按需裁剪）。
 
 ## 子项目与开源生态
 
-完整依赖矩阵、伞状 Chart 用法与详细说明请参阅 [子项目与开源生态目录（ecosystem.md）](./docs/architecture/ecosystem.md) 与 [Helm Chart 说明（charts/kubeport/README.md）](./charts/kubeport/README.md)。
-
-### 1. 独立算子子项目
+完整依赖矩阵与详细说明请参阅 [子项目与开源生态目录](./docs/architecture/ecosystem.md) 与 [Helm Chart 说明](./charts/kubeport/README.md)。
 
 | 子项目 | 仓库链接 | API Group | 核心 CRD 与用途说明 |
 | --- | --- | --- | --- |
-| `workspace` | [`scclabs/workspace`](https://github.com/scclabs/workspace) | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType`：多租户命名空间编排、`ResourceQuota`/`LimitRange`、Cilium/`NetworkPolicy` 隔离、Kueue 队列、共享 RWX 存储与平台配置 |
-| `devbox` | [`scclabs/devbox`](https://github.com/scclabs/devbox) | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm`：交互式 GPU 容器开发环境，支持 OverlayFS 初始化、containerd 增量快照固化与无 GPU 预拉取 |
-| `sshgw` | [`scclabs/sshgw`](https://github.com/scclabs/sshgw) | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute`：基于 sshpiper 的多租户 SSH 反向代理网关，支持公钥路由、源 IP CIDR ACL 与真实客户端 IP 透传 |
-| `fileserver` | [`scclabs/fileserver`](https://github.com/scclabs/fileserver) | `fileserver.scclabs.dev/v1alpha1` | `FileServer`：基于 dufs 的按需 HTTPS/WebDAV 存储卷文件服务，支持显式 `volumeMounts`/`subPath`、外部前向鉴权与闲置缩容至 0 |
-| `metering` | [`scclabs/metering`](https://github.com/scclabs/metering) | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage`：物理算力/存储计量系统，支持确定性 UTC 小时窗口切片、KEP-753 原地扩缩容有效资源计量及 GPU/RDMA/Spot/Workspace 多维归属 |
-| `trainjob` | [`scclabs/trainjob`](https://github.com/scclabs/trainjob) | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite`：基于 [Kubeflow Trainer](https://github.com/kubeflow/trainer) 与 [Kueue](https://github.com/kubernetes-sigs/kueue) 的分布式训练、Grid/Random 超参扫描与多机 NCCL 压测编排 |
-| `imgbuild` | [`scclabs/imgbuild`](https://github.com/scclabs/imgbuild) | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`：基于无根 BuildKit 的集群内镜像构建，支持 Git 上下文、内联 `Dockerfile` 与无 Dockerfile 的 `baseImage` + `script` 构建 |
-| `modelhub` | [`scclabs/modelhub`](https://github.com/scclabs/modelhub) | `modelhub.scclabs.dev/v1alpha1` | `ModelRepository`、`ModelArtifact`、`ModelCache`、`ModelExport`：中立模型注册表与 CAS 缓存预热中心（对接 Harbor OCI v1.1 / ModelPack 制品），提供只读零拷贝 `subPath` 挂载 |
-| `infersvc` | [`scclabs/infersvc`](https://github.com/scclabs/infersvc) | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy`：分布式大模型推理与 MaaS 限速网关编排（[LWS](https://github.com/kubernetes-sigs/lws)、[`llm-d`](https://github.com/llm-d/llm-d) EPP、vLLM/SGLang） |
-| `voltrash` | [`scclabs/voltrash`](https://github.com/scclabs/voltrash) | `voltrash.scclabs.dev` | PVC 回收站保留期管理与延迟安全清理（若仍被运行中 Pod 挂载则自动延后删除） |
-
-### 2. 协同集成的开源 Kubernetes Operator
-
-| 开源 Operator / CRD 项目 | 项目仓库 | API Group | 在 KubePort 生态中的用途 |
-| --- | --- | --- | --- |
-| Kueue | [`kubernetes-sigs/kueue`](https://github.com/kubernetes-sigs/kueue) | `kueue.x-k8s.io` | 租户配额管理、公平共享与成组调度（`ClusterQueue` / `LocalQueue` / `Cohort`），由 `workspace`/`devbox`/`trainjob`/`infersvc` 集成并由 `kp-apiserver` 发现 |
-| Kubeflow Trainer & JobSet | [`kubeflow/trainer`](https://github.com/kubeflow/trainer) / [`kubernetes-sigs/jobset`](https://github.com/kubernetes-sigs/jobset) | `trainer.kubeflow.org` / `jobset.x-k8s.io` | 为 `trainjob` 提供底层 `TrainJob` / `TrainingRuntime` 与多角色弹性作业组执行控制器 |
-| LeaderWorkerSet (LWS) | [`kubernetes-sigs/lws`](https://github.com/kubernetes-sigs/lws) | `leaderworkerset.x-k8s.io` | 供 `infersvc` 编排多机 TP/PP 大模型推理组的 Leader/Worker Pod 控制器，并由 `kp-apiserver` 暴露与追踪 |
-| Kubernetes Gateway API & Envoy AI Gateway | [`kubernetes-sigs/gateway-api`](https://github.com/kubernetes-sigs/gateway-api) / [`envoyproxy/ai-gateway`](https://github.com/envoyproxy/ai-gateway) | `gateway.networking.k8s.io` / `aigateway.envoyproxy.io` | 分别支撑 `charts/kubeport`（`api.gateway.enabled`）与 `infersvc` `ModelRoute` 的北向 `Gateway`/`HTTPRoute` 入口、`/v1/auth/verify` 前向鉴权及流式 Token 限速 |
-| Gateway API Inference Extension & `llm-d` | [`kubernetes-sigs/gateway-api-inference-extension`](https://github.com/kubernetes-sigs/gateway-api-inference-extension) / [`llm-d/llm-d`](https://github.com/llm-d/llm-d) | `inference.networking.k8s.io` | 提供 `InferencePool` 与 Endpoint Picker（EPP）KV Cache/LoRA 亲和路由控制器，由 `infersvc` 自动编排 |
-| Cilium | [`cilium/cilium`](https://github.com/cilium/cilium) | `cilium.io` | `workspace` 编排 `CiliumNetworkPolicy` 实现租户间 L3/L4 网络隔离所依赖的 eBPF 网络控制平面 |
-| KEDA | [`kedacore/keda`](https://github.com/kedacore/keda) | `keda.sh` | 供 `infersvc` 渲染基于 EPP 队列深度与 KV Cache 使用率的 `ScaledObject` 自动伸缩控制器规则（含缩容至 0） |
+| `workspace` | [`scclabs/workspace`](https://github.com/scclabs/workspace) | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType`：多租户命名空间配额、网络隔离、Kueue 队列、共享 RWX 存储与 `workspace-platform` |
+| `devbox` | [`scclabs/devbox`](https://github.com/scclabs/devbox) | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm`：交互式容器开发环境，支持 OverlayFS、`containerd` 快照与无 GPU 预拉取 |
+| `sshgw` | [`scclabs/sshgw`](https://github.com/scclabs/sshgw) | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute`：多租户 `sshpiper` SSH 反向代理入口、公钥路由与 CIDR ACL |
+| `fileserver` | [`scclabs/fileserver`](https://github.com/scclabs/fileserver) | `fileserver.scclabs.dev/v1alpha1` | `FileServer`：基于 `dufs` 的 HTTPS/WebDAV 存储卷文件服务，支持 STS 前向鉴权与闲置缩容至 0 |
+| `metering` | [`scclabs/metering`](https://github.com/scclabs/metering) | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage`：UTC 小时窗口物理算力/存储计量（含 KEP-753 原地扩缩容计量） |
+| `trainjob` | [`scclabs/trainjob`](https://github.com/scclabs/trainjob) | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite`：基于 Kubeflow Trainer v2 与 Kueue 的分布式训练、超参扫描与 NCCL 压测 |
+| `imgbuild` | [`scclabs/imgbuild`](https://github.com/scclabs/imgbuild) | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`：无根 BuildKit 镜像构建（Git / 内联 Dockerfile / `baseImage + script`） |
+| `modelhub` | [`scclabs/modelhub`](https://github.com/scclabs/modelhub) | `modelhub.scclabs.dev/v1alpha1` | `ModelRepository`、`ModelArtifact`、`ModelCache`、`ModelExport`：Harbor ModelPack 模型注册、CAS 预热与导出 |
+| `infersvc` | [`scclabs/infersvc`](https://github.com/scclabs/infersvc) | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy`：LWS/`llm-d` 大模型推理与 MaaS 网关 |
+| `voltrash` | [`scclabs/voltrash`](https://github.com/scclabs/voltrash) | `voltrash.scclabs.dev` | PVC 回收站保留期管理与延迟安全清理 |
 
 ## 快速开始
 
 ```bash
-# 代码校验、构建 kpctl 与 kp-apiserver、运行单元测试与架构边界测试、执行 lint
-make verify build test lint
+# 代码校验、构建、全量测试（含 6 场景 E2E 组合测试）与 Lint
+make fmt && make verify && make build && make test && make lint
 
-# 校验并渲染伞状 Helm Chart（需先拉取 OCI Subchart 依赖）
-helm dependency build charts/kubeport
-helm lint charts/kubeport
-helm template kp charts/kubeport -n kubeport-system >/dev/null
+# 校验并渲染伞状 Helm Chart
+helm dependency build charts/kubeport && helm lint charts/kubeport && helm template kp charts/kubeport -n kubeport-system >/dev/null
 ```
 
-使用官方 OCI 伞状 Chart 一键部署 `kp-apiserver` 与全部 10 个生态算子（亦可通过 `--set <subchart>.enabled=false` 按需裁剪）：
+使用 `kpctl` 开箱即用编排集群算力：
 
 ```bash
-helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.4 \
-  --namespace kubeport-system --create-namespace \
-  --set api.clusterName=local \
-  --set api.keysSecret=kp-api-keys \
-  --wait --timeout 10m
-```
-
-使用 `kpctl` 操作集群资源：
-
-```bash
-kpctl auth login --server https://api.example.com --api-key kp_sk_...
-kpctl kinds
-kpctl schema DevBox
-kpctl apply -f devbox.yaml -n team-a --wait
-kpctl get pods -n team-a
-kpctl logs devbox/my-box -n team-a --tail 100
-kpctl exec pod/worker-0 -n team-a -- nvidia-smi
+kpctl auth login --server https://api.example.com --api-key kp_sk_... -n team-a
+kpctl capabilities
+kpctl types
+kpctl volume create datasets --size 50Gi
+kpctl devbox create pt-dev --image pytorch:25.08 --instance-type gpu-5090-rdma-1x --volume datasets:/data
+kpctl infer deploy qwen --image vllm/vllm-openai:v0.6.0 --instance-type gpu-5090-rdma-1x --route --model-name qwen-2.5 --rate-limit-rpm 60
+kpctl diagnose devbox/pt-dev
+KP_AGENT=1 kpctl mcp serve
 ```
 
 ## 文档导航

@@ -43,13 +43,24 @@ rules:
       - persistentvolumeclaims
       - events
       - resourcequotas
+      - nodes
+      - configmaps
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources:
       - namespaces
       - services
       - persistentvolumeclaims
+      - configmaps
     verbs: ["create", "update", "patch", "delete"]
+  {{- if and .Values.api.impersonation .Values.api.impersonation.enabled }}
+  - apiGroups: [""]
+    resources: ["users", "groups"]
+    verbs: ["impersonate"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
@@ -126,6 +137,17 @@ spec:
             - --listen-addr={{ .Values.api.listenAddr }}
             - --enable-console={{ .Values.api.enableConsole }}
             - --allow-raw-pods={{ .Values.api.allowRawPods | default false }}
+            - --system-namespace={{ .Release.Namespace }}
+            - --leader-elect={{ if .Values.api.leaderElect }}{{ .Values.api.leaderElect }}{{ else }}{{ gt (int .Values.api.replicas) 1 }}{{ end }}
+            {{- if and .Values.api.impersonation .Values.api.impersonation.enabled }}
+            - --enable-impersonation=true
+            {{- end }}
+            {{- if .Values.api.defaultStorageClass }}
+            - --default-storage-class={{ .Values.api.defaultStorageClass }}
+            {{- end }}
+            {{- if .Values.api.defaultRegistry }}
+            - --default-registry={{ .Values.api.defaultRegistry }}
+            {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             {{- end }}
@@ -241,4 +263,34 @@ spec:
         - name: {{ $apiName }}
           port: {{ .Values.api.service.port }}
 {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $apiName }}-leader-elect
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $apiName }}-leader-elect
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $apiName }}-leader-elect
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
 {{- end }}

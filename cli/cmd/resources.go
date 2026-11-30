@@ -289,7 +289,7 @@ func NewVersionCommand(a *ui.Attributes) *cobra.Command {
 			if !clientOnly {
 				if cl, err := apiclient.NewClient(a); err == nil {
 					var srv any
-					if err := cl.Get(cmd.Context(), "/version", &srv); err == nil {
+					if err := cl.Get(cmd.Context(), "/v1/version", &srv); err == nil {
 						info["server"] = srv
 					}
 				}

@@ -1,6 +1,6 @@
 # `kubeport` 伞状 Helm Chart
 
-`kubeport` 是 KubePort 官方的单集群全栈交付 Helm Chart：内置无状态 REST API 网关（`kp-apiserver`）与零构建 OpenAPI 3.1 Web Inspector（`/` 与 `/docs`），并通过 OCI Helm 依赖默认聚合全套 10 个独立云原生 AI 算力生态 Operator Subchart，支持按组件独立开关（`<subchart>.enabled`）。
+`kubeport` 是 KubePort 官方的单集群全栈交付 Helm Chart：内置无状态领域编排 REST API 网关（`kp-apiserver`）、可选多租户 Impersonation RBAC（`templates/tenant-rbac.yaml`）与零构建 OpenAPI 3.1 Web Inspector（`/` 与 `/docs`），并通过 OCI Helm 依赖默认聚合全套 10 个独立云原生 AI 算力生态 Operator Subchart，支持按组件独立开关（`<subchart>.enabled`）。
 
 ## 聚合 Subchart 清单
 
@@ -36,7 +36,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ### 2. 按需开关或仅部署网关模式
 
-任意子组件均可直接通过 `--set <subchart>.enabled=false` 独立关闭；若集群已单独维护各 Operator，可仅部署无状态网关：
+任意子组件均可直接通过 `--set <subchart>.enabled=false` 独立关闭；若集群已单独维护相关 Operator，可关闭所有 Subchart 仅部署无状态 `kp-apiserver`：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -44,16 +44,11 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
-  --set workspace.enabled=false \
-  --set devbox.enabled=false \
-  --set sshgw.enabled=false \
-  --set fileserver.enabled=false \
-  --set voltrash.enabled=false \
-  --set imgbuild.enabled=false \
-  --set modelhub.enabled=false \
-  --set metering.enabled=false \
-  --set trainjob.enabled=false \
-  --set infersvc.enabled=false
+  --set workspace.enabled=false --set devbox.enabled=false \
+  --set sshgw.enabled=false --set fileserver.enabled=false \
+  --set voltrash.enabled=false --set imgbuild.enabled=false \
+  --set modelhub.enabled=false --set metering.enabled=false \
+  --set trainjob.enabled=false --set infersvc.enabled=false
 ```
 
 ### 3. 从源码本地构建依赖并渲染
@@ -72,10 +67,14 @@ helm template kp charts/kubeport -n kubeport-system >/dev/null
 | `image.tag` | `""` | 镜像标签（为空时默认跟随 `.Chart.AppVersion`） |
 | `api.enabled` | `true` | 是否部署无状态 `kp-apiserver` 网关 |
 | `api.replicas` | `1` | 网关副本数；大于 `1` 时须提供 `api.sts.signingKeySecret` |
-| `api.clusterName` | `""` | `/v1/overview` 上报的逻辑集群名称（默认取 Release 名） |
-| `api.externalURL` | `""` | 网关对外完整 URL，写入 OpenAPI 3.1 Inspector 的 `servers` 字段 |
+| `api.clusterName` | `""` | `/v1/overview` 与 `/v1/capabilities` 上报的逻辑集群名（默认取 Release 名） |
+| `api.externalURL` | `""` | 网关对外完整 URL，写入 OpenAPI 3.1 `servers` 与 STS JWT `iss` |
 | `api.enableConsole` | `true` | 是否在 `/` 与 `/docs` 启用内嵌 OpenAPI 3.1 Web Inspector |
 | `api.allowRawPods` | `false` | 是否允许直接创建/Patch/Apply 裸 `Pod`（默认 `false` 返回 `403`） |
+| `api.leaderElect` | `true` | 多副本运行时是否启用基于 `Lease` 的后台自愈协调选主 |
+| `api.impersonation.enabled` | `false` | 开启 Kubernetes User Impersonation 并配合 `templates/tenant-rbac.yaml`（`kubeport:namespace-member`）实施集群级二次 RBAC 隔离 |
+| `api.defaultStorageClass` | `""` | 覆盖默认的块存储 `StorageClass`（供 DevBox rootDisk 与 Volume 默认使用） |
+| `api.defaultRegistry` | `""` | 覆盖默认的 OCI 镜像仓库前缀（供 ImageBuild 与 DevBoxCommit 默认使用） |
 | `api.keysSecret` | `""` | 包含静态 API Key 配置（键名 `api.keysSecretKey`）的 Secret 名称 |
 | `api.trustedJwksUrl` | `""` | 上游可信 Bearer JWT 的 JWKS 公钥端点 URL |
 | `api.trustedJwtIssuer` | `""` | 上游可信 Bearer JWT 的 `iss` 声明校验值 |
@@ -83,4 +82,4 @@ helm template kp charts/kubeport -n kubeport-system >/dev/null
 | `api.sts.signingKeySecret` | `""` | `/v1/sts/token` 使用的 Ed25519 PKCS#8 PEM 私钥 Secret 名称 |
 | `api.rbac.allowedAPIGroups` | 见 `values.yaml` | 授予 `kp-apiserver` 动态读写权限的非敏感 API Group（严禁包含 `secrets` 或 `rbac.authorization.k8s.io`） |
 | `api.gateway.enabled` | `false` | 是否生成 `gateway.networking.k8s.io/v1` `HTTPRoute` |
-| `<subchart>.enabled` | `true` | 对应 Subchart（`workspace`、`devbox`、`sshgw` 等）总开关，所有 Subchart 参数均嵌套在各自组件键下 |
+| `<subchart>.enabled` | `true` | 对应 Subchart（`workspace`、`devbox`、`sshgw` 等）总开关，Subchart 参数均嵌套在各自组件键下 |

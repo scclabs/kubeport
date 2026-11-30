@@ -100,6 +100,17 @@ a kind's OpenAPI v3 schema and example manifest, and any command accepts
 	pf.BoolVar(&helpJSON, HelpJSONFlag, false, "print this command's machine-readable schema as JSON and exit")
 
 	root.AddCommand(
+		cmd.NewCapabilitiesCommand(attrs),
+		cmd.NewTypesCommand(attrs),
+		cmd.NewVolumeCommand(attrs),
+		cmd.NewDevBoxCommand(attrs),
+		cmd.NewImageCommand(attrs),
+		cmd.NewModelCommand(attrs),
+		cmd.NewTrainCommand(attrs),
+		cmd.NewInferCommand(attrs),
+		cmd.NewUsageCommand(attrs),
+		cmd.NewDiagnoseCommand(attrs),
+		cmd.NewRawCommand(attrs),
 		cmd.NewAuthCommand(attrs),
 		cmd.NewConfigCommand(attrs),
 		cmd.NewClusterCommand(attrs),

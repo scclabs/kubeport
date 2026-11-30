@@ -1,0 +1,30 @@
+{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeport:namespace-member
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "services", "pods/log"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "events", "resourcequotas"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups:
+      - devbox.scclabs.dev
+      - sshgw.scclabs.dev
+      - fileserver.scclabs.dev
+      - imgbuild.scclabs.dev
+      - modelhub.scclabs.dev
+      - trainjob.scclabs.dev
+      - infer.scclabs.dev
+      - metering.scclabs.dev
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- end }}

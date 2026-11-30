@@ -1,30 +1,48 @@
 # KubePort REST API 集成参考（`/v1`）
 
-除日志流与 `/.well-known/jwks.json`、`/docs` 外，所有接口均返回 JSON 格式响应，并通过 `Authorization: Bearer <token>` 请求头鉴权。
+除日志流、`/.well-known/jwks.json` 与 `/docs` 外，所有接口均返回 JSON，并通过 `Authorization: Bearer <token>` 鉴权。错误信息统一返回 `{"code","message","hint","retryable"}`。
 
-## 核心与动态发现端点
+## 通用请求约定
+
+- **幂等写入（`Idempotency-Key`）**：对创建类 `POST` 请求传入 `Idempotency-Key` 请求头时，网关将 `{key, sha256(body), timestamp}` 持久化在主资源 annotation（多副本无状态一致）。相同 Key 且请求体一致返回 `200 OK` 与 `X-Idempotency-Replayed: true`；请求体不一致返回 `409 IDEMPOTENCY_CONFLICT`。
+- **集群路由一致性**：若指定 `?cluster=<name>` 或 `X-Kubeport-Cluster: <name>` 且与网关 `--cluster-name` 不符，请求被拒绝，避免跨集群误写入。
+- **命名空间路由与兼容别名**：所有 3 段及以上 `/v1/workspaces/{workspace}/*` 路径均透明映射至 `/v1/namespaces/{workspace}/*`（兼支持 `X-Kubeport-Namespace`）。
+
+## 1. 平台元信息、能力与身份鉴权
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `GET` | `/healthz`、`/readyz`、`/v1/version` | 存活检查、就绪检查与构建版本元数据 |
-| `GET` | `/.well-known/jwks.json` | 用于离线校验 STS JWT 的 Ed25519 公钥集合 |
-| `GET` | `/v1/kinds` | 核心资源与动态发现的 CRD 类型列表 |
-| `GET` | `/v1/openapi.json` | 运行时动态生成的 OpenAPI 3.1 规范文档 |
-| `GET` | `/v1/overview` | 集群级概览摘要 |
-| `GET` | `/v1/namespaces/{namespace}/overview` | 命名空间级概览摘要（兼容 `X-Kubeport-Namespace` 请求头） |
-| `POST` | `/v1/sts/token` | 为数据面网关签发短效 Ed25519 STS JWT |
-| `GET`/`POST` | `/v1/auth/verify` | 供 Ingress / Gateway API 调用的边缘前向鉴权端点 |
+| `GET` | `/healthz`、`/readyz`、`/v1/version` | 存活/就绪检查与网关版本元数据 |
+| `GET` | `/.well-known/jwks.json` | 校验 STS JWT 的 Ed25519 公钥集合 |
+| `GET` | `/v1/capabilities` | 探测已安装算子模块、启用特性与平台默认配置 |
+| `GET` | `/v1/whoami` | 查询当前调用方身份、授权命名空间与管理员标记 |
+| `GET` | `/v1/kinds`、`/v1/openapi.json` | 动态 Kind 目录与 OpenAPI 3.1 规范（含 `Domain API` 与 `Raw (Admin)`） |
+| `GET` | `/v1/overview`、`/v1/namespaces/{namespace}/overview` | 集群与命名空间概览摘要 |
+| `POST` | `/v1/sts/token` | 签发短效 Ed25519 STS JWT（`FileServer` 数据面传输等） |
+| `GET`/`POST` | `/v1/auth/verify` | 供 Gateway API / Ingress 调用的前向鉴权端点 |
 
-## 动态资源与动作端点
+## 2. 产品领域编排 API
 
-- **命名空间规范 CRUD**：
-  - `GET`、`POST` `/v1/namespaces/{namespace}/{collection}`
-  - `GET`、`PATCH`、`DELETE` `/v1/namespaces/{namespace}/{collection}/{name}`
-  - `POST` `/v1/namespaces/{namespace}/{collection}/{name}:{suspend|unsuspend|scale}`
-  - `GET` `/v1/namespaces/{namespace}/{collection}/{name}:logs`
-  - `POST` `/v1/namespaces/{namespace}/{collection}/{name}:exec`
-- **Server-Side Apply**：
-  - `POST` `/v1/apply`、`POST` `/v1/namespaces/{namespace}/apply`（支持 `application/yaml` 或 JSON，支持多文档流）
-- **集群级 / 管理员全局视图**：
-  - `GET`、`POST` `/v1/{collection}`、`GET`、`PATCH`、`DELETE` `/v1/{collection}/{name}`
-- **历史路径兼容别名**：所有 3 段及以上的 `/v1/workspaces/{workspace}/*` 请求路径会透明路由至 `/v1/namespaces/{workspace}/*` 对应处理器。
+| 领域资源 | 集合/详情路径 | 支持操作与动作端点 |
+| :--- | :--- | :--- |
+| **Workspace** | `/v1/workspaces[/{name}]` | `GET` 列表/详情（按权限过滤）；`POST` 创建 / `DELETE` 删除（需管理员） |
+| **InstanceType** | `/v1/instancetypes[/{name}]`<br>`/v1/namespaces/{ns}/instancetypes[/{name}]` | `GET` 算力规格、GPU/RDMA 型号与实时节点可调度槽位 |
+| **SSH Keys** | `/v1/namespaces/{ns}/ssh-keys` | `GET` / `PUT` 管理调用方在命名空间内的默认授权公钥 |
+| **Volume** | `/v1/namespaces/{ns}/volumes` (`?state=active\|trashed\|all`)<br>`/v1/namespaces/{ns}/volumes/{name}` | `POST` 建卷（同步挂载 `FileServer/default`）；`DELETE` 软删至回收站（或 `?purge=true` 物理删除，被挂载返回 `409 VOLUME_IN_USE`）；`POST :restore`；`POST :expand`（`Pending` 返回 `409 VOLUME_NOT_BOUND`）；`POST /volumes:file-session` 签发 WebDAV STS 会话 |
+| **DevBox** | `/v1/namespaces/{ns}/devboxes[/{name}]` | `GET` / `POST`（展开 `InstanceType` + 挂载卷/模型 + 伴生 `SSHRoute`）/ `DELETE`（级联清理 `SSHRoute`）；`POST :resize`（split-SSA 剥离 0-GPU 残留字段）；`POST :stop`/`:start`/`:restart`/`:reset-rootdisk`/`:commit`；`GET :logs`、`POST :exec`、`GET :diagnose` |
+| **ImageBuild** | `/v1/namespaces/{ns}/imagebuilds[/{name}]` | `GET` / `POST` / `DELETE`（无根 BuildKit 构建，支持 `prewarm`）；`GET :logs`、`POST :exec`、`GET :diagnose` |
+| **Model** | `/v1/namespaces/{ns}/models[/{name}]` | `GET` 聚合视图（Artifact + Cache + Export）；`DELETE` 删除 Cache 或 Export；`POST /models/{name}:cache`（触发预热）；`POST /models:export`（禁止引用已回收站卷：`409 VOLUME_TRASHED`） |
+| **TrainTask** | `/v1/namespaces/{ns}/traintasks[/{name}]` | `GET` / `POST`（原子 `core+it` SSA 展开 `InstanceType` + 模型共享存储）/ `DELETE`；`POST :stop`；`GET :logs`、`POST :exec`、`GET :diagnose`（N 跳解析至底层 Worker Pod） |
+| **TrainTaskGroup / Benchmark** | `/v1/namespaces/{ns}/traintaskgroups[/{name}]`<br>`/v1/namespaces/{ns}/benchmarks[/{name}]` | `GET` / `POST` / `DELETE` |
+| **InferenceService** | `/v1/namespaces/{ns}/inferenceservices[/{name}]` | `GET` / `POST` / `PATCH` / `PUT` / `DELETE`（5 合 1 编排主负载、`ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`；`PATCH` 清空伴生字段自动清理对应 CR）；`POST :scale`/`:suspend`/`:unsuspend`/`:rollout`；`GET :logs`、`POST :exec`、`GET :diagnose` |
+| **Usage** | `/v1/namespaces/{ns}/usage` | `GET` 物理用量汇总（支持 `?from=`、`?to=` RFC3339 与 `?groupBy=workload\|kind\|instanceType`） |
+
+## 3. 集群管理员 `/v1/raw/...` 逃生通道
+
+仅当调用方持有集群管理员凭据（`IsClusterAdmin()`）时开放以下动态 CRD 与核心资源透传接口；普通受限命名空间密钥访问任意 `/v1/raw/...` 路径均返回 `403 FORBIDDEN_RAW_ACCESS`：
+
+- `GET`、`POST` `/v1/raw/namespaces/{namespace}/{collection}`
+- `GET`、`PATCH`、`DELETE` `/v1/raw/namespaces/{namespace}/{collection}/{name}`
+- `POST` `/v1/raw/namespaces/{namespace}/{collection}/{name}:{suspend|unsuspend|scale}`、`GET :logs`、`POST :exec`
+- `POST` `/v1/raw/apply`、`/v1/raw/namespaces/{namespace}/apply`（多文档 YAML/JSON Server-Side Apply）
+- `GET`、`POST` `/v1/raw/{collection}`、`GET`、`PATCH`、`DELETE` `/v1/raw/{collection}/{name}`（集群级资源）

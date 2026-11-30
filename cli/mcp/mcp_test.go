@@ -36,155 +36,112 @@ func TestMCPToolsCatalog(t *testing.T) {
 		got = append(got, tool.Name)
 	}
 	want := []string{
-		"kp_kinds",
-		"kp_schema",
-		"kp_list",
-		"kp_get",
-		"kp_apply",
-		"kp_delete",
-		"kp_action",
-		"kp_logs",
-		"kp_exec",
+		"kp_capabilities",
+		"kp_instancetypes_list",
+		"kp_volume_manage",
+		"kp_volume_transfer",
+		"kp_devbox_manage",
+		"kp_imagebuild_manage",
+		"kp_model_manage",
+		"kp_traintask_manage",
+		"kp_infer_manage",
+		"kp_workload_diagnose",
+		"kp_workload_logs_exec",
+		"kp_raw_admin",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("MCPTools() = %v, want %v", got, want)
 	}
 }
 
-func TestMCPServeProtocolAndToolsCall(t *testing.T) {
+func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
+	isAdmin := false
 	var seen []string
-	var applyBody string
-	var actionBody map[string]any
-	var execBody map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/kinds":
-			_, _ = io.WriteString(w, `{"items":[`+
-				`{"kind":"Pod","group":"","version":"v1","plural":"pods","singular":"pod","namespaced":true},`+
-				`{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true},`+
-				`{"kind":"Workspace","group":"workspace.scclabs.dev","version":"v1alpha1","plural":"workspaces","singular":"workspace","namespaced":false}`+
-				`]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/openapi.json":
-			_, _ = io.WriteString(w, `{"openapi":"3.1.0","components":{"schemas":{"DevBox":{"type":"object","properties":{"spec":{"type":"object"}}}}}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/team-x/devboxes":
-			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"box-1","namespace":"team-x"}}]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1":
-			_, _ = io.WriteString(w, `{"metadata":{"name":"box-1","namespace":"acme"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/apply":
-			b, _ := io.ReadAll(r.Body)
-			applyBody = string(b)
-			_, _ = io.WriteString(w, `{"items":[{"kind":"DevBox","name":"box-1","namespace":"acme"}]}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1:suspend":
-			_ = json.NewDecoder(r.Body).Decode(&actionBody)
-			_, _ = io.WriteString(w, `{"suspended":true}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1:logs":
-			w.Header().Set("Content-Type", "text/plain")
-			_, _ = io.WriteString(w, "ready line\n")
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/pods/p1:exec":
-			_ = json.NewDecoder(r.Body).Decode(&execBody)
-			_, _ = io.WriteString(w, `{"stdout":"hi\n","stderr":"","exitCode":0}`)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/workspaces/acme":
-			_, _ = io.WriteString(w, `{"deleted":true}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/capabilities":
+			_, _ = io.WriteString(w, `{"cluster":"local","features":{"instanceTypes":true,"volumes":true,"fileSession":false,"devboxes":true,"imageBuilds":false,"models":false,"trainTasks":false,"inferences":true,"diagnose":true}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/whoami":
+			if isAdmin {
+				_, _ = io.WriteString(w, `{"user":"admin","isClusterAdmin":true}`)
+			} else {
+				_, _ = io.WriteString(w, `{"user":"dev","namespaces":["acme"],"isClusterAdmin":false}`)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/devboxes":
+			_, _ = io.WriteString(w, `{"name":"box-1","namespace":"acme","instanceType":"cpu-2c7g"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/inferenceservices/qwen:scale":
+			_, _ = io.WriteString(w, `{"name":"qwen","desiredReplicas":3}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1:diagnose":
+			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/raw/namespaces/acme/pods":
+			_, _ = io.WriteString(w, `{"items":[]}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Agent: true}
+
+	// Tenant key omits disabled features (fileSession/imageBuilds/models/trainTasks) AND kp_raw_admin.
+	tenantTools := ResolveMCPTools(t.Context(), a)
+	var names []string
+	for _, tl := range tenantTools {
+		names = append(names, tl.Name)
+	}
+	for _, forbidden := range []string{"kp_raw_admin", "kp_volume_transfer", "kp_imagebuild_manage", "kp_model_manage", "kp_traintask_manage"} {
+		if slices.Contains(names, forbidden) {
+			t.Fatalf("tenant tools should omit %s, got %v", forbidden, names)
+		}
+	}
+	if !slices.Contains(names, "kp_devbox_manage") || !slices.Contains(names, "kp_infer_manage") {
+		t.Fatalf("expected enabled domain tools, got %v", names)
+	}
+
+	// Admin key restores kp_raw_admin dynamically.
+	isAdmin = true
 	requests := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_kinds","arguments":{"namespaced":true}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_schema","arguments":{"kind":"DevBox"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_list","arguments":{"kind":"DevBox","namespace":"team-x","labelSelector":"env=dev"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_get","arguments":{"kind":"devbox","name":"box-1"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kp_apply","arguments":{"manifest":"apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n","idempotencyKey":"idem-mcp"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kp_action","arguments":{"kind":"DevBox","name":"box-1","action":"suspend","reason":"idle"}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"kp_logs","arguments":{"kind":"DevBox","name":"box-1","tailLines":50}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"kp_exec","arguments":{"name":"p1","command":["echo","hi"],"timeoutSeconds":10}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"kp_delete","arguments":{"kind":"Workspace","name":"acme"}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"kp_action","arguments":{"kind":"DevBox","name":"box-1","action":"bogus"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_devbox_manage","arguments":{"action":"create","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c7g"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_infer_manage","arguments":{"action":"scale","name":"qwen","replicas":3}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_workload_diagnose","arguments":{"kind":"DevBox","name":"box-1"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_raw_admin","arguments":{"action":"list","kind":"Pod"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
-	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Output: "json"}
-	dummyCmd := &cobra.Command{Use: "mcp"}
-	dummyCmd.SetContext(t.Context())
-	if err := Serve(dummyCmd, a, strings.NewReader(requests), &out); err != nil {
+	if err := Serve(&cobra.Command{Use: "serve"}, a, strings.NewReader(requests), &out); err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
-
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 12 {
-		t.Fatalf("expected 12 responses (notification omitted), got %d:\n%s", len(lines), out.String())
+	if len(lines) != 6 {
+		t.Fatalf("got %d responses, want 6:\n%s", len(lines), out.String())
 	}
-
-	var resps []rpcResponse
-	for _, line := range lines {
-		var r rpcResponse
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("decode response %q: %v", line, err)
-		}
-		resps = append(resps, r)
+	var listResp struct {
+		Result struct {
+			Tools []Tool `json:"tools"`
+		} `json:"result"`
 	}
-
-	// id=3: kp_kinds namespaced=true should filter out Workspace (2 remaining).
-	if !strings.Contains(extractToolText(t, resps[2]), `"total":2`) {
-		t.Fatalf("kp_kinds result unexpected: %s", extractToolText(t, resps[2]))
+	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
+		t.Fatal(err)
 	}
-	// id=4: kp_schema DevBox
-	if !strings.Contains(extractToolText(t, resps[3]), `DevBox`) {
-		t.Fatalf("kp_schema result unexpected: %s", extractToolText(t, resps[3]))
-	}
-	// id=7: kp_apply body
-	if !strings.Contains(applyBody, "name: box-1") {
-		t.Fatalf("applyBody = %q", applyBody)
-	}
-	// id=8: kp_action reason
-	if actionBody["reason"] != "idle" {
-		t.Fatalf("actionBody = %+v", actionBody)
-	}
-	// id=10: kp_exec payload
-	if execBody["timeoutSeconds"] != float64(10) {
-		t.Fatalf("execBody = %+v", execBody)
-	}
-	// id=12: invalid action -> JSON-RPC invalid params (-32602)
-	if resps[11].Error == nil || resps[11].Error.Code != rpcInvalidParams {
-		t.Fatalf("expected invalidParams for bogus action, got %+v", resps[11])
-	}
-
-	wantPaths := []string{
-		"GET /v1/kinds",
-		"GET /v1/namespaces/team-x/devboxes?labelSelector=env%3Ddev",
-		"GET /v1/namespaces/acme/devboxes/box-1",
-		"POST /v1/namespaces/acme/apply",
-		"POST /v1/namespaces/acme/devboxes/box-1:suspend",
-		"GET /v1/namespaces/acme/devboxes/box-1:logs?tailLines=50",
-		"POST /v1/namespaces/acme/pods/p1:exec",
-		"DELETE /v1/workspaces/acme",
-	}
-	for _, want := range wantPaths {
-		if !slices.Contains(seen, want) {
-			t.Fatalf("missing request %q in %+v", want, seen)
+	hasRaw := false
+	for _, tl := range listResp.Result.Tools {
+		if tl.Name == "kp_raw_admin" {
+			hasRaw = true
 		}
 	}
-}
-
-func extractToolText(t *testing.T, r rpcResponse) string {
-	t.Helper()
-	b, _ := json.Marshal(r.Result)
-	var res struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
+	if !hasRaw {
+		t.Fatalf("expected kp_raw_admin for admin principal")
 	}
-	_ = json.Unmarshal(b, &res)
-	if len(res.Content) == 0 {
-		return ""
+	if !slices.Contains(seen, "POST /v1/namespaces/acme/inferenceservices/qwen:scale") {
+		t.Fatalf("missing inference scale call in %v", seen)
 	}
-	return res.Content[0].Text
+	if !strings.Contains(lines[2], `\"instanceType\":\"cpu-2c7g\"`) || !strings.Contains(lines[3], `\"desiredReplicas\":3`) {
+		t.Fatalf("unexpected tool responses (evalOrder check): %v", lines[2:])
+	}
 }

@@ -22,8 +22,8 @@ import (
 	"testing"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/server"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -32,9 +32,9 @@ func TestDecodeObjectCoreV1AndFlatSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj, err := decodeObject([]byte(`{"name":"data-1","accessModes":["ReadWriteOnce"]}`), &pvc, "idem-1")
+	obj, err := raw.DecodeObject([]byte(`{"name":"data-1","accessModes":["ReadWriteOnce"]}`), &pvc, "idem-1")
 	if err != nil {
-		t.Fatalf("decodeObject: %v", err)
+		t.Fatalf("DecodeObject: %v", err)
 	}
 	if obj.GetAPIVersion() != "v1" || obj.GetKind() != "PersistentVolumeClaim" || obj.GetName() != "data-1" {
 		t.Fatalf("unexpected decoded object: apiVersion=%q kind=%q name=%q", obj.GetAPIVersion(), obj.GetKind(), obj.GetName())
@@ -44,35 +44,17 @@ func TestDecodeObjectCoreV1AndFlatSpec(t *testing.T) {
 	}
 }
 
-func TestResolveCallNamespaceAndWorkspaceAliases(t *testing.T) {
-	s := newStandaloneTestServer(t, "http://127.0.0.1:6443")
-
+func TestResolveRequestedNamespacePrecedence(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/pods?cluster=gpu-bj-1&workspace=team-alpha", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+testSecret)
-	c, err := s.resolveCall(req)
-	if err != nil {
-		t.Fatalf("resolveCall failed: %v", err)
-	}
-	if c.cluster != "gpu-bj-1" || c.namespace != "team-alpha" {
-		t.Fatalf("unexpected call scope: %+v", c)
+	if ns := raw.ResolveRequestedNamespace(req); ns != "team-alpha" {
+		t.Fatalf("ResolveRequestedNamespace query workspace = %q, want team-alpha", ns)
 	}
 
 	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/pods?namespace=team-alpha", http.NoBody)
-	req2.Header.Set("Authorization", "Bearer "+testSecret)
-	req2.Header.Set(api.HeaderCluster, "gpu-bj-1")
 	req2.Header.Set(api.HeaderNamespace, "team-beta")
 	req2.Header.Set(api.HeaderWorkspace, "team-gamma")
-	c2, err := s.resolveCall(req2)
-	if err != nil {
-		t.Fatalf("resolveCall with headers failed: %v", err)
-	}
-	if c2.cluster != "gpu-bj-1" || c2.namespace != "team-beta" {
-		t.Fatalf("header precedence broken: %+v", c2)
-	}
-
-	podKind, _ := kinds.LookupCoreKind("pod")
-	if ns := namespaceFor(&podKind, &call{principal: &identity.Principal{}}, req); ns != "team-alpha" {
-		t.Fatalf("namespaceFor query fallback = %q, want team-alpha", ns)
+	if ns := raw.ResolveRequestedNamespace(req2); ns != "team-beta" {
+		t.Fatalf("header precedence broken: %q", ns)
 	}
 }
 
@@ -106,18 +88,18 @@ func TestV1JWKSAndMintScopedTokenAliases(t *testing.T) {
 func TestActionPatchGenericSuspendAndScale(t *testing.T) {
 	reqSuspend := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/namespaces/team-a/devboxes/box-1:suspend",
 		strings.NewReader(`{"reason":"maintenance"}`))
-	patchBytes, err := actionPatch(reqSuspend, "suspend")
+	patchBytes, err := raw.ActionPatch(reqSuspend, "suspend")
 	if err != nil {
-		t.Fatalf("actionPatch(suspend): %v", err)
+		t.Fatalf("ActionPatch(suspend): %v", err)
 	}
 	if !strings.Contains(string(patchBytes), `"suspend":true`) || !strings.Contains(string(patchBytes), `"maintenance"`) {
 		t.Fatalf("unexpected suspend patch: %s", patchBytes)
 	}
 
 	reqStart := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/namespaces/team-a/devboxes/box-1:start", http.NoBody)
-	startPatch, err := actionPatch(reqStart, "start")
+	startPatch, err := raw.ActionPatch(reqStart, "start")
 	if err != nil {
-		t.Fatalf("actionPatch(start): %v", err)
+		t.Fatalf("ActionPatch(start): %v", err)
 	}
 	if !strings.Contains(string(startPatch), `"suspend":false`) || !strings.Contains(string(startPatch), `"kubeport.scclabs.dev/suspend-reason":null`) {
 		t.Fatalf("unexpected start patch: %s", startPatch)
@@ -125,9 +107,9 @@ func TestActionPatchGenericSuspendAndScale(t *testing.T) {
 
 	reqScale := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/namespaces/team-a/inferservices/svc:scale",
 		strings.NewReader(`{"replicas":3}`))
-	scalePatch, err := actionPatch(reqScale, "scale")
+	scalePatch, err := raw.ActionPatch(reqScale, "scale")
 	if err != nil {
-		t.Fatalf("actionPatch(scale): %v", err)
+		t.Fatalf("ActionPatch(scale): %v", err)
 	}
 	if !strings.Contains(string(scalePatch), `"replicas":3`) {
 		t.Fatalf("unexpected scale patch: %s", scalePatch)

@@ -36,6 +36,14 @@ api:
   enableConsole: true
   # 设为 true 可允许通过 kp-apiserver 直接创建、Patch 或 Apply 裸 Pod（默认关闭并拒绝）。
   allowRawPods: false
+  # 多副本运行时启用 Lease 选主协调器。
+  leaderElect: true
+  # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
+  impersonation:
+    enabled: false
+  # 可选：覆盖默认块存储类与默认镜像仓库前缀。
+  defaultStorageClass: ""
+  defaultRegistry: ""
   # 声明允许通过动态发现暴露并授予 kp-apiserver ClusterRole 的非敏感 API Group。
   # 严禁在此包含 secrets 或 rbac.authorization.k8s.io。
   rbac:

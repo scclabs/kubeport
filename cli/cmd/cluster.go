@@ -89,7 +89,7 @@ func newClusterVersion(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/version", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/version", &out); err != nil {
 				return err
 			}
 			return emit(a, out)

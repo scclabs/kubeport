@@ -56,16 +56,20 @@ const (
 // may introduce a new code — but these are the ones a client already branches
 // on, so they are named once here rather than retyped at each site.
 const (
-	CodeUnauthenticated  = "UNAUTHENTICATED"
-	CodeForbidden        = "FORBIDDEN"
-	CodeNotFound         = "NOT_FOUND"
-	CodeAlreadyExists    = "ALREADY_EXISTS"
-	CodeConflict         = "CONFLICT"
-	CodeBadRequest       = "BAD_REQUEST"
-	CodeInvalid          = "INVALID"
-	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
-	CodeClusterBusy      = "CLUSTER_BUSY"
-	CodeClusterError     = "CLUSTER_ERROR"
+	CodeUnauthenticated     = "UNAUTHENTICATED"
+	CodeForbidden           = "FORBIDDEN"
+	CodeForbiddenRawAccess  = "FORBIDDEN_RAW_ACCESS"
+	CodeCapabilityDisabled  = "CAPABILITY_DISABLED"
+	CodeVolumeInUse         = "VOLUME_IN_USE"
+	CodeIdempotencyConflict = "IDEMPOTENCY_CONFLICT"
+	CodeNotFound            = "NOT_FOUND"
+	CodeAlreadyExists       = "ALREADY_EXISTS"
+	CodeConflict            = "CONFLICT"
+	CodeBadRequest          = "BAD_REQUEST"
+	CodeInvalid             = "INVALID"
+	CodeMethodNotAllowed    = "METHOD_NOT_ALLOWED"
+	CodeClusterBusy         = "CLUSTER_BUSY"
+	CodeClusterError        = "CLUSTER_ERROR"
 )
 
 // BadRequest reports a malformed or incomplete call.

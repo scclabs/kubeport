@@ -30,6 +30,15 @@ const (
 	// AnnotationIdempotencyKey records the caller-supplied Idempotency-Key on creates/applies.
 	AnnotationIdempotencyKey = "kubeport.scclabs.dev/idempotency-key"
 
+	// AnnotationIdempotencyHash records the canonical SHA-256 request payload digest for stateless idempotency.
+	AnnotationIdempotencyHash = "kubeport.scclabs.dev/idempotency-hash"
+
+	// AnnotationParentGen records the owning parent's metadata.generation on companion resources.
+	AnnotationParentGen = "kubeport.scclabs.dev/parent-generation"
+
+	// AnnotationSpecSnapshot optionally stores a high-level input summary for lossless readback.
+	AnnotationSpecSnapshot = "kubeport.scclabs.dev/spec-input"
+
 	// AnnotationSuspendReason records an operator-supplied reason when suspending via :suspend.
 	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
 
@@ -42,6 +51,52 @@ const (
 
 	// AnnotationExternalLabels holds JSON-encoded external labels submitted by upstream callers.
 	AnnotationExternalLabels = "kubeport.scclabs.dev/external-labels"
+
+	// Ownership and high-level composition provenance labels.
+	LabelManagedBy    = "kubeport.scclabs.dev/managed-by"    // "kp-apiserver"
+	LabelInstanceType = "kubeport.scclabs.dev/instance-type" // source InstanceType name
+	LabelResourcePool = "kubeport.scclabs.dev/resource-pool" // source ResourcePool name
+	LabelVolumeState  = "kubeport.scclabs.dev/volume-state"  // "Active" | "Trashed"
+	LabelVolumeRole   = "kubeport.scclabs.dev/volume-role"   // "data" | "rootdisk" | "modelcache"
+	LabelParentKind   = "kubeport.scclabs.dev/parent-kind"   // owning domain resource kind
+	LabelParentName   = "kubeport.scclabs.dev/parent-name"   // owning domain resource name
+
+	// ManagedByValue is the standard value for LabelManagedBy.
+	ManagedByValue = "kp-apiserver"
+
+	// VolumeStateActive and VolumeStateTrashed are the canonical LabelVolumeState values.
+	VolumeStateActive  = "Active"
+	VolumeStateTrashed = "Trashed"
+
+	// VolumeRole constants classify PersistentVolumeClaims in a namespace.
+	VolumeRoleData       = "data"
+	VolumeRoleRootDisk   = "rootdisk"
+	VolumeRoleModelCache = "modelcache"
+
+	// Operator integration metadata (aligned with voltrash, fileserver, devbox, and workspace).
+	AnnotationTrashedAt          = "voltrash.scclabs.dev/trashed-at"
+	AnnotationExpireAt           = "voltrash.scclabs.dev/expire-at"
+	AnnotationTrashRetention     = "voltrash.scclabs.dev/retention"
+	LabelFileServerIgnore        = "fileserver.scclabs.dev/ignore"
+	AnnotationFileServerLastAct  = "fileserver.scclabs.dev/last-active"
+	AnnotationDevBoxAction       = "devbox.scclabs.dev/action"
+	LabelDevBoxName              = "devbox.scclabs.dev/devbox"
+	LabelWorkspaceName           = "workspace.scclabs.dev/name"
+	LabelWorkspaceLegacy         = "workspace.scclabs.dev/project"
+	LabelKueueQueueName          = "kueue.x-k8s.io/queue-name"
+	LabelDefaultFileServerExpose = "kubeport.scclabs.dev/expose-fileserver"
+
+	// Namespace-scoped singleton resource names.
+	ManagedFileServerName = "default"
+	UserSSHKeysConfigMap  = "kubeport-ssh-keys"
+	DefaultSystemNS       = "kubeport-system"
+	WorkspacePlatformCM   = "workspace-platform"
+	FileServerConfigCM    = "kp-fileserver-config"
+
+	// Split Server-Side Apply field managers.
+	FieldManagerCore         = "kp-apiserver-core"
+	FieldManagerInstanceType = "kp-apiserver-instancetype"
+	FieldManagerProjection   = "kp-apiserver-projection"
 )
 
 // SanitizeName lowercases a human string into a DNS-1123 label fragment,

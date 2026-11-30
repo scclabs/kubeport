@@ -286,3 +286,86 @@ func TestClusterCommandsOmitCapacityAndAuthConfigRespectNamespace(t *testing.T) 
 		t.Fatalf("sts body = %+v, want namespace/workspace=team-ns", stsBody)
 	}
 }
+
+func TestDomainSubcommandsAndVersionPath(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/version":
+			_, _ = io.WriteString(w, `{"version":"dev","brand":"kubeport"}`)
+		case "/v1/capabilities":
+			_, _ = io.WriteString(w, `{"cluster":"local","modules":{},"features":{},"defaults":{}}`)
+		case "/v1/namespaces/acme/instancetypes":
+			_, _ = io.WriteString(w, `{"items":[],"total":0}`)
+		case "/v1/namespaces/acme/volumes":
+			_, _ = io.WriteString(w, `{"name":"vol-1","namespace":"acme","state":"Active"}`)
+		case "/v1/namespaces/acme/devboxes":
+			_, _ = io.WriteString(w, `{"name":"box-1","namespace":"acme","instanceType":"cpu-2c7g"}`)
+		case "/v1/namespaces/acme/inferenceservices/qwen-svc":
+			_, _ = io.WriteString(w, `{"name":"qwen-svc","namespace":"acme","desiredReplicas":1}`)
+		case "/v1/namespaces/acme/devboxes/box-1:diagnose":
+			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
+		case "/v1/raw/namespaces/acme/devboxes":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		case "/v1/kinds":
+			_, _ = io.WriteString(w, `{"items":[{"kind":"DevBox","group":"devbox.scclabs.dev","version":"v1alpha1","plural":"devboxes","singular":"devbox","namespaced":true}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Output: "json"}
+
+	for _, run := range []struct {
+		cmd  func() error
+		desc string
+	}{
+		{func() error { c := NewVersionCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "version"},
+		{func() error {
+			c := NewCapabilitiesCommand(a)
+			c.SetArgs(nil)
+			return c.ExecuteContext(t.Context())
+		}, "capabilities"},
+		{func() error { c := NewTypesCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "types"},
+		{func() error {
+			c := NewVolumeCommand(a)
+			c.SetArgs([]string{"create", "vol-1", "--size", "10Gi"})
+			return c.ExecuteContext(t.Context())
+		}, "volume create"},
+		{func() error {
+			c := NewDevBoxCommand(a)
+			c.SetArgs([]string{"create", "box-1", "--image", "ubuntu:24.04", "--instance-type", "cpu-2c7g"})
+			return c.ExecuteContext(t.Context())
+		}, "devbox create"},
+		{func() error {
+			c := NewInferCommand(a)
+			c.SetArgs([]string{"get", "qwen-svc"})
+			return c.ExecuteContext(t.Context())
+		}, "infer get"},
+		{func() error {
+			c := NewDiagnoseCommand(a)
+			c.SetArgs([]string{"devbox/box-1"})
+			return c.ExecuteContext(t.Context())
+		}, "diagnose"},
+		{func() error {
+			c := NewRawCommand(a)
+			c.SetArgs([]string{"get", "devbox"})
+			return c.ExecuteContext(t.Context())
+		}, "raw get"},
+	} {
+		if err := run.cmd(); err != nil {
+			t.Fatalf("%s: %v", run.desc, err)
+		}
+	}
+
+	if seen[0] != "GET /v1/version" {
+		t.Fatalf("expected GET /v1/version, got %s", seen[0])
+	}
+	wantSuffix := "GET /v1/raw/namespaces/acme/devboxes"
+	if seen[len(seen)-1] != wantSuffix {
+		t.Fatalf("last call = %s, want %s", seen[len(seen)-1], wantSuffix)
+	}
+}

@@ -180,3 +180,14 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 	}
 	return slices.Contains(allowed, "*") || slices.Contains(allowed, ns)
 }
+
+// IsClusterAdmin reports whether p holds cluster-wide wildcard permissions.
+func (p *Principal) IsClusterAdmin() bool {
+	if p == nil {
+		return false
+	}
+	if p.Namespaces == nil && p.Workspaces == nil {
+		return true
+	}
+	return slices.Contains(p.AllowedNamespaces(), "*")
+}

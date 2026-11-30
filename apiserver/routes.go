@@ -76,26 +76,8 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	if ns := p.AllowedNamespaces(); len(ns) > 0 {
 		out["namespaces"] = ns
 	}
+	out["isClusterAdmin"] = p.IsClusterAdmin()
 	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, tail string) {
-	found, err := s.lookupKind(r.Context(), kindName)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	c, err := s.resolveCall(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-
-	tail = strings.Trim(tail, "/")
-	if name, action, ok := strings.Cut(tail, "/"); ok && (action == "logs" || action == "exec") {
-		tail = name + ":" + action
-	}
-	s.serveKind(w, r, c, &found, tail)
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +164,6 @@ type ListItem struct {
 	Ready             bool   `json:"ready"`
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) { api.WriteJSON(w, status, v) }
+func writeJSON(w http.ResponseWriter, _ int, v any) { api.WriteJSON(w, http.StatusOK, v) }
 
 func writeErr(w http.ResponseWriter, err error) { api.WriteErr(w, err, FromAPI) }

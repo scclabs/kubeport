@@ -115,6 +115,12 @@ func TestLoadMergesNamespacesAndWorkspacesFailClosed(t *testing.T) {
 	if !unrestricted.AllowsNamespace("team-x") {
 		t.Fatal("nil Namespaces and nil Workspaces should allow any namespace")
 	}
+	if !unrestricted.IsClusterAdmin() || !wild.IsClusterAdmin() {
+		t.Fatal("unrestricted and wildcard principals must be cluster admins")
+	}
+	if p.IsClusterAdmin() || denied.IsClusterAdmin() {
+		t.Fatal("namespace-restricted principals must not be cluster admins")
+	}
 }
 
 func TestQualifiedUser(t *testing.T) {

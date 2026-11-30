@@ -1,0 +1,347 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package handlers
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/apiserver/raw"
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
+	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/wellknown"
+)
+
+// DevBoxesCollection handles /v1/namespaces/{namespace}/devboxes[/{name}[:action]].
+func (h *Handler) DevBoxesCollection(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ns, ok := h.requireNamespace(w, r, p)
+	if !ok {
+		return
+	}
+	if !h.requireFeature(w, r, "devboxes") {
+		return
+	}
+
+	name, action := nameAndAction(r)
+	switch {
+	case r.Method == http.MethodGet && name == "":
+		h.listDevBoxes(w, r, ns)
+	case r.Method == http.MethodPost && name == "":
+		h.createDevBox(w, r, p, ns)
+	case r.Method == http.MethodGet && name != "" && action == "":
+		h.getDevBox(w, r, ns, name)
+	case r.Method == http.MethodGet && name != "" && action == "logs":
+		h.deps.StreamLogs(w, r, p, h.kindFor(r.Context(), "DevBox", cache.GVRDevBoxes, "DevBox"), name, ns)
+	case r.Method == http.MethodPost && name != "" && action == "exec":
+		h.deps.ExecWorkload(w, r, p, h.kindFor(r.Context(), "DevBox", cache.GVRDevBoxes, "DevBox"), name, ns)
+	case r.Method == http.MethodGet && name != "" && action == "diagnose":
+		h.handleDiagnose(w, r, p, ns, "DevBox", cache.GVRDevBoxes, name)
+	case r.Method == http.MethodDelete && name != "" && action == "":
+		h.deleteDevBox(w, r, p, ns, name)
+	case r.Method == http.MethodPost && name != "" && action == "resize":
+		h.resizeDevBox(w, r, p, ns, name)
+	case r.Method == http.MethodPost && name != "" && action == "commit":
+		h.commitDevBox(w, r, p, ns, name)
+	case r.Method == http.MethodPost && name != "" && (action == "stop" || action == "start" || action == "restart" || action == "reset-rootdisk"):
+		h.actDevBox(w, r, p, ns, name, action)
+	default:
+		h.writeErr(w, api.MethodNotAllowed(r.Method))
+	}
+}
+
+func (h *Handler) listDevBoxes(w http.ResponseWriter, r *http.Request, ns string) {
+	boxes, err := h.deps.Cache.List(r.Context(), cache.GVRDevBoxes, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	items := make([]domainv1.DevBoxView, 0, len(boxes))
+	for i := range boxes {
+		b := &boxes[i]
+		route := routesByName[compiler.DevBoxSSHRouteName(b.GetName())]
+		if route == nil {
+			route = routesByName[b.GetName()]
+		}
+		items = append(items, compiler.ProjectDevBoxView(b, route, gw))
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{"kind": "DevBox", "items": items, "total": len(items)})
+}
+
+func (h *Handler) getDevBox(w http.ResponseWriter, r *http.Request, ns, name string) {
+	box, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxes, ns, name)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	route := routesByName[compiler.DevBoxSSHRouteName(name)]
+	if route == nil {
+		route = routesByName[name]
+	}
+	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(box, route, gw))
+}
+
+func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
+	var req domainv1.DevBoxCreateRequest
+	idemKey, reqHash, err := h.readJSONBody(r, &req)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+
+	it, pool, err := h.resolveInstanceTypeAndPool(r.Context(), req.InstanceType, req.ResourcePool)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if it == nil && req.Resources == nil {
+		h.writeErr(w, api.BadRequest("either instanceType or resources is required", "list flavors via GET /v1/namespaces/"+ns+"/instancetypes"))
+		return
+	}
+
+	volNames := make([]string, 0, len(req.Volumes))
+	for _, v := range req.Volumes {
+		volNames = append(volNames, v.Name)
+	}
+	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, req.Name); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+
+	resolvedModels, err := h.resolveModelMounts(r.Context(), ns, req.ModelMounts)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+
+	var mergedSSHKeys []string
+	var sourceCIDRs []string
+	if req.SSH != nil && req.SSH.Enabled {
+		explicitKeys, err := compiler.ValidateAndNormalizeSSHKeys(req.SSH.AuthorizedKeys)
+		if err != nil {
+			h.writeErr(w, api.BadRequest(err.Error(), ""))
+			return
+		}
+		storedKeys, _ := h.loadUserSSHKeys(r.Context(), ns, sshKeysConfigMapKey(p))
+		mergedSSHKeys = compiler.MergeSSHKeys(explicitKeys, storedKeys)
+		sourceCIDRs = req.SSH.SourceCIDRs
+	}
+
+	caps := h.deps.Cache.Capabilities(r.Context())
+	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, mergedSSHKeys, &caps.Defaults, raw.SanitizeIdentity(p.QualifiedUser()))
+	if err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		return
+	}
+	if len(sourceCIDRs) > 0 {
+		ann := bundle.Core.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann["kubeport.scclabs.dev/ssh-cidrs"] = strings.Join(sourceCIDRs, ",")
+		bundle.Core.SetAnnotations(ann)
+	}
+
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	createdCore, replayed, err := exec.CreateOrReplay(r.Context(), cache.GVRDevBoxes, ns, bundle.Core, wellknown.FieldManagerCore, idemKey, reqHash)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if replayed {
+		routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+		h.writeCreatedOrReplay(w, true, compiler.ProjectDevBoxView(createdCore, routesByName[compiler.DevBoxSSHRouteName(req.Name)], gw))
+		return
+	}
+
+	applied, err := exec.ApplyInstanceType(r.Context(), cache.GVRDevBoxes, ns, bundle.InstanceType)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if h.deps.Reconciler != nil && caps.Features["sshRoutes"] {
+		if rErr := h.deps.Reconciler.ReconcileDevBoxSSHRoute(r.Context(), applied, sourceCIDRs); rErr != nil && h.deps.Log != nil {
+			h.deps.Log.Warn("devboxes: SSHRoute projection deferred to reconciler", "namespace", ns, "devbox", req.Name, "err", rErr)
+		}
+	}
+
+	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	view := compiler.ProjectDevBoxView(applied, routesByName[compiler.DevBoxSSHRouteName(req.Name)], gw)
+	view.ModelMounts = req.ModelMounts
+	h.writeCreatedOrReplay(w, false, view)
+}
+
+func (h *Handler) resizeDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
+	var req domainv1.DevBoxResizeRequest
+	if _, _, err := h.readJSONBody(r, &req); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if _, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxes, ns, name); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	it, pool, err := h.resolveInstanceTypeAndPool(r.Context(), req.InstanceType, req.ResourcePool)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if it == nil && req.Resources == nil {
+		h.writeErr(w, api.BadRequest("either instanceType or resources is required for resize", ""))
+		return
+	}
+	patchObj := compiler.CompileDevBoxResourcePatchObj(ns, name, it, pool, req.Resources)
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	updated, err := exec.ApplyInstanceType(r.Context(), cache.GVRDevBoxes, ns, patchObj)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(updated, routesByName[compiler.DevBoxSSHRouteName(name)], gw))
+}
+
+func (h *Handler) actDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name, action string) {
+	if _, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxes, ns, name); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	patch, err := compiler.CompileDevBoxActionPatch(action, time.Now())
+	if err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		return
+	}
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	updated, err := exec.MergePatch(r.Context(), cache.GVRDevBoxes, ns, name, patch)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(updated, routesByName[compiler.DevBoxSSHRouteName(name)], gw))
+}
+
+func (h *Handler) commitDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
+	var req domainv1.DevBoxCommitRequest
+	if _, _, err := h.readJSONBody(r, &req); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if _, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRDevBoxes, ns, name); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	caps := h.deps.Cache.Capabilities(r.Context())
+	commitObj, prewarmObj, err := compiler.CompileDevBoxCommit(ns, name, &req, &caps.Defaults, raw.SanitizeIdentity(p.QualifiedUser()))
+	if err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		return
+	}
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	createdCommit, err := exec.ApplyCore(r.Context(), cache.GVRDevBoxCommits, ns, commitObj)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+
+	prewarmName := ""
+	if prewarmObj != nil && h.deps.Cache.HasKind("devbox.scclabs.dev", "imageprewarms") {
+		if pw, pwErr := h.systemSSA().ApplyProjection(r.Context(), cache.GVRImagePrewarms, "", prewarmObj); pwErr == nil && pw != nil {
+			prewarmName = pw.GetName()
+		}
+	}
+
+	repo, _, _ := unstructured.NestedString(createdCommit.Object, "spec", "destination", "repository")
+	tags, _, _ := unstructured.NestedStringSlice(createdCommit.Object, "spec", "destination", "tags")
+	phase, _, _ := unstructured.NestedString(createdCommit.Object, "status", "phase")
+	digest, _, _ := unstructured.NestedString(createdCommit.Object, "status", "digest")
+
+	h.writeJSON(w, http.StatusCreated, domainv1.DevBoxCommitView{
+		CommitName:  createdCommit.GetName(),
+		DevBoxName:  name,
+		Namespace:   ns,
+		Repository:  repo,
+		Tags:        tags,
+		Phase:       phase,
+		Digest:      digest,
+		PrewarmName: prewarmName,
+	})
+}
+
+func (h *Handler) deleteDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
+	exec, err := h.ssaFor(r.Context(), p, ns)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	deleted, err := exec.DeleteIfExists(r.Context(), cache.GVRDevBoxes, ns, name)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	if h.deps.Cache.HasKind("sshgw.scclabs.dev", "sshroutes") {
+		_, _ = h.systemSSA().DeleteIfExists(r.Context(), cache.GVRSSHRoutes, ns, compiler.DevBoxSSHRouteName(name))
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "kind": "DevBox", "name": name, "namespace": ns})
+}
+
+func (h *Handler) loadSSHGatewayAndRoutes(ctx context.Context, ns string) (routes map[string]*unstructured.Unstructured, gw *unstructured.Unstructured) {
+	routes = map[string]*unstructured.Unstructured{}
+	if !h.deps.Cache.HasKind("sshgw.scclabs.dev", "sshroutes") {
+		return routes, nil
+	}
+	if list, err := h.deps.Cache.List(ctx, cache.GVRSSHRoutes, ns); err == nil {
+		for i := range list {
+			item := list[i]
+			routes[item.GetName()] = &item
+		}
+	}
+	pc := h.deps.Cache.PlatformConfig(ctx)
+	if pc.SSHGatewayName != "" {
+		if g, err := h.deps.Cache.Get(ctx, cache.GVRSSHGateways, pc.SSHGatewayNamespace, pc.SSHGatewayName); err == nil && !apierrors.IsNotFound(err) {
+			gw = g
+		}
+	}
+	return routes, gw
+}

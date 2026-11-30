@@ -81,6 +81,13 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	}
 
 	checkTree("pkg", []string{modulePath + "/apiserver", modulePath + "/cli"})
+	checkTree("pkg/domain", []string{
+		"k8s.io/client-go",
+		"net/http",
+		"os/exec",
+		modulePath + "/apiserver",
+		modulePath + "/cli",
+	})
 	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 

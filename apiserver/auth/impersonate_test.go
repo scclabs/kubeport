@@ -1,0 +1,50 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package auth
+
+import (
+	"testing"
+
+	"k8s.io/client-go/rest"
+
+	"github.com/scclabs/kubeport/pkg/identity"
+)
+
+func TestForPrincipalImpersonation(t *testing.T) {
+	base := &rest.Config{Host: "https://k8s.local:6443"}
+	admin := &identity.Principal{User: "alice", KeyID: "ops"}
+	tenant := &identity.Principal{User: "bob", KeyID: "acme", Namespaces: []string{"team-a"}}
+
+	// Disabled keeps base untouched.
+	cfgOff := ForPrincipal(base, tenant, "team-a", false)
+	if cfgOff.Impersonate.UserName != "" || len(cfgOff.Impersonate.Groups) != 0 {
+		t.Fatalf("expected no impersonation when disabled, got %+v", cfgOff.Impersonate)
+	}
+
+	// Cluster admin keeps base untouched even when enabled.
+	cfgAdmin := ForPrincipal(base, admin, "team-a", true)
+	if cfgAdmin.Impersonate.UserName != "" {
+		t.Fatalf("expected no impersonation for cluster admin, got %+v", cfgAdmin.Impersonate)
+	}
+
+	// Restricted principal sets user + namespace group when enabled.
+	cfgTenant := ForPrincipal(base, tenant, "team-a", true)
+	if cfgTenant.Impersonate.UserName != "kubeport:bob@acme" {
+		t.Fatalf("Impersonate.UserName = %q, want kubeport:bob@acme", cfgTenant.Impersonate.UserName)
+	}
+	if len(cfgTenant.Impersonate.Groups) != 1 || cfgTenant.Impersonate.Groups[0] != "kubeport:ns:team-a" {
+		t.Fatalf("Impersonate.Groups = %v, want [kubeport:ns:team-a]", cfgTenant.Impersonate.Groups)
+	}
+}

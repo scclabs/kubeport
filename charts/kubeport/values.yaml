@@ -110,6 +110,7 @@ api:
       - modelartifacts
       - modelcaches
       - modelexports
+      - modelrepositories
       - traintasks
       - traintaskgroups
       - benchmarksuites

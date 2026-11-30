@@ -101,6 +101,8 @@ api:
     readOnlyAPIGroups:
       - workspace.scclabs.dev
       - devbox.scclabs.dev
+      - sshgw.scclabs.dev
+      - modelhub.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io

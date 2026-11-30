@@ -99,3 +99,34 @@ go run ./cmd/kp-apiserver \
 | `api.rbac.readOnlyAPIGroups` | 见 `values.yaml` | 供网关解析下游状态的只读 API Group |
 | `api.gateway.enabled` | `false` | 是否生成 `gateway.networking.k8s.io/v1` `HTTPRoute` |
 | `<subchart>.enabled` | `true` | 对应 Subchart 总开关，Subchart 参数嵌套在各自组件键下 |
+
+### DevBox Gateway 前置条件
+
+`api.devbox.http.parentRef` 指向的 `Gateway` 需由平台预置，`kp-apiserver` 只投射
+`HTTPRoute`/`GRPCRoute`，不创建 `Gateway` 或 `GatewayClass`。数据面所在命名空间必须能被
+Workspace 的 `NetworkPolicy` 放行——Workspace Operator 默认只允许同命名空间、`ingress-nginx`、
+`kubeport-system` 与 `agent-sandbox-system` 入站，因此推荐把 DevBox 专用 `Gateway` 放在
+`kubeport-system`：
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: devbox
+  namespace: kubeport-system
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+    - name: http
+      port: 18443
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: All
+```
+
+若使用 agentgateway，还需允许其控制器在被引用的命名空间创建数据面（`ServiceAccount`、
+`Deployment`、`Service` 等）。例如数据面放在 `kubeport-system` 时，把控制器
+`ServiceAccount` 绑定到 `agentgateway-<release>-deployer` `ClusterRole` 即可。
+外部端口、协议与域名分别由 `api.devbox.http.publicHttpsPort`、`scheme`、`domain` 合成
+只读的 `endpoints.ports` URL。

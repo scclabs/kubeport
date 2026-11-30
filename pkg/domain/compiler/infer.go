@@ -254,11 +254,11 @@ func CompileInferenceBundle(
 		labels[wellknown.LabelKueueQueueName] = effectiveQueue
 	}
 
-	snapRaw, _ := json.Marshal(inferenceCompanionSnapshot{
-		Route:        req.Route,
-		RateLimit:    req.RateLimit,
-		LoRAAdapters: req.LoRAAdapters,
-	})
+	// Persist the full high-level request so a later PATCH can round-trip every
+	// field without reconstructing DTO state from the compiled CR. The snapshot
+	// is a superset of inferenceCompanionSnapshot: older snapshots that only
+	// carry route/rateLimit/loraAdapters still unmarshal cleanly.
+	snapRaw, _ := json.Marshal(req)
 	ann := buildAnnotationsAny(actor, req.ExternalLabels, map[string]string{
 		wellknown.AnnotationSpecSnapshot: string(snapRaw),
 	})
@@ -580,6 +580,183 @@ func CompileInferenceRollout(ns, svcName string, req *domainv1.InferenceRolloutR
 		return nil, nil, fmt.Errorf("specify rollout action/strategy/canaryWeight or trainTaskName")
 	}
 	return svcPatch, rolloutChannel, nil
+}
+
+// HydrateInferenceRequest reconstructs the full high-level create request for a
+// stored InferenceService. PATCH handlers overlay the caller's JSON onto this
+// value before recompiling, so fields the compiled CR already carries
+// (extraArgs, env, volumes, autoscaling, topology, scheduling) are never
+// dropped by the forced Server-Side Apply that follows.
+//
+// The persisted spec-input annotation is the primary source; values present in
+// the live CR win because direct edits (kubectl apply) are authoritative. The
+// annotation only supplies state the CR cannot express, such as the original
+// ModelCache names behind a compiled modelRef.
+func HydrateInferenceRequest(existing *unstructured.Unstructured) domainv1.InferenceCreateRequest {
+	var req domainv1.InferenceCreateRequest
+	if existing == nil {
+		return req
+	}
+	obj := existing.Object
+	if raw := strings.TrimSpace(existing.GetAnnotations()[wellknown.AnnotationSpecSnapshot]); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &req)
+	}
+	req.Name = existing.GetName()
+
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "displayName"); ok {
+		req.DisplayName = v
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "engine", "type"); ok {
+		req.Engine = v
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "engine", "image"); ok {
+		req.Image = v
+	}
+	if v, ok, _ := unstructured.NestedStringSlice(obj, "spec", "engine", "extraArgs"); ok {
+		req.ExtraArgs = v
+	}
+	if env, ok, _ := unstructured.NestedSlice(obj, "spec", "engine", "env"); ok {
+		req.Env = nil
+		for _, raw := range env {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(item, "name")
+			value, _, _ := unstructured.NestedString(item, "value")
+			if name != "" {
+				req.Env = append(req.Env, domainv1.EnvVarSpec{Name: name, Value: value})
+			}
+		}
+	}
+	if v, ok, _ := unstructured.NestedInt64(obj, "spec", "engine", "maxModelLen"); ok {
+		req.MaxModelLen = int(v)
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "engine", "gpuMemoryUtilization"); ok {
+		req.GPUMemoryUtilization = v
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "billingMode"); ok {
+		req.Preemptible = strings.EqualFold(v, "Spot")
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "queueName"); ok {
+		req.QueueName = v
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "instanceType"); ok {
+		req.InstanceType = v
+	} else if v := existing.GetLabels()[wellknown.LabelInstanceType]; v != "" {
+		req.InstanceType = v
+	}
+	if v := existing.GetLabels()[wellknown.LabelResourcePool]; v != "" {
+		req.ResourcePool = v
+	}
+	if v, ok, _ := unstructured.NestedInt64(obj, "spec", "topology", "replicas"); ok {
+		replicas := int(v)
+		req.Replicas = &replicas
+	}
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "topology", "mode"); ok {
+		req.TopologyMode = v
+	}
+	if v, ok, _ := unstructured.NestedInt64(obj, "spec", "topology", "tensorParallelSize"); ok {
+		req.TensorParallelSize = int(v)
+	}
+	if v, ok, _ := unstructured.NestedInt64(obj, "spec", "topology", "pipelineParallelSize"); ok {
+		req.PipelineParallelSize = int(v)
+	}
+	if rpw, ok, _ := unstructured.NestedMap(obj, "spec", "topology", "resourcesPerWorker"); ok && len(rpw) > 0 {
+		res := &domainv1.ResourceSpec{}
+		res.CPU, _ = rpw["cpu"].(string)
+		res.Memory, _ = rpw["memory"].(string)
+		res.GPUModel, _ = rpw["gpuModel"].(string)
+		res.ShmRatio, _ = rpw["shmRatio"].(string)
+		res.GPUs = inferenceNumeric(rpw["gpus"])
+		res.RDMA = inferenceNumeric(rpw["rdmaHCA"]) > 0
+		req.Resources = res
+	}
+	if as, ok, _ := unstructured.NestedMap(obj, "spec", "autoscaling"); ok && len(as) > 0 {
+		spec := &domainv1.InferenceAutoscalingSpec{
+			MaxReplicas:                    inferenceNumeric(as["maxReplicas"]),
+			ScaleUpQueueDepthThreshold:     inferenceNumeric(as["scaleUpQueueDepthThreshold"]),
+			ScaleUpKVCacheThresholdPercent: inferenceNumeric(as["scaleUpKVCacheThresholdPercent"]),
+			StabilizationWindowSeconds:     inferenceNumeric(as["stabilizationWindowSeconds"]),
+		}
+		if _, has := as["minReplicas"]; has {
+			minReplicasValue := inferenceNumeric(as["minReplicas"])
+			spec.MinReplicas = &minReplicasValue
+		}
+		req.Autoscaling = spec
+	}
+
+	// Rebuild ordinary volume mounts and model mounts from the compiled CR.
+	var modelVolumes []map[string]any
+	if vols, ok, _ := unstructured.NestedSlice(obj, "spec", "volumes"); ok {
+		req.Volumes = nil
+		for _, raw := range vols {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(item, "name")
+			if strings.HasPrefix(name, "model-") {
+				modelVolumes = append(modelVolumes, item)
+				continue
+			}
+			claim, _, _ := unstructured.NestedString(item, "claimName")
+			mountPath, _, _ := unstructured.NestedString(item, "mountPath")
+			subPath, _, _ := unstructured.NestedString(item, "subPath")
+			readOnly, _, _ := unstructured.NestedBool(item, "readOnly")
+			if claim == "" {
+				claim = name
+			}
+			if claim == "" || mountPath == "" {
+				continue
+			}
+			req.Volumes = append(req.Volumes, domainv1.VolumeMountSpec{
+				Name: claim, MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly,
+			})
+		}
+	}
+	if len(req.ModelMounts) == 0 {
+		if modelRef, ok, _ := unstructured.NestedMap(obj, "spec", "modelRef"); ok {
+			cache, _, _ := unstructured.NestedString(modelRef, "name")
+			mountPath, _, _ := unstructured.NestedString(modelRef, "mountPath")
+			if cache != "" {
+				req.ModelMounts = append(req.ModelMounts, domainv1.ModelMountSpec{
+					ModelCache: cache, MountPath: mountPath,
+				})
+			}
+		}
+		for _, item := range modelVolumes {
+			name, _, _ := unstructured.NestedString(item, "name")
+			mountPath, _, _ := unstructured.NestedString(item, "mountPath")
+			cache := strings.TrimPrefix(name, "model-")
+			if cache == "" {
+				continue
+			}
+			req.ModelMounts = append(req.ModelMounts, domainv1.ModelMountSpec{
+				ModelCache: cache, MountPath: mountPath, Namespace: existing.GetNamespace(),
+			})
+		}
+	}
+
+	if external := wellknown.ExtractExternalLabels(existing.GetAnnotations()); len(external) > 0 {
+		req.ExternalLabels = external
+	}
+	return req
+}
+
+func inferenceNumeric(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int32:
+		return int(n)
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	default:
+		return 0
+	}
 }
 
 // ProjectInferenceView aggregates InferenceService status and companion route,

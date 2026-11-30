@@ -15,17 +15,15 @@
 package handlers
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/wellknown"
@@ -55,7 +53,7 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 				h.writeErr(w, err)
 				return
 			}
-			view := projectWorkspaceView(ws)
+			view := compiler.ProjectWorkspaceView(ws)
 			targetNS := view.Namespace
 			if targetNS == "" {
 				targetNS = view.Name
@@ -74,7 +72,7 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		views := make([]domainv1.WorkspaceView, 0, len(items))
 		for i := range items {
-			v := projectWorkspaceView(&items[i])
+			v := compiler.ProjectWorkspaceView(&items[i])
 			targetNS := v.Namespace
 			if targetNS == "" {
 				targetNS = v.Name
@@ -104,14 +102,14 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 			h.writeErr(w, err)
 			return
 		}
-		obj := buildWorkspaceObject(&req, api.SanitizeIdentity(p.QualifiedUser()))
+		obj := compiler.BuildWorkspaceObject(&req, api.SanitizeIdentity(p.QualifiedUser()))
 		exec := h.systemSSA()
 		created, replayed, err := exec.CreateOrReplay(r.Context(), gvr, "", obj, wellknown.FieldManagerCore, idemKey, reqHash)
 		if err != nil {
 			h.writeErr(w, err)
 			return
 		}
-		view := projectWorkspaceView(created)
+		view := compiler.ProjectWorkspaceView(created)
 		targetNS := view.Namespace
 		if targetNS == "" {
 			targetNS = req.Namespace
@@ -171,7 +169,7 @@ func (h *Handler) workspacesNative(w http.ResponseWriter, r *http.Request, p *id
 				h.writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in workspace "+name, ""))
 				return
 			}
-			h.writeJSON(w, http.StatusOK, projectNativeWorkspaceView(nsObj))
+			h.writeJSON(w, http.StatusOK, compiler.ProjectNativeWorkspaceView(nsObj))
 			return
 		}
 		items, err := h.deps.Cache.List(r.Context(), cache.GVRNamespaces, "")
@@ -181,7 +179,7 @@ func (h *Handler) workspacesNative(w http.ResponseWriter, r *http.Request, p *id
 		}
 		views := make([]domainv1.WorkspaceView, 0, len(items))
 		for i := range items {
-			view := projectNativeWorkspaceView(&items[i])
+			view := compiler.ProjectNativeWorkspaceView(&items[i])
 			if !p.IsClusterAdmin() && !p.AllowsNamespace(view.Name) {
 				continue
 			}
@@ -212,19 +210,19 @@ func (h *Handler) workspacesNative(w http.ResponseWriter, r *http.Request, p *id
 		if targetNS == "" {
 			targetNS = strings.TrimSpace(req.Name)
 		}
-		nsObj := buildNativeNamespaceObject(&req, targetNS, api.SanitizeIdentity(p.QualifiedUser()))
+		nsObj := compiler.BuildNativeNamespaceObject(&req, targetNS, api.SanitizeIdentity(p.QualifiedUser()))
 		created, replayed, err := h.systemSSA().CreateOrReplay(r.Context(), cache.GVRNamespaces, "", nsObj, wellknown.FieldManagerCore, idemKey, reqHash)
 		if err != nil {
 			h.writeErr(w, err)
 			return
 		}
-		if quota := buildNativeResourceQuota(&req, targetNS); quota != nil {
+		if quota := compiler.BuildNativeResourceQuota(&req, targetNS); quota != nil {
 			if _, qErr := h.systemSSA().ApplyProjection(r.Context(), nativeResourceQuotaGVR, targetNS, quota); qErr != nil {
 				h.writeErr(w, qErr)
 				return
 			}
 		}
-		view := projectNativeWorkspaceView(created)
+		view := compiler.ProjectNativeWorkspaceView(created)
 		view.Namespace = targetNS
 		h.writeCreatedOrReplay(w, replayed, view)
 
@@ -246,229 +244,5 @@ func (h *Handler) workspacesNative(w http.ResponseWriter, r *http.Request, p *id
 
 	default:
 		h.writeErr(w, api.MethodNotAllowed(r.Method))
-	}
-}
-
-func buildNativeNamespaceObject(req *domainv1.WorkspaceCreateRequest, nsName, actor string) *unstructured.Unstructured {
-	labels := map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue}
-	if req.DisplayName != "" {
-		labels["kubeport.scclabs.dev/display-name"] = wellknown.SanitizeName(req.DisplayName)
-	}
-	ann := map[string]any{}
-	if actor != "" {
-		ann[wellknown.AnnotationCreatedBy] = actor
-	}
-	annAny := map[string]any{}
-	for k, v := range wellknown.ApplyExternalLabels(nil, req.ExternalLabels) {
-		annAny[k] = v
-	}
-	for k, v := range ann {
-		annAny[k] = v
-	}
-	meta := map[string]any{
-		"name":   nsName,
-		"labels": labels,
-	}
-	if len(annAny) > 0 {
-		meta["annotations"] = annAny
-	}
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Namespace",
-		"metadata":   meta,
-	}}
-}
-
-func buildNativeResourceQuota(req *domainv1.WorkspaceCreateRequest, nsName string) *unstructured.Unstructured {
-	hard := map[string]any{}
-	if req.MaxPods != nil {
-		hard["pods"] = fmt.Sprintf("%d", *req.MaxPods)
-	}
-	if req.MaxStorageGiB != nil {
-		hard["requests.storage"] = fmt.Sprintf("%dGi", *req.MaxStorageGiB)
-	}
-	if len(hard) == 0 {
-		return nil
-	}
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "ResourceQuota",
-		"metadata": map[string]any{
-			"name":      "kubeport-quota",
-			"namespace": nsName,
-			"labels":    map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue},
-		},
-		"spec": map[string]any{"hard": hard},
-	}}
-}
-
-func projectNativeWorkspaceView(u *unstructured.Unstructured) domainv1.WorkspaceView {
-	if u == nil {
-		return domainv1.WorkspaceView{}
-	}
-	labels := u.GetLabels()
-	display := labels["kubeport.scclabs.dev/display-name"]
-	phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
-	if phase == "" {
-		phase = "Active"
-	}
-	var createdAt string
-	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
-		createdAt = ts.UTC().Format(time.RFC3339)
-	}
-	return domainv1.WorkspaceView{
-		Name:           u.GetName(),
-		Namespace:      u.GetName(),
-		DisplayName:    display,
-		Phase:          phase,
-		CreatedAt:      createdAt,
-		ExternalLabels: wellknown.ExtractExternalLabels(u.GetAnnotations()),
-	}
-}
-
-func buildWorkspaceObject(req *domainv1.WorkspaceCreateRequest, actor string) *unstructured.Unstructured {
-	spec := map[string]any{}
-	if req.DisplayName != "" {
-		spec["displayName"] = req.DisplayName
-	}
-	if req.Namespace != "" {
-		spec["namespace"] = req.Namespace
-	}
-	if len(req.ResourcePools) > 0 {
-		pools := make([]any, 0, len(req.ResourcePools))
-		for _, rp := range req.ResourcePools {
-			pools = append(pools, rp)
-		}
-		spec["resourcePools"] = pools
-	}
-	if len(req.StoragePools) > 0 {
-		sp := make([]any, 0, len(req.StoragePools))
-		for _, p := range req.StoragePools {
-			sp = append(sp, p)
-		}
-		spec["storagePools"] = sp
-	}
-	if req.SharedVolume != nil {
-		sv := map[string]any{"enabled": req.SharedVolume.Enabled}
-		if req.SharedVolume.Size != "" {
-			sv["size"] = req.SharedVolume.Size
-		}
-		if req.SharedVolume.StorageClassName != "" {
-			sv["storageClassName"] = req.SharedVolume.StorageClassName
-		}
-		spec["sharedVolume"] = sv
-	}
-	if req.TrashRetention != "" {
-		spec["trashRetention"] = req.TrashRetention
-	}
-	if req.DeletionPolicy != "" {
-		spec["deletionPolicy"] = req.DeletionPolicy
-	}
-	if req.MaxPods != nil || req.MaxStorageGiB != nil {
-		q := map[string]any{}
-		if req.MaxPods != nil {
-			q["maxPods"] = int64(*req.MaxPods)
-		}
-		if req.MaxStorageGiB != nil {
-			q["maxStorageGiB"] = int64(*req.MaxStorageGiB)
-		}
-		spec["quota"] = q
-	}
-
-	ann := map[string]string{}
-	if actor != "" {
-		ann[wellknown.AnnotationCreatedBy] = actor
-	}
-	ann = wellknown.ApplyExternalLabels(ann, req.ExternalLabels)
-	annAny := map[string]any{}
-	for k, v := range ann {
-		annAny[k] = v
-	}
-
-	return &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "Workspace",
-			"metadata": map[string]any{
-				"name":        req.Name,
-				"labels":      map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue},
-				"annotations": annAny,
-			},
-			"spec": spec,
-		},
-	}
-}
-
-func projectWorkspaceView(u *unstructured.Unstructured) domainv1.WorkspaceView {
-	if u == nil {
-		return domainv1.WorkspaceView{}
-	}
-	ns, _, _ := unstructured.NestedString(u.Object, "status", "namespace")
-	if ns == "" {
-		ns, _, _ = unstructured.NestedString(u.Object, "spec", "namespace")
-	}
-	disp, _, _ := unstructured.NestedString(u.Object, "spec", "displayName")
-	phase, _, _ := unstructured.NestedString(u.Object, "status", "phase")
-	cq, _, _ := unstructured.NestedString(u.Object, "status", "clusterQueue")
-	lq, _, _ := unstructured.NestedString(u.Object, "status", "localQueue")
-	sv, _, _ := unstructured.NestedString(u.Object, "status", "sharedVolume")
-	rps, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "resourcePools")
-
-	var alloc map[string]int64
-	if rawAlloc, ok, _ := unstructured.NestedMap(u.Object, "status", "allocatedGPUs"); ok && len(rawAlloc) > 0 {
-		alloc = map[string]int64{}
-		for k, v := range rawAlloc {
-			if n, ok := toInt64(v); ok {
-				alloc[k] = n
-			}
-		}
-	}
-	var conds []domainv1.ConditionView
-	if rawConds, ok, _ := unstructured.NestedSlice(u.Object, "status", "conditions"); ok {
-		for _, rc := range rawConds {
-			cm, ok := rc.(map[string]any)
-			if !ok {
-				continue
-			}
-			conds = append(conds, domainv1.ConditionView{
-				Type:    fmt.Sprint(cm["type"]),
-				Status:  fmt.Sprint(cm["status"]),
-				Reason:  fmt.Sprint(cm["reason"]),
-				Message: fmt.Sprint(cm["message"]),
-			})
-		}
-	}
-
-	var createdAt string
-	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
-		createdAt = ts.UTC().Format(time.RFC3339)
-	}
-
-	return domainv1.WorkspaceView{
-		Name:           u.GetName(),
-		Namespace:      ns,
-		DisplayName:    disp,
-		Phase:          phase,
-		ClusterQueue:   cq,
-		LocalQueue:     lq,
-		SharedVolume:   sv,
-		ResourcePools:  rps,
-		AllocatedGPUs:  alloc,
-		Conditions:     conds,
-		CreatedAt:      createdAt,
-		ExternalLabels: wellknown.ExtractExternalLabels(u.GetAnnotations()),
-	}
-}
-
-func toInt64(v any) (int64, bool) {
-	switch n := v.(type) {
-	case int64:
-		return n, true
-	case int:
-		return int64(n), true
-	case float64:
-		return int64(n), true
-	default:
-		return 0, false
 	}
 }

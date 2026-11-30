@@ -1,0 +1,403 @@
+# Source: workspace/templates/crd/resourcepools.workspace.scclabs.dev.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    "helm.sh/resource-policy": keep
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: resourcepools.workspace.scclabs.dev
+spec:
+  group: workspace.scclabs.dev
+  names:
+    categories:
+    - workspace
+    kind: ResourcePool
+    listKind: ResourcePoolList
+    plural: resourcepools
+    shortNames:
+    - rp
+    singular: resourcepool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provisioning
+      name: Provisioning
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.totalNodes
+      name: Nodes
+      type: integer
+    - jsonPath: .status.healthyNodes
+      name: Healthy
+      type: integer
+    - jsonPath: .status.totalGPU
+      name: GPU
+      type: integer
+    - jsonPath: .status.freeGPU
+      name: Free
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ResourcePool is a pure physical supply group of compute nodes with provisioning tier,
+          N+1 hot-spare accounting, per-node slot capacity, and optional Tidal availability windows.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of ResourcePool.
+            properties:
+              admissionCheck:
+                description: admissionCheck names a Kueue AdmissionCheck attached
+                  to queues consuming this pool's flavor.
+                type: string
+              availability:
+                description: availability declares node lifecycle and day-night tidal
+                  scheduling windows.
+                properties:
+                  allowedWorkloads:
+                    description: allowedWorkloads restricts workload kinds admitted
+                      on this pool.
+                    items:
+                      type: string
+                    type: array
+                  desiredState:
+                    default: Auto
+                    description: desiredState selects Auto (cron-driven) or an explicit
+                      Online | Drain | Offline override.
+                    enum:
+                    - Auto
+                    - Online
+                    - Drain
+                    - Offline
+                    type: string
+                  drainStartCron:
+                    description: drainStartCron starts the pre-drain / drain sequence
+                      (e.g. "30 7 * * *").
+                    type: string
+                  gracePeriodSeconds:
+                    description: gracePeriodSeconds sets the default SIGTERM checkpoint
+                      window injected into tidal workloads.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  kind:
+                    default: AlwaysOn
+                    description: kind selects AlwaysOn (default) or Tidal.
+                    enum:
+                    - AlwaysOn
+                    - Tidal
+                    type: string
+                  offlineCron:
+                    description: offlineCron marks the target node handoff deadline
+                      (e.g. "0 8 * * *").
+                    type: string
+                  onlineCron:
+                    description: onlineCron opens the tidal pool window (e.g. "0 21
+                      * * *").
+                    type: string
+                  preDrainSeconds:
+                    description: preDrainSeconds holds new workloads without evicting
+                      running ones after drainStartCron.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  timezone:
+                    default: Asia/Shanghai
+                    description: timezone is an IANA timezone name applied to Cron
+                      windows (defaults to Asia/Shanghai).
+                    type: string
+                type: object
+              displayName:
+                description: displayName is shown in the UI.
+                type: string
+              gpuModel:
+                description: gpuModel records the normalized accelerator family slug
+                  (e.g. "h800", "5090", "cpu").
+                type: string
+              hotSpareNodes:
+                description: |-
+                  hotSpareNodes overrides the N+1 hot-spare node reserve deducted from sellable
+                  elastic capacity for this pool.
+                format: int32
+                minimum: 0
+                type: integer
+              iaasCapGPUs:
+                description: iaasCapGPUs caps cloud autoscaler spot capacity advertised
+                  when provisioning is "iaas-spot".
+                format: int32
+                minimum: 0
+                type: integer
+              instanceTypes:
+                description: instanceTypes lists the InstanceType names offered by
+                  this pool.
+                items:
+                  type: string
+                type: array
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: nodeSelector selects the nodes belonging to this pool.
+                type: object
+              provisioning:
+                description: |-
+                  provisioning declares the mutually exclusive physical provisioning tier
+                  ("ondemand" | "tidal" | "iaas-spot" | "shared-devbox").
+                enum:
+                - ondemand
+                - tidal
+                - iaas-spot
+                - shared-devbox
+                type: string
+              rdmaEnabled:
+                description: rdmaEnabled marks the pool as having high-speed RDMA
+                  fabric.
+                type: boolean
+              taints:
+                description: taints are enforced on member nodes and projected to
+                  Kueue ResourceFlavors.
+                items:
+                  description: ResourcePoolTaint declares a node taint enforced on
+                    nodes in a ResourcePool.
+                  properties:
+                    effect:
+                      default: NoSchedule
+                      description: effect is NoSchedule, PreferNoSchedule or NoExecute.
+                      enum:
+                      - NoSchedule
+                      - PreferNoSchedule
+                      - NoExecute
+                      type: string
+                    key:
+                      description: key is the taint key.
+                      minLength: 1
+                      type: string
+                    value:
+                      description: value is the optional taint value.
+                      type: string
+                  required:
+                  - key
+                  type: object
+                type: array
+            type: object
+          status:
+            description: status defines the observed state of ResourcePool.
+            properties:
+              allocatedGPU:
+                description: allocatedGPU is the currently requested GPUs across matched
+                  nodes.
+                format: int32
+                type: integer
+              availabilityState:
+                description: availabilityState reports Online | PreDrain | Draining
+                  | Drained | Offline.
+                enum:
+                - Online
+                - PreDrain
+                - Draining
+                - Drained
+                - Offline
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              drainingWorkloads:
+                description: drainingWorkloads counts active workload pods or VolumeAttachments
+                  blocking handoff.
+                format: int32
+                type: integer
+              freeGPU:
+                description: freeGPU is the unrequested GPUs on schedulable nodes.
+                format: int32
+                type: integer
+              healthyNodes:
+                description: healthyNodes counts Ready matched nodes.
+                format: int32
+                type: integer
+              hotSpareGPU:
+                description: hotSpareGPU reports the N+1 hot-spare GPU reserve withheld
+                  for fault self-healing on this pool.
+                format: int32
+                type: integer
+              nextTransitionAt:
+                description: nextTransitionAt reports the next cron-scheduled availability
+                  transition timestamp.
+                format: date-time
+                type: string
+              nodeSlots:
+                description: nodeSlots records per-node remaining and reclaimable
+                  capacity for discrete startable slot calculation.
+                items:
+                  description: |-
+                    ResourcePoolNodeSlot summarizes remaining schedulable and reclaimable capacity
+                    on one Ready, uncordoned node so multi-GPU availability avoids fragmentation overcounts.
+                  properties:
+                    freeCPU:
+                      description: freeCPU is unrequested allocatable CPU cores on
+                        this node.
+                      format: int32
+                      type: integer
+                    freeGPU:
+                      description: freeGPU is unrequested allocatable GPUs on this
+                        node.
+                      format: int32
+                      type: integer
+                    freeMemoryGiB:
+                      description: freeMemoryGiB is unrequested allocatable memory
+                        in GiB on this node.
+                      format: int32
+                      type: integer
+                    node:
+                      description: node is the Kubernetes Node name.
+                      type: string
+                    reclaimableSpotCPU:
+                      description: reclaimableSpotCPU is CPU requested by reclaimable
+                        Spot/Tidal pods on this node.
+                      format: int32
+                      type: integer
+                    reclaimableSpotGPU:
+                      description: reclaimableSpotGPU is GPUs requested by reclaimable
+                        low-priority Spot/Tidal pods.
+                      format: int32
+                      type: integer
+                    reclaimableSpotMemoryGiB:
+                      description: reclaimableSpotMemoryGiB is memory requested by
+                        reclaimable Spot/Tidal pods in GiB.
+                      format: int32
+                      type: integer
+                    totalCPU:
+                      description: totalCPU is whole allocatable CPU cores reported
+                        for this node.
+                      format: int32
+                      type: integer
+                    totalMemoryGiB:
+                      description: totalMemoryGiB is allocatable memory in GiB on
+                        this node.
+                      format: int32
+                      type: integer
+                  required:
+                  - node
+                  type: object
+                type: array
+              observedGeneration:
+                description: observedGeneration is the last reconciled generation.
+                format: int64
+                type: integer
+              phase:
+                description: phase is Pending | Running | Degraded | Draining | Offline
+                  | Invalid.
+                type: string
+              reclaimableSpotGPU:
+                description: reclaimableSpotGPU counts GPUs held by reclaimable Spot/Tidal
+                  pods on this pool's nodes.
+                format: int32
+                type: integer
+              schedulableGPU:
+                description: schedulableGPU counts allocatable GPUs on currently schedulable
+                  nodes.
+                format: int32
+                type: integer
+              schedulableNodes:
+                description: schedulableNodes counts Ready, uncordoned nodes without
+                  warming or draining taints.
+                format: int32
+                type: integer
+              totalGPU:
+                description: totalGPU is the total allocatable GPUs across matched
+                  nodes.
+                format: int32
+                type: integer
+              totalNodes:
+                description: totalNodes counts all matched nodes.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: resource pool name must be a DNS label of at most 40 characters
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && size(self.metadata.name)
+            <= 40
+    served: true
+    storage: true
+    subresources:
+      status: {}
+

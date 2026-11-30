@@ -137,3 +137,32 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		t.Fatalf("unexpected tool responses (evalOrder check): %v", lines[2:])
 	}
 }
+
+// TestDiagnosePluralCoversEveryAdvertisedKind guards the tool schema and its
+// routing table from drifting: every kind kp_workload_diagnose advertises must
+// resolve to a diagnose route.
+func TestDiagnosePluralCoversEveryAdvertisedKind(t *testing.T) {
+	for _, kind := range []string{
+		"DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite",
+		"InferenceService", "ImageBuild", "devbox", "traintaskgroup", "benchmark",
+	} {
+		if _, ok := diagnosePlural(kind); !ok {
+			t.Errorf("diagnosePlural(%q) is not routed; the tool schema advertises it", kind)
+		}
+	}
+	for kind, want := range map[string]string{
+		"TrainTaskGroup": "traintaskgroups",
+		"BenchmarkSuite": "benchmarks",
+		"benchmark":      "benchmarks",
+	} {
+		if got, ok := diagnosePlural(kind); !ok || got != want {
+			t.Errorf("diagnosePlural(%q) = (%q, %v), want %q", kind, got, ok, want)
+		}
+	}
+	if _, ok := diagnosePlural("Usage"); ok {
+		t.Error("Usage is handled by the metering branch and must not resolve to a diagnose route")
+	}
+	if _, ok := diagnosePlural("Widget"); ok {
+		t.Error("unknown kinds must not resolve")
+	}
+}

@@ -45,6 +45,30 @@ const (
 	// AnnotationDiagnosisCode carries an optional machine-readable failure code set by controllers.
 	AnnotationDiagnosisCode = "kubeport.scclabs.dev/diagnosis-code"
 
+	// LabelDisplayName carries a human-friendly display label on resources that
+	// have no native displayName field (for example a degraded Namespace).
+	LabelDisplayName = "kubeport.scclabs.dev/display-name"
+
+	// AnnotationSSHCIDRs carries the comma-separated source CIDR allowlist a
+	// DevBox contributes to its projected SSHRoute.
+	AnnotationSSHCIDRs = "kubeport.scclabs.dev/ssh-cidrs"
+
+	// AnnotationParentNamespace records the namespace of the owning parent for
+	// cluster-scoped projections such as ImagePrewarm.
+	AnnotationParentNamespace = "kubeport.scclabs.dev/parent-namespace"
+
+	// AnnotationPrewarm marks an ImageBuild whose successful image should be
+	// prewarmed on feasible nodes.
+	AnnotationPrewarm = "kubeport.scclabs.dev/prewarm"
+
+	// AnnotationRuntime records the TrainTask runtime preset used for scheduling
+	// and debugging context.
+	AnnotationRuntime = "kubeport.scclabs.dev/runtime"
+
+	// AnnotationSSHIdentityHash identifies which SSH gateway identity key was
+	// merged into a DevBox's authorized keys.
+	AnnotationSSHIdentityHash = "kubeport.scclabs.dev/ssh-identity-key-hash"
+
 	// ExternalLabelAnnotationPrefix stores opaque upstream product labels as
 	// annotations with key "external.kubeport.scclabs.dev/<key>".
 	ExternalLabelAnnotationPrefix = "external.kubeport.scclabs.dev/"

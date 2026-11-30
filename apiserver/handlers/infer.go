@@ -166,15 +166,14 @@ func (h *Handler) patchInferenceService(w http.ResponseWriter, r *http.Request, 
 		h.writeErr(w, err)
 		return
 	}
-	req := hydrateInferenceRequest(existing)
-	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+	req := compiler.HydrateInferenceRequest(existing)
+	if err := api.UnmarshalBodyStrict(bodyBytes, &req); err != nil {
 		h.writeErr(w, api.BadRequest("invalid JSON body: "+err.Error(), ""))
 		return
 	}
 	req.Name = name
+	// null explicitly clears a projected companion; omitting a field preserves it.
 	if v, ok := rawMap["rateLimit"]; ok && v == nil {
-		req.RateLimit = nil
-	} else if _, hasRL := rawMap["rateLimit"]; !hasRL && rawMap["image"] != nil {
 		req.RateLimit = nil
 	}
 	if v, ok := rawMap["route"]; ok && v == nil {
@@ -323,9 +322,12 @@ func (h *Handler) prepareInferenceBundle(
 	if req.Replicas != nil && *req.Replicas > 0 {
 		replicas = *req.Replicas
 	}
-	workersPerReplica := req.WorkersPerReplica
-	if workersPerReplica < 1 {
-		workersPerReplica = 1
+	workersPerReplica := 1
+	if req.TensorParallelSize > 1 {
+		workersPerReplica *= req.TensorParallelSize
+	}
+	if req.PipelineParallelSize > 1 {
+		workersPerReplica *= req.PipelineParallelSize
 	}
 	if err := h.validateActiveVolumes(ctx, ns, volNames, true, "", replicas*workersPerReplica); err != nil {
 		return nil, err
@@ -450,39 +452,6 @@ func projectInferenceWithCompanions(
 		}
 	}
 	return compiler.ProjectInferenceView(svc, matchedRoute, matchedLimit, matchedLoRAs, ingressDomain, ingressPort)
-}
-
-func hydrateInferenceRequest(existing *unstructured.Unstructured) domainv1.InferenceCreateRequest {
-	image, _, _ := unstructured.NestedString(existing.Object, "spec", "engine", "image")
-	engType, _, _ := unstructured.NestedString(existing.Object, "spec", "engine", "type")
-	itName, _, _ := unstructured.NestedString(existing.Object, "spec", "instanceType")
-	display, _, _ := unstructured.NestedString(existing.Object, "spec", "displayName")
-	reps, hasReps, _ := unstructured.NestedInt64(existing.Object, "spec", "topology", "replicas")
-
-	req := domainv1.InferenceCreateRequest{
-		Name:         existing.GetName(),
-		DisplayName:  display,
-		Engine:       engType,
-		Image:        image,
-		InstanceType: itName,
-	}
-	if hasReps {
-		r := int(reps)
-		req.Replicas = &r
-	}
-	if snap := existing.GetAnnotations()[wellknown.AnnotationSpecSnapshot]; snap != "" {
-		var saved struct {
-			Route        *domainv1.InferenceRouteSpec     `json:"route,omitempty"`
-			RateLimit    *domainv1.InferenceRateLimitSpec `json:"rateLimit,omitempty"`
-			LoRAAdapters []domainv1.InferenceLoRASpec     `json:"loraAdapters,omitempty"`
-		}
-		if json.Unmarshal([]byte(snap), &saved) == nil {
-			req.Route = saved.Route
-			req.RateLimit = saved.RateLimit
-			req.LoRAAdapters = saved.LoRAAdapters
-		}
-	}
-	return req
 }
 
 // ReconcileExtras converges InferenceService companion resources and

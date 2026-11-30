@@ -15,6 +15,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -63,6 +65,21 @@ func ReadIdempotencyKey(r *http.Request) string {
 func IsDryRun(r *http.Request) bool {
 	v := strings.TrimSpace(r.URL.Query().Get("dryRun"))
 	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "all")
+}
+
+// UnmarshalBodyStrict decodes a JSON request body into dst and rejects unknown
+// fields. Without this, a client typo or a field removed from the domain
+// contract is silently ignored instead of failing loudly.
+func UnmarshalBodyStrict(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.More() {
+		return fmt.Errorf("request body must contain exactly one JSON value")
+	}
+	return nil
 }
 
 // ReadBody reads a required JSON/YAML request body bounded by MaxBody.

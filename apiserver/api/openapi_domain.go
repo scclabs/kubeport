@@ -204,10 +204,12 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 			map[string]any{"200": jsonResponse("Scaled InferenceView.", map[string]any{"$ref": "#/components/schemas/InferenceView"})}),
 	}
 	paths["/v1/namespaces/{namespace}/inferenceservices/{name}:rollout"] = map[string]any{
-		"post": operationWithDescAndExample("InferenceServices", "Advance InferenceService rollout or RL RolloutChannel", "", "",
+		"post": operationWithDescAndExample("InferenceServices", "Advance InferenceService rollout or RL RolloutChannel",
+			"Patch spec.rollout and create or update the RolloutChannel companion.",
+			"Use strategy/canaryWeight/action for progressive traffic shifts, or trainTaskName for weight-sync RL rollouts.",
 			[]any{namespacePathParam(), nameParam()},
 			jsonRequestBody("#/components/schemas/InferenceRolloutRequest", map[string]any{"strategy": "Canary", "canaryWeight": 20}),
-			map[string]any{"200": jsonResponse("Expanded Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
+			map[string]any{"200": jsonResponse("Updated InferenceView.", map[string]any{"$ref": "#/components/schemas/InferenceView"})}),
 	}
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices")
 	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices", "InferenceService")

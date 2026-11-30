@@ -139,7 +139,7 @@ func (h *Handler) indexPrewarmsByBuild(ctx context.Context, ns string) map[strin
 		pw := &list[i]
 		lbl := pw.GetLabels()
 		ann := pw.GetAnnotations()
-		if lbl[wellknown.LabelParentKind] == "ImageBuild" && ann["kubeport.scclabs.dev/parent-namespace"] == ns {
+		if lbl[wellknown.LabelParentKind] == "ImageBuild" && ann[wellknown.AnnotationParentNamespace] == ns {
 			out[lbl[wellknown.LabelParentName]] = pw.GetName()
 		}
 	}

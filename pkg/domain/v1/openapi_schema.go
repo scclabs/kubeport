@@ -146,7 +146,7 @@ func structSchema(t reflect.Type, defs map[string]any, seen map[reflect.Type]boo
 			required = append(required, fieldName)
 		}
 		prop := collectSchema(f.Type, defs, seen)
-		if d := describeField(t.Name(), f.Name); d != "" {
+		if d := describeField(t.Name(), fieldName); d != "" {
 			if _, has := prop["description"]; !has {
 				prop["description"] = d
 			}

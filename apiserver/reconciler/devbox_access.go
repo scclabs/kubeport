@@ -239,7 +239,7 @@ func (r *Reconciler) devBoxSSHIdentityKey(ctx context.Context, namespace string)
 }
 
 func devBoxSourceCIDRs(box *unstructured.Unstructured) []string {
-	raw := strings.TrimSpace(box.GetAnnotations()["kubeport.scclabs.dev/ssh-cidrs"])
+	raw := strings.TrimSpace(box.GetAnnotations()[wellknown.AnnotationSSHCIDRs])
 	if raw == "" {
 		return nil
 	}

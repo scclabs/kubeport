@@ -55,6 +55,8 @@ make verify     # 强校验 gofmt 干净与 go vet 通过
 make build      # 构建 bin/kpctl 与 bin/kp-apiserver
 make test       # 运行单元测试、边界测试与集成测试
 make lint       # 运行 golangci-lint（含 depguard、gocritic 等规则）
+make sync-crds  # 从 charts/kubeport/Chart.yaml 锁定的子 Chart 重新提取 contracts/crds/（需要 helm 与 OCI 凭据）
+make verify-crds # 校验 contracts/crds/ 与 Chart.yaml 未漂移
 helm dependency build charts/kubeport && helm lint charts/kubeport && helm template kp charts/kubeport >/dev/null
 ```
 

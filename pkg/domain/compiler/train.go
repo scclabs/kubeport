@@ -27,8 +27,6 @@ import (
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-const annotationTrainRuntime = "kubeport.scclabs.dev/runtime"
-
 var (
 	envNamePattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	reservedTrainEnv = map[string]bool{
@@ -161,7 +159,7 @@ func CompileTrainTask(
 
 	var extra map[string]string
 	if strings.TrimSpace(req.Runtime) != "" {
-		extra = map[string]string{annotationTrainRuntime: strings.TrimSpace(req.Runtime)}
+		extra = map[string]string{wellknown.AnnotationRuntime: strings.TrimSpace(req.Runtime)}
 	}
 	ann := buildAnnotationsAny(actor, req.ExternalLabels, extra)
 

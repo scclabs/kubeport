@@ -22,8 +22,18 @@ GOFLAGS  ?=
 
 GOLANGCI_LINT ?= golangci-lint
 LOCALBIN      := $(CURDIR)/bin
-AIR           ?= $(shell command -v air 2>/dev/null || echo $(LOCALBIN)/air)
-AIR_VERSION   ?= latest
+
+# air is a dev-only tool: prefer whatever the user already installed (PATH,
+# then the usual Go/Homebrew locations) and only fall back to a pinned copy.
+# The fallback lives in bin/tools/ because bin/air is air's own build tmp_dir
+# (see .air.apiserver.toml) — a binary installed there would block it.
+AIR           ?=
+AIR_VERSION   ?= v1.67.4
+AIR_TOOLS     := $(LOCALBIN)/tools/air
+AIR_CANDIDATES = $(AIR) $(shell command -v air 2>/dev/null) \
+	$(HOME)/go/bin/air $(HOME)/.go/path/bin/air \
+	/opt/homebrew/bin/air /usr/local/bin/air $(AIR_TOOLS)
+find_air = for c in $(AIR_CANDIDATES); do if [ -f "$$c" ] && [ -x "$$c" ]; then echo "$$c"; exit 0; fi; done; exit 1
 
 COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -78,8 +88,16 @@ $(BINARIES):
 	$(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/$@ ./cmd/$@
 
 .PHONY: ensure-air
-ensure-air:
-	@command -v "$(AIR)" >/dev/null 2>&1 || [ -x "$(AIR)" ] || $(MAKE) $(LOCALBIN)/air
+ensure-air: ## Verify air is installed, preferring a system copy; install a pinned copy otherwise.
+	@if [ -f "$(LOCALBIN)/air" ]; then \
+		echo "ensure-air: removing stale $(LOCALBIN)/air (that path is air's build tmp_dir)" >&2; \
+		rm -f "$(LOCALBIN)/air"; \
+	fi; \
+	if ! ( $(call find_air) ) >/dev/null 2>&1; then \
+		echo "ensure-air: no system air found; installing $(AIR_VERSION) into $(LOCALBIN)/tools" >&2; \
+		$(MAKE) --no-print-directory $(AIR_TOOLS) || exit 1; \
+	fi; \
+	echo "ensure-air: using $$($(call find_air))"
 
 .PHONY: run-api
 run-api: ## Run the stateless single-cluster kp-apiserver locally (debug).
@@ -87,7 +105,7 @@ run-api: ## Run the stateless single-cluster kp-apiserver locally (debug).
 
 .PHONY: watch-api dev-apiserver
 watch-api: ensure-air ## Hot-reload kp-apiserver and inspector.html via air.
-	@$(RUN_API_ENV) exec "$(AIR)" -c .air.apiserver.toml
+	@$(RUN_API_ENV) exec "$$($(call find_air))" -c .air.apiserver.toml
 
 dev-apiserver: watch-api
 
@@ -121,8 +139,9 @@ lint: ## Run golangci-lint (includes architectural depguard rules).
 $(LOCALBIN):
 	@mkdir -p $(LOCALBIN)
 
-$(LOCALBIN)/air: | $(LOCALBIN)
-	@GOBIN=$(LOCALBIN) $(GO) install github.com/air-verse/air@$(AIR_VERSION)
+$(AIR_TOOLS): | $(LOCALBIN)
+	@mkdir -p $(LOCALBIN)/tools
+	GOBIN=$(LOCALBIN)/tools $(GO) install github.com/air-verse/air@$(AIR_VERSION)
 
 ##@ Packaging
 

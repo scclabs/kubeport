@@ -38,7 +38,7 @@ annotations:
   org.opencontainers.image.source: https://github.com/scclabs/kubeport
 dependencies:
   - name: workspace
-    version: "0.6.1"
+    version: "0.7.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox

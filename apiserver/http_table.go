@@ -32,6 +32,9 @@ func (s *Server) Routes() server.Routes {
 		OpenAPI:      http.HandlerFunc(s.serveOpenAPI),
 		Whoami:       s.whoami,
 		AuthVerify:   s.authVerify,
+		// Without this the write audit is inert: no Deprecation/Warning headers,
+		// no event=deprecated_write logs, and no /metrics or /v1/deprecations.
+		Deprecation: s.condemned,
 
 		Overview:          s.overview,
 		NamespaceOverview: s.namespaceOverview,

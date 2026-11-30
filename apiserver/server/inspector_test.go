@@ -112,6 +112,11 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if strings.Contains(body, "data-toggle-group") || strings.Contains(body, "grp-head") {
 			t.Fatalf("GET %s still renders a second tree level (group headers)", p)
 		}
+		// Namespace parameters must stay bound to the top-bar picker instead of
+		// being a second, independent value.
+		if !strings.Contains(body, "onNamespaceParamInput") || !strings.Contains(body, "syncNamespaceParamInputs") {
+			t.Fatalf("GET %s missing top-bar namespace binding for OpenAPI parameters", p)
+		}
 		if !strings.Contains(body, "/v1/namespaces?scope=kubeport") || !strings.Contains(body, "isProjectNamespace") {
 			t.Fatalf("GET %s missing project-scoped namespace filtering", p)
 		}

@@ -1838,7 +1838,7 @@ function handleWorkspaceChange() {
   renderOverviewWorkspaces();
   loadOverview();
   renderGuide();
-  if (state.selectedEpId) renderEndpointDetail();
+  if (state.selectedEpId) syncNamespaceParamInputs();
   const wkTab = document.getElementById('tab-workloads');
   if (wkTab && wkTab.style.display !== 'none' && state.resourceMode === 'live') fetchKind();
 }
@@ -2365,6 +2365,73 @@ function defaultParamValue(p, tag) {
   return '';
 }
 
+// The top-right namespace picker is the single source of truth for every
+// namespace-flavoured parameter; this form and that picker always agree.
+const BOUND_NAMESPACE_PARAMS = new Set(['namespace', 'workspace', 'X-Kubeport-Namespace', 'X-Kubeport-Workspace']);
+
+function isBoundNamespaceParam(p) {
+  return !!p && BOUND_NAMESPACE_PARAMS.has(p.name);
+}
+
+let nsParamReloadTimer = null;
+function applyNamespaceFromParam(p, val) {
+  if (p.in === 'path' && !val) return;
+  if (store.ws === val) return;
+  store.ws = val;
+  state.wsManual = !!val && !state.workspaces.some(w => w.name === val);
+  syncWorkspaceControls();
+  renderWorkspaceMenu();
+  clearTimeout(nsParamReloadTimer);
+  nsParamReloadTimer = setTimeout(() => {
+    renderOverviewWorkspaces();
+    loadOverview();
+    renderGuide();
+    state.loadedWorkloadsKey = '';
+    const wkTab = document.getElementById('tab-workloads');
+    if (wkTab && wkTab.style.display !== 'none' && state.resourceMode === 'live') fetchKind();
+  }, 400);
+}
+
+function onNamespaceParamInput(idx, el) {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const p = ep.parameters[idx];
+  if (isBoundNamespaceParam(p)) {
+    document.querySelectorAll('#ep-subtab-body .ep-param-in[data-p-idx]').forEach(other => {
+      if (other === el) return;
+      const op = ep.parameters[Number(other.getAttribute('data-p-idx'))];
+      if (isBoundNamespaceParam(op)) other.value = el.value;
+    });
+    applyNamespaceFromParam(p, el.value.trim());
+  }
+  updateResolvedPreview();
+}
+
+function syncNamespaceParamInputs() {
+  const ep = state.epById.get(state.selectedEpId);
+  const host = document.getElementById('ep-subtab-body');
+  if (!ep || !host) return;
+  host.querySelectorAll('.ep-param-in[data-p-idx]').forEach(inp => {
+    const p = ep.parameters[Number(inp.getAttribute('data-p-idx'))];
+    if (!isBoundNamespaceParam(p)) return;
+    const target = p.in === 'header' ? store.ws : (store.ws || inp.value);
+    if (inp.value !== target) inp.value = target;
+  });
+  updateResolvedPreview();
+}
+
+// Opening a namespaced endpoint while the picker shows "All namespaces" adopts
+// the same default the form would use, so both controls never disagree.
+function seedNamespaceFromEndpoint(ep) {
+  if (store.ws || !ep) return;
+  const p = (ep.parameters || []).find(q => q.in === 'path' && isBoundNamespaceParam(q));
+  if (!p) return;
+  const fallback = defaultParamValue(p, ep.tag);
+  if (!fallback) return;
+  applyNamespaceFromParam(p, fallback);
+  syncNamespaceParamInputs();
+}
+
 function formatPathHighlighted(p) {
   return esc(p).replace(/\{([^}]+)\}/g, '<span class="path-param">{$1}</span>');
 }
@@ -2517,8 +2584,9 @@ function renderDetailSubtab() {
           <option value="sandbox">sandbox</option>
         </select>`;
       } else {
+        const oninput = isBoundNamespaceParam(p) ? `onNamespaceParamInput(${idx}, this)` : 'updateResolvedPreview()';
         inputHtml = `<div class="row" style="gap:6px">
-          <input class="ep-param-in" data-p-idx="${idx}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="updateResolvedPreview()" style="flex:1;font-family:var(--font-mono)" />
+          <input class="ep-param-in" data-p-idx="${idx}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="${oninput}" style="flex:1;font-family:var(--font-mono)" />
           ${p.name === 'Idempotency-Key' ? `<button type="button" class="xs" onclick="fillParamUUID(${idx})">UUID</button>` : ''}
         </div>`;
       }
@@ -2527,7 +2595,7 @@ function renderDetailSubtab() {
         inputHtml += `<div class="row mt-8" style="gap:4px">${acts.map(a =>
           `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
         ).join('')}</div>`;
-      } else if (p.name === 'namespace' || p.name === 'workspace' || p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') {
+      } else if (isBoundNamespaceParam(p)) {
         const chips = visibleNamespaces().slice(0, 8);
         if (chips.length) {
           inputHtml += `<div class="row mt-8" style="gap:4px">${chips.map(w =>
@@ -2540,6 +2608,7 @@ function renderDetailSubtab() {
           <code class="inline">${esc(p.name)}</code>
           <span class="scope-mini">${esc(p.in)}</span>
           ${p.required ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+          ${isBoundNamespaceParam(p) ? `<span class="pill accent" title="${tr('Synced with the namespace picker in the top bar: one value for the whole console.', '与右上角命名空间选择器联动：全控制台共用同一个值。')}">⇅ ${tr('top-bar namespace', '顶部命名空间')}</span>` : ''}
         </div>
         <div class="muted" style="font-size:11.5px;margin-top:2px">${esc(p.description || '')}</div>
       </div><div>${inputHtml}</div>`;
@@ -2582,6 +2651,7 @@ function renderDetailSubtab() {
         ${lastResp ? renderTryResponseHTML(lastResp) : `<div class="muted" style="font-size:12px">${tr('Click Send Request (or press Cmd/Ctrl+Enter) to execute against kp-apiserver.', '点击发送请求（或按 Cmd/Ctrl+Enter）直接向 kp-apiserver 发起调用。')}</div>`}
       </div>
     `;
+    seedNamespaceFromEndpoint(ep);
     updateResolvedPreview();
     if (hasBody) validateTryBody();
     return;
@@ -3357,10 +3427,11 @@ document.addEventListener('click', e => {
   }
   const wsParamBtn = e.target.closest('[data-ws-param-idx]');
   if (wsParamBtn) {
-    const inp = document.querySelector(`.ep-param-in[data-p-idx="${wsParamBtn.getAttribute('data-ws-param-idx')}"]`);
+    const idx = Number(wsParamBtn.getAttribute('data-ws-param-idx'));
+    const inp = document.querySelector(`.ep-param-in[data-p-idx="${idx}"]`);
     if (inp) {
       inp.value = wsParamBtn.getAttribute('data-ws-param-val') || '';
-      updateResolvedPreview();
+      onNamespaceParamInput(idx, inp);
     }
     return;
   }

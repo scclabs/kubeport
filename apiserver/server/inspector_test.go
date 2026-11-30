@@ -23,9 +23,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scclabs/kubeport/apiserver/api"
 )
 
 func doGet(t *testing.T, handler http.Handler, path string) (code int, hdr http.Header, body string) {
@@ -123,8 +126,19 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "onNamespaceParamInput") || !strings.Contains(body, "syncNamespaceParamInputs") {
 			t.Fatalf("GET %s missing top-bar namespace binding for OpenAPI parameters", p)
 		}
-		if !strings.Contains(body, "/v1/namespaces?scope=kubeport") || !strings.Contains(body, "isProjectNamespace") {
-			t.Fatalf("GET %s missing project-scoped namespace filtering", p)
+		// The console resolves namespaces from /v1/workspaces (the only catalog
+		// route) instead of the removed /v1/namespaces collection.
+		if !strings.Contains(body, "api('/v1/workspaces')") || strings.Contains(body, "/v1/namespaces?") {
+			t.Fatalf("GET %s must resolve namespaces from /v1/workspaces only", p)
+		}
+		// The resource browser is driven by OpenAPI tag extensions rather than a
+		// hardcoded kind list.
+		if !strings.Contains(body, "x-collectionPath") || !strings.Contains(body, "Domain Resource Browser") {
+			t.Fatalf("GET %s missing OpenAPI-driven domain resource browser", p)
+		}
+		// Capability badges and draft restoration replaced the static inventory.
+		if !strings.Contains(body, "renderCapabilities") || !strings.Contains(body, "apiDrafts") {
+			t.Fatalf("GET %s missing capability badges or request draft persistence", p)
 		}
 	}
 
@@ -286,6 +300,78 @@ func TestInspectorMissingFileAndDisableConsole(t *testing.T) {
 		}
 		if errBody["code"] != "NOT_FOUND" {
 			t.Fatalf("%s %s code = %v, want NOT_FOUND", tc.method, tc.path, errBody["code"])
+		}
+	}
+}
+
+func TestInspectorConsoleCSP(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := New(baseTestRoutes(), discard).Handler()
+
+	for _, p := range []string{"/", "/docs", "/docs/"} {
+		_, hdr, _ := doGet(t, h, p)
+		if got := hdr.Get("Content-Security-Policy"); got != consoleCSP {
+			t.Fatalf("GET %s CSP = %q, want the console policy", p, got)
+		}
+	}
+	for _, p := range []string{"/v1/version", "/v1/openapi.json", "/healthz"} {
+		_, hdr, _ := doGet(t, h, p)
+		if got := hdr.Get("Content-Security-Policy"); got != "" {
+			t.Fatalf("GET %s must not carry the console CSP, got %q", p, got)
+		}
+	}
+}
+
+// TestInspectorAPICallsExistInOpenAPI is a contract-drift guard: every literal
+// /v1 path the console calls must be described by the static OpenAPI document,
+// so a removed or renamed route fails here instead of silently 404ing in the UI.
+func TestInspectorAPICallsExistInOpenAPI(t *testing.T) {
+	doc := api.Build()
+	paths, _ := doc["paths"].(map[string]any)
+
+	callRe := regexp.MustCompile(`api\('(/v1/[^']*)'\)`)
+	matches := callRe.FindAllStringSubmatch(string(embeddedInspectorHTML), -1)
+	if len(matches) == 0 {
+		t.Fatal("inspector.html no longer issues any literal /v1 api() call; update this guard")
+	}
+	for _, m := range matches {
+		p := m[1]
+		if i := strings.IndexByte(p, '?'); i >= 0 {
+			p = p[:i]
+		}
+		if _, ok := paths[p]; !ok {
+			t.Errorf("inspector.html calls %s, which is absent from the static OpenAPI document", p)
+		}
+	}
+}
+
+// TestOpenAPIPathsResolveToRoutes guards the reverse direction: every path in
+// the published OpenAPI document must be mounted on the router, so SDK clients
+// generated from it never receive a structured 404.
+func TestOpenAPIPathsResolveToRoutes(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := New(baseTestRoutes(), discard).Handler()
+
+	paths, _ := api.Build()["paths"].(map[string]any)
+	if len(paths) == 0 {
+		t.Fatal("OpenAPI document has no paths")
+	}
+	paramRe := regexp.MustCompile(`\{[^}]+\}`)
+	for p, item := range paths {
+		ops, _ := item.(map[string]any)
+		target := paramRe.ReplaceAllString(p, "test")
+		for method := range ops {
+			switch method {
+			case "get", "post", "put", "patch", "delete":
+			default:
+				continue
+			}
+			req := httptest.NewRequestWithContext(t.Context(), strings.ToUpper(method), target, http.NoBody)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s (OpenAPI %s) = %d, want a mounted route", strings.ToUpper(method), target, p, rec.Code)
+			}
 		}
 	}
 }

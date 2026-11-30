@@ -22,7 +22,21 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/scclabs/kubeport/cli/ui"
 )
+
+func TestDevBoxCreateDropsRemovedFlags(t *testing.T) {
+	c := newDevBoxCreate(&ui.Attributes{})
+	for _, name := range []string{"model", "preemptible"} {
+		if c.Flags().Lookup(name) != nil {
+			t.Fatalf("kpctl devbox create must not expose removed flag --%s", name)
+		}
+	}
+	if c.Flags().Lookup("volume") == nil {
+		t.Fatal("kpctl devbox create must keep --volume for PVC mounts")
+	}
+}
 
 func encodeSSHBlob(parts ...[]byte) string {
 	var buf []byte

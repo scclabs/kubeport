@@ -16,6 +16,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -166,12 +167,26 @@ func (h *Handler) getDevBox(w http.ResponseWriter, r *http.Request, ns, name str
 }
 
 func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
-	var req domainv1.DevBoxCreateRequest
-	idemKey, reqHash, err := h.readJSONBody(r, &req)
+	// Trap the fields removed from the DevBox domain API so old clients fail
+	// loudly instead of silently losing model mounts or preemption.
+	var body struct {
+		domainv1.DevBoxCreateRequest
+		RemovedPreemptible *bool           `json:"preemptible"`
+		RemovedModelMounts json.RawMessage `json:"modelMounts"`
+	}
+	idemKey, reqHash, err := h.readJSONBody(r, &body)
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
+	if body.RemovedPreemptible != nil || jsonFieldPresent(body.RemovedModelMounts) {
+		h.writeErr(w, api.BadRequest(
+			"preemptible and modelMounts are no longer supported for DevBox",
+			"mount model weights and datasets through volumes; scheduling follows the selected resourcePool",
+		))
+		return
+	}
+	req := body.DevBoxCreateRequest
 
 	it, pool, err := h.resolveInstanceTypeAndPool(r.Context(), req.InstanceType, req.ResourcePool)
 	if err != nil {
@@ -188,12 +203,6 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		volNames = append(volNames, v.Name)
 	}
 	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, req.Name); err != nil {
-		h.writeErr(w, err)
-		return
-	}
-
-	resolvedModels, err := h.resolveModelMounts(r.Context(), ns, req.ModelMounts)
-	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
@@ -215,7 +224,7 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		h.writeStorageErr(w, err)
 		return
 	}
-	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
+	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeStorageErr(w, err)
 		return
@@ -258,10 +267,14 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 
 	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
 	view := h.projectDevBoxView(applied, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc))
-	if req.ModelMounts != nil {
-		view.ModelMounts = req.ModelMounts
-	}
 	h.writeCreatedOrReplay(w, false, view)
+}
+
+// jsonFieldPresent reports whether an optional JSON field was sent with a
+// non-null value.
+func jsonFieldPresent(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null"
 }
 
 func (h *Handler) resizeDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {

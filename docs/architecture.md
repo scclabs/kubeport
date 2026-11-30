@@ -77,7 +77,7 @@ SharedInformer 缓存（apiserver/cache）
 | `fileserver` | `FileServer` | `Volume` 变更同步 `FileServer/default`，开放 `:file-session` WebDAV | 仍管理 PVC 生命周期；`:file-session` 返回 `CAPABILITY_DISABLED` |
 | `voltrash` | `workspace-platform` 中 `trashRetention` | `DELETE /volumes/{name}` 默认软删进入回收站，支持 `:restore` | 先从 `FileServer` 卸载，再直接物理删除 PVC |
 | `sshgw` | `SSHRoute` | 含公钥的 `DevBox` 自动派生 `SSHRoute` 并合成 SSH 命令 | 不生成路由，保留 `:exec`、`:logs` 与集群内 Service 访问 |
-| `modelhub` | `ModelCache` / `ModelArtifact` | `DevBox`、`TrainTask`、`InferenceService` 支持 `modelMounts` 只读挂载 | 禁用 `modelMounts`，改用 `volumes` 挂载已有 PVC |
+| `modelhub` | `ModelCache` / `ModelArtifact` | `TrainTask`、`InferenceService` 支持 `modelMounts` 只读挂载；`DevBox` 统一通过 `volumes` 挂载 PVC | 禁用 `modelMounts`，改用 `volumes` 挂载已有 PVC |
 | `imgbuild` | `ImageBuild` | 集群内无根 BuildKit 构建，可联动 `ImagePrewarm` | `imagebuilds` 领域不可用（`501 CAPABILITY_DISABLED`） |
 | `trainjob` | `TrainTask` | 分布式训练、超参扫描与基准压测 | `traintasks` / `traintaskgroups` / `benchmarks` 不可用 |
 | `infersvc` | `InferenceService` | 主负载 + `ModelRoute` + `TokenRateLimitPolicy` + `LoRABinding` 五合一 | `inferenceservices` 不可用 |

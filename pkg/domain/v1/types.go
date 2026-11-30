@@ -307,7 +307,8 @@ type DevBoxPort struct {
 	Protocol string `json:"protocol,omitempty" enum:"HTTP,GRPC"`
 }
 
-// DevBoxCreateRequest creates or updates a DevBox with composed InstanceType, storage, models, and SSH.
+// DevBoxCreateRequest creates or updates a DevBox with composed InstanceType,
+// storage, and SSH. Model weights are mounted as namespace PVCs through volumes.
 type DevBoxCreateRequest struct {
 	Name                 string            `json:"name"`
 	DisplayName          string            `json:"displayName,omitempty"`
@@ -315,12 +316,10 @@ type DevBoxCreateRequest struct {
 	InstanceType         string            `json:"instanceType,omitempty"`
 	ResourcePool         string            `json:"resourcePool,omitempty"`
 	Resources            *ResourceSpec     `json:"resources,omitempty"`
-	Preemptible          bool              `json:"preemptible,omitempty"`
 	RootDiskSize         string            `json:"rootDiskSize,omitempty"`
 	RootDiskStorageClass string            `json:"rootDiskStorageClass,omitempty"`
 	PersistWorkspace     *bool             `json:"persistWorkspace,omitempty"`
 	Volumes              []VolumeMountSpec `json:"volumes,omitempty"`
-	ModelMounts          []ModelMountSpec  `json:"modelMounts,omitempty"`
 	Command              []string          `json:"command,omitempty"`
 	Args                 []string          `json:"args,omitempty"`
 	Env                  []EnvVarSpec      `json:"env,omitempty"`
@@ -380,7 +379,6 @@ type DevBoxView struct {
 	RootDiskPVC    string            `json:"rootDiskPVC,omitempty"`
 	Resources      *ResourceSpec     `json:"resources,omitempty"`
 	Volumes        []VolumeMountSpec `json:"volumes,omitempty"`
-	ModelMounts    []ModelMountSpec  `json:"modelMounts,omitempty"`
 	SSHCommand     string            `json:"sshCommand,omitempty"`
 	SSHRouteName   string            `json:"sshRouteName,omitempty"`
 	Endpoints      map[string]any    `json:"endpoints,omitempty"`

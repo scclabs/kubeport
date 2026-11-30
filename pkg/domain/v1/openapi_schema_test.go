@@ -50,4 +50,10 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 	if len(reqFields) < 2 || reqFields[0] != "name" || reqFields[1] != "image" {
 		t.Fatalf("unexpected required fields on DevBoxCreateRequest: %v", reqFields)
 	}
+	devboxProps, _ := devboxReq["properties"].(map[string]any)
+	for _, removed := range []string{"preemptible", "modelMounts"} {
+		if _, ok := devboxProps[removed]; ok {
+			t.Fatalf("DevBoxCreateRequest must not expose removed field %q", removed)
+		}
+	}
 }

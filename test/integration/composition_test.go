@@ -487,6 +487,21 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 		t.Fatalf("idempotency conflict = %d (%s)", st, string(cRaw))
 	}
 
+	// Removed DevBox fields must fail loudly instead of being silently dropped.
+	for _, removed := range []map[string]any{
+		{"modelMounts": []map[string]any{{"modelCache": "qwen", "mountPath": "/models/qwen"}}},
+		{"preemptible": true},
+	} {
+		body := map[string]any{"name": "legacy-box", "image": "ubuntu:24.04", "instanceType": "gpu-5090-rdma-1x"}
+		for k, v := range removed {
+			body[k] = v
+		}
+		st, _, raw := callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, body)
+		if st != http.StatusBadRequest || !strings.Contains(string(raw), "no longer supported") {
+			t.Fatalf("removed DevBox field %v = %d (%s)", removed, st, string(raw))
+		}
+	}
+
 	// Scenario 1: DevBox GPU create -> companion SSHRoute -> RWO delete blocked -> resize to 0-GPU CPU strips GPU fields.
 	st, _, dbRaw := callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, domainv1.DevBoxCreateRequest{
 		Name: "pt-dev", Image: "pytorch:25.08", InstanceType: "gpu-5090-rdma-1x",

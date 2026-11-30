@@ -50,7 +50,7 @@ func main() {
 		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
 		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
 		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
-		debug              = flag.Bool("debug", false, "enable debug logging")
+		debug              = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
 

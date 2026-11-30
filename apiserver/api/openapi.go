@@ -89,6 +89,9 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 			queryParam("labelSelector", "label selector, as in kubectl"),
 			queryParam("view", `response view: "summary" (default) or "full"`),
 		)
+		if !k.Namespaced && k.Group == "" && k.Kind == "Namespace" {
+			v1ListParams = append(v1ListParams, queryParam("scope", `namespace filter: "all" (default) or "kubeport" (only KubePort/scclabs.dev namespaces)`))
+		}
 		v1ItemParams = append(v1ItemParams, nameParam())
 		v1PostParams = append(v1PostParams, idempotencyKeyParam())
 

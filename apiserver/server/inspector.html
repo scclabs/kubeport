@@ -387,23 +387,6 @@
     letter-spacing: 0.05em;
     color: var(--muted);
   }
-  .ws-sys-toggle {
-    border: 1px solid var(--border);
-    background: var(--bg-subtle);
-    color: var(--fg-soft);
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 600;
-    text-transform: none;
-    letter-spacing: 0;
-    cursor: pointer;
-  }
-  .ws-sys-toggle:hover {
-    border-color: var(--accent-border);
-    color: var(--accent);
-    background: var(--accent-soft);
-  }
   .ws-kind-badge {
     font-size: 9.5px;
     font-weight: 700;
@@ -674,15 +657,6 @@
     background: var(--accent-soft);
     border-color: var(--accent-border);
     color: var(--accent);
-  }
-  .ws-chip.ws-toggle-btn {
-    border-style: dashed;
-    color: var(--muted);
-    font-family: var(--font-sans);
-  }
-  .ws-chip.ws-toggle-btn:hover {
-    color: var(--accent);
-    border-color: var(--accent-border);
   }
 
   /* Tables & Code */
@@ -1506,9 +1480,7 @@ const store = {
     } catch {}
     return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
   },
-  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} },
-  get showSysNs() { try { return localStorage.getItem('kp_show_sys_ns') === '1'; } catch { return false; } },
-  set showSysNs(v) { try { localStorage.setItem('kp_show_sys_ns', v ? '1' : '0'); } catch {} }
+  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} }
 };
 
 const I18N = {
@@ -1618,7 +1590,7 @@ const state = {
   maskTokenInCurl: true,
   resourceMode: 'live',
   loadedWorkloadsKey: '',
-  showSysNs: store.showSysNs,
+  wsManual: false,
   _oaInitialized: false
 };
 
@@ -1751,13 +1723,22 @@ function saveAuth() {
 }
 
 /* Workspace & Namespace Picker Combobox */
-const SYSTEM_NS_NAMES = new Set([
-  'cert-manager', 'cilium', 'containerssh', 'envoy-gateway-system',
-  'fuse-device-plugin', 'hami', 'harbor', 'harbor-s3', 'istio-system',
-  'local-path-storage', 'mon', 'monitoring', 'nccl-watchdog', 'nfd',
-  'scheduler-plugins', 'snapshotter', 'spegel', 'spiderpool', 'velero',
-  'arc-runners'
-]);
+function isProjectNamespace(item, wsMap, allowedSet) {
+  const name = (item && item.name) || '';
+  if (!name) return false;
+  if (allowedSet && allowedSet.size > 0) return allowedSet.has(name);
+  if (wsMap && wsMap.has(name)) return true;
+  if (item && item.createdBy) return true;
+  if (name === 'kubeport' || name.startsWith('kubeport-')) return true;
+  const labels = (item && item.labels) || {};
+  const managedBy = labels['app.kubernetes.io/managed-by'];
+  if (managedBy === 'workspace' || managedBy === 'kubeport') return true;
+  if (labels['app.kubernetes.io/part-of'] === 'kubeport') return true;
+  for (const k of Object.keys(labels)) {
+    if (k.includes('.scclabs.dev/')) return true;
+  }
+  return false;
+}
 
 function classifyNamespace(item, wsMap) {
   const name = (item && item.name) || '';
@@ -1765,41 +1746,18 @@ function classifyNamespace(item, wsMap) {
   if (wsMap && wsMap.has(name)) return 'workspace';
   if (labels['app.kubernetes.io/managed-by'] === 'workspace') return 'workspace';
   for (const k of Object.keys(labels)) {
-    if (k.startsWith('workspace.scclabs.dev/') || k.startsWith('kubeport.scclabs.dev/')) {
+    if (k.startsWith('workspace.scclabs.dev/')) {
       return 'workspace';
     }
   }
-  if (name === 'default') return 'user';
-  if (
-    name.startsWith('kube-') ||
-    name.endsWith('-system') ||
-    name.endsWith('-systems') ||
-    /(^|-)csi(-|$)/.test(name) ||
-    name.endsWith('-operator') ||
-    name.startsWith('cilium-') ||
-    name.startsWith('ingress-') ||
-    name.startsWith('knative-') ||
-    name.startsWith('k3k-') ||
-    SYSTEM_NS_NAMES.has(name) ||
-    labels['networking.knative.dev/ingress-provider'] ||
-    labels['control-plane']
-  ) {
+  if (name === 'kubeport' || name.startsWith('kubeport-') || name.endsWith('-system')) {
     return 'system';
   }
   return 'user';
 }
 
-function visibleNamespaces(includeActiveSys = true) {
-  if (state.showSysNs) return state.workspaces;
-  return state.workspaces.filter(w => w.category !== 'system' || (includeActiveSys && store.ws && w.name === store.ws));
-}
-
-function toggleSystemNamespaces(ev) {
-  if (ev) ev.stopPropagation();
-  state.showSysNs = !state.showSysNs;
-  store.showSysNs = state.showSysNs;
-  renderWorkspaceMenu();
-  renderOverviewWorkspaces();
+function visibleNamespaces() {
+  return state.workspaces;
 }
 
 function syncWorkspaceControls() {
@@ -1831,8 +1789,7 @@ function getWorkspaceMenuEntries() {
       all: true
     });
   }
-  const source = query ? state.workspaces : visibleNamespaces(true);
-  for (const w of source) {
+  for (const w of state.workspaces) {
     if (query && !w.name.toLowerCase().includes(query) && !(w.displayName || '').toLowerCase().includes(query)) {
       continue;
     }
@@ -1860,18 +1817,9 @@ function renderWorkspaceMenu() {
   const entries = getWorkspaceMenuEntries();
   if (state.wsHighlightIdx >= entries.length) state.wsHighlightIdx = entries.length - 1;
 
-  const nonSysCount = state.workspaces.filter(w => w.category !== 'system').length;
-  const sysCount = state.workspaces.length - nonSysCount;
-  let headRight = '';
-  if (state.wsLoadError) {
-    headRight = `<span>HTTP ${esc(state.wsLoadError)}</span>`;
-  } else {
-    const shownCount = state.showSysNs ? state.workspaces.length : nonSysCount;
-    const toggleHtml = sysCount > 0
-      ? `<button type="button" class="ws-sys-toggle" data-toggle-sys-ns="1">${state.showSysNs ? tr(`Hide sys (${sysCount})`, `隐藏系统 (${sysCount})`) : tr(`Show sys (${sysCount})`, `显示系统 (${sysCount})`)}</button>`
-      : '';
-    headRight = `<span class="row" style="gap:6px">${toggleHtml}<span>${esc(shownCount)}</span></span>`;
-  }
+  const headRight = state.wsLoadError
+    ? `<span>HTTP ${esc(state.wsLoadError)}</span>`
+    : `<span>${esc(state.workspaces.length)}</span>`;
 
   let html = `<div class="ws-menu-head"><span>${tr('Namespaces', '命名空间')}</span>${headRight}</div>`;
   const wsEl = document.getElementById('ws');
@@ -1884,7 +1832,7 @@ function renderWorkspaceMenu() {
     let secHeader = '';
     if (!isFiltering && entry.category === 'system' && !shownSysHeader) {
       shownSysHeader = true;
-      secHeader = `<div class="ws-sec-label">${tr('System Namespaces', '系统命名空间')}</div>`;
+      secHeader = `<div class="ws-sec-label">${tr('Control Plane', '平台控制面')}</div>`;
     }
     let meta = '';
     if (entry.all) {
@@ -1916,7 +1864,7 @@ function renderWorkspaceMenu() {
   } else if (state.wsLoadError) {
     html += `<div class="ws-menu-empty">${tr('Failed to load namespaces', '加载命名空间失败')} (HTTP ${esc(state.wsLoadError)})</div>`;
   } else if (!state.workspaces.length) {
-    html += `<div class="ws-menu-empty">${tr('No namespaces found in cluster.', '集群中暂无命名空间。')}</div>`;
+    html += `<div class="ws-menu-empty">${tr('No KubePort-related namespaces found.', '暂无与本项目相关的命名空间。')}</div>`;
   } else if (state.wsFilterActive && !entries.some(e => !e.custom)) {
     html += `<div class="ws-menu-empty">${tr('No matching namespace.', '无匹配命名空间。')}</div>`;
   }
@@ -1965,6 +1913,7 @@ function toggleWorkspaceMenu(ev) {
 function selectWorkspace(val, quiet = false) {
   const wsEl = document.getElementById('ws');
   if (wsEl) wsEl.value = val;
+  state.wsManual = !!val && !state.workspaces.some(w => w.name === val);
   state.wsMenuOpen = false;
   state.wsFilterActive = false;
   state.wsHighlightIdx = -1;
@@ -1979,6 +1928,7 @@ function selectWorkspace(val, quiet = false) {
 function handleWorkspaceChange() {
   const wsEl = document.getElementById('ws');
   store.ws = wsEl ? wsEl.value.trim() : '';
+  state.wsManual = !!store.ws && !state.workspaces.some(w => w.name === store.ws);
   state.loadedWorkloadsKey = '';
   syncWorkspaceControls();
   renderWorkspaceMenu();
@@ -2086,7 +2036,7 @@ async function loadWhoami() {
   const [ver, who, nsList, wsObjList] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/namespaces'),
+    api('/v1/namespaces?scope=kubeport'),
     api('/v1/workspaces').catch(() => ({ ok: false }))
   ]);
   if (ver.ok && ver.data) {
@@ -2097,6 +2047,9 @@ async function loadWhoami() {
   state.authStatus = who.status;
   state.whoami = (who.ok && who.data) ? who.data : null;
   renderAuthButton();
+
+  const allowedList = (who.ok && who.data && Array.isArray(who.data.namespaces)) ? who.data.namespaces : [];
+  const allowedSet = new Set(allowedList.filter(ns => ns && ns !== '*'));
 
   const wsMap = new Map();
   if (wsObjList && wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) {
@@ -2112,9 +2065,18 @@ async function loadWhoami() {
 
   if (nsList.ok && nsList.data && Array.isArray(nsList.data.items)) {
     state.wsLoadError = null;
+    let rawItems = nsList.data.items.filter(item => item && item.name);
+    if (nsList.data.scope !== 'kubeport') {
+      const matched = rawItems.filter(item => isProjectNamespace(item, wsMap, allowedSet));
+      const hasNonSys = matched.some(item => item.name !== 'kubeport' && !item.name.startsWith('kubeport-'));
+      if (!hasNonSys) {
+        const defItem = rawItems.find(item => item.name === 'default');
+        if (defItem) matched.push(defItem);
+      }
+      rawItems = matched;
+    }
     const catRank = { workspace: 0, user: 1, system: 2 };
-    state.workspaces = nsList.data.items
-      .filter(item => item && item.name)
+    state.workspaces = rawItems
       .map(item => {
         const wsInfo = wsMap.get(item.name);
         const category = classifyNamespace(item, wsMap);
@@ -2137,6 +2099,9 @@ async function loadWhoami() {
         }
         return a.name.localeCompare(b.name);
       });
+    if (store.ws && !state.wsManual && !state.workspaces.some(w => w.name === store.ws)) {
+      store.ws = '';
+    }
     const nonSys = state.workspaces.filter(w => w.category !== 'system');
     if (!store.ws && nonSys.length === 1 && state.workspaces.length === 1) {
       store.ws = state.workspaces[0].name;
@@ -2160,23 +2125,15 @@ function renderOverviewWorkspaces() {
     return;
   }
   host.style.display = 'flex';
-  const list = visibleNamespaces(true);
-  const sysCount = state.workspaces.filter(w => w.category === 'system').length;
   const chips = [
     `<button type="button" class="ws-chip ${store.ws === '' ? 'active' : ''}" data-ws-pick=""><span>${tr('All', '全部')} (${state.workspaces.length})</span></button>`
   ];
-  for (const w of list) {
+  for (const w of state.workspaces) {
     const dCls = (w.phase === 'Running' || w.phase === 'Active') ? 'ok' : ((w.phase === 'Suspended' || w.phase === 'Pending') ? 'warn' : '');
     const cat = w.category || 'user';
     const title = w.displayName ? `${w.displayName} (${w.phase || 'Unknown'})` : (w.phase || w.name);
     const tag = cat === 'workspace' ? `<span class="ws-chip-tag">WS</span>` : (cat === 'system' ? `<span class="ws-chip-tag">SYS</span>` : '');
     chips.push(`<button type="button" class="ws-chip ${store.ws === w.name ? 'active' : ''} ws-kind-${cat}" data-ws-pick="${esc(w.name)}" title="${esc(title)}"><span class="ws-chip-dot ${dCls}"></span><span>${esc(w.name)}</span>${tag}</button>`);
-  }
-  if (sysCount > 0) {
-    const toggleText = state.showSysNs
-      ? tr(`Hide system (${sysCount})`, `隐藏系统 (${sysCount})`)
-      : tr(`+ System (${sysCount})`, `+ 系统 (${sysCount})`);
-    chips.push(`<button type="button" class="ws-chip ws-toggle-btn" data-toggle-sys-ns="1">${esc(toggleText)}</button>`);
   }
   host.innerHTML = `<span class="ws-strip-label">${tr('Namespaces', '命名空间')}</span>` + chips.join('');
 }
@@ -2194,7 +2151,8 @@ async function loadOverview() {
   const cards = document.getElementById('overview-cards');
   if (ov.ok && ov.data && ov.data.cluster) {
     const c = ov.data.cluster, p = ov.data.pods;
-    const nsCount = ov.data.namespaceCount != null ? ov.data.namespaceCount : '—';
+    const rawNsCount = ov.data.namespaceCount != null ? ov.data.namespaceCount : '—';
+    const nsCount = state.wsLoadError == null ? state.workspaces.length : rawNsCount;
     const kindCount = ov.data.kindCount != null ? ov.data.kindCount : (state.kinds.length || '—');
     const grpCount = ov.data.crdGroups ? Object.keys(ov.data.crdGroups).length : '—';
     cards.innerHTML =
@@ -2536,7 +2494,7 @@ function isPublicEndpoint(path) {
 }
 
 function defaultParamValue(p, tag) {
-  const nonSys = visibleNamespaces(false);
+  const nonSys = state.workspaces.filter(w => w.category !== 'system');
   if (p.name === 'namespace' || p.name === 'workspace') {
     return store.ws || (nonSys[0] && nonSys[0].name) || (state.workspaces[0] && state.workspaces[0].name) || 'default';
   }
@@ -2710,7 +2668,7 @@ function renderDetailSubtab() {
           `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
         ).join('')}</div>`;
       } else if (p.name === 'namespace' || p.name === 'workspace' || p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') {
-        const chips = visibleNamespaces(false).slice(0, 8);
+        const chips = visibleNamespaces().slice(0, 8);
         if (chips.length) {
           inputHtml += `<div class="row mt-8" style="gap:4px">${chips.map(w =>
             `<button type="button" class="xs ghost" data-ws-param-idx="${idx}" data-ws-param-val="${esc(w.name)}">${esc(w.name)}</button>`
@@ -3397,8 +3355,7 @@ function buildCmdItems(q) {
   if (!q || 'all namespaces'.includes(q)) {
     items.push({ type: 'ws', value: '', title: tr('All namespaces', '全部命名空间'), meta: 'Namespace', badge: 'NS' });
   }
-  const wsSource = q ? state.workspaces : visibleNamespaces(false);
-  for (const w of wsSource) {
+  for (const w of state.workspaces) {
     if (!q || w.name.toLowerCase().includes(q) || (w.displayName || '').toLowerCase().includes(q)) {
       const badge = w.category === 'workspace' ? 'WS' : (w.category === 'system' ? 'SYS' : 'NS');
       items.push({ type: 'ws', value: w.name, title: w.name, meta: w.displayName || w.phase || (w.category === 'system' ? 'System' : 'Namespace'), badge });
@@ -3466,10 +3423,10 @@ function renderGuide() {
   const zh = state.lang === 'zh';
   const origin = location.origin;
   const ws = store.ws || 'default';
-  const recipe1 = `curl -s "${origin}/v1/kinds" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/namespaces/${ws}/pods" -H "Authorization: Bearer <TOKEN>"`;
+  const recipe1 = `curl -s "${origin}/v1/kinds" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/namespaces?scope=kubeport" -H "Authorization: Bearer <TOKEN>"`;
   const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","rootDisk":{"size":"20Gi","storageClassName":"block-nvme"}}}'`;
   const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"namespace":"${ws}","audience":"fileserver","scope":"files:rw","ttl_seconds":900}'`;
-  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake dev-apiserver\n\n# Or custom flags:\nmake dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
+  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake watch-api\n\n# With API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-raw-pods"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
   document.getElementById('guide-content').innerHTML = `
     <div class="callout mb-16">
@@ -3616,8 +3573,6 @@ function initInitialTab() {
 document.addEventListener('click', e => {
   const cmdItem = e.target.closest('[data-cmd-idx]');
   if (cmdItem) { runCmdItem(Number(cmdItem.getAttribute('data-cmd-idx'))); return; }
-  const sysToggle = e.target.closest('[data-toggle-sys-ns]');
-  if (sysToggle) { toggleSystemNamespaces(e); return; }
   const wsPick = e.target.closest('[data-ws-pick]');
   if (wsPick) { selectWorkspace(wsPick.getAttribute('data-ws-pick')); return; }
   if (state.wsMenuOpen && !e.target.closest('#ws-picker')) { closeWorkspaceMenu(true); }

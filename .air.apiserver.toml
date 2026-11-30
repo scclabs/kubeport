@@ -4,8 +4,9 @@ tmp_dir = "bin/air"
 [build]
   cmd = "go build -o ./bin/air/kp-apiserver ./cmd/kp-apiserver"
   bin = "./bin/air/kp-apiserver"
+  full_bin = 'KP_APISERVER_DEBUG="${KP_APISERVER_DEBUG-true}" KP_APISERVER_LISTEN_ADDR="${KP_APISERVER_LISTEN_ADDR-127.0.0.1:8080}" KP_APISERVER_INSPECTOR_FILE="${KP_APISERVER_INSPECTOR_FILE-apiserver/server/inspector.html}" KP_APISERVER_ALLOW_ANONYMOUS="${KP_APISERVER_ALLOW_ANONYMOUS:-$(if [ -z "$KP_APISERVER_KEYS_FILE" ] && [ -z "$KP_APISERVER_TRUSTED_JWKS_URL" ]; then case " $API_ARGS " in *--keys-file*|*--trusted-jwks-url*) echo false;; *) echo true;; esac; else echo false; fi)}" exec ./bin/air/kp-apiserver ${API_ARGS}'
   delay = 300
-  include_dir = ["cmd/kp-apiserver", "apiserver", "pkg", "cli/ui"]
+  include_dir = ["cmd/kp-apiserver", "apiserver", "pkg"]
   include_ext = ["go"]
   exclude_dir = ["bin", "dist", "charts", "docs", "hack", "test", "tmp", "vendor"]
   exclude_regex = ["_test\\.go$"]

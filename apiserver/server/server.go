@@ -82,6 +82,9 @@ type Routes struct {
 	// Deprecation annotates and counts the domain write endpoints that move to
 	// native CRDs. Nil disables both /metrics and /v1/deprecations.
 	Deprecation *deprecation.Registry
+	// K8sProxy is the optional whitelisted native Kubernetes passthrough.
+	// Nil keeps /v1/k8s/... at the structured 404, which is the default.
+	K8sProxy http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -209,6 +212,12 @@ func (s *Server) router() http.Handler {
 		if rt.AuthVerify != nil {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
+		}
+		if rt.K8sProxy != nil {
+			// Optional native Kubernetes passthrough (D1=B). The handler owns the
+			// GVR/verb whitelist, namespace isolation and audit annotation.
+			r.Handle("/k8s", rt.K8sProxy)
+			r.Handle("/k8s/*", rt.K8sProxy)
 		}
 		r.Get("/overview", rt.Overview)
 

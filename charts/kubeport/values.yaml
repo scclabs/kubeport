@@ -40,6 +40,11 @@ api:
   # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
   impersonation:
     enabled: false
+  # 可选：内部平台无法直连 kube-apiserver 时，开放 /v1/k8s/... 白名单原生透传
+  # （方案 C 决策 D1=B）。仅暴露 kubeport 显式登记的资源与动词；
+  # secrets/pods/nodes/RBAC 永不暴露，命名空间隔离与审计注解始终生效。
+  k8sProxy:
+    enabled: false
   # 可选：覆盖默认块存储类与默认镜像仓库前缀。
   defaultStorageClass: ""
   # 弃用写端点（迁移到原生 CRD）的 Sunset 日期，YYYY-MM-DD 或 RFC3339；留空不发送

@@ -53,6 +53,7 @@ func main() {
 		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
 		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
 		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
+		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", false), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/... (internal platforms only)")
 		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps and leader-election Leases")
 		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
 		deprecationSunset   = flag.String("deprecation-sunset", envOr("KP_APISERVER_DEPRECATION_SUNSET", ""), "Sunset date (YYYY-MM-DD or RFC3339) advertised on retiring domain write endpoints; empty omits the Sunset header")
@@ -124,6 +125,7 @@ func main() {
 		TrustedJWKSURL:             *trustedJWKSURL,
 		TrustedJWTIssuer:           *trustedJWTIssuer,
 		EnableImpersonation:        *enableImpersonation,
+		EnableK8sProxy:             *enableK8sProxy,
 		SystemNamespace:            *systemNamespace,
 		LeaderElect:                *leaderElect,
 		DeprecationSunset:          deprecationSunsetTime,

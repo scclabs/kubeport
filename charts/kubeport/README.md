@@ -80,6 +80,7 @@ go run ./cmd/kp-apiserver \
 | `api.enableConsole` | `true` | 是否启用 `/` 与 `/docs` 内嵌 OpenAPI 3.1 Inspector |
 | `api.leaderElect` | `true` | 多副本下启用基于 `Lease` 的后台自愈选主 |
 | `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml`（`kubeport:namespace-member`） |
+| `api.k8sProxy.enabled` | `false` | 开放 `/v1/k8s/...` 白名单原生 Kubernetes 透传（方案 C D1=B）；仅内部平台无法直连 `kube-apiserver` 时启用 |
 | `api.defaultStorageClass` | `""` | 覆盖默认块存储类（DevBox rootDisk 与 Volume 默认使用） |
 | `api.sharedStorageClass` | `""` | 默认共享存储（RWX）类；为空时自动选择第一个支持 `ReadWriteMany` 的类 |
 | `api.storageClasses` | `[]` | 存储类目录：为空时自动发现全部 `StorageClass`；非空时仅暴露声明的类，并可用 `displayName`/`accessModes` 覆写展示名与访问模式 |

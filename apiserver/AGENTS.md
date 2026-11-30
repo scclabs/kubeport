@@ -4,7 +4,7 @@
 
 ## 包导入边界
 
-`apiserver/` 仅允许导入 `pkg/`（**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`），由 `depguard` 与 `test/boundary` 强制保障；网关不提供 `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或通用集合路由，CRD Discovery 仅用于 `/v1/capabilities`（不做 OpenAPI v3 抓取）。
+`apiserver/` 仅允许导入 `pkg/`（**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`），由 `depguard` 与 `test/boundary` 强制保障；网关默认不提供 `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或通用集合路由，CRD Discovery 仅用于 `/v1/capabilities`（不做 OpenAPI v3 抓取）。唯一例外是默认关闭的 `k8sproxy/`：`--enable-k8s-proxy` 时按显式 GVR/动词表透传 `/v1/k8s/...`，永不暴露 secrets/pods/nodes/RBAC/namespaces，且不做字段翻译。
 
 ## 核心包与文件职责
 
@@ -17,6 +17,7 @@ reconciler/          Lease 选主定时后台自愈（FileServer 同步、DevBox
 deprecation/         领域写端点的 Deprecation/Sunset/Warning 标记、写入审计日志与 /metrics、/v1/deprecations 导出
 handlers/            产品领域 REST 处理器（Workspaces、InstanceTypes、Volumes、DevBoxes、Images、Models、Train、Infer、Usage、Diagnose）
 sts/                 Ed25519 STS JWT 签发/验签与 JWKS 公钥服务
+k8sproxy/            可选的原生 Kubernetes 白名单透传（规则表、路径解析、审计注解）
 server/              chi HTTP 路由器、安全头/访问日志中间件与内嵌 inspector.html
 apiserver.go         服务装配、缓存与 Reconciler 生命周期管理、优雅停机
 discovery.go         30 秒 TTL + 按需刷新的算子 CRD 能力探测

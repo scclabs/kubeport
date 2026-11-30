@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 )
 
 type chartMetadata struct {
@@ -44,7 +46,13 @@ type crdIdentity struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
 	Spec struct {
-		Group string `json:"group"`
+		Group    string `json:"group"`
+		Scope    string `json:"scope"`
+		Versions []struct {
+			Name    string `json:"name"`
+			Served  bool   `json:"served"`
+			Storage bool   `json:"storage"`
+		} `json:"versions"`
 	} `json:"spec"`
 }
 
@@ -166,4 +174,73 @@ func TestCRDContractsArePinned(t *testing.T) {
 	}
 	sort.Strings(got)
 	t.Logf("pinned CRD groups: %s", strings.Join(got, ", "))
+}
+
+// TestK8sProxyTableCoversCRDContracts forces an explicit classification for
+// every pinned CRD in the optional native passthrough (D1=B). A new subchart
+// CRD fails this test until k8sproxy.Rules lists it as read-only or writable,
+// and a stale table entry fails once the CRD disappears.
+func TestK8sProxyTableCoversCRDContracts(t *testing.T) {
+	root := repoRoot(t)
+	manifestRaw, err := os.ReadFile(filepath.Join(root, "contracts", "crds", "manifest.yaml"))
+	if err != nil {
+		t.Fatalf("read manifest.yaml: %v", err)
+	}
+	var manifest crdManifest
+	if err := yaml.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("parse manifest.yaml: %v", err)
+	}
+
+	type gvr struct{ group, version, resource string }
+	pinned := map[gvr]bool{}
+	for subchart, names := range manifest.CRDs {
+		for _, name := range names {
+			path := filepath.Join(root, "contracts", "crds", subchart, name+".yaml")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			var crd crdIdentity
+			if err := yaml.Unmarshal(raw, &crd); err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			resource, _, ok := strings.Cut(crd.Metadata.Name, ".")
+			if !ok {
+				t.Fatalf("%s metadata.name %q is not <plural>.<group>", path, crd.Metadata.Name)
+			}
+			version := ""
+			for _, v := range crd.Spec.Versions {
+				if v.Storage || version == "" {
+					version = v.Name
+				}
+				if v.Storage {
+					break
+				}
+			}
+			if version == "" {
+				t.Fatalf("%s declares no served version", path)
+			}
+			rule, exposed := k8sproxy.Lookup(crd.Spec.Group, version, resource)
+			if !exposed {
+				t.Errorf("CRD %s is not classified in apiserver/k8sproxy rules; mark it read-only or writable", crd.Metadata.Name)
+				continue
+			}
+			if wantNamespaced := crd.Spec.Scope == "Namespaced"; rule.Namespaced != wantNamespaced {
+				t.Errorf("k8sproxy rule %s/%s namespaced=%v, CRD scope=%s",
+					crd.Spec.Group, resource, rule.Namespaced, crd.Spec.Scope)
+			}
+			pinned[gvr{crd.Spec.Group, version, resource}] = true
+		}
+	}
+
+	for _, rule := range k8sproxy.Rules() {
+		if rule.Group == "" {
+			// Core resources (PVC reads) have no *.scclabs.dev contract entry.
+			continue
+		}
+		if !pinned[gvr{rule.Group, rule.Version, rule.Resource}] {
+			t.Errorf("k8sproxy rule %s/%s %s has no pinned CRD; remove it or run 'make sync-crds'",
+				rule.Group, rule.Version, rule.Resource)
+		}
+	}
 }

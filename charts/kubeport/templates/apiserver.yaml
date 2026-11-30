@@ -155,6 +155,9 @@ spec:
             {{- if and .Values.api.impersonation .Values.api.impersonation.enabled }}
             - --enable-impersonation=true
             {{- end }}
+            {{- if and .Values.api.k8sProxy .Values.api.k8sProxy.enabled }}
+            - --enable-k8s-proxy=true
+            {{- end }}
             {{- if .Values.api.defaultStorageClass }}
             - --default-storage-class={{ .Values.api.defaultStorageClass }}
             {{- end }}

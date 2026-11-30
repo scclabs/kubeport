@@ -6,7 +6,7 @@
 
 - **幂等写入（`Idempotency-Key`）**：创建类 `POST` 携带 `Idempotency-Key` 时将 `{key, sha256(body), timestamp}` 持久化于目标主资源 annotation（多副本天然一致）。Key 与请求体一致返回 `200 OK` + `X-Idempotency-Replayed: true`；Key 相同但摘要不同返回 `409 IDEMPOTENCY_CONFLICT`；无该 Key 冲突返回 `409 ALREADY_EXISTS`。
 - **集群一致性与命名空间别名**：`?cluster=` 或 `X-Kubeport-Cluster` 与网关 `--cluster-name` 不符时拒绝请求；3 段及以上 `/v1/workspaces/{workspace}/*` 透明映射至 `/v1/namespaces/{workspace}/*`（兼支持 `X-Kubeport-Namespace`）。
-- **纯 Domain 边界**：网关只提供强类型领域端点（完整规范见 `GET /v1/openapi.json`）；未注册路径（无论调用方权限如何）统一返回 `404 NOT_FOUND`。
+- **纯 Domain 边界**：网关默认只提供强类型领域端点（完整规范见 `GET /v1/openapi.json`）；未注册路径（无论调用方权限如何）统一返回 `404 NOT_FOUND`。唯一例外是默认关闭的 `/v1/k8s/...` 白名单透传，见第 3 节。
 
 ## 1. 平台元信息、能力与身份鉴权
 
@@ -43,7 +43,7 @@
 - 工作负载的 `:logs`、`:exec` 与 `:diagnose` 支持 `?pod=`、`?rank=`、`?replica=` 定位底层具体 Pod。
 - DevBox 的 SSH 公钥仅随创建请求的 `ssh.authorizedKeys` 传入，网关不维护独立的公钥目录；`kpctl devbox create` 未指定 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`，网关同步合并 `sshgw-identity` 平台公钥以支持 SSH 网关登录。
 - DevBox 的 rootDisk 采用嵌套 `rootDisk {size, storageClassName, retentionDaysAfterStop}`，与 devbox CRD 对齐；`size`/`storageClassName` 缺省依次取 `api.devbox.defaultRootDiskSize`/`api.devbox.rootDiskStorageClass`、InstanceType 系统盘与集群默认 StorageClass，`retentionDaysAfterStop` 缺省由 CRD 默认值（15 天）决定。`persistWorkspace` 不再暴露，`/workspace` 持久化由 devbox 控制器默认开启。
-- DevBox HTTP 北向仅使用 Gateway API：`access.ports[]` 按 `protocol` 投射 `HTTPRoute`/`GRPCRoute`，由 `api.devbox.http.enabled` 与父 Gateway（`api.devbox.http.parentRef` → `api.gateway.*` → 平台 `gateway.*`）共同决定，URL 协议与端口由 `api.devbox.http.scheme`/`publicHttpsPort` 控制，不再创建 Ingress。读取视图从 `spec.access.ports` 实时合成 `endpoints.ports`，不依赖 devbox `status.endpoints`。
+- DevBox HTTP 北向仅使用 Gateway API：`access.ports[]` 按 `protocol` 投射 `HTTPRoute`/`GRPCRoute`，由 `api.devbox.http.enabled` 与父 Gateway（`api.devbox.http.parentRef` → `api.gateway.*` → 平台 `gateway.*`）共同决定，URL 协议与端口由 `api.devbox.http.scheme`/`publicHttpsPort` 控制，不再创建 Ingress。读取视图优先消费 DevBox `status.endpoints`（D3 契约）；CR 中缺失的键继续由 `spec.access.ports` 与 SSHRoute/Gateway 实时合成，以兼容尚未发布该字段的旧版 devbox 算子。
 - DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这些已移除字段（`rootDiskSize`、`rootDiskStorageClass`、`persistWorkspace`、`modelMounts`、`preemptible`）会返回 `400` 而不是静默丢弃。
 
 ## 3. 弃用标记与写入审计
@@ -54,3 +54,13 @@
 - **覆盖范围**：`workspaces`、`volumes`、`devboxes`、`imagebuilds`、`models`、`traintasks`、`traintaskgroups`、`benchmarks`、`inferenceservices` 的 `POST`/`PATCH`/`PUT`/`DELETE`。`GET`/`HEAD`/`OPTIONS`、只读族（`instancetypes`、`storageclasses`、`usage`）与永久动作（`:exec`、`:logs`、`:diagnose`、`volumes:file-session`）既不标记也不计数——这些能力在 CRUD 写路径下线后继续保留。
 - **观测口径**：`GET /metrics` 导出 `kubeport_deprecated_write_requests_total{family,method}`、`kubeport_deprecated_write_last_seen_timestamp_seconds{family}` 与 `kubeport_deprecation_window_start_timestamp_seconds`；每个族从启动起即以 0 导出（未命中时 `method="none"`），让看板呈现「无流量」而不是「无序列」。`GET /v1/deprecations` 返回同一份数据的 JSON 报告（每族替换物、计数、首次/最近命中与 `zeroThisRun`）。
 - **持久证据**：两处计数都只覆盖当前进程，重启即归零。两周零流量的持久证据是每条命中写请求输出的结构化日志 `event=deprecated_write`（含 `family`、`method`、`path`、`replacement`、`family_total`），由日志管线留存并审计。
+## 4. 可选原生 Kubernetes 白名单透传（`/v1/k8s/...`）
+
+仅当 `--enable-k8s-proxy`（Helm `api.k8sProxy.enabled=true`）时挂载；默认返回结构化 `404`。它面向**无法直连 `kube-apiserver` 的内部平台**，用于直接 SSA 写原生 CRD（方案 C 决策 D1=B），不做任何字段翻译。
+
+- 路径与 kube-apiserver 一致：`/v1/k8s/api/v1/namespaces/{ns}/{resource}[/{name}[/status]]` 与 `/v1/k8s/apis/{group}/{version}/namespaces/{ns}/{resource}...`。
+- **白名单**：仅 `apiserver/k8sproxy/rules.go` 中显式登记的资源；`secrets`、`pods`、`nodes`、`namespaces`、RBAC/准入/证书 API 永不暴露。新增 CRD 必须显式归类（可写 / 只读 / 不暴露），由 `test/boundary` 强制审查。
+- **命名空间隔离**：命名空间级资源必须显式出现在路径中并通过 `Principal.AllowsNamespace`，不支持跨 Namespace 列表；集群级资源（`Workspace`、`InstanceType`、`ResourcePool`、`ImagePrewarm` 等）仅 `IsClusterAdmin()` 可访问。
+- **动词**：只读资源仅 `GET`/`HEAD`（含 `?watch=true`）；可写资源支持 `POST`/`PUT`/`PATCH`/`DELETE`。`status` 子资源只读；`exec`/`logs`/`scale` 等子资源不暴露。
+- **审计**：写请求注入 `kubeport.scclabs.dev/created-by=<caller>`（创建时覆盖，更新时仅补缺），随后按字节透传；请求响应原样返回 kube-apiserver 状态码与错误体。
+- **Content-Type**：`application/json`、`application/apply-patch+yaml`、`application/merge-patch+json`。JSON Patch 与 strategic merge 不开放。

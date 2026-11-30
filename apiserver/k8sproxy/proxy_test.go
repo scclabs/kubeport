@@ -1,0 +1,196 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package k8sproxy
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/client-go/rest"
+
+	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/wellknown"
+)
+
+type capturedRequest struct {
+	method      string
+	path        string
+	query       string
+	contentType string
+	body        []byte
+}
+
+func newProxyHandler(t *testing.T, p *identity.Principal, upstream http.HandlerFunc) (*Handler, *capturedRequest) {
+	t.Helper()
+	captured := &capturedRequest{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured.method = r.Method
+		captured.path = r.URL.Path
+		captured.query = r.URL.RawQuery
+		captured.contentType = r.Header.Get("Content-Type")
+		captured.body, _ = io.ReadAll(r.Body)
+		upstream(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	h, err := New(&Options{
+		BaseConfig:     &rest.Config{Host: srv.URL},
+		Authenticate:   func(*http.Request) (*identity.Principal, error) { return p, nil },
+		ClusterName:    "local",
+		DefaultTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return h, captured
+}
+
+func TestProxyStampsAuditAnnotationAndPassesThrough(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Upstream", "yes")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"kind":"DevBox"}`))
+	})
+
+	body := `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box1"},"spec":{"image":"img"}}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes?fieldManager=kpssa", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/apply-patch+yaml")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Upstream") != "yes" {
+		t.Fatalf("upstream header was not copied: %v", rec.Header())
+	}
+	if captured.method != http.MethodPost || captured.path != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
+		t.Fatalf("upstream saw %s %s", captured.method, captured.path)
+	}
+	if captured.query != "fieldManager=kpssa" {
+		t.Fatalf("query = %q, want fieldManager preserved", captured.query)
+	}
+	if captured.contentType != "application/apply-patch+yaml" {
+		t.Fatalf("content-type = %q", captured.contentType)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(captured.body, &obj); err != nil {
+		t.Fatalf("upstream body is not JSON: %v (%s)", err, captured.body)
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	ann, _ := meta["annotations"].(map[string]any)
+	if ann[wellknown.AnnotationCreatedBy] != "platform@ops" {
+		t.Fatalf("created-by annotation = %v, want caller", ann)
+	}
+	if meta["name"] != "box1" {
+		t.Fatalf("metadata.name = %v", meta["name"])
+	}
+}
+
+func TestProxyPreservesExistingCreatorOnUpdate(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	body := `{"metadata":{"name":"box1","annotations":{"` + wellknown.AnnotationCreatedBy + `":"alice"}},"spec":{}}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/merge-patch+json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var obj map[string]any
+	_ = json.Unmarshal(captured.body, &obj)
+	meta, _ := obj["metadata"].(map[string]any)
+	ann, _ := meta["annotations"].(map[string]any)
+	if ann[wellknown.AnnotationCreatedBy] != "alice" {
+		t.Fatalf("created-by = %v, want original alice", ann[wellknown.AnnotationCreatedBy])
+	}
+}
+
+func TestProxyRejectsUnlistedResourcesWithoutUpstreamCall(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	called := false
+	h, _ := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	for _, path := range []string{
+		"/v1/k8s/api/v1/namespaces/team-a/secrets/creds",
+		"/v1/k8s/api/v1/namespaces/team-a/pods/p",
+		"/v1/k8s/api/v1/nodes/n1",
+		"/v1/k8s/apis/rbac.authorization.k8s.io/v1/clusterroles/admin",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1/exec",
+	} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("GET %s = %d, want 403", path, rec.Code)
+		}
+	}
+	if called {
+		t.Fatal("upstream was called for a rejected path")
+	}
+}
+
+func TestProxyEnforcesNamespaceIsolationAndReadOnly(t *testing.T) {
+	scoped := &identity.Principal{User: "team-a", Namespaces: []string{"team-a"}}
+	h, captured := newProxyHandler(t, scoped, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-b/devboxes", http.NoBody)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-namespace read = %d, want 403", rec.Code)
+	}
+	if captured.path != "" {
+		t.Fatal("upstream was called for a cross-namespace read")
+	}
+
+	body := `{"metadata":{"namespace":"team-a","name":"data"},"spec":{}}`
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/k8s/api/v1/namespaces/team-a/persistentvolumeclaims", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("PVC write = %d, want 403 (volume lifecycle stays on the Domain API)", rec.Code)
+	}
+}
+
+func TestProxyRejectsBodyPathMismatch(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	h, _ := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	body := `{"metadata":{"namespace":"team-b","name":"box1"},"spec":{}}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("namespace mismatch = %d, want 400", rec.Code)
+	}
+}

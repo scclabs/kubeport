@@ -290,7 +290,43 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
 
 | 决策项 | 可选方案 | 推荐默认项 | 决策责任方 | 状态 |
 | --- | --- | --- | --- | --- |
-| **D1：内部平台写通道接入方式** | A. 直连各集群 `kube-apiserver`（SSA）<br>B. 通过瘦 `kp-apiserver` 零翻译白名单透明反代 | **优先 A（直连 `kube-apiserver`）**；仅当网络不允许直连时启用 B | 内部平台 & 基础设施团队 | 待确认 |
-| **D2：`InstanceType` / `ModelMounts` / `InferenceService` 伴生编排过渡策略** | A. 先在 `cmd/kp-controller` Webhook 过渡落地，子算子后续吸收<br>B. 直接冻结等待 10 个子算子全部改造完成后再切换 | **选 A**（最快切断双层翻译税，且不阻塞各子仓库节奏） | KubePort & 算子团队 | 待确认 |
-| **D3：`DevBox` 合成访问地址消费方式** | A. `kp-controller` 将 SSH/HTTP/gRPC endpoints 写入 `DevBox` annotation（`kubeport.scclabs.dev/endpoints`），平台直读 CR<br>B. 仅在瘦 `kp-apiserver` 保留 `GET .../devboxes/{name}:endpoints` 只读端点 | **选 A**（让内部平台对单资源详情只需 Watch `DevBox` CR 即可拿全信息；B 可作为补充） | 内部平台 & DevBox 团队 | 待确认 |
-| **D4：旧 CRUD 聚合接口的弃用观察窗口期** | A. 2 周零流量后下线（Phase 3 删除）<br>B. 1 个完整发版周期（约 4 周）零流量后下线 | **选 A（连续 2 周审计零写流量后下线）**，配合 `Deprecation` 响应头提醒 | 内部平台 & KubePort 团队 | 待确认 |
+| **D1：内部平台写通道接入方式** | A. 直连各集群 `kube-apiserver`（SSA）<br>B. 通过瘦 `kp-apiserver` 零翻译白名单透明反代 | **优先 A（直连 `kube-apiserver`）**；仅当网络不允许直连时启用 B | 内部平台 & 基础设施团队 | **已定：B** |
+| **D2：`InstanceType` / `ModelMounts` / `InferenceService` 伴生编排过渡策略** | A. 先在 `cmd/kp-controller` Webhook 过渡落地，子算子后续吸收<br>B. 直接冻结等待 10 个子算子全部改造完成后再切换 | **选 A**（最快切断双层翻译税，且不阻塞各子仓库节奏） | KubePort & 算子团队 | **已定：B** |
+| **D3：`DevBox` 合成访问地址消费方式** | A. `kp-controller` 将 SSH/HTTP/gRPC endpoints 写入 `DevBox` annotation（`kubeport.scclabs.dev/endpoints`），平台直读 CR<br>B. 仅在瘦 `kp-apiserver` 保留 `GET .../devboxes/{name}:endpoints` 只读端点 | **选 A**（让内部平台对单资源详情只需 Watch `DevBox` CR 即可拿全信息；B 可作为补充） | 内部平台 & DevBox 团队 | **已定：写入 `DevBox.status.endpoints`** |
+| **D4：旧 CRUD 聚合接口的弃用观察窗口期** | A. 2 周零流量后下线（Phase 3 删除）<br>B. 1 个完整发版周期（约 4 周）零流量后下线 | **选 A（连续 2 周审计零写流量后下线）**，配合 `Deprecation` 响应头提醒 | 内部平台 & KubePort 团队 | **已定：A** |
+
+### 7.1 决策记录（2026-11-30）
+
+- **D1 = B（瘦网关白名单反代）**。`kp-apiserver` 增加可选的原生 Kubernetes 路径透传，默认关闭
+  （`--enable-k8s-proxy` / `KP_APISERVER_ENABLE_K8S_PROXY=1`）。它只做三件事：认证与命名空间隔离、
+  GVR/动词白名单、审计注解注入；**不做任何字段翻译**，请求体与响应体按字节透传。白名单以
+  `contracts/crds/manifest.yaml` 为基线，并由 `test/boundary` 强制审查：新增 CRD 必须显式归类为
+  “可写 / 只读 / 不暴露”，否则测试失败。`secrets`、`pods`、`nodes`、RBAC、`namespaces` 永久拒绝；
+  集群级资源（`Workspace`、`InstanceType`、`ResourcePool`、`ImagePrewarm` 等）仅 `IsClusterAdmin` 可读写；
+  命名空间级资源必须显式出现在路径中且通过 `Principal.AllowsNamespace`，不支持跨 Namespace 列表。
+- **D2 = B（等待算子改造）**。Phase 1 的 `cmd/kp-controller`、Webhook 与伴生投影迁移**暂不实施**；
+  在 10 个子算子原生支持 `instanceTypeRef`、`modelMounts` 等能力之前，保留现有 Domain 编排路径
+  作为唯一写通道。D1 的反代先服务于“已原生支持”的字段，未支持字段由平台继续走 Domain API。
+- **D3 = `DevBox.status.endpoints`**。DevBox 算子负责把公开访问地址写入 CR `status.endpoints`
+  （`{ssh, ports: {name: url}}`）；`kp-apiserver` 只读消费并做前向兼容合并——CR 中存在的键覆盖
+  网关合成值，缺失的键继续由网关合成（过渡期不破坏现有返回值）。该字段需要 DevBox 子项目升级
+  CRD，见 7.2。
+- **D4 = A（连续 2 周零写流量）**。Phase 3 删除旧 CRUD 前，至少连续 14 天审计写流量为零；
+  删除顺序为先加 `Deprecation`/`Sunset` 响应头与审计日志，再移除路由。
+
+### 7.2 DevBox `status.endpoints` 契约（D3，需 DevBox 子项目实现）
+
+```yaml
+status:
+  endpoints:
+    ssh: "root@<host>:<port>"              # 与现有 SSHCommand 解析格式一致
+    ports:
+      web: "https://<host>:<port>"
+      api: "grpcs://<host>:<port>"
+```
+
+- `endpoints` 为 `map[string]any`，新增键前向兼容；网关未知键原样透传。
+- `ssh` 必须可由现有 `SSHTargetCommand` 解析，格式为 `[user@]host[:port]`（不带 `ssh://` 前缀）。
+- 算子可选写入 `status.endpoints`；未写入时网关维持现有 SSHRoute/Gateway 合成逻辑。
+- DevBox 子项目发布包含该字段的新 Chart 后，执行 `make sync-crds` 固化契约，并补齐
+  `contracts/crds/devbox/devboxes.devbox.scclabs.dev.yaml` 中 `status.endpoints` 的 Schema。

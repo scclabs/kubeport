@@ -196,20 +196,17 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_volume_manage",
-			Description: "List StorageClasses, create/list/get/update/soft-trash/purge/restore/expand/diagnose namespace volumes (syncing FileServer/default automatically).",
+			Description: "List StorageClasses, create/list/get/soft-trash/purge/restore/expand/diagnose namespace volumes (syncing FileServer/default automatically).",
 			InputSchema: objSchema(map[string]any{
-				"action":             enumProp("classes", "create", "list", "get", "update", "trash", "restore", "expand", "diagnose"),
+				"action":             enumProp("classes", "create", "list", "get", "trash", "restore", "expand", "diagnose"),
 				"namespace":          strProp("target namespace"),
-				"name":               strProp("volume name or StorageClass name for action=classes"),
+				"name":               strProp("volume name, or StorageClass name for action=classes"),
 				"size":               strProp("storage size for create/expand (e.g. 50Gi)"),
-				"storageClass":       strProp("optional StorageClass from action=classes"),
+				"storageClass":       strProp("optional StorageClass"),
 				"accessMode":         enumProp("ReadWriteMany", "ReadWriteOnce", "ReadOnlyMany"),
 				"exposeInFileServer": map[string]any{"type": "boolean"},
-				"displayName":        strProp("for action=update: human-friendly name"),
-				"description":        strProp("for action=update: free-form description"),
 				"state":              enumProp("active", "trashed", "all"),
 				"purge":              map[string]any{"type": "boolean", "description": "for trash action: hard delete immediately"},
-				"force":              map[string]any{"type": "boolean", "description": "for trash action: proceed despite stopped workloads still referencing the volume"},
 			}, "action"),
 		},
 		{
@@ -457,39 +454,11 @@ func callVolumeManage(ctx context.Context, cl *apiclient.Client, args map[string
 		if exp, ok := args["exposeInFileServer"].(bool); ok {
 			body["exposeInFileServer"] = exp
 		}
-		if v := strArg(args, "displayName"); v != "" {
-			body["displayName"] = v
-		}
-		if v := strArg(args, "description"); v != "" {
-			body["description"] = v
-		}
 		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "volumes"), body)
-	case "update":
-		body := map[string]any{}
-		if v, ok := args["displayName"].(string); ok {
-			body["displayName"] = v
-		}
-		if v, ok := args["description"].(string); ok {
-			body["description"] = v
-		}
-		if exp, ok := args["exposeInFileServer"].(bool); ok {
-			body["exposeInFileServer"] = exp
-		}
-		if len(body) == 0 {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "update requires displayName, description, or exposeInFileServer"}
-		}
-		return doJSON(ctx, cl, http.MethodPatch, cl.NamespacedPath(true, "volumes", vName), body)
 	case "trash":
 		p := cl.NamespacedPath(true, "volumes", vName)
 		if purge, _ := args["purge"].(bool); purge {
 			p += "?purge=true"
-		}
-		if force, _ := args["force"].(bool); force {
-			if strings.Contains(p, "?") {
-				p += "&force=true"
-			} else {
-				p += "?force=true"
-			}
 		}
 		return doJSON(ctx, cl, http.MethodDelete, p, nil)
 	case "restore":

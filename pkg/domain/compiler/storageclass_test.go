@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
-	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 func storageClassObj(name, provisioner string, annotations map[string]any) unstructured.Unstructured {
@@ -37,161 +36,106 @@ func storageClassObj(name, provisioner string, annotations map[string]any) unstr
 	}}
 }
 
-func TestBuildStorageClassCatalogAutoWithPolicyAndAnnotations(t *testing.T) {
+func TestBuildStorageClassCatalogAutoDiscoversAll(t *testing.T) {
 	raw := []unstructured.Unstructured{
 		storageClassObj("ceph-fs", "cephfs.csi.ceph.com", nil),
 		storageClassObj("block-nvme", "rbd.csi.ceph.com", map[string]any{
 			"storageclass.kubernetes.io/is-default-class": "true",
-			wellknown.AnnotationStorageClassDisplayName:   "NVMe Block",
-			wellknown.AnnotationStorageClassAccessModes:   "ReadWriteOnce",
-			wellknown.AnnotationStorageClassUsableFor:     "data,rootdisk",
-			wellknown.AnnotationStorageClassTier:          "block-nvme",
-		}),
-		storageClassObj("csi-internal", "csi.internal", nil),
-		storageClassObj("disabled-class", "csi.internal", map[string]any{
-			wellknown.AnnotationStorageClassEnabled: "false",
 		}),
 	}
-	cfg := &domainv1.StorageCatalogConfig{
-		Mode:    "auto",
-		Exclude: []string{"*-internal"},
-		Classes: []domainv1.StorageClassPolicy{{
-			Name:          "ceph-fs",
-			DisplayName:   "Shared Filesystem",
-			Description:   "RWX shared data",
-			MinSize:       "1Gi",
-			MaxSize:       "10Ti",
-			DefaultShared: true,
-		}},
+	catalog := BuildStorageClassCatalog(raw, nil, "", "")
+	if len(catalog) != 2 || catalog[0].Name != "block-nvme" || catalog[1].Name != "ceph-fs" {
+		t.Fatalf("catalog = %+v, want sorted [block-nvme ceph-fs]", catalog)
 	}
-	catalog := BuildStorageClassCatalog(raw, cfg, "block-nvme", "")
-	if len(catalog) != 2 {
-		t.Fatalf("catalog size = %d, want 2: %+v", len(catalog), catalog)
+	block, _ := FindStorageClass(catalog, "block-nvme")
+	if block.DisplayName != "block-nvme" || block.DefaultAccessMode != "ReadWriteOnce" || !block.IsDefault {
+		t.Fatalf("block class = %+v", block)
 	}
-	shared, ok := FindStorageClass(catalog, "ceph-fs")
-	if !ok {
-		t.Fatal("ceph-fs missing from catalog")
+	shared, _ := FindStorageClass(catalog, "ceph-fs")
+	if shared.DefaultAccessMode != "ReadWriteMany" || !StorageClassSupportsMode(&shared, "ReadOnlyMany") {
+		t.Fatalf("ceph-fs modes = %v", shared.SupportedAccessModes)
 	}
-	if shared.DefaultAccessMode != "ReadWriteMany" || !StorageClassSupportsMode(&shared, "ReadWriteMany") {
-		t.Fatalf("ceph-fs access modes = %v, want ReadWriteMany", shared.SupportedAccessModes)
-	}
-	if shared.DisplayName != "Shared Filesystem" || shared.MinSize != "1Gi" || shared.MaxSize != "10Ti" {
-		t.Fatalf("policy overlay not applied: %+v", shared)
-	}
-	if !shared.IsDefaultShared || shared.IsDefaultBlock {
-		t.Fatalf("ceph-fs defaults = shared:%v block:%v", shared.IsDefaultShared, shared.IsDefaultBlock)
-	}
-	if shared.Tier != "shared-fs" {
-		t.Fatalf("ceph-fs tier = %q, want shared-fs", shared.Tier)
-	}
-
-	block, ok := FindStorageClass(catalog, "block-nvme")
-	if !ok {
-		t.Fatal("block-nvme missing from catalog")
-	}
-	if block.DefaultAccessMode != "ReadWriteOnce" || !StorageClassSupportsMode(&block, "ReadWriteOnce") {
-		t.Fatalf("block-nvme access modes = %v", block.SupportedAccessModes)
-	}
-	if block.DisplayName != "NVMe Block" || block.Tier != "block-nvme" {
-		t.Fatalf("annotation overlay not applied: %+v", block)
-	}
-	if !block.IsDefaultBlock {
-		t.Fatal("block-nvme should be the default block class")
-	}
-	if !containsFold(block.UsableFor, "rootdisk") {
-		t.Fatalf("block-nvme usableFor = %v, want rootdisk", block.UsableFor)
+	if shared.IsDefault || shared.IsDefaultShared {
+		t.Fatalf("ceph-fs should not be a default without configuration: %+v", shared)
 	}
 }
 
-func TestBuildStorageClassCatalogAllowlist(t *testing.T) {
+func TestBuildStorageClassCatalogAllowlistOverrides(t *testing.T) {
 	raw := []unstructured.Unstructured{
 		storageClassObj("ceph-fs", "cephfs.csi.ceph.com", nil),
 		storageClassObj("block-nvme", "rbd.csi.ceph.com", nil),
 		storageClassObj("other", "csi.other", nil),
 	}
 	cfg := &domainv1.StorageCatalogConfig{
-		Mode: "allowlist",
-		Classes: []domainv1.StorageClassPolicy{
-			{Name: "other"},         // declared but actually exists -> include
-			{Name: "missing-class"}, // declared but absent -> skip
-			{Name: "ceph-fs"},       // included
-			{Name: "block-nvme", DefaultBlock: true},
+		Classes: []domainv1.StorageClassOption{
+			{Name: "ceph-fs", DisplayName: "Shared Filesystem"},
+			{Name: "missing-class"},
+			{Name: "block-nvme", AccessModes: []string{"ReadWriteOnce"}},
 		},
 	}
-	catalog := BuildStorageClassCatalog(raw, cfg, "", "")
-	names := make([]string, 0, len(catalog))
-	for _, c := range catalog {
-		names = append(names, c.Name)
+	catalog := BuildStorageClassCatalog(raw, cfg, "block-nvme", "ceph-fs")
+	if len(catalog) != 2 || catalog[0].Name != "ceph-fs" || catalog[1].Name != "block-nvme" {
+		t.Fatalf("allowlist catalog = %+v, want [ceph-fs block-nvme]", catalog)
 	}
-	if len(catalog) != 3 || names[0] != "other" || names[1] != "ceph-fs" || names[2] != "block-nvme" {
-		t.Fatalf("allowlist catalog = %v, want [other ceph-fs block-nvme]", names)
+	if catalog[0].DisplayName != "Shared Filesystem" || !catalog[0].IsDefaultShared {
+		t.Fatalf("shared override = %+v", catalog[0])
 	}
-	if !catalog[2].IsDefaultBlock {
-		t.Fatalf("block-nvme should be default block: %+v", catalog[2])
+	if !catalog[1].IsDefault || catalog[1].DefaultAccessMode != "ReadWriteOnce" {
+		t.Fatalf("block default = %+v", catalog[1])
 	}
 }
 
-func TestValidateVolumeRequest(t *testing.T) {
+func TestCompileVolumePVCValidatesStorageClass(t *testing.T) {
 	classes := []domainv1.StorageClassView{
-		{
-			Name:                 "ceph-fs",
-			SupportedAccessModes: []string{"ReadWriteMany", "ReadOnlyMany"},
-			DefaultAccessMode:    "ReadWriteMany",
-			UsableFor:            []string{"data", "modelcache"},
-			MinSize:              "1Gi",
-			MaxSize:              "10Ti",
-			AllowVolumeExpansion: true,
-		},
-		{
-			Name:                 "block-nvme",
-			SupportedAccessModes: []string{"ReadWriteOnce"},
-			DefaultAccessMode:    "ReadWriteOnce",
-			UsableFor:            []string{"data", "rootdisk"},
-		},
+		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany"},
+		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce"},
 	}
+	defaults := &domainv1.PlatformDefaults{StorageClass: "block-nvme", SharedStorageClass: "ceph-fs"}
 	base := domainv1.VolumeCreateRequest{Name: "v", Size: "100Gi"}
 
 	unknown := base
 	unknown.StorageClass = "nope"
-	assertStorageCode(t, ValidateVolumeRequest(&unknown, classes), "STORAGE_CLASS_NOT_FOUND", false)
+	_, err := CompileVolumePVC("team-a", &unknown, defaults, classes, "")
+	assertStorageCode(t, err, "STORAGE_CLASS_NOT_FOUND", false)
 
 	badMode := base
 	badMode.StorageClass = "block-nvme"
 	badMode.AccessMode = "ReadWriteMany"
-	assertStorageCode(t, ValidateVolumeRequest(&badMode, classes), "STORAGE_ACCESS_MODE_UNSUPPORTED", false)
+	_, err = CompileVolumePVC("team-a", &badMode, defaults, classes, "")
+	assertStorageCode(t, err, "STORAGE_ACCESS_MODE_UNSUPPORTED", false)
 
 	exposed := base
 	exposed.StorageClass = "block-nvme"
+	exposed.AccessMode = "ReadWriteOnce"
 	yes := true
 	exposed.ExposeInFileServer = &yes
-	assertStorageCode(t, ValidateVolumeRequest(&exposed, classes), "VOLUME_RWO_NOT_SHAREABLE", true)
-
-	tooSmall := base
-	tooSmall.StorageClass = "ceph-fs"
-	tooSmall.Size = "512Mi"
-	assertStorageCode(t, ValidateVolumeRequest(&tooSmall, classes), "VOLUME_SIZE_OUT_OF_RANGE", false)
-
-	tooLarge := base
-	tooLarge.StorageClass = "ceph-fs"
-	tooLarge.Size = "20Ti"
-	assertStorageCode(t, ValidateVolumeRequest(&tooLarge, classes), "VOLUME_SIZE_OUT_OF_RANGE", false)
-
-	valid := base
-	valid.StorageClass = "ceph-fs"
-	if err := ValidateVolumeRequest(&valid, classes); err != nil {
-		t.Fatalf("valid request rejected: %v", err)
-	}
+	_, err = CompileVolumePVC("team-a", &exposed, defaults, classes, "")
+	assertStorageCode(t, err, "VOLUME_RWO_NOT_SHAREABLE", true)
 
 	noRWX := []domainv1.StorageClassView{classes[1]}
 	rwx := base
 	rwx.AccessMode = "ReadWriteMany"
-	assertStorageCode(t, ValidateVolumeRequest(&rwx, noRWX), "STORAGE_CLASS_RWX_UNAVAILABLE", false)
+	_, err = CompileVolumePVC("team-a", &rwx, defaults, noRWX, "")
+	assertStorageCode(t, err, "STORAGE_CLASS_RWX_UNAVAILABLE", false)
+
+	pvc, err := CompileVolumePVC("team-a", &base, defaults, classes, "alice")
+	if err != nil {
+		t.Fatalf("default volume rejected: %v", err)
+	}
+	sc, _, _ := unstructured.NestedString(pvc.Object, "spec", "storageClassName")
+	if sc != "ceph-fs" {
+		t.Fatalf("storageClassName = %q, want shared default ceph-fs", sc)
+	}
+	modes, _, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes")
+	if len(modes) != 1 || modes[0] != "ReadWriteMany" {
+		t.Fatalf("accessModes = %v, want ReadWriteMany", modes)
+	}
 }
 
 func TestValidateDevBoxRootDisk(t *testing.T) {
 	classes := []domainv1.StorageClassView{
-		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany", UsableFor: []string{"data", "modelcache"}},
-		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce", UsableFor: []string{"data", "rootdisk"}},
+		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany"},
+		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce"},
 	}
 	req := domainv1.DevBoxCreateRequest{Name: "box", Image: "img", RootDisk: &domainv1.DevBoxRootDiskSpec{StorageClassName: "block-nvme", Size: "50Gi"}}
 	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
@@ -202,7 +146,9 @@ func TestValidateDevBoxRootDisk(t *testing.T) {
 	req.RootDisk.StorageClassName = "missing"
 	assertStorageCode(t, ValidateDevBoxRootDisk(&req, nil, classes), "STORAGE_CLASS_NOT_FOUND", false)
 	req.RootDisk.StorageClassName = ""
-	assertStorageCode(t, ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{StorageClass: "ceph-fs"}, classes), "STORAGE_CLASS_UNUSABLE", false)
+	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
+		t.Fatalf("default root disk rejected: %v", err)
+	}
 }
 
 func TestFilterStorageClassesForNamespace(t *testing.T) {

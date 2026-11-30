@@ -10,7 +10,7 @@ metadata:
   name: {{ $apiName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -18,7 +18,7 @@ kind: ClusterRole
 metadata:
   name: {{ $apiName }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 rules:
   {{- if and .Values.api.rbac .Values.api.rbac.allowedAPIGroups }}
@@ -66,7 +66,7 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ $apiName }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -83,7 +83,7 @@ metadata:
   name: {{ $apiName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 spec:
   {{- if and (gt (int .Values.api.replicas) 1) (not (and .Values.api.sts .Values.api.sts.signingKeySecret)) }}
@@ -113,7 +113,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: apiserver
-          image: {{ include "kp-cluster.image" (dict "Values" .Values "Chart" .Chart "name" "kp-apiserver" "tag" .Values.api.imageTag) }}
+          image: {{ include "kubeport.image" (dict "Values" .Values "Chart" .Chart "tag" .Values.api.imageTag) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --cluster-name={{ .Values.api.clusterName | default .Release.Name }}
@@ -197,7 +197,7 @@ metadata:
   name: {{ $apiName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 spec:
   type: {{ .Values.api.service.type }}
@@ -217,7 +217,7 @@ metadata:
   name: {{ $apiName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
+    {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
   {{- with .Values.api.gateway.annotations }}
   annotations:

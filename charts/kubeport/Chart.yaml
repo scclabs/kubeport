@@ -13,15 +13,15 @@
 # limitations under the License.
 
 apiVersion: v2
-name: kp-cluster
+name: kubeport
 description: |
   KubePort 单集群伞状 Helm Chart：包含无状态 REST API 网关（kp-apiserver）与
   内嵌 OpenAPI 3.1 Inspector，并聚合全套 10 个可独立开关的云原生 AI 算力生态
   Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
   modelhub、metering、trainjob、infersvc）。
 type: application
-version: 0.2.3
-appVersion: "0.2.3"
+version: 0.2.4
+appVersion: "0.2.4"
 keywords:
   - kubernetes
   - apiserver

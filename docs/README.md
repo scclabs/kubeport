@@ -1,6 +1,6 @@
 # KubePort 文档索引
 
-本目录包含无状态 `kp-apiserver` API 网关、`kpctl` CLI / MCP 客户端以及 `charts/kp-cluster` Helm Chart 的全部架构、设计与操作指南：
+本目录包含无状态 `kp-apiserver` API 网关、`kpctl` CLI / MCP 客户端以及 `charts/kubeport` Helm Chart 的全部架构、设计与操作指南：
 
 - 架构设计
   - [系统架构总览](./architecture/overview.md)

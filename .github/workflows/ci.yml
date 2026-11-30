@@ -1,4 +1,4 @@
-# Continuous integration: prove stateless kp-apiserver, kpctl, and charts/kp-cluster
+# Continuous integration: prove stateless kp-apiserver, kpctl, and charts/kubeport
 # build, pass unit/boundary tests, lint cleanly, and render valid Helm manifests.
 name: ci
 
@@ -65,8 +65,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: build chart dependencies, lint and render kp-cluster chart
+      - name: build chart dependencies, lint and render kubeport chart
         run: |
-          helm dependency build charts/kp-cluster
-          helm lint charts/kp-cluster
-          helm template kp charts/kp-cluster -n kubeport-system >/dev/null
+          helm dependency build charts/kubeport
+          helm lint charts/kubeport
+          helm template kp charts/kubeport -n kubeport-system >/dev/null

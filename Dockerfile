@@ -1,6 +1,6 @@
 # Multi-stage pure-Go build for kubeport stateless gateway & CLI binaries:
 #   kp-apiserver | kpctl
-# Example: docker build --build-arg BIN=kp-apiserver -t ghcr.io/scclabs/kubeport/kp-apiserver:latest .
+# Example: docker build --build-arg BIN=kp-apiserver -t ghcr.io/scclabs/kubeport:latest .
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64

@@ -60,6 +60,15 @@ make lint       # 运行 golangci-lint（含 depguard、gocritic 等规则）
 helm dependency build charts/kubeport && helm lint charts/kubeport && helm template kp charts/kubeport >/dev/null
 ```
 
+本地热加载开发：
+
+```bash
+make watch-api  # air 监听 .go/.mod/.sum：Go 变更自动重建；inspector.html 由磁盘直读，浏览器经 /__dev/inspector-meta 轮询自动刷新
+curl -s 127.0.0.1:8080/v1/version   # commit 字段即二进制对应的 git 版本，与 git rev-parse --short HEAD 不一致说明仍在跑旧进程
+```
+
+`.air.apiserver.toml` 通过 `hack/dev-build-apiserver.sh` 构建：注入 `pkg/version` 版本信息，并在 `git pull`/切分支与编译发生竞态时自动重试，避免 air 静默地持续运行半切换源码树产出的旧二进制。
+
 ## 核心开发约定
 
 - **领域优先 REST 与管理员 `/v1/raw` 边界**：常规业务通过 `/v1/namespaces/{namespace}/...` 领域路由编排（`/v1/workspaces/{workspace}/...` 兼容映射）；动态 CRD 透传 `/v1/raw/...` 仅对集群管理员（`IsClusterAdmin()`）开放，受限租户调用返回 `403 FORBIDDEN_RAW_ACCESS`。

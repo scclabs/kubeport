@@ -39,4 +39,4 @@
 
 - 工作负载的 `:logs`、`:exec` 与 `:diagnose` 支持 `?pod=`、`?rank=`、`?replica=` 定位底层具体 Pod。
 - DevBox 的 SSH 公钥仅随创建请求的 `ssh.authorizedKeys` 传入，网关不维护独立的公钥目录；`kpctl devbox create` 未指定 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`，网关同步合并 `sshgw-identity` 平台公钥以支持 SSH 网关登录。
-- DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露。
+- DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这两个已移除字段会返回 `400` 而不是静默丢弃。

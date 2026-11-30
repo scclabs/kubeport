@@ -23,6 +23,7 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
@@ -38,9 +39,11 @@ func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version": Version,
-		"brand":   s.brandName(),
-		"cluster": s.cfg.ClusterName,
+		"version":   Version,
+		"commit":    version.Commit,
+		"buildDate": version.BuildDate,
+		"brand":     s.brandName(),
+		"cluster":   s.cfg.ClusterName,
 	})
 }
 

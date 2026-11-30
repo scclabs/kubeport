@@ -325,3 +325,34 @@ func postJSONStatus(t *testing.T, srv *httptest.Server, path, secret string, pay
 	}
 	return resp.StatusCode, body
 }
+
+func TestV1VersionEndpointReportsBuildIdentity(t *testing.T) {
+	s := newStandaloneTestServer(t, "http://127.0.0.1:1")
+	srv := newTestHTTPServer(t, s)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/version", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("version status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Version   string `json:"version"`
+		Commit    string `json:"commit"`
+		BuildDate string `json:"buildDate"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode version: %v", err)
+	}
+	// Dev and release builds must both identify themselves; a missing field is
+	// what makes a stale `make watch-api` binary indistinguishable from HEAD.
+	if body.Version == "" || body.Commit == "" || body.BuildDate == "" {
+		t.Fatalf("version response missing build identity: %+v", body)
+	}
+}

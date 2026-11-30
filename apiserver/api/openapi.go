@@ -175,10 +175,17 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 			groupTag = "core/v1"
 		}
 		tagGroups[groupTag] = append(tagGroups[groupTag], k.Kind)
-		tags = append(tags, map[string]any{
+		tagObj := map[string]any{
 			"name":        k.Kind,
 			"description": scopeLabel + " resource (`" + k.APIVersion() + "`, plural `" + k.Plural + "`).",
-		})
+			"x-scope":     scopeLabel,
+			"x-group":     k.APIVersion(),
+			"x-plural":    k.Plural,
+		}
+		if len(k.Aliases) > 0 {
+			tagObj["x-aliases"] = k.Aliases
+		}
+		tags = append(tags, tagObj)
 	}
 
 	paths["/healthz"] = map[string]any{"get": operation("System", "Liveness probe", nil, map[string]any{"200": jsonResponse("ok", map[string]any{"type": "object"})})}
@@ -199,8 +206,8 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 	}
 	paths["/v1/kinds"] = map[string]any{"get": operation("System", "List discovered & built-in kinds", nil, map[string]any{"200": jsonResponse("kind list", map[string]any{"type": "object"})})}
 	paths["/v1/openapi.json"] = map[string]any{"get": operation("System", "Dynamic OpenAPI 3.1 document", nil, map[string]any{"200": jsonResponse("OpenAPI 3.1 JSON", map[string]any{"type": "object"})})}
-	paths["/v1/overview"] = map[string]any{"get": operation("Cluster", "Cluster overview & discovered resource groups", []any{queryParam("namespace", "optional namespace filter")}, map[string]any{"200": jsonResponse("overview", map[string]any{"type": "object"})})}
-	paths["/v1/namespaces/{namespace}/overview"] = map[string]any{"get": operation("Cluster", "Namespace resource summary", []any{namespacePathParam()}, map[string]any{"200": jsonResponse("namespace overview", map[string]any{"type": "object"})})}
+	paths["/v1/overview"] = map[string]any{"get": operation("Overview", "Cluster overview & discovered resource groups", []any{queryParam("namespace", "optional namespace filter")}, map[string]any{"200": jsonResponse("overview", map[string]any{"type": "object"})})}
+	paths["/v1/namespaces/{namespace}/overview"] = map[string]any{"get": operation("Overview", "Namespace resource summary", []any{namespacePathParam()}, map[string]any{"200": jsonResponse("namespace overview", map[string]any{"type": "object"})})}
 	paths["/v1/apply"] = map[string]any{
 		"post": operationWithDescAndExample("Apply", "Server-Side Apply", "Declaratively apply single or multi-document YAML/JSON manifests.",
 			"Resolves kinds dynamically against cluster discovery, strips status/managedFields, and checks namespace authorization.",
@@ -269,7 +276,7 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 	}
 
 	tags = append(tags,
-		map[string]any{"name": "Cluster", "description": "Single-cluster & namespace overview endpoints"},
+		map[string]any{"name": "Overview", "description": "Single-cluster & namespace overview endpoints"},
 		map[string]any{"name": "Auth", "description": "Identity, STS token minting, JWKS, and edge auth verification"},
 		map[string]any{"name": "Apply", "description": "Multi-document YAML/JSON Server-Side Apply"},
 		map[string]any{"name": "System", "description": "Discovery, OpenAPI, version, and health endpoints"},
@@ -279,9 +286,15 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 	for g := range tagGroups {
 		groupNames = append(groupNames, g)
 	}
-	sort.Strings(groupNames)
+	sort.Slice(groupNames, func(i, j int) bool {
+		ti, tj := groupSortTier(groupNames[i]), groupSortTier(groupNames[j])
+		if ti != tj {
+			return ti < tj
+		}
+		return groupNames[i] < groupNames[j]
+	})
 	xTagGroups := make([]map[string]any, 0, len(groupNames)+1)
-	xTagGroups = append(xTagGroups, map[string]any{"name": "Platform", "tags": []string{"Cluster", "Auth", "Apply", "System"}})
+	xTagGroups = append(xTagGroups, map[string]any{"name": "Platform", "tags": []string{"Overview", "Auth", "Apply", "System"}})
 	for _, g := range groupNames {
 		tList := tagGroups[g]
 		sort.Strings(tList)
@@ -317,6 +330,17 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 	}
 }
 
+func groupSortTier(group string) int {
+	switch {
+	case group == "core/v1":
+		return 0
+	case strings.HasSuffix(group, ".scclabs.dev"):
+		return 1
+	default:
+		return 2
+	}
+}
+
 func componentSchemaForKind(k *kinds.Kind, entry *schema.SchemaEntry) map[string]any {
 	metadataSchema := map[string]any{
 		"type": "object",
@@ -335,10 +359,14 @@ func componentSchemaForKind(k *kinds.Kind, entry *schema.SchemaEntry) map[string
 			if _, hasMeta := cloned["metadata"]; !hasMeta {
 				cloned["metadata"] = metadataSchema
 			}
-			return map[string]any{
+			out := map[string]any{
 				"type":       "object",
 				"properties": cloned,
 			}
+			if entry.Example != nil {
+				out["example"] = entry.Example
+			}
+			return out
 		}
 	}
 
@@ -359,7 +387,7 @@ func componentSchemaForKind(k *kinds.Kind, entry *schema.SchemaEntry) map[string
 		specSchema["required"] = requiredSpec
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"apiVersion": map[string]any{"type": "string", "example": k.APIVersion()},
@@ -369,6 +397,10 @@ func componentSchemaForKind(k *kinds.Kind, entry *schema.SchemaEntry) map[string
 			"status":     map[string]any{"type": "object", "additionalProperties": true},
 		},
 	}
+	if entry != nil && entry.Example != nil {
+		out["example"] = entry.Example
+	}
+	return out
 }
 
 func operation(tag, summary string, params []any, responses map[string]any) map[string]any {

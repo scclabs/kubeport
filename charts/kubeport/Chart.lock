@@ -25,9 +25,9 @@ dependencies:
   version: 0.2.0
 - name: trainjob
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.1
+  version: 0.2.2
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
   version: 0.1.1
-digest: sha256:78b792d9af4e208c204dd0c43b0a620e36bddd1c608168de3e3e45f88f07ffcb
-generated: "2026-11-30T17:24:34.674608+08:00"
+digest: sha256:94cbc420bacf5ee2e3911f57444ef897360872ca539804fd0723b0c59d133c05
+generated: "2026-11-30T17:41:55.473509+08:00"

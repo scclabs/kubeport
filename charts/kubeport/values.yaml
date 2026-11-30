@@ -55,21 +55,28 @@ api:
   #     displayName: NVMe 块存储
   #     accessModes: [ReadWriteOnce]
   storageClasses: []
-  # DevBox 北向组装：kp-apiserver 按集群能力投射 SSHRoute 与 HTTPRoute/GRPCRoute
-  # （无 Gateway API 时回退 Ingress），并在读取时实时合成外部访问地址。
+  # DevBox 北向组装：kp-apiserver 按集群能力投射 SSHRoute 与 Gateway API
+  # HTTPRoute/GRPCRoute，并在读取时实时合成外部访问地址。
   devbox:
     # SSH 网关 <namespace>/<name>；留空时自动发现集群中的第一个 SSHGateway。
     sshGateway: ""
-    # auto | gateway-api | ingress | disabled
-    httpMode: auto
-    # Gateway API 父网关 <namespace>/<name>；留空时复用 api.gateway 的父网关。
-    httpParentRef: ""
-    # Ingress 模式类名；留空时使用平台 ingress.className。
-    ingressClass: ""
-    # 公共访问域名后缀；留空时使用平台 ingress.domain。
-    domain: ""
-    # 外部 HTTPS 端口；0 表示使用平台 ingress.port，仍为空时按 443。
-    publicHttpsPort: 0
+    # rootDisk 默认 StorageClass；留空时使用集群默认 StorageClass。
+    rootDiskStorageClass: ""
+    # rootDisk 默认容量；留空时使用 InstanceType 系统盘，最后按 50Gi。
+    defaultRootDiskSize: ""
+    http:
+      # 为 DevBox 的 access.ports 投射 Gateway API HTTPRoute/GRPCRoute。
+      enabled: true
+      # 父 Gateway <namespace>/<name>；留空时复用 api.gateway 的父网关。
+      parentRef: ""
+      # 可选：父 Gateway 监听器 sectionName。
+      sectionName: ""
+      # 公共访问域名后缀；留空时使用平台 gateway.domain 或 ingress.domain。
+      domain: ""
+      # 合成 URL 的协议：https（TLS 监听器）或 http（明文监听器）。
+      scheme: https
+      # 外部端口；0 表示使用平台 gateway.port、ingress.port，最后按 443（http 为 80）。
+      publicHttpsPort: 0
   # RBAC 采用"领域写 + 只读下游"的最小权限模型，严禁包含 secrets 或
   # rbac.authorization.k8s.io。writeResources 与 writeAPIGroups 共同决定
   # kp-apiserver 通过分权 SSA 实际写入的领域资源；readOnlyAPIGroups 仅授予
@@ -106,6 +113,8 @@ api:
     readOnlyAPIGroups:
       - workspace.scclabs.dev
       - devbox.scclabs.dev
+      - sshgw.scclabs.dev
+      - modelhub.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io

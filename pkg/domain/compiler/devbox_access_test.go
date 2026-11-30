@@ -39,7 +39,6 @@ func accessTestBox() *unstructured.Unstructured {
 					"username":       "root",
 					"authorizedKeys": []any{"ssh-ed25519 AAAAC3Nza user@laptop"},
 				},
-				"jupyter": map[string]any{"enabled": true, "port": int64(8888)},
 				"ports": []any{
 					map[string]any{"name": "tensorboard", "port": int64(6006), "protocol": "HTTP"},
 					map[string]any{"name": "triton", "port": int64(8001), "protocol": "GRPC"},
@@ -122,15 +121,28 @@ func TestDevBoxAuthorizedKeysPatchKeepsUserKeysAcrossRotation(t *testing.T) {
 func TestCompileDevBoxHTTPAccessProjectsPerHostRoutes(t *testing.T) {
 	box := accessTestBox()
 	opts := DevBoxAccessOptions{
-		HTTPMode:            DevBoxHTTPModeGatewayAPI,
+		HTTPEnabled:         true,
 		HTTPParentName:      "default",
 		HTTPParentNamespace: "gateway-system",
+		HTTPSectionName:     "https",
 		Domain:              "dev.example.com",
 		PublicHTTPSPort:     7443,
 	}
-	bundle := CompileDevBoxHTTPAccess(box, &opts, DevBoxHTTPModeGatewayAPI)
-	if len(bundle.HTTPRoutes) != 2 || len(bundle.GRPCRoutes) != 1 || len(bundle.Ingresses) != 0 {
-		t.Fatalf("routes = %d http, %d grpc, %d ingress; want 2/1/0", len(bundle.HTTPRoutes), len(bundle.GRPCRoutes), len(bundle.Ingresses))
+	bundle := CompileDevBoxHTTPAccess(box, &opts)
+	if len(bundle.HTTPRoutes) != 1 || len(bundle.GRPCRoutes) != 1 {
+		t.Fatalf("routes = %d http, %d grpc; want 1/1", len(bundle.HTTPRoutes), len(bundle.GRPCRoutes))
+	}
+	parents, _, _ := unstructured.NestedSlice(bundle.HTTPRoutes[0].Object, "spec", "parentRefs")
+	parent, _ := parents[0].(map[string]any)
+	if parent["sectionName"] != "https" {
+		t.Fatalf("parentRef sectionName = %v, want https", parent["sectionName"])
+	}
+
+	// Disabled HTTP projects nothing even when a domain is configured.
+	off := opts
+	off.HTTPEnabled = false
+	if disabled := CompileDevBoxHTTPAccess(box, &off); len(disabled.HTTPRoutes)+len(disabled.GRPCRoutes) != 0 {
+		t.Fatalf("disabled HTTP still projected routes: %+v", disabled)
 	}
 
 	byName := map[string]*unstructured.Unstructured{}
@@ -153,11 +165,6 @@ func TestCompileDevBoxHTTPAccessProjectsPerHostRoutes(t *testing.T) {
 	}
 	if owners := route.GetOwnerReferences(); len(owners) != 1 || owners[0].Name != "dev" || owners[0].Controller == nil || *owners[0].Controller {
 		t.Fatalf("owner refs = %v", owners)
-	}
-
-	ingress := CompileDevBoxHTTPAccess(box, &opts, DevBoxHTTPModeIngress)
-	if len(ingress.Ingresses) != 2 {
-		t.Fatalf("ingress objects = %d, want one HTTP and one gRPC Ingress", len(ingress.Ingresses))
 	}
 }
 
@@ -188,8 +195,8 @@ func TestProjectDevBoxViewSynthesizesGatewayEndpoints(t *testing.T) {
 	if view.SSHCommand != "ssh team-a-dev@gw.example.com -p 2222" {
 		t.Fatalf("ssh command = %q", view.SSHCommand)
 	}
-	if got := view.Endpoints["jupyter"]; got != "https://jupyter-dev-team-a.dev.example.com:7443/" {
-		t.Fatalf("jupyter endpoint = %v", got)
+	if _, ok := view.Endpoints["jupyter"]; ok {
+		t.Fatalf("DevBox must not synthesize a managed Jupyter endpoint: %+v", view.Endpoints)
 	}
 	ports, _ := view.Endpoints["ports"].(map[string]any)
 	if ports["tensorboard"] != "https://tensorboard-dev-team-a.dev.example.com:7443/" {

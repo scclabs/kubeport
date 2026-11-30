@@ -137,16 +137,16 @@ func TestValidateDevBoxRootDisk(t *testing.T) {
 		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany"},
 		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce"},
 	}
-	req := domainv1.DevBoxCreateRequest{Name: "box", Image: "img", RootDiskStorageClass: "block-nvme", RootDiskSize: "50Gi"}
-	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, classes); err != nil {
+	req := domainv1.DevBoxCreateRequest{Name: "box", Image: "img", RootDisk: &domainv1.DevBoxRootDiskSpec{StorageClassName: "block-nvme", Size: "50Gi"}}
+	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
 		t.Fatalf("valid root disk rejected: %v", err)
 	}
-	req.RootDiskStorageClass = "ceph-fs"
+	req.RootDisk.StorageClassName = "ceph-fs"
 	assertStorageCode(t, ValidateDevBoxRootDisk(&req, nil, classes), "STORAGE_CLASS_UNUSABLE", false)
-	req.RootDiskStorageClass = "missing"
+	req.RootDisk.StorageClassName = "missing"
 	assertStorageCode(t, ValidateDevBoxRootDisk(&req, nil, classes), "STORAGE_CLASS_NOT_FOUND", false)
-	req.RootDiskStorageClass = ""
-	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, classes); err != nil {
+	req.RootDisk.StorageClassName = ""
+	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
 		t.Fatalf("default root disk rejected: %v", err)
 	}
 }

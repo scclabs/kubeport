@@ -491,6 +491,9 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	for _, removed := range []map[string]any{
 		{"modelMounts": []map[string]any{{"modelCache": "qwen", "mountPath": "/models/qwen"}}},
 		{"preemptible": true},
+		{"rootDiskSize": "80Gi"},
+		{"rootDiskStorageClass": "block-nvme"},
+		{"persistWorkspace": false},
 	} {
 		body := map[string]any{"name": "legacy-box", "image": "ubuntu:24.04", "instanceType": "gpu-5090-rdma-1x"}
 		for k, v := range removed {

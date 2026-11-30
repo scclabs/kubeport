@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -40,7 +41,6 @@ import (
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
-	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
@@ -103,20 +103,28 @@ type Config struct {
 	// DevBoxSSHGateway publishes DevBoxes on "<namespace>/<name>" (empty
 	// auto-detects the first installed SSHGateway).
 	DevBoxSSHGateway string
-	// DevBoxHTTPMode selects the HTTP companion projection: auto, gateway-api,
-	// ingress, or disabled.
-	DevBoxHTTPMode string
+	// DevBoxHTTPEnabled projects Gateway API HTTPRoute/GRPCRoute companions for
+	// DevBox custom ports (nil means enabled).
+	DevBoxHTTPEnabled *bool
 	// DevBoxHTTPParentRef is the Gateway API parent gateway "<namespace>/<name>".
 	DevBoxHTTPParentRef string
-	// DevBoxIngressClass is the Ingress class used when HTTPMode falls back to
-	// Ingress (empty uses the platform default).
-	DevBoxIngressClass string
+	// DevBoxHTTPSectionName restricts the parent Gateway listener.
+	DevBoxHTTPSectionName string
 	// DevBoxDomain is the public DNS suffix for DevBox HTTP endpoints (empty
-	// uses the platform ingress domain).
+	// uses the platform gateway or ingress domain).
 	DevBoxDomain string
-	// DevBoxPublicHTTPSPort is the external HTTPS port used in synthesized URLs
-	// (0 uses the platform ingress port, then 443).
+	// DevBoxScheme is the URL scheme used in synthesized DevBox endpoints
+	// (http or https; empty means https).
+	DevBoxScheme string
+	// DevBoxPublicHTTPSPort is the external port used in synthesized URLs
+	// (0 uses the platform gateway port, then the ingress port, then 443/80).
 	DevBoxPublicHTTPSPort int
+	// DevBoxRootDiskStorageClass is the default StorageClass for DevBox root
+	// disks (empty falls back to the cluster default StorageClass).
+	DevBoxRootDiskStorageClass string
+	// DevBoxDefaultRootDiskSize is the default root disk size when the request
+	// omits it and the InstanceType has no system disk (empty uses 50Gi).
+	DevBoxDefaultRootDiskSize string
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -201,13 +209,15 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if cfg.SystemNamespace == "" {
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
-	if cfg.DevBoxHTTPMode == "" {
-		cfg.DevBoxHTTPMode = compiler.DevBoxHTTPModeAuto
-	}
-	switch cfg.DevBoxHTTPMode {
-	case compiler.DevBoxHTTPModeAuto, compiler.DevBoxHTTPModeGatewayAPI, compiler.DevBoxHTTPModeIngress, compiler.DevBoxHTTPModeDisabled:
+	switch strings.ToLower(strings.TrimSpace(cfg.DevBoxScheme)) {
+	case "", "https", "http":
 	default:
-		return nil, fmt.Errorf("apiserver: unsupported DevBoxHTTPMode %q (want auto, gateway-api, ingress, or disabled)", cfg.DevBoxHTTPMode)
+		return nil, fmt.Errorf("apiserver: DevBoxScheme must be http or https, got %q", cfg.DevBoxScheme)
+	}
+	if size := strings.TrimSpace(cfg.DevBoxDefaultRootDiskSize); size != "" {
+		if _, err := resource.ParseQuantity(size); err != nil {
+			return nil, fmt.Errorf("apiserver: DevBoxDefaultRootDiskSize %q is not a valid quantity: %w", size, err)
+		}
 	}
 	for _, ref := range []struct {
 		flag  string
@@ -228,22 +238,25 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	csClient, _ := kubernetes.NewForConfig(localCfg)
 
 	cacheStore := cache.NewStore(&cache.StoreConfig{
-		ClusterName:           cfg.ClusterName,
-		SystemNamespace:       cfg.SystemNamespace,
-		DefaultStorageCls:     cfg.DefaultStorageClass,
-		SharedStorageCls:      cfg.SharedStorageClass,
-		DefaultRegistry:       cfg.DefaultRegistry,
-		DevBoxSSHGateway:      cfg.DevBoxSSHGateway,
-		DevBoxHTTPMode:        cfg.DevBoxHTTPMode,
-		DevBoxHTTPParentRef:   cfg.DevBoxHTTPParentRef,
-		DevBoxIngressClass:    cfg.DevBoxIngressClass,
-		DevBoxDomain:          cfg.DevBoxDomain,
-		DevBoxPublicHTTPSPort: cfg.DevBoxPublicHTTPSPort,
-		EnableVolTrash:        cfg.EnableVolTrash,
-		Kinds:                 kindCat,
-		Dynamic:               dynClient,
-		Clientset:             csClient,
-		Log:                   log,
+		ClusterName:                cfg.ClusterName,
+		SystemNamespace:            cfg.SystemNamespace,
+		DefaultStorageCls:          cfg.DefaultStorageClass,
+		SharedStorageCls:           cfg.SharedStorageClass,
+		DefaultRegistry:            cfg.DefaultRegistry,
+		DevBoxSSHGateway:           cfg.DevBoxSSHGateway,
+		DevBoxHTTPEnabled:          cfg.DevBoxHTTPEnabled,
+		DevBoxHTTPParentRef:        cfg.DevBoxHTTPParentRef,
+		DevBoxHTTPSectionName:      cfg.DevBoxHTTPSectionName,
+		DevBoxDomain:               cfg.DevBoxDomain,
+		DevBoxScheme:               cfg.DevBoxScheme,
+		DevBoxPublicHTTPSPort:      cfg.DevBoxPublicHTTPSPort,
+		DevBoxRootDiskStorageClass: cfg.DevBoxRootDiskStorageClass,
+		DevBoxDefaultRootDiskSize:  cfg.DevBoxDefaultRootDiskSize,
+		EnableVolTrash:             cfg.EnableVolTrash,
+		Kinds:                      kindCat,
+		Dynamic:                    dynClient,
+		Clientset:                  csClient,
+		Log:                        log,
 	})
 
 	rec := reconciler.New(&reconciler.Config{

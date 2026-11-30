@@ -253,9 +253,12 @@ func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv
 	if req == nil || len(classes) == 0 {
 		return nil
 	}
-	sc := strings.TrimSpace(req.RootDiskStorageClass)
+	sc := ""
+	if req.RootDisk != nil {
+		sc = strings.TrimSpace(req.RootDisk.StorageClassName)
+	}
 	if sc == "" && defaults != nil {
-		sc = strings.TrimSpace(defaults.StorageClass)
+		sc = firstNonEmptyString(defaults.DevBoxRootDiskStorageClass, defaults.StorageClass)
 	}
 	if sc == "" {
 		return nil

@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -112,6 +113,11 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if strings.Contains(body, "data-toggle-group") || strings.Contains(body, "grp-head") {
 			t.Fatalf("GET %s still renders a second tree level (group headers)", p)
 		}
+		// The endpoint tree must show the same paths as the detail pane, not an
+		// abbreviated /v1/ns/... form.
+		if strings.Contains(body, "/v1/ns/{ns}/") || strings.Contains(body, "/v1/ws/{ws}/") {
+			t.Fatalf("GET %s abbreviates endpoint paths instead of showing /v1/namespaces/...", p)
+		}
 		// Namespace parameters must stay bound to the top-bar picker instead of
 		// being a second, independent value.
 		if !strings.Contains(body, "onNamespaceParamInput") || !strings.Contains(body, "syncNamespaceParamInputs") {
@@ -207,6 +213,35 @@ func TestInspectorLiveDiskHotReload(t *testing.T) {
 	}
 	if meta2.BootID != meta1.BootID {
 		t.Fatalf("bootId changed without restart: %s -> %s", meta1.BootID, meta2.BootID)
+	}
+}
+
+func TestInspectorDevMetaIsNotAccessLogged(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "inspector.html")
+	page := `<!doctype html><html lang="en" data-dev-reload="1"><body>Single-Cluster API OpenAPI Explorer</body></html>`
+	if err := os.WriteFile(file, []byte(page), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	rt := baseTestRoutes()
+	rt.InspectorFile = file
+	h := New(rt, log).Handler()
+
+	if code, _, _ := doGet(t, h, "/__dev/inspector-meta"); code != http.StatusOK {
+		t.Fatalf("GET /__dev/inspector-meta = %d, want 200", code)
+	}
+	if strings.Contains(buf.String(), "__dev") {
+		t.Fatalf("dev poller requests must not be access-logged, got: %s", buf.String())
+	}
+
+	buf.Reset()
+	if code, _, _ := doGet(t, h, "/v1/version"); code != http.StatusOK {
+		t.Fatalf("GET /v1/version = %d, want 200", code)
+	}
+	if !strings.Contains(buf.String(), "/v1/version") {
+		t.Fatalf("regular requests must still be access-logged, got: %s", buf.String())
 	}
 }
 

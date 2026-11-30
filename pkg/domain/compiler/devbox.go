@@ -55,7 +55,14 @@ func CompileDevBox(
 		return nil, err
 	}
 
-	rootDiskSize := strings.TrimSpace(req.RootDiskSize)
+	var rootDisk domainv1.DevBoxRootDiskSpec
+	if req.RootDisk != nil {
+		rootDisk = *req.RootDisk
+	}
+	rootDiskSize := strings.TrimSpace(rootDisk.Size)
+	if rootDiskSize == "" && defaults != nil {
+		rootDiskSize = strings.TrimSpace(defaults.DevBoxDefaultRootDiskSize)
+	}
 	if rootDiskSize == "" {
 		if it != nil && it.SystemDiskGiB > 0 {
 			rootDiskSize = fmt.Sprintf("%dGi", it.SystemDiskGiB)
@@ -63,17 +70,22 @@ func CompileDevBox(
 			rootDiskSize = "50Gi"
 		}
 	}
-	rootDiskSC := strings.TrimSpace(req.RootDiskStorageClass)
+	rootDiskSC := strings.TrimSpace(rootDisk.StorageClassName)
 	if rootDiskSC == "" && defaults != nil {
-		rootDiskSC = defaults.StorageClass
+		rootDiskSC = firstNonEmptyString(defaults.DevBoxRootDiskStorageClass, defaults.StorageClass)
 	}
 	if rootDiskSC == "" {
-		return nil, fmt.Errorf("rootDiskStorageClass is required when no default cluster StorageClass exists")
+		return nil, fmt.Errorf("rootDisk.storageClassName is required when no default cluster StorageClass exists")
 	}
 
-	persist := true
-	if req.PersistWorkspace != nil {
-		persist = *req.PersistWorkspace
+	rootDiskSpec := map[string]any{
+		"size":             rootDiskSize,
+		"storageClassName": rootDiskSC,
+	}
+	// Leaving retention and persistWorkspace unset keeps the devbox CRD defaults
+	// (15 days retention, /workspace persistence on) authoritative.
+	if rootDisk.RetentionDaysAfterStop != nil {
+		rootDiskSpec["retentionDaysAfterStop"] = int64(*rootDisk.RetentionDaysAfterStop)
 	}
 
 	labels := map[string]any{
@@ -122,11 +134,7 @@ func CompileDevBox(
 	spec := map[string]any{
 		"desiredState": "Running",
 		"image":        req.Image,
-		"rootDisk": map[string]any{
-			"size":             rootDiskSize,
-			"storageClassName": rootDiskSC,
-			"persistWorkspace": persist,
-		},
+		"rootDisk":     rootDiskSpec,
 	}
 	if req.DisplayName != "" {
 		spec["displayName"] = req.DisplayName
@@ -450,6 +458,7 @@ type DevBoxViewAccess struct {
 	SSHRoute        *unstructured.Unstructured
 	SSHGateway      *unstructured.Unstructured
 	Domain          string
+	Scheme          string
 	PublicHTTPSPort int
 }
 
@@ -460,8 +469,8 @@ func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) dom
 }
 
 // ProjectDevBoxViewWithAccess aggregates the DevBox read view and synthesizes
-// endpoints from the current gateway configuration, keeping response keys
-// compatible with the pre-decoupling DevBox status.endpoints.
+// external endpoints from the current gateway configuration. devbox itself no
+// longer writes status.endpoints; the northbound layer owns public addresses.
 func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxViewAccess) domainv1.DevBoxView {
 	if box == nil {
 		return domainv1.DevBoxView{}
@@ -478,7 +487,17 @@ func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxVi
 	nodeName, _, _ := unstructured.NestedString(box.Object, "status", "nodeName")
 	podName, _, _ := unstructured.NestedString(box.Object, "status", "podName")
 	rootDiskPVC, _, _ := unstructured.NestedString(box.Object, "status", "rootDiskPVC")
-	statusEndpoints, _, _ := unstructured.NestedMap(box.Object, "status", "endpoints")
+	rootDiskSize, _, _ := unstructured.NestedString(box.Object, "spec", "rootDisk", "size")
+	rootDiskSC, _, _ := unstructured.NestedString(box.Object, "spec", "rootDisk", "storageClassName")
+	rootDisk := &domainv1.DevBoxRootDiskView{
+		PVCName:          rootDiskPVC,
+		Size:             rootDiskSize,
+		StorageClassName: rootDiskSC,
+	}
+	if retention, found, _ := unstructured.NestedInt64(box.Object, "spec", "rootDisk", "retentionDaysAfterStop"); found {
+		days := int(retention)
+		rootDisk.RetentionDaysAfterStop = &days
+	}
 
 	var resSpec *domainv1.ResourceSpec
 	if rMap, ok, _ := unstructured.NestedMap(box.Object, "spec", "resources"); ok && len(rMap) > 0 {
@@ -523,31 +542,30 @@ func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxVi
 	}
 
 	endpoints := map[string]any{}
-	for key, value := range statusEndpoints {
-		endpoints[key] = value
-	}
 	sshEndpoint := DevBoxEndpointSSH(box, access.SSHRoute, access.SSHGateway)
 	if sshEndpoint != "" {
 		endpoints["ssh"] = sshEndpoint
 	}
 	if domain := strings.TrimSpace(access.Domain); domain != "" {
-		if _, ok := devBoxJupyterPort(box); ok {
-			host := DevBoxHTTPHost(box, "jupyter", domain)
-			endpoints["jupyter"] = DevBoxHTTPURL(host, access.PublicHTTPSPort, "https")
+		httpScheme := firstNonEmptyString(access.Scheme, "https")
+		grpcScheme := "grpcs"
+		if strings.EqualFold(httpScheme, "http") {
+			httpScheme = "http"
+			grpcScheme = "grpc"
+		} else {
+			httpScheme = "https"
 		}
 		publicPorts := map[string]any{}
 		for _, port := range devBoxExtraPorts(box) {
-			scheme := "https"
+			scheme := httpScheme
 			if strings.EqualFold(port.Protocol, "GRPC") {
-				scheme = "grpcs"
+				scheme = grpcScheme
 			}
 			host := DevBoxHTTPHost(box, port.Name, domain)
 			publicPorts[port.Name] = DevBoxHTTPURL(host, access.PublicHTTPSPort, scheme)
 		}
 		if len(publicPorts) > 0 {
 			endpoints["ports"] = publicPorts
-		} else {
-			delete(endpoints, "ports")
 		}
 	}
 	if len(endpoints) == 0 {
@@ -581,7 +599,7 @@ func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxVi
 		Message:        message,
 		NodeName:       nodeName,
 		PodName:        podName,
-		RootDiskPVC:    rootDiskPVC,
+		RootDisk:       rootDisk,
 		Resources:      resSpec,
 		Volumes:        vols,
 		SSHCommand:     sshCommand,

@@ -9,7 +9,7 @@
 | 组件名称 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
 | --- | --- | --- | --- | --- |
 | `workspace` | `0.7.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
-| `devbox` | `0.4.2` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
+| `devbox` | `0.5.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
 | `sshgw` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
 | `fileserver` | `0.4.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
 | `voltrash` | `0.3.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
@@ -83,11 +83,14 @@ go run ./cmd/kp-apiserver \
 | `api.defaultStorageClass` | `""` | 覆盖默认块存储类（DevBox rootDisk 与 Volume 默认使用） |
 | `api.defaultRegistry` | `""` | 覆盖默认 OCI 镜像仓库前缀（ImageBuild 与 DevBoxCommit 默认使用） |
 | `api.devbox.sshGateway` | `""` | DevBox SSH 网关 `<namespace>/<name>`；为空时自动发现首个 `SSHGateway` |
-| `api.devbox.httpMode` | `auto` | DevBox HTTP 投射：`auto`（Gateway API 优先，回退 Ingress）、`gateway-api`、`ingress`、`disabled` |
-| `api.devbox.httpParentRef` | `""` | Gateway API 父网关 `<namespace>/<name>`；为空复用 `api.gateway` 父网关 |
-| `api.devbox.ingressClass` | `""` | Ingress 类名；为空使用平台 `ingress.className` |
-| `api.devbox.domain` | `""` | DevBox 访问域名后缀；为空使用平台 `ingress.domain` |
-| `api.devbox.publicHttpsPort` | `0` | 外部 HTTPS 端口；`0` 使用 `ingress.port`，仍为空按 `443` |
+| `api.devbox.rootDiskStorageClass` | `""` | rootDisk 默认 StorageClass；为空使用集群默认 StorageClass |
+| `api.devbox.defaultRootDiskSize` | `""` | rootDisk 默认容量；为空使用 InstanceType 系统盘，最后按 `50Gi` |
+| `api.devbox.http.enabled` | `true` | 为 `access.ports` 投射 Gateway API `HTTPRoute`/`GRPCRoute` |
+| `api.devbox.http.parentRef` | `""` | Gateway API 父网关 `<namespace>/<name>`；为空复用 `api.gateway` 父网关 |
+| `api.devbox.http.sectionName` | `""` | 父 Gateway 监听器 `sectionName`；为空复用 `api.gateway.sectionName` |
+| `api.devbox.http.domain` | `""` | DevBox 访问域名后缀；为空使用平台 `gateway.domain` 或 `ingress.domain` |
+| `api.devbox.http.scheme` | `https` | 合成 URL 的协议：`https`（TLS 监听器）或 `http`（明文监听器） |
+| `api.devbox.http.publicHttpsPort` | `0` | 外部端口；`0` 使用 `gateway.port`、`ingress.port`，最后按 `443`（`http` 为 `80`） |
 | `api.keysSecret` / `keysSecretKey` | `""` / `keys.yaml` | 静态 API Key Secret 名称与键名 |
 | `api.trustedJwksUrl` / `trustedJwtIssuer` | `""` / `""` | 上游 Bearer JWT 的 JWKS 公钥 URL 与 `iss` 校验值 |
 | `api.allowAnonymous` | `false` | 仅限本地调试：未配置鉴权源时是否允许匿名访问 |

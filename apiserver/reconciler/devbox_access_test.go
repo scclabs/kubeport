@@ -143,7 +143,6 @@ func accessTestDevBox() *unstructured.Unstructured {
 					"username":       "root",
 					"authorizedKeys": []any{"ssh-ed25519 AAAAC3Nza user@laptop"},
 				},
-				"jupyter": map[string]any{"enabled": true, "port": int64(8888)},
 				"ports": []any{
 					map[string]any{"name": "tensorboard", "port": int64(6006), "protocol": "HTTP"},
 					map[string]any{"name": "triton", "port": int64(8001), "protocol": "GRPC"},
@@ -181,14 +180,12 @@ func TestProjectDevBoxAccessMergesIdentityAndProjectsRoutes(t *testing.T) {
 		kinds.Kind{Name: "sshroute", Kind: "SSHRoute", Group: "sshgw.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true},
 		kinds.Kind{Name: "httproute", Kind: "HTTPRoute", Group: "gateway.networking.k8s.io", Version: "v1", Plural: "httproutes", Namespaced: true},
 		kinds.Kind{Name: "grpcroute", Kind: "GRPCRoute", Group: "gateway.networking.k8s.io", Version: "v1", Plural: "grpcroutes", Namespaced: true},
-		kinds.Kind{Name: "ingress", Kind: "Ingress", Group: "networking.k8s.io", Version: "v1", Plural: "ingresses", Namespaced: true},
 	)
 	store := cache.NewStore(&cache.StoreConfig{
 		Kinds:                 cat,
 		Dynamic:               dyn,
 		Clientset:             cs,
 		DevBoxSSHGateway:      "sshgw-system/default",
-		DevBoxHTTPMode:        compiler.DevBoxHTTPModeGatewayAPI,
 		DevBoxHTTPParentRef:   "gateway-system/default",
 		DevBoxDomain:          "dev.example.com",
 		DevBoxPublicHTTPSPort: 7443,
@@ -205,7 +202,6 @@ func TestProjectDevBoxAccessMergesIdentityAndProjectsRoutes(t *testing.T) {
 	keys, _, _ := unstructured.NestedStringSlice(devbox, "spec", "access", "ssh", "authorizedKeys")
 	fieldManager := fake.applied[fake.key("devboxes", "team-a", "box-1")]
 	route := fake.objs[fake.key("sshroutes", "team-a", "box-1")]
-	hasJupyter := fake.objs[fake.key("httproutes", "team-a", "box-1")] != nil
 	hasTensorboard := fake.objs[fake.key("httproutes", "team-a", "box-1-tensorboard")] != nil
 	hasTriton := fake.objs[fake.key("grpcroutes", "team-a", "box-1-triton-grpc")] != nil
 	fake.mu.Unlock()
@@ -229,11 +225,11 @@ func TestProjectDevBoxAccessMergesIdentityAndProjectsRoutes(t *testing.T) {
 	if backend != "box-1" {
 		t.Fatalf("route backend = %q", backend)
 	}
-	if !hasJupyter || !hasTensorboard || !hasTriton {
-		t.Fatalf("companion routes missing: jupyter=%v tensorboard=%v triton=%v", hasJupyter, hasTensorboard, hasTriton)
+	if !hasTensorboard || !hasTriton {
+		t.Fatalf("companion routes missing: tensorboard=%v triton=%v", hasTensorboard, hasTriton)
 	}
 
-	// Removing the custom ports prunes their companions but keeps Jupyter.
+	// Removing the custom ports prunes both companions.
 	updated := box.DeepCopy()
 	_ = unstructured.SetNestedSlice(updated.Object, nil, "spec", "access", "ports")
 	if err := rec.ProjectDevBoxAccess(t.Context(), updated); err != nil {
@@ -242,16 +238,12 @@ func TestProjectDevBoxAccessMergesIdentityAndProjectsRoutes(t *testing.T) {
 	fake.mu.Lock()
 	tensorboardLeft := fake.objs[fake.key("httproutes", "team-a", "box-1-tensorboard")] != nil
 	tritonLeft := fake.objs[fake.key("grpcroutes", "team-a", "box-1-triton-grpc")] != nil
-	jupyterLeft := fake.objs[fake.key("httproutes", "team-a", "box-1")] != nil
 	fake.mu.Unlock()
 	if tensorboardLeft {
 		t.Fatal("tensorboard HTTPRoute was not pruned")
 	}
 	if tritonLeft {
 		t.Fatal("triton GRPCRoute was not pruned")
-	}
-	if !jupyterLeft {
-		t.Fatal("Jupyter HTTPRoute was pruned")
 	}
 
 	// Disabling SSH withdraws the SSHRoute.

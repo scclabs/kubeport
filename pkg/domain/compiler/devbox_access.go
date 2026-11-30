@@ -39,15 +39,6 @@ const (
 	// touching the user's own keys.
 	AnnotationDevBoxSSHIdentityHash = "kubeport.scclabs.dev/ssh-identity-key-hash"
 
-	// DevBoxHTTPModeAuto uses Gateway API when discovered, otherwise Ingress.
-	DevBoxHTTPModeAuto = "auto"
-	// DevBoxHTTPModeGatewayAPI projects HTTPRoute/GRPCRoute companions.
-	DevBoxHTTPModeGatewayAPI = "gateway-api"
-	// DevBoxHTTPModeIngress projects networking/v1 Ingress companions.
-	DevBoxHTTPModeIngress = "ingress"
-	// DevBoxHTTPModeDisabled projects no HTTP companions.
-	DevBoxHTTPModeDisabled = "disabled"
-
 	maxDevBoxSSHUsernameLen = 32
 	maxDevBoxDNSLabelLen    = 63
 )
@@ -57,10 +48,10 @@ const (
 type DevBoxAccessOptions struct {
 	SSHGatewayName      string
 	SSHGatewayNamespace string
-	HTTPMode            string
+	HTTPEnabled         bool
 	HTTPParentName      string
 	HTTPParentNamespace string
-	IngressClass        string
+	HTTPSectionName     string
 	Domain              string
 	PublicHTTPSPort     int
 }
@@ -111,10 +102,6 @@ func DevBoxSSHBackendUsername(box *unstructured.Unstructured) string {
 // DevBoxSSHRouteName is the companion SSHRoute name. It deliberately matches the
 // DevBox (and its Service) so older client SSH configurations keep working.
 func DevBoxSSHRouteName(devboxName string) string { return devboxName }
-
-// DevBoxLegacySSHRouteName is the pre-decoupling companion name kubeport used
-// before devbox stopped owning SSHRoutes. It is only referenced for cleanup.
-func DevBoxLegacySSHRouteName(devboxName string) string { return devboxName + "-ssh" }
 
 // CompileDevBoxSSHRoute builds the companion sshgw.scclabs.dev/v1alpha1
 // SSHRoute that publishes the DevBox on the configured SSH gateway. userKeys
@@ -253,96 +240,37 @@ func DevBoxHTTPHost(box *unstructured.Unstructured, portName, domain string) str
 // DevBoxHTTPURL renders a public URL, omitting the port when it is the scheme
 // default.
 func DevBoxHTTPURL(host string, publicPort int, scheme string) string {
-	if publicPort <= 0 || publicPort == 443 {
+	scheme = firstNonEmptyString(scheme, "https")
+	if publicPort <= 0 || (publicPort == 443 && scheme == "https") || (publicPort == 80 && scheme == "http") {
 		return scheme + "://" + host + "/"
 	}
 	return fmt.Sprintf("%s://%s:%d/", scheme, host, publicPort)
 }
 
-// DevBoxHTTPBundle holds the companion HTTP objects for one mode.
+// DevBoxHTTPBundle holds the companion Gateway API objects.
 type DevBoxHTTPBundle struct {
 	HTTPRoutes []*unstructured.Unstructured
 	GRPCRoutes []*unstructured.Unstructured
-	Ingresses  []*unstructured.Unstructured
 }
 
-// ResolveDevBoxHTTPMode turns the configured mode and live discovery into the
-// concrete projection mode.
-func ResolveDevBoxHTTPMode(configured string, gatewayAPI, ingress bool) string {
-	switch strings.ToLower(strings.TrimSpace(configured)) {
-	case "", DevBoxHTTPModeAuto:
-		if gatewayAPI {
-			return DevBoxHTTPModeGatewayAPI
-		}
-		if ingress {
-			return DevBoxHTTPModeIngress
-		}
-		return DevBoxHTTPModeDisabled
-	case DevBoxHTTPModeGatewayAPI:
-		if gatewayAPI {
-			return DevBoxHTTPModeGatewayAPI
-		}
-		return DevBoxHTTPModeDisabled
-	case DevBoxHTTPModeIngress:
-		if ingress {
-			return DevBoxHTTPModeIngress
-		}
-		return DevBoxHTTPModeDisabled
-	default:
-		return DevBoxHTTPModeDisabled
-	}
-}
-
-// CompileDevBoxHTTPAccess builds the companion HTTPRoute/GRPCRoute or Ingress
-// objects for the DevBox's JupyterLab and custom ports. The caller decides the
-// mode through ResolveDevBoxHTTPMode.
-func CompileDevBoxHTTPAccess(
-	box *unstructured.Unstructured,
-	opts *DevBoxAccessOptions,
-	mode string,
-) *DevBoxHTTPBundle {
-	if opts == nil {
-		return &DevBoxHTTPBundle{}
-	}
+// CompileDevBoxHTTPAccess builds Gateway API HTTPRoute/GRPCRoute objects for
+// the DevBox's custom HTTP and gRPC ports. DevBox no longer runs a managed
+// JupyterLab, so spec.access.ports is the only HTTP surface.
+func CompileDevBoxHTTPAccess(box *unstructured.Unstructured, opts *DevBoxAccessOptions) *DevBoxHTTPBundle {
 	out := &DevBoxHTTPBundle{}
-	if box == nil || strings.TrimSpace(opts.Domain) == "" || mode == DevBoxHTTPModeDisabled {
+	if box == nil || opts == nil || !opts.HTTPEnabled || strings.TrimSpace(opts.Domain) == "" {
 		return out
 	}
 	service := DevBoxServiceName(box)
 	if service == "" {
 		return out
 	}
-
-	var httpPorts, grpcPorts []DevBoxHTTPPort
-	if port, ok := devBoxJupyterPort(box); ok {
-		httpPorts = append(httpPorts, DevBoxHTTPPort{Name: "jupyter", Port: port, Protocol: "HTTP"})
-	}
-	for _, p := range devBoxExtraPorts(box) {
-		if strings.EqualFold(p.Protocol, "GRPC") {
-			grpcPorts = append(grpcPorts, p)
+	for _, port := range devBoxExtraPorts(box) {
+		if strings.EqualFold(port.Protocol, "GRPC") {
+			out.GRPCRoutes = append(out.GRPCRoutes, grpcRouteObj(box, opts, port, service))
 			continue
 		}
-		httpPorts = append(httpPorts, p)
-	}
-	if len(httpPorts) == 0 && len(grpcPorts) == 0 {
-		return out
-	}
-
-	switch mode {
-	case DevBoxHTTPModeGatewayAPI:
-		for _, p := range httpPorts {
-			out.HTTPRoutes = append(out.HTTPRoutes, httpRouteObj(box, opts, p, service))
-		}
-		for _, p := range grpcPorts {
-			out.GRPCRoutes = append(out.GRPCRoutes, grpcRouteObj(box, opts, p, service))
-		}
-	case DevBoxHTTPModeIngress:
-		if len(httpPorts) > 0 {
-			out.Ingresses = append(out.Ingresses, ingressObj(box, opts, httpPorts, service, false))
-		}
-		if len(grpcPorts) > 0 {
-			out.Ingresses = append(out.Ingresses, ingressObj(box, opts, grpcPorts, service, true))
-		}
+		out.HTTPRoutes = append(out.HTTPRoutes, httpRouteObj(box, opts, port, service))
 	}
 	return out
 }
@@ -464,96 +392,20 @@ func grpcRouteObj(box *unstructured.Unstructured, opts *DevBoxAccessOptions, por
 	return obj
 }
 
-func ingressObj(
-	box *unstructured.Unstructured,
-	opts *DevBoxAccessOptions,
-	ports []DevBoxHTTPPort,
-	service string,
-	grpc bool,
-) *unstructured.Unstructured {
-	name := DevBoxHTTPRouteName(box, "", grpc)
-	hosts := make([]any, 0, len(ports))
-	rules := make([]any, 0, len(ports))
-	for _, port := range ports {
-		host := DevBoxHTTPHost(box, port.Name, opts.Domain)
-		hosts = append(hosts, host)
-		rules = append(rules, map[string]any{
-			"host": host,
-			"http": map[string]any{
-				"paths": []any{map[string]any{
-					"path":     "/",
-					"pathType": "Prefix",
-					"backend": map[string]any{
-						"service": map[string]any{
-							"name": service,
-							"port": map[string]any{"number": port.Port},
-						},
-					},
-				}},
-			},
-		})
-	}
-	annotations := map[string]any{
-		// Long running kernels, notebook downloads and websockets only work
-		// without a proxy buffer and with a generous idle timeout.
-		"nginx.ingress.kubernetes.io/proxy-body-size":    "0",
-		"nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
-		"nginx.ingress.kubernetes.io/proxy-send-timeout": "3600",
-		"nginx.ingress.kubernetes.io/proxy-buffering":    "off",
-	}
-	if grpc {
-		annotations["nginx.ingress.kubernetes.io/backend-protocol"] = "GRPC"
-	}
-	meta := map[string]any{
-		"name":        name,
-		"namespace":   box.GetNamespace(),
-		"labels":      routeLabels(box),
-		"annotations": annotations,
-	}
-	spec := map[string]any{
-		"tls":   []any{map[string]any{"hosts": hosts}},
-		"rules": rules,
-	}
-	if class := strings.TrimSpace(opts.IngressClass); class != "" {
-		spec["ingressClassName"] = class
-	}
-	obj := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "networking.k8s.io/v1",
-		"kind":       "Ingress",
-		"metadata":   meta,
-		"spec":       spec,
-	}}
-	setDevBoxOwner(obj, box)
-	return obj
-}
-
-// DevBoxHTTPRouteName names a companion HTTP object. Jupyter and the HTTP
-// Ingress use the DevBox name; custom ports append the port name; gRPC objects
-// append -grpc.
+// DevBoxHTTPRouteName names a companion route: <devbox>-<port>, with -grpc
+// appended for GRPCRoute objects.
 func DevBoxHTTPRouteName(box *unstructured.Unstructured, portName string, grpc bool) string {
 	if box == nil {
 		return ""
 	}
 	parts := []string{box.GetName()}
-	if portName != "" && portName != "jupyter" {
+	if portName != "" {
 		parts = append(parts, portName)
 	}
 	if grpc {
 		parts = append(parts, "grpc")
 	}
 	return dnsLabel(strings.Join(parts, "-"))
-}
-
-func devBoxJupyterPort(box *unstructured.Unstructured) (int64, bool) {
-	enabled, _, _ := unstructured.NestedBool(box.Object, "spec", "access", "jupyter", "enabled")
-	if !enabled {
-		return 0, false
-	}
-	port, found, _ := unstructured.NestedInt64(box.Object, "spec", "access", "jupyter", "port")
-	if !found || port <= 0 {
-		port = 8888
-	}
-	return port, true
 }
 
 func devBoxExtraPorts(box *unstructured.Unstructured) []DevBoxHTTPPort {
@@ -585,10 +437,14 @@ func routeLabels(box *unstructured.Unstructured) map[string]any {
 }
 
 func gwParentRef(opts *DevBoxAccessOptions) map[string]any {
-	return map[string]any{
+	ref := map[string]any{
 		"name":      firstNonEmptyString(opts.HTTPParentName, "default"),
 		"namespace": firstNonEmptyString(opts.HTTPParentNamespace, wellknown.DefaultSystemNS),
 	}
+	if section := strings.TrimSpace(opts.HTTPSectionName); section != "" {
+		ref["sectionName"] = section
+	}
+	return ref
 }
 
 func setDevBoxOwner(obj, box *unstructured.Unstructured) {

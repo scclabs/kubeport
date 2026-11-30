@@ -168,21 +168,26 @@ func (h *Handler) getDevBox(w http.ResponseWriter, r *http.Request, ns, name str
 
 func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
 	// Trap the fields removed from the DevBox domain API so old clients fail
-	// loudly instead of silently losing model mounts or preemption.
+	// loudly instead of silently losing storage, model mounts or preemption.
 	var body struct {
 		domainv1.DevBoxCreateRequest
-		RemovedPreemptible *bool           `json:"preemptible"`
-		RemovedModelMounts json.RawMessage `json:"modelMounts"`
+		RemovedRootDiskSize     *string         `json:"rootDiskSize"`
+		RemovedRootDiskSC       *string         `json:"rootDiskStorageClass"`
+		RemovedPersistWorkspace *bool           `json:"persistWorkspace"`
+		RemovedPreemptible      *bool           `json:"preemptible"`
+		RemovedModelMounts      json.RawMessage `json:"modelMounts"`
 	}
 	idemKey, reqHash, err := h.readJSONBody(r, &body)
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
-	if body.RemovedPreemptible != nil || jsonFieldPresent(body.RemovedModelMounts) {
+	if body.RemovedRootDiskSize != nil || body.RemovedRootDiskSC != nil ||
+		body.RemovedPersistWorkspace != nil || body.RemovedPreemptible != nil ||
+		jsonFieldPresent(body.RemovedModelMounts) {
 		h.writeErr(w, api.BadRequest(
-			"preemptible and modelMounts are no longer supported for DevBox",
-			"mount model weights and datasets through volumes; scheduling follows the selected resourcePool",
+			"rootDiskSize, rootDiskStorageClass, persistWorkspace, preemptible and modelMounts are no longer supported for DevBox",
+			"send rootDisk {size, storageClassName, retentionDaysAfterStop}; mount model weights and datasets through volumes; scheduling follows the selected resourcePool",
 		))
 		return
 	}
@@ -401,10 +406,12 @@ func (h *Handler) deleteDevBox(w http.ResponseWriter, r *http.Request, p *identi
 
 func (h *Handler) loadSSHGatewayAndRoutes(ctx context.Context, ns string) (routes map[string]*unstructured.Unstructured, gw *unstructured.Unstructured, pc cache.PlatformConfig) {
 	routes = map[string]*unstructured.Unstructured{}
+	// HTTP projection is independent of sshgw, so platform defaults are always
+	// resolved; only the SSHRoute lookup is capability gated.
+	pc = h.deps.Cache.PlatformConfig(ctx)
 	if !h.deps.Cache.HasKind("sshgw.scclabs.dev", "sshroutes") {
 		return routes, nil, pc
 	}
-	pc = h.deps.Cache.PlatformConfig(ctx)
 	if list, err := h.deps.Cache.List(ctx, cache.GVRSSHRoutes, ns); err == nil {
 		for i := range list {
 			item := list[i]
@@ -424,21 +431,14 @@ func (h *Handler) loadSSHGatewayAndRoutes(ctx context.Context, ns string) (route
 // devBoxViewAccess captures the cluster-level URL settings once per request so
 // listing many DevBoxes does not re-probe platform ConfigMaps and StorageClasses.
 func (h *Handler) devBoxViewAccess(ctx context.Context, pc *cache.PlatformConfig) compiler.DevBoxViewAccess {
-	gatewayAPI := h.deps.Cache.HasKind("gateway.networking.k8s.io", "httproutes")
-	ingress := h.deps.Cache.HasKind("networking.k8s.io", "ingresses")
-	if !gatewayAPI && !ingress {
+	if !pc.DevBoxHTTPEnabled || strings.TrimSpace(pc.DevBoxDomain) == "" {
 		return compiler.DevBoxViewAccess{}
 	}
 	if pc.SystemNamespace == "" {
 		fresh := h.deps.Cache.PlatformConfig(ctx)
 		pc = &fresh
 	}
-	domain := pc.DevBoxDomain
-	mode := compiler.ResolveDevBoxHTTPMode(pc.DevBoxHTTPMode, gatewayAPI, ingress)
-	if mode == compiler.DevBoxHTTPModeDisabled {
-		domain = ""
-	}
-	return compiler.DevBoxViewAccess{Domain: domain, PublicHTTPSPort: pc.DevBoxPublicHTTPSPort}
+	return compiler.DevBoxViewAccess{Domain: pc.DevBoxDomain, Scheme: pc.DevBoxScheme, PublicHTTPSPort: pc.DevBoxPublicHTTPSPort}
 }
 
 // projectDevBoxView resolves the companion route for box and synthesizes the
@@ -449,11 +449,7 @@ func (h *Handler) projectDevBoxView(
 	gw *unstructured.Unstructured,
 	access compiler.DevBoxViewAccess,
 ) domainv1.DevBoxView {
-	route := routes[compiler.DevBoxSSHRouteName(box.GetName())]
-	if route == nil {
-		route = routes[compiler.DevBoxLegacySSHRouteName(box.GetName())]
-	}
-	access.SSHRoute = route
+	access.SSHRoute = routes[compiler.DevBoxSSHRouteName(box.GetName())]
 	access.SSHGateway = gw
 	return compiler.ProjectDevBoxViewWithAccess(box, access)
 }

@@ -29,8 +29,6 @@ import (
 )
 
 // ReconcileDevBoxes converges the northbound companions for every DevBox in ns.
-// DevBoxes that still carry spec.access.ssh.gatewayRef are left alone: the old
-// devbox controller owns their SSHRoute until they are upgraded.
 func (r *Reconciler) ReconcileDevBoxes(ctx context.Context, ns string) error {
 	if r == nil || r.cache == nil || r.ssa == nil {
 		return nil
@@ -44,7 +42,7 @@ func (r *Reconciler) ReconcileDevBoxes(ctx context.Context, ns string) error {
 	}
 	for i := range boxes {
 		box := &boxes[i]
-		if box.GetDeletionTimestamp() != nil || legacyGatewayRef(box) {
+		if box.GetDeletionTimestamp() != nil {
 			continue
 		}
 		if err := r.ProjectDevBoxAccess(ctx, box); err != nil {
@@ -56,22 +54,19 @@ func (r *Reconciler) ReconcileDevBoxes(ctx context.Context, ns string) error {
 
 // ProjectDevBoxAccess idempotently assembles every northbound companion a
 // DevBox needs: the gateway identity key in authorizedKeys, the SSHRoute, and
-// the HTTPRoute/GRPCRoute or Ingress objects for JupyterLab and custom ports.
+// the HTTPRoute/GRPCRoute objects for its custom HTTP and gRPC ports.
 func (r *Reconciler) ProjectDevBoxAccess(ctx context.Context, box *unstructured.Unstructured) error {
 	if r == nil || r.cache == nil || r.ssa == nil || box == nil || box.GetNamespace() == "" {
-		return nil
-	}
-	if legacyGatewayRef(box) {
 		return nil
 	}
 	pc := r.cache.PlatformConfig(ctx)
 	opts := compiler.DevBoxAccessOptions{
 		SSHGatewayName:      pc.DevBoxSSHGatewayName,
 		SSHGatewayNamespace: pc.DevBoxSSHGatewayNamespace,
-		HTTPMode:            pc.DevBoxHTTPMode,
+		HTTPEnabled:         pc.DevBoxHTTPEnabled,
 		HTTPParentName:      pc.DevBoxHTTPParentName,
 		HTTPParentNamespace: pc.DevBoxHTTPParentNamespace,
-		IngressClass:        pc.DevBoxIngressClass,
+		HTTPSectionName:     pc.DevBoxHTTPSectionName,
 		Domain:              pc.DevBoxDomain,
 		PublicHTTPSPort:     pc.DevBoxPublicHTTPSPort,
 	}
@@ -107,9 +102,6 @@ func (r *Reconciler) projectDevBoxSSHRoute(
 		return nil
 	}
 	name := compiler.DevBoxSSHRouteName(box.GetName())
-	// The pre-decoupling name is no longer produced; remove it once.
-	_ = r.deleteProjected(ctx, cache.GVRSSHRoutes, box.GetNamespace(), compiler.DevBoxLegacySSHRouteName(box.GetName()), box.GetName())
-
 	if opts.SSHGatewayName == "" || len(userKeys) == 0 {
 		return r.deleteProjected(ctx, cache.GVRSSHRoutes, box.GetNamespace(), name, box.GetName())
 	}
@@ -127,17 +119,11 @@ func (r *Reconciler) projectDevBoxHTTP(
 	box *unstructured.Unstructured,
 	opts *compiler.DevBoxAccessOptions,
 ) error {
-	mode := compiler.ResolveDevBoxHTTPMode(
-		opts.HTTPMode,
-		r.cache.HasKind("gateway.networking.k8s.io", "httproutes"),
-		r.cache.HasKind("networking.k8s.io", "ingresses"),
-	)
-	bundle := compiler.CompileDevBoxHTTPAccess(box, opts, mode)
+	bundle := compiler.CompileDevBoxHTTPAccess(box, opts)
 
 	desired := map[schema.GroupVersionResource]map[string]bool{
 		cache.GVRHTTPRoutes: {},
 		cache.GVRGRPCRoutes: {},
-		cache.GVRIngresses:  {},
 	}
 	apply := func(gvr schema.GroupVersionResource, objs []*unstructured.Unstructured) error {
 		if !r.cache.HasKind(gvr.Group, gvr.Resource) {
@@ -155,9 +141,6 @@ func (r *Reconciler) projectDevBoxHTTP(
 		return err
 	}
 	if err := apply(cache.GVRGRPCRoutes, bundle.GRPCRoutes); err != nil {
-		return err
-	}
-	if err := apply(cache.GVRIngresses, bundle.Ingresses); err != nil {
 		return err
 	}
 
@@ -222,7 +205,7 @@ func (r *Reconciler) WithdrawDevBoxAccess(ctx context.Context, ns, name string) 
 		return
 	}
 	for _, gvr := range []schema.GroupVersionResource{
-		cache.GVRSSHRoutes, cache.GVRHTTPRoutes, cache.GVRGRPCRoutes, cache.GVRIngresses,
+		cache.GVRSSHRoutes, cache.GVRHTTPRoutes, cache.GVRGRPCRoutes,
 	} {
 		if !r.cache.HasKind(gvr.Group, gvr.Resource) {
 			continue
@@ -267,18 +250,6 @@ func devBoxSourceCIDRs(box *unstructured.Unstructured) []string {
 		}
 	}
 	return out
-}
-
-func legacyGatewayRef(box *unstructured.Unstructured) bool {
-	if box == nil {
-		return false
-	}
-	ref, found, _ := unstructured.NestedMap(box.Object, "spec", "access", "ssh", "gatewayRef")
-	if !found {
-		return false
-	}
-	name, _ := ref["name"].(string)
-	return strings.TrimSpace(name) != ""
 }
 
 func ownedByDevBox(obj *unstructured.Unstructured, name string) bool {

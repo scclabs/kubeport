@@ -27,10 +27,15 @@ type PlatformDefaults struct {
 	IngressPort         int    `json:"ingressPort,omitempty"`
 	SSHGatewayName      string `json:"sshGatewayName,omitempty"`
 	SSHGatewayNamespace string `json:"sshGatewayNamespace,omitempty"`
-	// DevBox northbound assembly defaults.
-	DevBoxHTTPMode        string `json:"devboxHttpMode,omitempty"`
-	DevBoxDomain          string `json:"devboxDomain,omitempty"`
-	DevBoxPublicHTTPSPort int    `json:"devboxPublicHttpsPort,omitempty"`
+	// DevBox northbound assembly and storage defaults.
+	DevBoxHTTPEnabled          bool   `json:"devboxHttpEnabled,omitempty"`
+	DevBoxHTTPParentName       string `json:"devboxHttpParentName,omitempty"`
+	DevBoxHTTPParentNamespace  string `json:"devboxHttpParentNamespace,omitempty"`
+	DevBoxDomain               string `json:"devboxDomain,omitempty"`
+	DevBoxScheme               string `json:"devboxScheme,omitempty"`
+	DevBoxPublicHTTPSPort      int    `json:"devboxPublicHttpsPort,omitempty"`
+	DevBoxRootDiskStorageClass string `json:"devboxRootDiskStorageClass,omitempty"`
+	DevBoxDefaultRootDiskSize  string `json:"devboxDefaultRootDiskSize,omitempty"`
 }
 
 // CapabilitiesResponse describes installed operator modules and enabled
@@ -216,27 +221,40 @@ type DevBoxPort struct {
 	Protocol string `json:"protocol,omitempty" enum:"HTTP,GRPC"`
 }
 
+// DevBoxRootDiskSpec configures the overlay root disk.
+type DevBoxRootDiskSpec struct {
+	Size                   string `json:"size,omitempty"`
+	StorageClassName       string `json:"storageClassName,omitempty"`
+	RetentionDaysAfterStop *int   `json:"retentionDaysAfterStop,omitempty"`
+}
+
+// DevBoxRootDiskView projects the bound root disk and its retention policy.
+type DevBoxRootDiskView struct {
+	PVCName                string `json:"pvcName,omitempty"`
+	Size                   string `json:"size,omitempty"`
+	StorageClassName       string `json:"storageClassName,omitempty"`
+	RetentionDaysAfterStop *int   `json:"retentionDaysAfterStop,omitempty"`
+}
+
 // DevBoxCreateRequest creates or updates a DevBox with composed InstanceType,
 // storage, and SSH. Model weights are mounted as namespace PVCs through volumes.
 type DevBoxCreateRequest struct {
-	Name                 string            `json:"name"`
-	DisplayName          string            `json:"displayName,omitempty"`
-	Image                string            `json:"image"`
-	InstanceType         string            `json:"instanceType,omitempty"`
-	ResourcePool         string            `json:"resourcePool,omitempty"`
-	Resources            *ResourceSpec     `json:"resources,omitempty"`
-	RootDiskSize         string            `json:"rootDiskSize,omitempty"`
-	RootDiskStorageClass string            `json:"rootDiskStorageClass,omitempty"`
-	PersistWorkspace     *bool             `json:"persistWorkspace,omitempty"`
-	Volumes              []VolumeMountSpec `json:"volumes,omitempty"`
-	Command              []string          `json:"command,omitempty"`
-	Args                 []string          `json:"args,omitempty"`
-	Env                  []EnvVarSpec      `json:"env,omitempty"`
-	SSH                  *DevBoxSSHConfig  `json:"ssh,omitempty"`
-	Ports                []DevBoxPort      `json:"ports,omitempty"`
-	IdleShutdownMinutes  int               `json:"idleShutdownMinutes,omitempty"`
-	MaxRuntimeHours      int               `json:"maxRuntimeHours,omitempty"`
-	ExternalLabels       map[string]string `json:"externalLabels,omitempty"`
+	Name                string              `json:"name"`
+	DisplayName         string              `json:"displayName,omitempty"`
+	Image               string              `json:"image"`
+	InstanceType        string              `json:"instanceType,omitempty"`
+	ResourcePool        string              `json:"resourcePool,omitempty"`
+	Resources           *ResourceSpec       `json:"resources,omitempty"`
+	RootDisk            *DevBoxRootDiskSpec `json:"rootDisk,omitempty"`
+	Volumes             []VolumeMountSpec   `json:"volumes,omitempty"`
+	Command             []string            `json:"command,omitempty"`
+	Args                []string            `json:"args,omitempty"`
+	Env                 []EnvVarSpec        `json:"env,omitempty"`
+	SSH                 *DevBoxSSHConfig    `json:"ssh,omitempty"`
+	Ports               []DevBoxPort        `json:"ports,omitempty"`
+	IdleShutdownMinutes int                 `json:"idleShutdownMinutes,omitempty"`
+	MaxRuntimeHours     int                 `json:"maxRuntimeHours,omitempty"`
+	ExternalLabels      map[string]string   `json:"externalLabels,omitempty"`
 }
 
 // DevBoxResizeRequest resizes a DevBox using a new InstanceType or explicit resources.
@@ -273,27 +291,27 @@ type DevBoxCommitView struct {
 
 // DevBoxView aggregates DevBox status, resource binding, volumes, and SSHRoute command.
 type DevBoxView struct {
-	Name           string            `json:"name"`
-	Namespace      string            `json:"namespace"`
-	DisplayName    string            `json:"displayName,omitempty"`
-	Image          string            `json:"image"`
-	InstanceType   string            `json:"instanceType,omitempty"`
-	ResourcePool   string            `json:"resourcePool,omitempty"`
-	PowerState     string            `json:"powerState,omitempty"`
-	Phase          string            `json:"phase,omitempty"`
-	StartingStep   string            `json:"startingStep,omitempty"`
-	Message        string            `json:"message,omitempty"`
-	NodeName       string            `json:"nodeName,omitempty"`
-	PodName        string            `json:"podName,omitempty"`
-	RootDiskPVC    string            `json:"rootDiskPVC,omitempty"`
-	Resources      *ResourceSpec     `json:"resources,omitempty"`
-	Volumes        []VolumeMountSpec `json:"volumes,omitempty"`
-	SSHCommand     string            `json:"sshCommand,omitempty"`
-	SSHRouteName   string            `json:"sshRouteName,omitempty"`
-	Endpoints      map[string]any    `json:"endpoints,omitempty"`
-	Conditions     []ConditionView   `json:"conditions,omitempty"`
-	CreatedAt      string            `json:"createdAt,omitempty"`
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+	Name           string              `json:"name"`
+	Namespace      string              `json:"namespace"`
+	DisplayName    string              `json:"displayName,omitempty"`
+	Image          string              `json:"image"`
+	InstanceType   string              `json:"instanceType,omitempty"`
+	ResourcePool   string              `json:"resourcePool,omitempty"`
+	PowerState     string              `json:"powerState,omitempty"`
+	Phase          string              `json:"phase,omitempty"`
+	StartingStep   string              `json:"startingStep,omitempty"`
+	Message        string              `json:"message,omitempty"`
+	NodeName       string              `json:"nodeName,omitempty"`
+	PodName        string              `json:"podName,omitempty"`
+	RootDisk       *DevBoxRootDiskView `json:"rootDisk,omitempty"`
+	Resources      *ResourceSpec       `json:"resources,omitempty"`
+	Volumes        []VolumeMountSpec   `json:"volumes,omitempty"`
+	SSHCommand     string              `json:"sshCommand,omitempty"`
+	SSHRouteName   string              `json:"sshRouteName,omitempty"`
+	Endpoints      map[string]any      `json:"endpoints,omitempty"`
+	Conditions     []ConditionView     `json:"conditions,omitempty"`
+	CreatedAt      string              `json:"createdAt,omitempty"`
+	ExternalLabels map[string]string   `json:"externalLabels,omitempty"`
 }
 
 // --- ImageBuilds ---

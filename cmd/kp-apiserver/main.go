@@ -57,11 +57,14 @@ func main() {
 		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
 		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
 		devboxSSHGateway    = flag.String("devbox-ssh-gateway", envOr("KP_APISERVER_DEVBOX_SSH_GATEWAY", ""), "publish DevBoxes on this SSH gateway as <namespace>/<name> (empty auto-detects the first installed SSHGateway)")
-		devboxHTTPMode      = flag.String("devbox-http-mode", envOr("KP_APISERVER_DEVBOX_HTTP_MODE", "auto"), "DevBox HTTP projection: auto, gateway-api, ingress, or disabled")
+		devboxHTTPEnabled   = flag.Bool("devbox-http-enabled", envBoolOr("KP_APISERVER_DEVBOX_HTTP_ENABLED", true), "project Gateway API HTTPRoute/GRPCRoute companions for DevBox custom ports")
 		devboxHTTPParentRef = flag.String("devbox-http-parent-ref", envOr("KP_APISERVER_DEVBOX_HTTP_PARENT_REF", ""), "Gateway API parent gateway for DevBox HTTPRoutes as <namespace>/<name>")
-		devboxIngressClass  = flag.String("devbox-ingress-class", envOr("KP_APISERVER_DEVBOX_INGRESS_CLASS", ""), "Ingress class for DevBox HTTP routes when falling back to Ingress")
-		devboxDomain        = flag.String("devbox-domain", envOr("KP_APISERVER_DEVBOX_DOMAIN", ""), "public DNS suffix for DevBox HTTP endpoints (empty uses the platform ingress domain)")
-		devboxHTTPSPort     = flag.Int("devbox-public-https-port", envIntOr("KP_APISERVER_DEVBOX_PUBLIC_HTTPS_PORT", 0), "external HTTPS port used in DevBox URLs (0 uses the platform ingress port, then 443)")
+		devboxHTTPSection   = flag.String("devbox-http-section-name", envOr("KP_APISERVER_DEVBOX_HTTP_SECTION_NAME", ""), "optional Gateway listener sectionName for DevBox routes")
+		devboxDomain        = flag.String("devbox-domain", envOr("KP_APISERVER_DEVBOX_DOMAIN", ""), "public DNS suffix for DevBox HTTP endpoints (empty uses the platform gateway or ingress domain)")
+		devboxScheme        = flag.String("devbox-http-scheme", envOr("KP_APISERVER_DEVBOX_HTTP_SCHEME", "https"), "URL scheme for DevBox HTTP endpoints: https or http")
+		devboxHTTPSPort     = flag.Int("devbox-public-https-port", envIntOr("KP_APISERVER_DEVBOX_PUBLIC_HTTPS_PORT", 0), "external port used in DevBox URLs (0 uses the platform gateway port, then the ingress port, then 443/80)")
+		devboxRootDiskSC    = flag.String("devbox-root-disk-storage-class", envOr("KP_APISERVER_DEVBOX_ROOT_DISK_STORAGE_CLASS", ""), "default StorageClass for DevBox root disks (empty uses the cluster default StorageClass)")
+		devboxRootDiskSize  = flag.String("devbox-default-root-disk-size", envOr("KP_APISERVER_DEVBOX_DEFAULT_ROOT_DISK_SIZE", ""), "default DevBox root disk size when the request omits it (empty uses the InstanceType system disk, then 50Gi)")
 		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
@@ -95,33 +98,36 @@ func main() {
 	}
 
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:           *clusterName,
-		ClusterDisplayName:    *clusterDisplayName,
-		ClusterRegion:         *clusterRegion,
-		LocalConfig:           cfg,
-		ListenAddr:            *listenAddr,
-		ConsoleDir:            *consoleDir,
-		InspectorFile:         *inspectorFile,
-		DisableConsole:        !*enableConsole,
-		KeysFile:              *keysFile,
-		ConsoleURL:            *externalURL,
-		AllowAnonymous:        *anon,
-		STSSigningKey:         stsSigningKey,
-		BrandName:             *brandName,
-		CLIBinary:             *cliBinary,
-		TrustedJWKSURL:        *trustedJWKSURL,
-		TrustedJWTIssuer:      *trustedJWTIssuer,
-		EnableImpersonation:   *enableImpersonation,
-		SystemNamespace:       *systemNamespace,
-		LeaderElect:           *leaderElect,
-		DefaultStorageClass:   *defaultStorageClass,
-		DefaultRegistry:       *defaultRegistry,
-		DevBoxSSHGateway:      *devboxSSHGateway,
-		DevBoxHTTPMode:        *devboxHTTPMode,
-		DevBoxHTTPParentRef:   *devboxHTTPParentRef,
-		DevBoxIngressClass:    *devboxIngressClass,
-		DevBoxDomain:          *devboxDomain,
-		DevBoxPublicHTTPSPort: *devboxHTTPSPort,
+		ClusterName:                *clusterName,
+		ClusterDisplayName:         *clusterDisplayName,
+		ClusterRegion:              *clusterRegion,
+		LocalConfig:                cfg,
+		ListenAddr:                 *listenAddr,
+		ConsoleDir:                 *consoleDir,
+		InspectorFile:              *inspectorFile,
+		DisableConsole:             !*enableConsole,
+		KeysFile:                   *keysFile,
+		ConsoleURL:                 *externalURL,
+		AllowAnonymous:             *anon,
+		STSSigningKey:              stsSigningKey,
+		BrandName:                  *brandName,
+		CLIBinary:                  *cliBinary,
+		TrustedJWKSURL:             *trustedJWKSURL,
+		TrustedJWTIssuer:           *trustedJWTIssuer,
+		EnableImpersonation:        *enableImpersonation,
+		SystemNamespace:            *systemNamespace,
+		LeaderElect:                *leaderElect,
+		DefaultStorageClass:        *defaultStorageClass,
+		DefaultRegistry:            *defaultRegistry,
+		DevBoxSSHGateway:           *devboxSSHGateway,
+		DevBoxHTTPEnabled:          devboxHTTPEnabled,
+		DevBoxHTTPParentRef:        *devboxHTTPParentRef,
+		DevBoxHTTPSectionName:      *devboxHTTPSection,
+		DevBoxDomain:               *devboxDomain,
+		DevBoxScheme:               *devboxScheme,
+		DevBoxPublicHTTPSPort:      *devboxHTTPSPort,
+		DevBoxRootDiskStorageClass: *devboxRootDiskSC,
+		DevBoxDefaultRootDiskSize:  *devboxRootDiskSize,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

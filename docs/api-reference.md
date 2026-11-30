@@ -39,4 +39,6 @@
 
 - 工作负载的 `:logs`、`:exec` 与 `:diagnose` 支持 `?pod=`、`?rank=`、`?replica=` 定位底层具体 Pod。
 - DevBox 的 SSH 公钥仅随创建请求的 `ssh.authorizedKeys` 传入，网关不维护独立的公钥目录；`kpctl devbox create` 未指定 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`，网关同步合并 `sshgw-identity` 平台公钥以支持 SSH 网关登录。
-- DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这两个已移除字段会返回 `400` 而不是静默丢弃。
+- DevBox 的 rootDisk 采用嵌套 `rootDisk {size, storageClassName, retentionDaysAfterStop}`，与 devbox CRD 对齐；`size`/`storageClassName` 缺省依次取 `api.devbox.defaultRootDiskSize`/`api.devbox.rootDiskStorageClass`、InstanceType 系统盘与集群默认 StorageClass，`retentionDaysAfterStop` 缺省由 CRD 默认值（15 天）决定。`persistWorkspace` 不再暴露，`/workspace` 持久化由 devbox 控制器默认开启。
+- DevBox HTTP 北向仅使用 Gateway API：`access.ports[]` 按 `protocol` 投射 `HTTPRoute`/`GRPCRoute`，由 `api.devbox.http.enabled` 与父 Gateway（`api.devbox.http.parentRef` → `api.gateway.*` → 平台 `gateway.*`）共同决定，URL 协议与端口由 `api.devbox.http.scheme`/`publicHttpsPort` 控制，不再创建 Ingress。读取视图从 `spec.access.ports` 实时合成 `endpoints.ports`，不依赖 devbox `status.endpoints`。
+- DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这些已移除字段（`rootDiskSize`、`rootDiskStorageClass`、`persistWorkspace`、`modelMounts`、`preemptible`）会返回 `400` 而不是静默丢弃。

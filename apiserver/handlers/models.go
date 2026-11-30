@@ -201,7 +201,7 @@ func (h *Handler) exportModel(w http.ResponseWriter, r *http.Request, p *identit
 		h.writeErr(w, err)
 		return
 	}
-	if err := h.validateActiveVolumes(r.Context(), ns, []string{req.SourceVolume}, false, ""); err != nil {
+	if err := h.validateActiveVolumes(r.Context(), ns, []string{req.SourceVolume}, false, "", 1); err != nil {
 		h.writeErr(w, err)
 		return
 	}

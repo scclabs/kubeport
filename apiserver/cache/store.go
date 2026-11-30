@@ -45,15 +45,14 @@ import (
 
 // Core & well-known GroupVersionResources used across composition handlers.
 var (
-	GVRNamespaces     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
-	GVRPods           = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
-	GVRServices       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
-	GVRPVCs           = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}
-	GVREvents         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
-	GVRNodes          = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
-	GVRConfigMaps     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
-	GVRStorageClass   = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
-	GVRResourceQuotas = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}
+	GVRNamespaces   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
+	GVRPods         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+	GVRServices     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	GVRPVCs         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}
+	GVREvents       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
+	GVRNodes        = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
+	GVRConfigMaps   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+	GVRStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
 
 	GVRReplicaSets  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}
 	GVRStatefulSets = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
@@ -123,6 +122,7 @@ type StoreConfig struct {
 	ClusterName       string
 	SystemNamespace   string
 	DefaultStorageCls string
+	SharedStorageCls  string
 	DefaultRegistry   string
 	EnableVolTrash    *bool
 
@@ -221,7 +221,6 @@ func (s *Store) SyncInformers() {
 		GVREvents,
 		GVRNodes,
 		GVRConfigMaps,
-		GVRResourceQuotas,
 		GVRStorageClass,
 		GVRReplicaSets,
 		GVRStatefulSets,
@@ -438,9 +437,10 @@ func (s *Store) Kinds() *kinds.Catalog { return s.cfg.Kinds }
 // / SSHGateways to derive runtime defaults without hardcoded vendor strings.
 func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 	pc := PlatformConfig{
-		SystemNamespace: s.cfg.SystemNamespace,
-		StorageClass:    s.cfg.DefaultStorageCls,
-		Registry:        s.cfg.DefaultRegistry,
+		SystemNamespace:    s.cfg.SystemNamespace,
+		StorageClass:       s.cfg.DefaultStorageCls,
+		SharedStorageClass: s.cfg.SharedStorageCls,
+		Registry:           s.cfg.DefaultRegistry,
 	}
 
 	if cm, err := s.Get(ctx, GVRConfigMaps, pc.SystemNamespace, wellknown.WorkspacePlatformCM); err == nil && cm != nil {
@@ -511,12 +511,6 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 			}
 			if yaml.Unmarshal([]byte(raw), &doc) == nil {
 				pc.Storage = doc.Storage
-				if pc.StorageClass == "" {
-					pc.StorageClass = strings.TrimSpace(doc.Storage.DefaultBlockClass)
-				}
-				if pc.SharedStorageClass == "" {
-					pc.SharedStorageClass = strings.TrimSpace(doc.Storage.DefaultSharedClass)
-				}
 			}
 		}
 	}
@@ -528,7 +522,7 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 		// Only fall back to a class that actually provisions ReadWriteMany.
 		// Reusing a block-class default here would create permanently Pending
 		// RWX PVCs for callers that omit accessMode.
-		pc.SharedStorageClass = s.detectSharedStorageClass(ctx, &pc.Storage)
+		pc.SharedStorageClass = s.detectSharedStorageClass(ctx, &pc.Storage, pc.SharedStorageClass)
 	}
 	if pc.TrashRetention == "" {
 		pc.TrashRetention = "24h"
@@ -565,7 +559,7 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 }
 
 func (s *Store) detectDefaultStorageClass(ctx context.Context) string {
-	scs, err := s.ListFresh(ctx, GVRStorageClass, "")
+	scs, err := s.List(ctx, GVRStorageClass, "")
 	if err != nil || len(scs) == 0 {
 		return ""
 	}
@@ -596,17 +590,14 @@ func (s *Store) detectDefaultStorageClass(ctx context.Context) string {
 // shared volumes. It returns "" when the cluster has no shared filesystem
 // class, letting callers fall back to ReadWriteOnce instead of creating a PVC
 // that can never bind.
-func (s *Store) detectSharedStorageClass(ctx context.Context, cfg *domainv1.StorageCatalogConfig) string {
-	scs, err := s.ListFresh(ctx, GVRStorageClass, "")
+func (s *Store) detectSharedStorageClass(ctx context.Context, cfg *domainv1.StorageCatalogConfig, preferred string) string {
+	scs, err := s.List(ctx, GVRStorageClass, "")
 	if err != nil || len(scs) == 0 {
 		return ""
 	}
-	catalog := compiler.BuildStorageClassCatalog(scs, cfg, "", "")
-	if cfg != nil {
-		if c, ok := compiler.FindStorageClass(catalog, cfg.DefaultSharedClass); ok &&
-			compiler.StorageClassSupportsMode(&c, "ReadWriteMany") {
-			return c.Name
-		}
+	catalog := compiler.BuildStorageClassCatalog(scs, cfg, "", preferred)
+	if c, ok := compiler.FindStorageClass(catalog, preferred); ok && compiler.StorageClassSupportsMode(&c, "ReadWriteMany") {
+		return c.Name
 	}
 	for i := range catalog {
 		if compiler.StorageClassSupportsMode(&catalog[i], "ReadWriteMany") {

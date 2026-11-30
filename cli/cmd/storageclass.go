@@ -25,7 +25,7 @@ import (
 func NewStorageClassCommand(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:     "storageclass [NAME]",
-		Aliases: []string{"storageclasses", "sc", "classes"},
+		Aliases: []string{"storageclasses", "sc"},
 		Short:   "List StorageClasses available for volumes, with access modes and intended use",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {

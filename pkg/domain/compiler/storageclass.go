@@ -15,27 +15,16 @@
 package compiler
 
 import (
-	"fmt"
-	"path"
 	"slices"
-	"strconv"
+	"sort"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
-	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const (
-	// StorageClassModeAuto advertises every cluster StorageClass that is not
-	// excluded and not annotated enabled=false.
-	StorageClassModeAuto = "auto"
-	// StorageClassModeAllowlist advertises only the classes declared in the
-	// catalog config, provided they still exist in the cluster.
-	StorageClassModeAllowlist = "allowlist"
-
 	accessModeRWO = "ReadWriteOnce"
 	accessModeRWX = "ReadWriteMany"
 	accessModeROX = "ReadOnlyMany"
@@ -61,7 +50,6 @@ type ParsedStorageClass struct {
 	VolumeBindingMode    string
 	ReclaimPolicy        string
 	DefaultClass         bool
-	Annotations          map[string]string
 }
 
 // ParseStorageClass extracts catalog metadata from a StorageClass object.
@@ -80,15 +68,14 @@ func ParseStorageClass(u *unstructured.Unstructured) ParsedStorageClass {
 		AllowVolumeExpansion: expand,
 		VolumeBindingMode:    firstNonEmptyString(binding, "Immediate"),
 		ReclaimPolicy:        firstNonEmptyString(reclaim, "Delete"),
-		DefaultClass:         ann["storageclass.kubernetes.io/is-default-class"] == "true" || ann["storageclass.beta.kubernetes.io/is-default-class"] == "true",
-		Annotations:          ann,
+		DefaultClass: ann["storageclass.kubernetes.io/is-default-class"] == "true" ||
+			ann["storageclass.beta.kubernetes.io/is-default-class"] == "true",
 	}
 }
 
 // InferStorageClassAccessModes derives safe PVC access modes from the CSI
-// provisioner when neither an annotation nor Helm policy declares them. The
-// coarse heuristic only distinguishes shared filesystems from block devices;
-// operators can always override it per class.
+// provisioner. The coarse heuristic only distinguishes shared filesystems from
+// block devices; operators can override it in Helm values.
 func InferStorageClassAccessModes(provisioner string) []string {
 	p := strings.ToLower(provisioner)
 	for _, marker := range []string{
@@ -102,177 +89,79 @@ func InferStorageClassAccessModes(provisioner string) []string {
 }
 
 // BuildStorageClassCatalog projects raw StorageClass objects into the public
-// catalog, applying (in increasing priority) provisioner inference, Helm
-// policy, StorageClass annotations, and configured default names.
+// catalog. An empty class list exposes every discovered StorageClass; a
+// non-empty list is an allowlist that may also override display name and
+// access modes. The names in defaultBlock/defaultShared mark the defaults.
 func BuildStorageClassCatalog(
 	raw []unstructured.Unstructured,
 	cfg *domainv1.StorageCatalogConfig,
 	defaultBlock, defaultShared string,
 ) []domainv1.StorageClassView {
-	mode := StorageClassModeAuto
-	policies := map[string]domainv1.StorageClassPolicy{}
-	var order []string
-	if cfg != nil {
-		if strings.EqualFold(strings.TrimSpace(cfg.Mode), StorageClassModeAllowlist) {
-			mode = StorageClassModeAllowlist
-		}
-		for i := range cfg.Classes {
-			p := &cfg.Classes[i]
-			name := strings.TrimSpace(p.Name)
-			if name == "" {
-				continue
-			}
-			if _, exists := policies[name]; !exists {
-				order = append(order, name)
-			}
-			policies[name] = *p
-		}
-	}
-
-	parsedByName := make(map[string]ParsedStorageClass, len(raw))
+	byName := make(map[string]ParsedStorageClass, len(raw))
 	for i := range raw {
 		p := ParseStorageClass(&raw[i])
 		if p.Name != "" {
-			parsedByName[p.Name] = p
+			byName[p.Name] = p
 		}
 	}
 
-	var out []domainv1.StorageClassView
-	if mode == StorageClassModeAllowlist {
-		for _, name := range order {
-			p, ok := parsedByName[name]
-			if !ok {
+	defaultName := strings.TrimSpace(defaultBlock)
+	if defaultName == "" {
+		names := make([]string, 0, len(byName))
+		for name := range byName {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if byName[name].DefaultClass {
+				defaultName = name
+				break
+			}
+		}
+	}
+
+	if cfg != nil && len(cfg.Classes) > 0 {
+		out := make([]domainv1.StorageClassView, 0, len(cfg.Classes))
+		for i := range cfg.Classes {
+			opt := &cfg.Classes[i]
+			name := strings.TrimSpace(opt.Name)
+			p, ok := byName[name]
+			if name == "" || !ok {
 				continue
 			}
-			if storageClassDisabled(&p) {
-				continue
+			modes := opt.AccessModes
+			if len(modes) == 0 {
+				modes = InferStorageClassAccessModes(p.Provisioner)
 			}
-			policy := policies[name]
-			out = append(out, buildStorageClassView(&p, &policy, defaultBlock, defaultShared))
+			out = append(out, buildStorageClassView(&p, strings.TrimSpace(opt.DisplayName), modes, defaultName, defaultShared))
 		}
 		return out
 	}
 
-	for i := range raw {
-		p := ParseStorageClass(&raw[i])
-		if p.Name == "" || storageClassDisabled(&p) || storageClassExcluded(p.Name, cfg) {
-			continue
-		}
-		var policy *domainv1.StorageClassPolicy
-		if v, ok := policies[p.Name]; ok {
-			policy = &v
-		}
-		out = append(out, buildStorageClassView(&p, policy, defaultBlock, defaultShared))
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]domainv1.StorageClassView, 0, len(names))
+	for _, name := range names {
+		p := byName[name]
+		out = append(out, buildStorageClassView(&p, "", InferStorageClassAccessModes(p.Provisioner), defaultName, defaultShared))
 	}
 	return out
 }
 
-func storageClassDisabled(p *ParsedStorageClass) bool {
-	raw := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassEnabled])
-	if raw == "" {
-		return false
-	}
-	enabled, err := strconv.ParseBool(raw)
-	return err == nil && !enabled
-}
-
-func storageClassExcluded(name string, cfg *domainv1.StorageCatalogConfig) bool {
-	if cfg == nil {
-		return false
-	}
-	for _, pattern := range cfg.Exclude {
-		pattern = strings.TrimSpace(pattern)
-		if pattern == "" {
-			continue
-		}
-		if pattern == name {
-			return true
-		}
-		if matched, err := path.Match(pattern, name); err == nil && matched {
-			return true
-		}
-	}
-	return false
-}
-
-func buildStorageClassView(p *ParsedStorageClass, policy *domainv1.StorageClassPolicy, defaultBlock, defaultShared string) domainv1.StorageClassView {
-	modes := []string{}
-	usableFor := []string{}
-	displayName := ""
-	description := ""
-	tier := ""
-	minSize := ""
-	maxSize := ""
-	defaultBlockFlag := false
-	defaultSharedFlag := false
-
-	if policy != nil {
-		modes = append(modes, policy.AccessModes...)
-		usableFor = append(usableFor, policy.UsableFor...)
-		displayName = policy.DisplayName
-		description = policy.Description
-		tier = policy.Tier
-		minSize = policy.MinSize
-		maxSize = policy.MaxSize
-		defaultBlockFlag = policy.DefaultBlock
-		defaultSharedFlag = policy.DefaultShared
-	}
-
-	if len(modes) == 0 {
-		modes = splitCSV(p.Annotations[wellknown.AnnotationStorageClassAccessModes])
-	}
-	if len(modes) == 0 {
-		modes = InferStorageClassAccessModes(p.Provisioner)
-	}
+func buildStorageClassView(
+	p *ParsedStorageClass,
+	displayName string,
+	modes []string,
+	defaultBlock, defaultShared string,
+) domainv1.StorageClassView {
 	modes = dedupe(modes)
-
-	if len(usableFor) == 0 {
-		usableFor = splitCSV(p.Annotations[wellknown.AnnotationStorageClassUsableFor])
-	}
-	if len(usableFor) == 0 {
-		if slices.Contains(modes, accessModeRWX) {
-			usableFor = []string{"data", "modelcache"}
-		} else {
-			usableFor = []string{"data", "rootdisk"}
-		}
-	}
-	usableFor = dedupe(usableFor)
-
-	if v := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassDisplayName]); v != "" {
-		displayName = v
-	}
-	if v := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassDescription]); v != "" {
-		description = v
-	}
-	if v := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassTier]); v != "" {
-		tier = v
-	}
-	if v := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassMinSize]); v != "" {
-		minSize = v
-	}
-	if v := strings.TrimSpace(p.Annotations[wellknown.AnnotationStorageClassMaxSize]); v != "" {
-		maxSize = v
-	}
-	if v, ok := annotationBool(p.Annotations, wellknown.AnnotationStorageClassDefaultBlock); ok {
-		defaultBlockFlag = v
-	}
-	if v, ok := annotationBool(p.Annotations, wellknown.AnnotationStorageClassDefaultShared); ok {
-		defaultSharedFlag = v
-	}
+	displayName = strings.TrimSpace(displayName)
 	if displayName == "" {
 		displayName = p.Name
 	}
-	if tier == "" {
-		if slices.Contains(modes, accessModeRWX) {
-			tier = "shared-fs"
-		} else {
-			tier = "block"
-		}
-	}
-
-	isDefaultBlock := defaultBlockFlag || p.DefaultClass || (defaultBlock != "" && p.Name == defaultBlock)
-	isDefaultShared := defaultSharedFlag || (defaultShared != "" && p.Name == defaultShared)
-
 	defaultMode := ""
 	if len(modes) > 0 {
 		defaultMode = modes[0]
@@ -280,19 +169,13 @@ func buildStorageClassView(p *ParsedStorageClass, policy *domainv1.StorageClassP
 	return domainv1.StorageClassView{
 		Name:                 p.Name,
 		DisplayName:          displayName,
-		Description:          description,
-		Tier:                 tier,
-		Provisioner:          p.Provisioner,
 		SupportedAccessModes: modes,
 		DefaultAccessMode:    defaultMode,
-		UsableFor:            usableFor,
 		AllowVolumeExpansion: p.AllowVolumeExpansion,
 		VolumeBindingMode:    p.VolumeBindingMode,
 		ReclaimPolicy:        p.ReclaimPolicy,
-		IsDefaultBlock:       isDefaultBlock,
-		IsDefaultShared:      isDefaultShared,
-		MinSize:              minSize,
-		MaxSize:              maxSize,
+		IsDefault:            p.Name == defaultBlock,
+		IsDefaultShared:      p.Name == defaultShared,
 	}
 }
 
@@ -364,68 +247,8 @@ func FirstStorageClassSupporting(classes []domainv1.StorageClassView, mode strin
 	return domainv1.StorageClassView{}, false
 }
 
-// ValidateVolumeRequest rejects unknown StorageClasses, unsupported access
-// modes, unusable classes, out-of-range sizes, and attempts to expose
-// ReadWriteOnce block devices through FileServer/default.
-func ValidateVolumeRequest(req *domainv1.VolumeCreateRequest, classes []domainv1.StorageClassView) error {
-	if req == nil || len(classes) == 0 {
-		return nil
-	}
-	requested := strings.TrimSpace(req.StorageClass)
-	class, found := FindStorageClass(classes, requested)
-	if requested != "" && !found {
-		return &StorageValidationError{
-			Code:    "STORAGE_CLASS_NOT_FOUND",
-			Message: "storageClass " + requested + " is not available in this cluster",
-			Hint:    "list available classes with GET /v1/storageclasses or kpctl storageclass",
-		}
-	}
-
-	mode := strings.TrimSpace(req.AccessMode)
-	if mode == "" && found {
-		mode = class.DefaultAccessMode
-	}
-	if mode == accessModeRWX && !found {
-		if _, ok := FirstStorageClassSupporting(classes, accessModeRWX); !ok {
-			return &StorageValidationError{
-				Code:    "STORAGE_CLASS_RWX_UNAVAILABLE",
-				Message: "no StorageClass in this cluster supports ReadWriteMany",
-				Hint:    "request ReadWriteOnce or ask the platform operator to enable a shared filesystem class",
-			}
-		}
-	}
-	if found {
-		if !StorageClassSupportsMode(&class, mode) {
-			return &StorageValidationError{
-				Code:    "STORAGE_ACCESS_MODE_UNSUPPORTED",
-				Message: "StorageClass " + class.Name + " does not support access mode " + mode,
-				Hint:    "supported access modes: " + strings.Join(class.SupportedAccessModes, ", "),
-			}
-		}
-		if len(class.UsableFor) > 0 && !containsFold(class.UsableFor, "data") {
-			return &StorageValidationError{
-				Code:    "STORAGE_CLASS_UNUSABLE",
-				Message: "StorageClass " + class.Name + " is not usable for data volumes",
-				Hint:    "choose a class whose usableFor includes data",
-			}
-		}
-		if err := ValidateVolumeSizeRange(req.Size, &class); err != nil {
-			return err
-		}
-	}
-	if req.ExposeInFileServer != nil && *req.ExposeInFileServer && mode != "" && mode != accessModeRWX {
-		return &StorageValidationError{
-			Code:     "VOLUME_RWO_NOT_SHAREABLE",
-			Message:  "ReadWriteOnce volumes cannot be mounted into FileServer/default",
-			Hint:     "use a ReadWriteMany StorageClass or set exposeInFileServer=false",
-			Conflict: true,
-		}
-	}
-	return nil
-}
-
 // ValidateDevBoxRootDisk verifies that the selected root disk class exists and
-// is usable for root disks.
+// can provision a ReadWriteOnce block device.
 func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv1.PlatformDefaults, classes []domainv1.StorageClassView) error {
 	if req == nil || len(classes) == 0 {
 		return nil
@@ -445,83 +268,14 @@ func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv
 			Hint:    "list available classes with GET /v1/storageclasses or kpctl storageclass",
 		}
 	}
-	if len(class.UsableFor) > 0 && !containsFold(class.UsableFor, "rootdisk") {
+	if !StorageClassSupportsMode(&class, accessModeRWO) {
 		return &StorageValidationError{
 			Code:    "STORAGE_CLASS_UNUSABLE",
-			Message: "StorageClass " + class.Name + " is not usable for DevBox root disks",
-			Hint:    "choose a block StorageClass whose usableFor includes rootdisk",
-		}
-	}
-	if strings.TrimSpace(req.RootDiskSize) != "" {
-		return ValidateVolumeSizeRange(req.RootDiskSize, &class)
-	}
-	return nil
-}
-
-func ValidateVolumeSizeRange(size string, class *domainv1.StorageClassView) error {
-	q, parseErr := resource.ParseQuantity(strings.TrimSpace(size))
-	if parseErr == nil {
-		if minRaw := strings.TrimSpace(class.MinSize); minRaw != "" {
-			if minQ, mErr := resource.ParseQuantity(minRaw); mErr == nil && q.Cmp(minQ) < 0 {
-				return &StorageValidationError{
-					Code:    "VOLUME_SIZE_OUT_OF_RANGE",
-					Message: fmt.Sprintf("volume size %s is below the minimum %s for StorageClass %s", q.String(), minQ.String(), class.Name),
-					Hint:    "expand the request to at least " + minQ.String(),
-				}
-			}
-		}
-		if maxRaw := strings.TrimSpace(class.MaxSize); maxRaw != "" {
-			if maxQ, mErr := resource.ParseQuantity(maxRaw); mErr == nil && q.Cmp(maxQ) > 0 {
-				return &StorageValidationError{
-					Code:    "VOLUME_SIZE_OUT_OF_RANGE",
-					Message: fmt.Sprintf("volume size %s exceeds the maximum %s for StorageClass %s", q.String(), maxQ.String(), class.Name),
-					Hint:    "reduce the request to at most " + maxQ.String(),
-				}
-			}
+			Message: "StorageClass " + class.Name + " does not support ReadWriteOnce root disks",
+			Hint:    "choose a block StorageClass that supports ReadWriteOnce",
 		}
 	}
 	return nil
-}
-
-// EnrichVolumeViewWithStorageClass copies storage-class policy fields onto a
-// projected volume view.
-func EnrichVolumeViewWithStorageClass(view *domainv1.VolumeView, classes []domainv1.StorageClassView) {
-	if view == nil {
-		return
-	}
-	class, ok := FindStorageClass(classes, view.StorageClass)
-	if !ok {
-		return
-	}
-	view.VolumeBindingMode = class.VolumeBindingMode
-	view.ReclaimPolicy = class.ReclaimPolicy
-}
-
-func annotationBool(ann map[string]string, key string) (value, found bool) {
-	raw := strings.TrimSpace(ann[key])
-	if raw == "" {
-		return false, false
-	}
-	v, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, false
-	}
-	return v, true
-}
-
-func splitCSV(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func dedupe(in []string) []string {
@@ -536,13 +290,4 @@ func dedupe(in []string) []string {
 		out = append(out, v)
 	}
 	return out
-}
-
-func containsFold(list []string, want string) bool {
-	for _, v := range list {
-		if strings.EqualFold(strings.TrimSpace(v), want) {
-			return true
-		}
-	}
-	return false
 }

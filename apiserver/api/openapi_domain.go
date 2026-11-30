@@ -64,8 +64,8 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes"] = map[string]any{
-		"get": operation("Volumes", "List namespace data Volumes with capacity summary", []any{namespacePathParam(), queryParam("state", "active (default) | trashed | all")},
-			map[string]any{"200": jsonResponse("Volumes with active/trashed capacity and quota summary.", schemaRef("VolumeListResponse"))}),
+		"get": operation("Volumes", "List namespace data Volumes", []any{namespacePathParam(), queryParam("state", "active (default) | trashed | all")},
+			map[string]any{"200": jsonResponse("Namespace Volumes.", schemaRef("VolumeListResponse"))}),
 		"post": operationWithDescAndExample("Volumes", "Create Volume and mount to FileServer/default", "Create PVC and sync FileServer mounts.",
 			"ReadWriteOnce volumes default to exposeInFileServer=false; only ReadWriteMany classes can be mounted into the namespace FileServer.",
 			[]any{namespacePathParam(), idempotencyKeyParam()},
@@ -75,13 +75,8 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	paths["/v1/namespaces/{namespace}/volumes/{name}"] = map[string]any{
 		"get": operation("Volumes", "Get Volume details", []any{namespacePathParam(), nameParam()},
 			map[string]any{"200": jsonResponse("Volume details.", schemaRef("VolumeView"))}),
-		"patch": operationWithDescAndExample("Volumes", "Update Volume metadata or FileServer exposure", "Patch displayName, description, or exposeInFileServer.", "",
-			[]any{namespacePathParam(), nameParam()},
-			jsonRequestBody("#/components/schemas/VolumeUpdateRequest", map[string]any{"displayName": "Training data", "exposeInFileServer": true}),
-			map[string]any{"200": jsonResponse("Updated Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
 		"delete": operation("Volumes", "Soft-trash or purge Volume", []any{namespacePathParam(), nameParam(),
-			queryParam("purge", "permanently delete immediately when true"),
-			queryParam("force", "proceed despite stopped workloads or data artifacts still referencing the volume")},
+			queryParam("purge", "permanently delete immediately when true")},
 			map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}:restore"] = map[string]any{
@@ -212,7 +207,7 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		"post": operationWithDescAndExample("InferenceServices", "Advance InferenceService rollout or RL RolloutChannel", "", "",
 			[]any{namespacePathParam(), nameParam()},
 			jsonRequestBody("#/components/schemas/InferenceRolloutRequest", map[string]any{"strategy": "Canary", "canaryWeight": 20}),
-			map[string]any{"200": jsonResponse("Rollout InferenceView.", map[string]any{"$ref": "#/components/schemas/InferenceView"})}),
+			map[string]any{"200": jsonResponse("Expanded Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
 	}
 	addDiagnosePath(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices")
 	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/inferenceservices", "InferenceServices", "InferenceService")

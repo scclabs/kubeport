@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -35,9 +34,7 @@ func NewVolumeCommand(a *ui.Attributes) *cobra.Command {
 	c.AddCommand(
 		newVolumeCreate(a),
 		newVolumeList(a),
-		newVolumeClasses(a),
 		newSimpleGetCmd[domainv1.VolumeView](a, "Get volume details and active consumer list", "volumes"),
-		newVolumeUpdate(a),
 		newVolumeTrash(a),
 		newNoBodyActionCmd[domainv1.VolumeView](a, "restore", "Restore a trashed volume and remount it on FileServer/default", "volumes"),
 		newVolumeExpand(a),
@@ -46,56 +43,6 @@ func NewVolumeCommand(a *ui.Attributes) *cobra.Command {
 		newVolumeLS(a),
 		newVolumeCP(a),
 	)
-	return c
-}
-
-func newVolumeClasses(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:     "classes",
-		Aliases: []string{"storageclasses", "sc"},
-		Short:   "List StorageClasses available for volumes, with access modes and intended use",
-		Args:    cobra.MaximumNArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			return runStorageClassList(a, cmd, args)
-		}),
-	}
-}
-
-func newVolumeUpdate(a *ui.Attributes) *cobra.Command {
-	var displayName, description, expose string
-	c := &cobra.Command{
-		Use:   "update NAME",
-		Short: "Update volume display metadata or FileServer exposure",
-		Args:  cobra.ExactArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := requireNSClient(a)
-			if err != nil {
-				return err
-			}
-			var req domainv1.VolumeUpdateRequest
-			if cmd.Flags().Changed("display-name") {
-				req.DisplayName = &displayName
-			}
-			if cmd.Flags().Changed("description") {
-				req.Description = &description
-			}
-			if cmd.Flags().Changed("expose") {
-				v, pErr := strconv.ParseBool(expose)
-				if pErr != nil {
-					return &ui.Error{Code: "INVALID_ARGS", Message: "--expose must be true or false"}
-				}
-				req.ExposeInFileServer = &v
-			}
-			var out domainv1.VolumeView
-			if err := cl.Patch(cmd.Context(), cl.NamespacedPath(true, "volumes", args[0]), req, &out); err != nil {
-				return err
-			}
-			return emit(a, out)
-		}),
-	}
-	c.Flags().StringVar(&displayName, "display-name", "", "human-friendly display name (empty clears it)")
-	c.Flags().StringVar(&description, "description", "", "free-form description (empty clears it)")
-	c.Flags().StringVar(&expose, "expose", "", "mount into FileServer/default: true|false (ReadWriteMany only)")
 	return c
 }
 

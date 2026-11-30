@@ -298,7 +298,7 @@ func (h *Handler) resolveModelMounts(ctx context.Context, defaultNS string, moun
 	return resolved, nil
 }
 
-func (h *Handler) validateActiveVolumes(ctx context.Context, ns string, volNames []string, checkRWOConflict bool, excludeDevBox string) error {
+func (h *Handler) validateActiveVolumes(ctx context.Context, ns string, volNames []string, checkRWOConflict bool, excludeDevBox string, replicas int) error {
 	if len(volNames) == 0 {
 		return nil
 	}
@@ -339,6 +339,14 @@ func (h *Handler) validateActiveVolumes(ctx context.Context, ns string, volNames
 			modes, _, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes")
 			isRWO := len(modes) == 1 && modes[0] == "ReadWriteOnce"
 			if isRWO {
+				if replicas > 1 {
+					return &api.Error{
+						Status:  http.StatusConflict,
+						Code:    "VOLUME_RWO_MULTI_REPLICA",
+						Message: "volume " + vn + " is not ReadWriteMany but the workload requests " + strconv.Itoa(replicas) + " pods",
+						Hint:    "use a ReadWriteMany volume or reduce the workload to a single pod",
+					}
+				}
 				consumers := compiler.FindVolumeConsumers(vn, allDBs, allTrain, allInfer, allPods)
 				for _, c := range consumers {
 					if excludeDevBox != "" && c == "devbox/"+excludeDevBox {
@@ -352,39 +360,6 @@ func (h *Handler) validateActiveVolumes(ctx context.Context, ns string, volNames
 					}
 				}
 			}
-		}
-	}
-	return nil
-}
-
-// validateVolumeAccessForReplicas rejects ReadWriteOnce volumes for workloads
-// that will run more than one pod, where Kubernetes would otherwise surface a
-// Multi-Attach failure at scheduling time.
-func (h *Handler) validateVolumeAccessForReplicas(ctx context.Context, ns string, volNames []string, replicas int) error {
-	if replicas <= 1 || len(volNames) == 0 {
-		return nil
-	}
-	pvcs, err := h.deps.Cache.ListFresh(ctx, cache.GVRPVCs, ns)
-	if err != nil {
-		return err
-	}
-	byName := make(map[string]*unstructured.Unstructured, len(pvcs))
-	for i := range pvcs {
-		byName[pvcs[i].GetName()] = &pvcs[i]
-	}
-	for _, vn := range volNames {
-		pvc, ok := byName[vn]
-		if !ok {
-			continue
-		}
-		if compiler.IsReadWriteManyPVC(pvc) {
-			continue
-		}
-		return &api.Error{
-			Status:  http.StatusConflict,
-			Code:    "VOLUME_RWO_MULTI_REPLICA",
-			Message: "volume " + vn + " is not ReadWriteMany but the workload requests " + strconv.Itoa(replicas) + " pods",
-			Hint:    "use a ReadWriteMany volume or reduce the workload to a single pod",
 		}
 	}
 	return nil

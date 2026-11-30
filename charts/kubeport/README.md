@@ -81,11 +81,8 @@ go run ./cmd/kp-apiserver \
 | `api.leaderElect` | `true` | 多副本下启用基于 `Lease` 的后台自愈选主 |
 | `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml`（`kubeport:namespace-member`） |
 | `api.defaultStorageClass` | `""` | 覆盖默认块存储类（DevBox rootDisk 与 Volume 默认使用） |
-| `api.storage.mode` | `auto` | 存储目录模式：`auto` 自动发现全部 `StorageClass`（可排除/注解覆盖），`allowlist` 仅暴露 `classes` 中声明的类 |
-| `api.storage.defaultBlockClass` | `""` | 默认块存储（RWO）类；为空沿用 `api.defaultStorageClass` 与 `workspace-platform` 配置 |
-| `api.storage.defaultSharedClass` | `""` | 默认共享存储（RWX）类；为空时只自动选择真实支持 `ReadWriteMany` 的类 |
-| `api.storage.exclude` | `[]` | `auto` 模式排除的存储类名称或 glob（如 `*-internal`） |
-| `api.storage.classes` | `[]` | 存储类产品元数据覆写：`displayName`、`description`、`tier`、`accessModes`、`usableFor`、`minSize`/`maxSize`、`defaultBlock`/`defaultShared`；未声明时按 CSI provisioner 安全推断访问模式 |
+| `api.sharedStorageClass` | `""` | 默认共享存储（RWX）类；为空时自动选择第一个支持 `ReadWriteMany` 的类 |
+| `api.storageClasses` | `[]` | 存储类目录：为空时自动发现全部 `StorageClass`；非空时仅暴露声明的类，并可用 `displayName`/`accessModes` 覆写展示名与访问模式 |
 | `api.defaultRegistry` | `""` | 覆盖默认 OCI 镜像仓库前缀（ImageBuild 与 DevBoxCommit 默认使用） |
 | `api.devbox.sshGateway` | `""` | DevBox SSH 网关 `<namespace>/<name>`；为空时自动发现首个 `SSHGateway` |
 | `api.devbox.httpMode` | `auto` | DevBox HTTP 投射：`auto`（Gateway API 优先，回退 Ingress）、`gateway-api`、`ingress`、`disabled` |

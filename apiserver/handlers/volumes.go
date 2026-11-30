@@ -17,13 +17,11 @@ package handlers
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/apiserver/api"
@@ -64,8 +62,6 @@ func (h *Handler) VolumesCollection(w http.ResponseWriter, r *http.Request) {
 		h.createVolume(w, r, p, ns)
 	case r.Method == http.MethodGet && name != "" && action == "":
 		h.getVolume(w, r, ns, name)
-	case r.Method == http.MethodPatch && name != "" && action == "":
-		h.updateVolume(w, r, p, ns, name)
 	case r.Method == http.MethodDelete && name != "" && action == "":
 		h.deleteVolume(w, r, p, ns, name)
 	case r.Method == http.MethodPost && name != "" && action == "restore":
@@ -84,66 +80,37 @@ func (h *Handler) listVolumes(w http.ResponseWriter, r *http.Request, ns string)
 	if stateFilter == "" {
 		stateFilter = "active"
 	}
+	switch stateFilter {
+	case "active", "trashed", "all":
+	default:
+		h.writeErr(w, api.BadRequest("invalid state filter "+stateFilter, "use active, trashed, or all"))
+		return
+	}
 	pvcs, err := h.deps.Cache.ListFresh(r.Context(), cache.GVRPVCs, ns)
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
 	devboxes, traintasks, infersvcs, pods := h.loadConsumerLists(r.Context(), ns)
-	modelCaches, modelExports := h.loadReferenceLists(r.Context(), ns)
-	classes := h.deps.Cache.StorageClasses(r.Context())
 
 	items := make([]domainv1.VolumeView, 0, len(pvcs))
-	summary := domainv1.VolumeSummary{}
 	for i := range pvcs {
 		pvc := &pvcs[i]
 		if compiler.IsInternalOrSystemPVC(pvc) {
 			continue
 		}
 		trashed := compiler.IsTrashedPVC(pvc)
-		switch stateFilter {
-		case "active":
-			if trashed {
-				continue
-			}
-		case "trashed":
-			if !trashed {
-				continue
-			}
-		case "all":
-		default:
-			h.writeErr(w, api.BadRequest("invalid state filter "+stateFilter, "use active, trashed, or all"))
-			return
+		if (stateFilter == "active" && trashed) || (stateFilter == "trashed" && !trashed) {
+			continue
 		}
 		consumers := compiler.FindVolumeConsumers(pvc.GetName(), devboxes, traintasks, infersvcs, pods)
-		references := inactiveReferences(compiler.FindVolumeReferences(
-			pvc.GetName(), devboxes, traintasks, infersvcs, pods, modelCaches, modelExports,
-		), consumers)
-		view := compiler.ProjectVolumeView(pvc, consumers, references)
-		compiler.EnrichVolumeViewWithStorageClass(&view, classes)
-		if trashed {
-			summary.TrashedCount++
-			summary.TrashedCapacityGiB += viewCapacityGiB(&view)
-		} else {
-			summary.ActiveCount++
-			summary.ActiveCapacityGiB += viewCapacityGiB(&view)
-		}
-		items = append(items, view)
-	}
-	quotaLimit, quotaUsed := h.namespaceQuotaGiB(r.Context(), ns)
-	summary.ActiveCapacityGiB = round2(summary.ActiveCapacityGiB)
-	summary.TrashedCapacityGiB = round2(summary.TrashedCapacityGiB)
-	summary.QuotaLimitGiB = round2(quotaLimit)
-	summary.QuotaUsedGiB = round2(quotaUsed)
-	if quotaLimit > 0 {
-		summary.QuotaRemainingGiB = round2(math.Max(0, quotaLimit-quotaUsed))
+		items = append(items, compiler.ProjectVolumeView(pvc, consumers))
 	}
 
 	h.writeJSON(w, http.StatusOK, domainv1.VolumeListResponse{
-		Items:   items,
-		Total:   len(items),
-		State:   stateFilter,
-		Summary: summary,
+		Items: items,
+		Total: len(items),
+		State: stateFilter,
 	})
 }
 
@@ -157,14 +124,8 @@ func (h *Handler) getVolume(w http.ResponseWriter, r *http.Request, ns, name str
 		return
 	}
 	devboxes, traintasks, infersvcs, pods := h.loadConsumerLists(r.Context(), ns)
-	modelCaches, modelExports := h.loadReferenceLists(r.Context(), ns)
 	consumers := compiler.FindVolumeConsumers(name, devboxes, traintasks, infersvcs, pods)
-	references := inactiveReferences(compiler.FindVolumeReferences(
-		name, devboxes, traintasks, infersvcs, pods, modelCaches, modelExports,
-	), consumers)
-	view := compiler.ProjectVolumeView(pvc, consumers, references)
-	compiler.EnrichVolumeViewWithStorageClass(&view, h.deps.Cache.StorageClasses(r.Context()))
-	h.writeJSON(w, http.StatusOK, view)
+	h.writeJSON(w, http.StatusOK, compiler.ProjectVolumeView(pvc, consumers))
 }
 
 func (h *Handler) createVolume(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
@@ -178,12 +139,7 @@ func (h *Handler) createVolume(w http.ResponseWriter, r *http.Request, p *identi
 		return
 	}
 	caps := h.deps.Cache.Capabilities(r.Context())
-	classes := h.deps.Cache.StorageClasses(r.Context())
-	if err := compiler.ValidateVolumeRequest(&req, classes); err != nil {
-		h.writeStorageErr(w, err)
-		return
-	}
-	obj, err := compiler.CompileVolumePVC(ns, &req, &caps.Defaults, classes, api.SanitizeIdentity(p.QualifiedUser()))
+	obj, err := compiler.CompileVolumePVC(ns, &req, &caps.Defaults, h.deps.Cache.StorageClasses(r.Context()), api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeStorageErr(w, err)
 		return
@@ -204,9 +160,7 @@ func (h *Handler) createVolume(w http.ResponseWriter, r *http.Request, p *identi
 			h.deps.Log.Warn("volumes: FileServer projection sync deferred to reconciler", "namespace", ns, "err", fsErr)
 		}
 	}
-	view := compiler.ProjectVolumeView(created, nil, nil)
-	compiler.EnrichVolumeViewWithStorageClass(&view, classes)
-	h.writeCreatedOrReplay(w, replayed, view)
+	h.writeCreatedOrReplay(w, replayed, compiler.ProjectVolumeView(created, nil))
 }
 
 func (h *Handler) deleteVolume(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -232,18 +186,6 @@ func (h *Handler) deleteVolume(w http.ResponseWriter, r *http.Request, p *identi
 		})
 		return
 	}
-	modelCaches, modelExports := h.loadReferenceLists(r.Context(), ns)
-	references := compiler.FindVolumeReferences(name, devboxes, traintasks, infersvcs, pods, modelCaches, modelExports)
-	force := strings.EqualFold(r.URL.Query().Get("force"), "true") || r.URL.Query().Get("force") == "1"
-	if len(references) > 0 && !force {
-		h.writeErr(w, &api.Error{
-			Status:  http.StatusConflict,
-			Code:    "VOLUME_REFERENCED",
-			Message: "volume " + name + " is still referenced by " + strings.Join(references, ", "),
-			Hint:    "remove the reference or repeat the request with ?force=true to proceed",
-		})
-		return
-	}
 
 	caps := h.deps.Cache.Capabilities(r.Context())
 	purge := strings.EqualFold(r.URL.Query().Get("purge"), "true") || r.URL.Query().Get("purge") == "1"
@@ -266,12 +208,10 @@ func (h *Handler) deleteVolume(w http.ResponseWriter, r *http.Request, p *identi
 				h.deps.Log.Warn("volumes: FileServer unmount deferred to reconciler", "namespace", ns, "err", fsErr)
 			}
 		}
-		view := compiler.ProjectVolumeView(patched, nil, references)
-		compiler.EnrichVolumeViewWithStorageClass(&view, h.deps.Cache.StorageClasses(r.Context()))
 		h.writeJSON(w, http.StatusOK, map[string]any{
 			"deleted": true,
 			"trashed": true,
-			"volume":  view,
+			"volume":  compiler.ProjectVolumeView(patched, nil),
 		})
 		return
 	}
@@ -328,97 +268,7 @@ func (h *Handler) restoreVolume(w http.ResponseWriter, r *http.Request, p *ident
 			h.deps.Log.Warn("volumes: FileServer remount deferred to reconciler", "namespace", ns, "err", fsErr)
 		}
 	}
-	view := compiler.ProjectVolumeView(patched, nil, nil)
-	compiler.EnrichVolumeViewWithStorageClass(&view, h.deps.Cache.StorageClasses(r.Context()))
-	h.writeJSON(w, http.StatusOK, view)
-}
-
-func (h *Handler) updateVolume(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
-	var req domainv1.VolumeUpdateRequest
-	if _, _, err := h.readJSONBody(r, &req); err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	if req.DisplayName == nil && req.Description == nil && req.ExposeInFileServer == nil {
-		h.writeErr(w, api.BadRequest("no mutable fields supplied", "set displayName, description, or exposeInFileServer"))
-		return
-	}
-	pvc, err := h.deps.Cache.GetFresh(r.Context(), cache.GVRPVCs, ns, name)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	if !h.requireUserVolume(w, ns, name, pvc) {
-		return
-	}
-	if req.ExposeInFileServer != nil && *req.ExposeInFileServer {
-		if compiler.IsTrashedPVC(pvc) {
-			h.writeErr(w, &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "VOLUME_TRASHED",
-				Message: "volume " + name + " is in the trash and cannot be mounted",
-				Hint:    "restore it first with POST /v1/namespaces/" + ns + "/volumes/" + name + ":restore",
-			})
-			return
-		}
-		if !compiler.IsReadWriteManyPVC(pvc) {
-			h.writeErr(w, &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "VOLUME_RWO_NOT_SHAREABLE",
-				Message: "volume " + name + " uses a non-shared access mode and cannot be mounted into FileServer/default",
-				Hint:    "create a ReadWriteMany volume instead",
-			})
-			return
-		}
-	}
-
-	annotations := map[string]any{}
-	if req.DisplayName != nil {
-		annotations[wellknown.AnnotationDisplayName] = emptyToNil(*req.DisplayName)
-	}
-	if req.Description != nil {
-		annotations[wellknown.AnnotationDescription] = emptyToNil(*req.Description)
-	}
-	patch := map[string]any{}
-	if len(annotations) > 0 {
-		patch["metadata"] = map[string]any{"annotations": annotations}
-	}
-	if req.ExposeInFileServer != nil {
-		labels := map[string]any{}
-		if *req.ExposeInFileServer {
-			labels[wellknown.LabelDefaultFileServerExpose] = "true"
-			labels[wellknown.LabelFileServerIgnore] = nil
-		} else {
-			labels[wellknown.LabelDefaultFileServerExpose] = "false"
-			labels[wellknown.LabelFileServerIgnore] = "true"
-		}
-		meta, _ := patch["metadata"].(map[string]any)
-		if meta == nil {
-			meta = map[string]any{}
-			patch["metadata"] = meta
-		}
-		meta["labels"] = labels
-	}
-
-	exec, err := h.ssaFor(r.Context(), p, ns)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	patched, err := exec.MergePatch(r.Context(), cache.GVRPVCs, ns, name, patch)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	if req.ExposeInFileServer != nil && h.deps.Reconciler != nil &&
-		h.deps.Cache.FeatureEnabled(r.Context(), "fileSession") {
-		if fsErr := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, *req.ExposeInFileServer); fsErr != nil && h.deps.Log != nil {
-			h.deps.Log.Warn("volumes: FileServer resync deferred to reconciler", "namespace", ns, "err", fsErr)
-		}
-	}
-	view := compiler.ProjectVolumeView(patched, nil, nil)
-	compiler.EnrichVolumeViewWithStorageClass(&view, h.deps.Cache.StorageClasses(r.Context()))
-	h.writeJSON(w, http.StatusOK, view)
+	h.writeJSON(w, http.StatusOK, compiler.ProjectVolumeView(patched, nil))
 }
 
 func (h *Handler) expandVolume(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -448,10 +298,8 @@ func (h *Handler) expandVolume(w http.ResponseWriter, r *http.Request, p *identi
 	if idemKey != "" {
 		switch compiler.CheckIdempotency(pvc, idemKey, reqHash) {
 		case compiler.IdempotencyReplay:
-			view := compiler.ProjectVolumeView(pvc, nil, nil)
-			compiler.EnrichVolumeViewWithStorageClass(&view, h.deps.Cache.StorageClasses(r.Context()))
 			w.Header().Set("X-Idempotency-Replayed", "true")
-			h.writeJSON(w, http.StatusOK, view)
+			h.writeJSON(w, http.StatusOK, compiler.ProjectVolumeView(pvc, nil))
 			return
 		case compiler.IdempotencyConflict:
 			h.writeErr(w, &api.Error{
@@ -473,22 +321,15 @@ func (h *Handler) expandVolume(w http.ResponseWriter, r *http.Request, p *identi
 		})
 		return
 	}
-	classes := h.deps.Cache.StorageClasses(r.Context())
 	if sc, _, _ := unstructured.NestedString(pvc.Object, "spec", "storageClassName"); sc != "" {
-		if class, ok := compiler.FindStorageClass(classes, sc); ok {
-			if !class.AllowVolumeExpansion {
-				h.writeErr(w, &api.Error{
-					Status:  http.StatusConflict,
-					Code:    "VOLUME_EXPANSION_DISABLED",
-					Message: "StorageClass " + class.Name + " does not allow volume expansion",
-					Hint:    "create a new volume with the desired size and copy the data instead",
-				})
-				return
-			}
-			if sizeErr := compiler.ValidateVolumeSizeRange(req.Size, &class); sizeErr != nil {
-				h.writeStorageErr(w, sizeErr)
-				return
-			}
+		if class, ok := compiler.FindStorageClass(h.deps.Cache.StorageClasses(r.Context()), sc); ok && !class.AllowVolumeExpansion {
+			h.writeErr(w, &api.Error{
+				Status:  http.StatusConflict,
+				Code:    "VOLUME_EXPANSION_DISABLED",
+				Message: "StorageClass " + class.Name + " does not allow volume expansion",
+				Hint:    "create a new volume with the desired size and copy the data instead",
+			})
+			return
 		}
 	}
 	patch, err := compiler.CompileVolumeExpandPatch(pvc, req.Size)
@@ -520,9 +361,7 @@ func (h *Handler) expandVolume(w http.ResponseWriter, r *http.Request, p *identi
 		h.writeErr(w, err)
 		return
 	}
-	view := compiler.ProjectVolumeView(patched, nil, nil)
-	compiler.EnrichVolumeViewWithStorageClass(&view, classes)
-	h.writeJSON(w, http.StatusOK, view)
+	h.writeJSON(w, http.StatusOK, compiler.ProjectVolumeView(patched, nil))
 }
 
 func (h *Handler) volumeFileSession(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
@@ -623,17 +462,17 @@ func (h *Handler) diagnoseVolume(w http.ResponseWriter, r *http.Request, ns, nam
 	conditions := compiler.ProjectConditions(pvc)
 	hints := make([]string, 0, 4)
 
-	trashed := compiler.IsTrashedPVC(pvc)
-	if trashed {
+	if compiler.IsTrashedPVC(pvc) {
 		hints = append(hints, "volume is in the recycle bin; restore it before mounting or expanding")
 	}
 	if phase == "Pending" {
-		if sc == "" {
+		class, ok := compiler.FindStorageClass(h.deps.Cache.StorageClasses(r.Context()), sc)
+		switch {
+		case sc == "":
 			hints = append(hints, "PVC requests the cluster default StorageClass; set storageClass explicitly if no default exists")
-		} else if _, ok := compiler.FindStorageClass(h.deps.Cache.StorageClasses(r.Context()), sc); !ok {
+		case !ok:
 			hints = append(hints, "StorageClass "+sc+" no longer exists; recreate the volume with an available class")
-		}
-		if class, ok := compiler.FindStorageClass(h.deps.Cache.StorageClasses(r.Context()), sc); ok && class.VolumeBindingMode == "WaitForFirstConsumer" {
+		case class.VolumeBindingMode == "WaitForFirstConsumer":
 			hints = append(hints, "PVC uses WaitForFirstConsumer and stays Pending until a pod is scheduled")
 		}
 	}
@@ -729,80 +568,6 @@ func (h *Handler) writeStorageErr(w http.ResponseWriter, err error) {
 		return
 	}
 	h.writeErr(w, api.BadRequest(err.Error(), ""))
-}
-
-func (h *Handler) loadReferenceLists(ctx context.Context, ns string) (modelCaches, modelExports []unstructured.Unstructured) {
-	if h.deps.Cache.HasKind("modelhub.scclabs.dev", "modelcaches") {
-		modelCaches, _ = h.deps.Cache.List(ctx, cache.GVRModelCaches, ns)
-	}
-	if h.deps.Cache.HasKind("modelhub.scclabs.dev", "modelexports") {
-		modelExports, _ = h.deps.Cache.List(ctx, cache.GVRModelExports, ns)
-	}
-	return modelCaches, modelExports
-}
-
-func (h *Handler) namespaceQuotaGiB(ctx context.Context, ns string) (limitGiB, usedGiB float64) {
-	quotas, err := h.deps.Cache.List(ctx, cache.GVRResourceQuotas, ns)
-	if err != nil {
-		return 0, 0
-	}
-	for i := range quotas {
-		q := &quotas[i]
-		hardRaw, _, _ := unstructured.NestedString(q.Object, "spec", "hard", "requests.storage")
-		hard := quantityGiB(hardRaw)
-		if hard <= 0 {
-			continue
-		}
-		if limitGiB == 0 || hard < limitGiB {
-			limitGiB = hard
-			usedRaw, _, _ := unstructured.NestedString(q.Object, "status", "used", "requests.storage")
-			usedGiB = quantityGiB(usedRaw)
-		}
-	}
-	return limitGiB, usedGiB
-}
-
-func inactiveReferences(all, active []string) []string {
-	if len(all) == 0 {
-		return nil
-	}
-	activeSet := make(map[string]bool, len(active))
-	for _, ref := range active {
-		activeSet[ref] = true
-	}
-	out := make([]string, 0, len(all))
-	for _, ref := range all {
-		if !activeSet[ref] {
-			out = append(out, ref)
-		}
-	}
-	return out
-}
-
-func viewCapacityGiB(view *domainv1.VolumeView) float64 {
-	if view.Capacity != "" {
-		return quantityGiB(view.Capacity)
-	}
-	return quantityGiB(view.Size)
-}
-
-func quantityGiB(raw string) float64 {
-	q, err := resource.ParseQuantity(strings.TrimSpace(raw))
-	if err != nil {
-		return 0
-	}
-	return float64(q.Value()) / (1 << 30)
-}
-
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
-}
-
-func emptyToNil(v string) any {
-	if strings.TrimSpace(v) == "" {
-		return nil
-	}
-	return strings.TrimSpace(v)
 }
 
 func (h *Handler) resolveTrashRetention(ctx context.Context, ns, fallback string) string {

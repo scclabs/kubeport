@@ -156,6 +156,9 @@ spec:
             {{- if .Values.api.defaultStorageClass }}
             - --default-storage-class={{ .Values.api.defaultStorageClass }}
             {{- end }}
+            {{- if .Values.api.sharedStorageClass }}
+            - --shared-storage-class={{ .Values.api.sharedStorageClass }}
+            {{- end }}
             {{- if .Values.api.defaultRegistry }}
             - --default-registry={{ .Values.api.defaultRegistry }}
             {{- end }}

@@ -55,6 +55,7 @@ func main() {
 		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps and leader-election Leases")
 		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
 		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
+		sharedStorageClass  = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
 		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
 		devboxSSHGateway    = flag.String("devbox-ssh-gateway", envOr("KP_APISERVER_DEVBOX_SSH_GATEWAY", ""), "publish DevBoxes on this SSH gateway as <namespace>/<name> (empty auto-detects the first installed SSHGateway)")
 		devboxHTTPMode      = flag.String("devbox-http-mode", envOr("KP_APISERVER_DEVBOX_HTTP_MODE", "auto"), "DevBox HTTP projection: auto, gateway-api, ingress, or disabled")
@@ -115,6 +116,7 @@ func main() {
 		SystemNamespace:       *systemNamespace,
 		LeaderElect:           *leaderElect,
 		DefaultStorageClass:   *defaultStorageClass,
+		SharedStorageClass:    *sharedStorageClass,
 		DefaultRegistry:       *defaultRegistry,
 		DevBoxSSHGateway:      *devboxSSHGateway,
 		DevBoxHTTPMode:        *devboxHTTPMode,

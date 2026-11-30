@@ -96,6 +96,8 @@ type Config struct {
 	LeaderElect bool
 	// DefaultStorageClass overrides the default block StorageClass for DevBoxes/Volumes.
 	DefaultStorageClass string
+	// SharedStorageClass overrides the shared ReadWriteMany StorageClass.
+	SharedStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix for ImageBuilds/DevBoxCommits.
 	DefaultRegistry string
 	// DevBoxSSHGateway publishes DevBoxes on "<namespace>/<name>" (empty
@@ -229,6 +231,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		ClusterName:           cfg.ClusterName,
 		SystemNamespace:       cfg.SystemNamespace,
 		DefaultStorageCls:     cfg.DefaultStorageClass,
+		SharedStorageCls:      cfg.SharedStorageClass,
 		DefaultRegistry:       cfg.DefaultRegistry,
 		DevBoxSSHGateway:      cfg.DevBoxSSHGateway,
 		DevBoxHTTPMode:        cfg.DevBoxHTTPMode,

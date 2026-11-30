@@ -3,7 +3,6 @@ Copyright 2026 The scclabs Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
 {{- if .Values.api.enabled }}
-{{- $storage := .Values.api.storage | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,19 +14,10 @@ metadata:
 data:
   config.yaml: |
     storage:
-      mode: {{ $storage.mode | default "auto" }}
-      {{- with $storage.defaultBlockClass }}
-      defaultBlockClass: {{ . | quote }}
-      {{- end }}
-      {{- with $storage.defaultSharedClass }}
-      defaultSharedClass: {{ . | quote }}
-      {{- end }}
-      {{- with $storage.exclude }}
-      exclude:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with $storage.classes }}
+      {{- with .Values.api.storageClasses }}
       classes:
         {{- toYaml . | nindent 8 }}
+      {{- else }}
+      classes: []
       {{- end }}
 {{- end }}

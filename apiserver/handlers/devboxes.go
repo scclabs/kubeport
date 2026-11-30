@@ -202,7 +202,7 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 	for _, v := range req.Volumes {
 		volNames = append(volNames, v.Name)
 	}
-	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, req.Name); err != nil {
+	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, req.Name, 1); err != nil {
 		h.writeErr(w, err)
 		return
 	}

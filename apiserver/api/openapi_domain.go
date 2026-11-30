@@ -44,18 +44,44 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		"get": operation("InstanceTypes", "List namespace-available InstanceTypes with real-time slot counts", []any{namespacePathParam()},
 			map[string]any{"200": jsonResponse("Available InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
 	}
+	paths["/v1/storageclasses"] = map[string]any{
+		"get": operationWithDesc("StorageClasses", "List the cluster storage catalog", "Cluster-admin catalog of usable StorageClasses.",
+			"Returns curated storage metadata (access modes, intended use, expansion support, defaults) without exposing CSI parameters or credentials.",
+			nil, map[string]any{"200": jsonResponse("Storage catalog.", schemaRef("StorageClassListResponse"))}),
+	}
+	paths["/v1/storageclasses/{name}"] = map[string]any{
+		"get": operation("StorageClasses", "Get one StorageClass from the catalog", []any{nameParam()},
+			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
+	}
+	paths["/v1/namespaces/{namespace}/storageclasses"] = map[string]any{
+		"get": operationWithDesc("StorageClasses", "List StorageClasses available to a namespace", "Catalog filtered by the Workspace storagePools allowlist.",
+			"Use this before creating a Volume to discover which classes and access modes the tenant may select.",
+			[]any{namespacePathParam()},
+			map[string]any{"200": jsonResponse("Storage catalog.", schemaRef("StorageClassListResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/storageclasses/{name}"] = map[string]any{
+		"get": operation("StorageClasses", "Get one namespace-visible StorageClass", []any{namespacePathParam(), nameParam()},
+			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
+	}
 	paths["/v1/namespaces/{namespace}/volumes"] = map[string]any{
-		"get": operation("Volumes", "List namespace data Volumes", []any{namespacePathParam(), queryParam("state", "active (default) | trashed | all")},
-			map[string]any{"200": jsonResponse("Volumes.", listSchemaRef("VolumeView"))}),
-		"post": operationWithDescAndExample("Volumes", "Create Volume and mount to FileServer/default", "Create PVC and sync FileServer mounts.", "",
+		"get": operation("Volumes", "List namespace data Volumes with capacity summary", []any{namespacePathParam(), queryParam("state", "active (default) | trashed | all")},
+			map[string]any{"200": jsonResponse("Volumes with active/trashed capacity and quota summary.", schemaRef("VolumeListResponse"))}),
+		"post": operationWithDescAndExample("Volumes", "Create Volume and mount to FileServer/default", "Create PVC and sync FileServer mounts.",
+			"ReadWriteOnce volumes default to exposeInFileServer=false; only ReadWriteMany classes can be mounted into the namespace FileServer.",
 			[]any{namespacePathParam(), idempotencyKeyParam()},
-			jsonRequestBody("#/components/schemas/VolumeCreateRequest", map[string]any{"name": "datasets", "size": "100Gi"}),
+			jsonRequestBody("#/components/schemas/VolumeCreateRequest", map[string]any{"name": "datasets", "size": "100Gi", "storageClass": "ceph-fs"}),
 			map[string]any{"201": jsonResponse("Created Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}"] = map[string]any{
 		"get": operation("Volumes", "Get Volume details", []any{namespacePathParam(), nameParam()},
 			map[string]any{"200": jsonResponse("Volume details.", schemaRef("VolumeView"))}),
-		"delete": operation("Volumes", "Soft-trash or purge Volume", []any{namespacePathParam(), nameParam(), queryParam("purge", "permanently delete immediately when true")},
+		"patch": operationWithDescAndExample("Volumes", "Update Volume metadata or FileServer exposure", "Patch displayName, description, or exposeInFileServer.", "",
+			[]any{namespacePathParam(), nameParam()},
+			jsonRequestBody("#/components/schemas/VolumeUpdateRequest", map[string]any{"displayName": "Training data", "exposeInFileServer": true}),
+			map[string]any{"200": jsonResponse("Updated Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
+		"delete": operation("Volumes", "Soft-trash or purge Volume", []any{namespacePathParam(), nameParam(),
+			queryParam("purge", "permanently delete immediately when true"),
+			queryParam("force", "proceed despite stopped workloads or data artifacts still referencing the volume")},
 			map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}:restore"] = map[string]any{
@@ -63,10 +89,15 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 			map[string]any{"200": jsonResponse("Restored Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}:expand"] = map[string]any{
-		"post": operationWithDescAndExample("Volumes", "Expand Bound Volume capacity", "Increase PVC storage request.", "",
-			[]any{namespacePathParam(), nameParam()},
+		"post": operationWithDescAndExample("Volumes", "Expand Bound Volume capacity", "Increase PVC storage request.",
+			"Requires the backing StorageClass to allow volume expansion and a Bound, non-trashed PVC. Idempotency-Key is recorded on the PVC.",
+			[]any{namespacePathParam(), nameParam(), idempotencyKeyParam()},
 			jsonRequestBody("#/components/schemas/VolumeExpandRequest", map[string]any{"size": "200Gi"}),
 			map[string]any{"200": jsonResponse("Expanded Volume.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
+	}
+	paths["/v1/namespaces/{namespace}/volumes/{name}:diagnose"] = map[string]any{
+		"get": operation("Volumes", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParam()},
+			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes:file-session"] = map[string]any{
 		"post": operationWithDescAndExample("Volumes", "Mint short-lived FileServer STS session", "Ensure FileServer/default and mint Ed25519 STS JWT.", "",
@@ -196,7 +227,8 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		domainTag("Capabilities", "Cluster operator module matrix & defaults", "capabilities", "Cluster-scoped", "Capabilities", "", "", "kpctl capabilities", "", nil, ""),
 		domainTag("Workspaces", "Composed Workspace provisioning & catalog", "workspaces", "Cluster-scoped", "Workspace", "WorkspaceView", "WorkspaceCreateRequest", "", "workspaces", nil, "/v1/workspaces"),
 		domainTag("InstanceTypes", "Compute flavors & live node schedulable slots", "instancetypes", "Cluster-scoped", "InstanceType", "InstanceTypeView", "", "kpctl types", "instanceTypes", nil, "/v1/namespaces/{namespace}/instancetypes"),
-		domainTag("Volumes", "PVC + FileServer auto-mount + VolTrash recycle bin", "volumes", "Namespaced", "Volume", "VolumeView", "VolumeCreateRequest", "kpctl volume", "volumes", nil, "/v1/namespaces/{namespace}/volumes"),
+		domainTag("StorageClasses", "Curated StorageClass catalog & access-mode policy", "storageclasses", "Cluster-scoped", "StorageClass", "StorageClassView", "", "kpctl storageclass", "storageClasses", nil, "/v1/namespaces/{namespace}/storageclasses"),
+		domainTag("Volumes", "PVC + FileServer auto-mount + VolTrash recycle bin", "volumes", "Namespaced", "Volume", "VolumeView", "VolumeCreateRequest", "kpctl volume", "volumes", []string{"diagnose"}, "/v1/namespaces/{namespace}/volumes"),
 		domainTag("DevBoxes", "Composed interactive DevBox orchestration", "devboxes", "Namespaced", "DevBox", "DevBoxView", "DevBoxCreateRequest", "kpctl devbox", "devboxes", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/devboxes"),
 		domainTag("ImageBuilds", "In-cluster BuildKit image builds & prewarming", "imagebuilds", "Namespaced", "ImageBuild", "ImageBuildView", "ImageBuildCreateRequest", "kpctl image", "imageBuilds", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/imagebuilds"),
 		domainTag("Models", "ModelArtifact registration, ModelCache warmup & ModelExport", "models", "Namespaced", "Model", "ModelView", "ModelRegisterRequest", "kpctl model", "models", nil, "/v1/namespaces/{namespace}/models"),
@@ -211,7 +243,7 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		map[string]any{
 			"name": "Domain API",
 			"tags": []string{
-				"Capabilities", "Workspaces", "InstanceTypes", "Volumes",
+				"Capabilities", "Workspaces", "InstanceTypes", "StorageClasses", "Volumes",
 				"DevBoxes", "ImageBuilds", "Models", "TrainTasks", "TrainTaskGroups",
 				"Benchmarks", "InferenceServices", "Usage",
 			},

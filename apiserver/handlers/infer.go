@@ -319,7 +319,18 @@ func (h *Handler) prepareInferenceBundle(
 	for _, v := range req.Volumes {
 		volNames = append(volNames, v.Name)
 	}
-	if err := h.validateActiveVolumes(ctx, ns, volNames, false, ""); err != nil {
+	if err := h.validateActiveVolumes(ctx, ns, volNames, true, ""); err != nil {
+		return nil, err
+	}
+	replicas := 1
+	if req.Replicas != nil && *req.Replicas > 0 {
+		replicas = *req.Replicas
+	}
+	workersPerReplica := req.WorkersPerReplica
+	if workersPerReplica < 1 {
+		workersPerReplica = 1
+	}
+	if err := h.validateVolumeAccessForReplicas(ctx, ns, volNames, replicas*workersPerReplica); err != nil {
 		return nil, err
 	}
 	it, pool, err := h.resolveInstanceTypeAndPool(ctx, req.InstanceType, req.ResourcePool)

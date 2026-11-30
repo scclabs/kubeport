@@ -67,6 +67,7 @@ type Routes struct {
 	// Product-domain composition REST routes.
 	Workspaces        http.HandlerFunc
 	InstanceTypes     http.HandlerFunc
+	StorageClasses    http.HandlerFunc
 	Volumes           http.HandlerFunc
 	DevBoxes          http.HandlerFunc
 	ImageBuilds       http.HandlerFunc
@@ -201,6 +202,10 @@ func (s *Server) router() http.Handler {
 			r.HandleFunc("/instancetypes", rt.InstanceTypes)
 			r.HandleFunc("/instancetypes/{name}", rt.InstanceTypes)
 		}
+		if rt.StorageClasses != nil {
+			r.HandleFunc("/storageclasses", rt.StorageClasses)
+			r.HandleFunc("/storageclasses/{name}", rt.StorageClasses)
+		}
 
 		mountDomainNamespace := func(prefix string) {
 			if rt.NamespaceOverview != nil {
@@ -209,6 +214,10 @@ func (s *Server) router() http.Handler {
 			if rt.InstanceTypes != nil {
 				r.HandleFunc(prefix+"/instancetypes", rt.InstanceTypes)
 				r.HandleFunc(prefix+"/instancetypes/{name}", rt.InstanceTypes)
+			}
+			if rt.StorageClasses != nil {
+				r.HandleFunc(prefix+"/storageclasses", rt.StorageClasses)
+				r.HandleFunc(prefix+"/storageclasses/{name}", rt.StorageClasses)
 			}
 			if rt.Volumes != nil {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)

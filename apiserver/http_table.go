@@ -38,6 +38,7 @@ func (s *Server) Routes() server.Routes {
 
 		Workspaces:        s.handlers.Workspaces,
 		InstanceTypes:     s.handlers.InstanceTypes,
+		StorageClasses:    s.handlers.StorageClasses,
 		Volumes:           s.handlers.VolumesCollection,
 		DevBoxes:          s.handlers.DevBoxesCollection,
 		ImageBuilds:       s.handlers.ImageBuildsCollection,

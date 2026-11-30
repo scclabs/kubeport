@@ -102,6 +102,7 @@ enums and required markers.
 	root.AddCommand(
 		cmd.NewCapabilitiesCommand(attrs),
 		cmd.NewTypesCommand(attrs),
+		cmd.NewStorageClassCommand(attrs),
 		cmd.NewVolumeCommand(attrs),
 		cmd.NewDevBoxCommand(attrs),
 		cmd.NewImageCommand(attrs),

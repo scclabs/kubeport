@@ -15,6 +15,7 @@
 package compiler
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -91,7 +92,7 @@ func TestVolumeCompileTrashRestoreAndConsumers(t *testing.T) {
 	pvc, err := CompileVolumePVC("team-a", &domainv1.VolumeCreateRequest{
 		Name: "datasets",
 		Size: "100Gi",
-	}, &domainv1.PlatformDefaults{SharedStorageClass: "shared-vast-cs"}, "alice")
+	}, &domainv1.PlatformDefaults{SharedStorageClass: "shared-vast-cs"}, nil, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,5 +140,144 @@ func TestVolumeCompileTrashRestoreAndConsumers(t *testing.T) {
 	consumers := FindVolumeConsumers("datasets", devboxes, nil, nil, pods)
 	if len(consumers) != 1 || consumers[0] != "devbox/box-1" {
 		t.Fatalf("consumers = %v, want [devbox/box-1] (excluding fileserver pod)", consumers)
+	}
+}
+
+func testPVC(name string, modes []string, labels, annotations map[string]any) unstructured.Unstructured {
+	meta := map[string]any{"name": name, "namespace": "team-a"}
+	if labels != nil {
+		meta["labels"] = labels
+	}
+	if annotations != nil {
+		meta["annotations"] = annotations
+	}
+	spec := map[string]any{}
+	if modes != nil {
+		modesAny := make([]any, 0, len(modes))
+		for _, m := range modes {
+			modesAny = append(modesAny, m)
+		}
+		spec["accessModes"] = modesAny
+	}
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "PersistentVolumeClaim",
+		"metadata":   meta,
+		"spec":       spec,
+	}}
+}
+
+func TestCompileVolumeRWODefaultNotExposed(t *testing.T) {
+	pvc, err := CompileVolumePVC("team-a", &domainv1.VolumeCreateRequest{
+		Name: "datasets",
+		Size: "20Gi",
+	}, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, nil, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lbls := pvc.GetLabels()
+	if lbls[wellknown.LabelDefaultFileServerExpose] != "false" || lbls[wellknown.LabelFileServerIgnore] != "true" {
+		t.Fatalf("RWO volume should not be exposed: %v", lbls)
+	}
+	modes, _, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes")
+	if len(modes) != 1 || modes[0] != "ReadWriteOnce" {
+		t.Fatalf("accessModes = %v, want ReadWriteOnce", modes)
+	}
+	if pvc.GetAnnotations()[wellknown.AnnotationDisplayName] != "" {
+		t.Fatalf("unexpected display name annotation: %v", pvc.GetAnnotations())
+	}
+
+	expose := true
+	_, err = CompileVolumePVC("team-a", &domainv1.VolumeCreateRequest{
+		Name: "datasets", Size: "20Gi", ExposeInFileServer: &expose,
+	}, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, nil, "alice")
+	var sve *StorageValidationError
+	if !errors.As(err, &sve) || sve.Code != "VOLUME_RWO_NOT_SHAREABLE" || !sve.Conflict {
+		t.Fatalf("expected RWO exposure conflict, got %v", err)
+	}
+}
+
+func TestDeriveManagedFileServerSkipsRWOPVCs(t *testing.T) {
+	pvcs := []unstructured.Unstructured{
+		testPVC("shared-a", []string{"ReadWriteMany"}, nil, nil),
+		testPVC("block-b", []string{"ReadWriteOnce"}, nil, nil),
+		testPVC("legacy-no-modes", nil, nil, nil),
+	}
+	fs := DeriveManagedFileServer("team-a", pvcs, "External", "")
+	mounts, _, _ := unstructured.NestedSlice(fs.Object, "spec", "volumeMounts")
+	names := make([]string, 0, len(mounts))
+	for _, m := range mounts {
+		names = append(names, m.(map[string]any)["claimName"].(string))
+	}
+	if len(names) != 2 || names[0] != "legacy-no-modes" || names[1] != "shared-a" {
+		t.Fatalf("mounts = %v, want [legacy-no-modes shared-a]", names)
+	}
+}
+
+func TestProjectVolumeViewResizingAndMetadata(t *testing.T) {
+	pvc := testPVC("datasets", []string{"ReadWriteMany"}, map[string]any{
+		wellknown.LabelDefaultFileServerExpose: "true",
+	}, map[string]any{
+		wellknown.AnnotationDisplayName: "Training data",
+		wellknown.AnnotationDescription: "Shared dataset",
+	})
+	if err := unstructured.SetNestedField(pvc.Object, "100Gi", "spec", "resources", "requests", "storage"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(pvc.Object, "50Gi", "status", "capacity", "storage"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(pvc.Object, "Pending", "status", "phase"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedSlice(pvc.Object, []any{
+		map[string]any{"type": "FileSystemResizePending", "status": "True", "reason": "Waiting", "message": "restart pods"},
+	}, "status", "conditions"); err != nil {
+		t.Fatal(err)
+	}
+	view := ProjectVolumeView(&pvc, []string{"devbox/box-1"}, []string{"modelcache/mc"})
+	if !view.Resizing || view.RequestedSize != "100Gi" || view.Capacity != "50Gi" || view.Size != "100Gi" {
+		t.Fatalf("unexpected size view: %+v", view)
+	}
+	if view.DisplayName != "Training data" || view.Description != "Shared dataset" {
+		t.Fatalf("metadata not projected: %+v", view)
+	}
+	if len(view.Conditions) != 1 || view.Conditions[0].Type != "FileSystemResizePending" {
+		t.Fatalf("conditions = %+v", view.Conditions)
+	}
+	if len(view.MountedBy) != 1 || len(view.ReferencedBy) != 1 {
+		t.Fatalf("mount/reference lists = %v / %v", view.MountedBy, view.ReferencedBy)
+	}
+}
+
+func TestFindVolumeReferencesIncludesStoppedAndArtifacts(t *testing.T) {
+	stopped := []unstructured.Unstructured{{Object: map[string]any{
+		"metadata": map[string]any{"name": "box-stopped"},
+		"spec": map[string]any{
+			"desiredState": "Stopped",
+			"volumes":      []any{map[string]any{"persistentVolumeClaim": map[string]any{"claimName": "datasets"}}},
+		},
+	}}}
+	caches := []unstructured.Unstructured{{Object: map[string]any{
+		"metadata": map[string]any{"name": "qwen-cache"},
+		"spec":     map[string]any{"sharedFilesystem": map[string]any{"pvcName": "datasets"}},
+	}}}
+	exports := []unstructured.Unstructured{{Object: map[string]any{
+		"metadata": map[string]any{"name": "ckpt-export"},
+		"spec":     map[string]any{"source": map[string]any{"pvcSource": map[string]any{"claimName": "datasets"}}},
+	}}}
+
+	if consumers := FindVolumeConsumers("datasets", stopped, nil, nil, nil); len(consumers) != 0 {
+		t.Fatalf("stopped devbox must not be an active consumer: %v", consumers)
+	}
+	refs := FindVolumeReferences("datasets", stopped, nil, nil, nil, caches, exports)
+	want := []string{"devbox/box-stopped", "modelcache/qwen-cache", "modelexport/ckpt-export"}
+	if len(refs) != len(want) {
+		t.Fatalf("references = %v, want %v", refs, want)
+	}
+	for i := range want {
+		if refs[i] != want[i] {
+			t.Fatalf("references = %v, want %v", refs, want)
+		}
 	}
 }

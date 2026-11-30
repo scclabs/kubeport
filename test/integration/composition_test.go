@@ -76,6 +76,12 @@ func newFakeK8sCluster(withVolTrash bool) *fakeK8sCluster {
 			"annotations": map[string]any{"storageclass.kubernetes.io/is-default-class": "true"},
 		},
 	})
+	c.seed("storageclasses", "", "shared-fs", map[string]any{
+		"apiVersion":  "storage.k8s.io/v1",
+		"kind":        "StorageClass",
+		"metadata":    map[string]any{"name": "shared-fs"},
+		"provisioner": "cephfs.csi.ceph.com",
+	})
 	c.seed("sshgateways", "kubeport-system", "default", map[string]any{
 		"apiVersion": "sshgw.scclabs.dev/v1alpha1",
 		"kind":       "SSHGateway",
@@ -114,7 +120,7 @@ func newFakeK8sCluster(withVolTrash bool) *fakeK8sCluster {
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
 			"metadata":   map[string]any{"name": "workspace-platform", "namespace": "kubeport-system"},
-			"data":       map[string]any{"config.yaml": "trashRetention: 24h\n"},
+			"data":       map[string]any{"config.yaml": "trashRetention: 24h\nstorage:\n  defaultStorageClass: block-nvme\n  sharedVolume:\n    storageClassName: shared-fs\n"},
 		})
 	}
 	return c

@@ -96,7 +96,15 @@ func (h *Handler) createTrainTask(w http.ResponseWriter, r *http.Request, p *ide
 	for _, v := range req.Volumes {
 		volNames = append(volNames, v.Name)
 	}
-	if err := h.validateActiveVolumes(r.Context(), ns, volNames, false, ""); err != nil {
+	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, ""); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	workers := req.Workers
+	if workers <= 0 {
+		workers = 1
+	}
+	if err := h.validateVolumeAccessForReplicas(r.Context(), ns, volNames, workers); err != nil {
 		h.writeErr(w, err)
 		return
 	}
@@ -233,7 +241,14 @@ func (h *Handler) createTrainTaskGroup(w http.ResponseWriter, r *http.Request, p
 		for _, v := range tr.Volumes {
 			volNames = append(volNames, v.Name)
 		}
-		if vErr := h.validateActiveVolumes(r.Context(), ns, volNames, false, ""); vErr != nil {
+		if vErr := h.validateActiveVolumes(r.Context(), ns, volNames, true, ""); vErr != nil {
+			return nil, vErr
+		}
+		replicas := tr.Workers
+		if replicas <= 0 {
+			replicas = 1
+		}
+		if vErr := h.validateVolumeAccessForReplicas(r.Context(), ns, volNames, replicas); vErr != nil {
 			return nil, vErr
 		}
 		it, pool, iErr := h.resolveInstanceTypeAndPool(r.Context(), tr.InstanceType, tr.ResourcePool)
@@ -332,7 +347,17 @@ func (h *Handler) createBenchmark(w http.ResponseWriter, r *http.Request, p *ide
 	for _, v := range req.Volumes {
 		volNames = append(volNames, v.Name)
 	}
-	if err := h.validateActiveVolumes(r.Context(), ns, volNames, false, ""); err != nil {
+	if err := h.validateActiveVolumes(r.Context(), ns, volNames, true, ""); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	replicas := req.Nodes
+	for _, w := range req.WorkerCounts {
+		if w > replicas {
+			replicas = w
+		}
+	}
+	if err := h.validateVolumeAccessForReplicas(r.Context(), ns, volNames, replicas); err != nil {
 		h.writeErr(w, err)
 		return
 	}

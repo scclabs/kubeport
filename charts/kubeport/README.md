@@ -14,7 +14,7 @@
 | `imgbuild` | `oci://ghcr.io/scclabs/charts/imgbuild` | `0.3.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
 | `modelhub` | `oci://ghcr.io/scclabs/charts/modelhub` | `0.1.0` | `modelhub.scclabs.dev/v1alpha1` | `ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository` | `modelhub.enabled` |
 | `metering` | `oci://ghcr.io/scclabs/charts/metering` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
-| `trainjob` | `oci://ghcr.io/scclabs/charts/trainjob` | `0.2.1` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
+| `trainjob` | `oci://ghcr.io/scclabs/charts/trainjob` | `0.2.2` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
 | `infersvc` | `oci://ghcr.io/scclabs/charts/infersvc` | `0.1.1` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
 
 ## 安装指南

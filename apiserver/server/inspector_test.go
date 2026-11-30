@@ -96,6 +96,22 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if strings.Contains(body, "renderMeterWorkspaceChips") || strings.Contains(body, "data-toggle-sys-ns") {
 			t.Fatalf("GET %s still references removed renderMeterWorkspaceChips or system-namespace toggle", p)
 		}
+		// The generic apply surface is gone; a leftover call makes loadOpenAPI
+		// throw before renderEndpoints and leaves the endpoint tree blank until
+		// the user clicks Expand/Collapse.
+		for _, gone := range []string{
+			"populateApplyTemplates", "openExampleInApply", "pickApplyTemplate",
+			"genApplyIdem", "handleYamlTab", "applyManifest",
+		} {
+			if strings.Contains(body, gone) {
+				t.Fatalf("GET %s still references removed apply helper %s", p, gone)
+			}
+		}
+		// The endpoint tree is a single-level menu: tag groups only, no nested
+		// platform/domain grouping headers.
+		if strings.Contains(body, "data-toggle-group") || strings.Contains(body, "grp-head") {
+			t.Fatalf("GET %s still renders a second tree level (group headers)", p)
+		}
 		if !strings.Contains(body, "/v1/namespaces?scope=kubeport") || !strings.Contains(body, "isProjectNamespace") {
 			t.Fatalf("GET %s missing project-scoped namespace filtering", p)
 		}

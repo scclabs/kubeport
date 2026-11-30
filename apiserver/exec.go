@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -34,6 +35,7 @@ type execRequest struct {
 	Pod       string   `json:"pod,omitempty"`
 	Role      string   `json:"role,omitempty"`
 	Rank      *int32   `json:"rank,omitempty"`
+	Replica   *int32   `json:"replica,omitempty"`
 }
 
 const maxExecOutput = 4 << 20
@@ -59,7 +61,7 @@ func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped
 	if !ok {
 		return
 	}
-	pod, err := s.resolveWorkloadPod(r.Context(), sc, kind, name, ns, req.Pod, req.Role, req.Rank, true)
+	pod, err := s.resolveWorkloadPod(r.Context(), sc, kind, name, ns, req.Pod, req.Role, req.Rank, req.Replica, true)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -70,13 +72,13 @@ func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped
 }
 
 func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
-	raw, err := readBody(w, r)
+	rawBody, err := raw.ReadBody(r)
 	if err != nil {
 		writeErr(w, err)
 		return nil, false
 	}
 	var req execRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		writeErr(w, api.BadRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
 		return nil, false
 	}

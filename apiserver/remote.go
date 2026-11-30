@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
@@ -31,17 +32,23 @@ type scoped struct {
 	cfg     *rest.Config
 }
 
-// scope resolves the target cluster and builds a dynamic client using
-// kp-apiserver's own service-account configuration (without impersonation).
+// scope resolves the target cluster using kp-apiserver's own ServiceAccount.
 func (s *Server) scope(ctx context.Context, cluster string) (*scoped, error) {
+	return s.scopeFor(ctx, cluster, nil, "")
+}
+
+// scopeFor resolves the target cluster and applies Kubernetes User Impersonation
+// when EnableImpersonation is active for a namespace-restricted principal.
+func (s *Server) scopeFor(ctx context.Context, cluster string, p *identity.Principal, ns string) (*scoped, error) {
 	rm, err := s.dial(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
-	cfg := rest.CopyConfig(rm.config)
+	cfg := auth.ForPrincipal(rm.config, p, ns, s.cfg.EnableImpersonation)
 	cfg.UserAgent = "kp-apiserver"
 
-	if s.localDyn != nil {
+	impersonating := cfg.Impersonate.UserName != ""
+	if !impersonating && s.localDyn != nil {
 		return &scoped{cluster: cluster, dyn: s.localDyn, cfg: cfg}, nil
 	}
 	dyn, err := dynamic.NewForConfig(cfg)
@@ -49,28 +56,4 @@ func (s *Server) scope(ctx context.Context, cluster string) (*scoped, error) {
 		return nil, fmt.Errorf("apiserver: build client for %s: %w", cluster, err)
 	}
 	return &scoped{cluster: cluster, dyn: dyn, cfg: cfg}, nil
-}
-
-// callerActor formats the authenticated caller identifier for audit
-// annotations (such as metadata.annotations["kubeport.scclabs.dev/created-by"]).
-func callerActor(p *identity.Principal) string {
-	return sanitizeIdentity(p.QualifiedUser())
-}
-
-func sanitizeIdentity(s string) string {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			out = append(out, r)
-		case r == '-', r == '_', r == '.', r == '@', r == ':':
-			out = append(out, r)
-		default:
-			out = append(out, '-')
-		}
-	}
-	if len(out) == 0 {
-		return "anonymous"
-	}
-	return string(out)
 }

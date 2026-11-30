@@ -16,30 +16,29 @@ package apiserver
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/sts"
-)
-
-const (
-	headerStandardIdemKey = "Idempotency-Key"
-	idempotencyTTL        = 24 * time.Hour
 )
 
 // jwks answers GET /.well-known/jwks.json with the API server's public Ed25519 JWKS.
 func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	writeJSON(w, http.StatusOK, s.sts.JWKS())
+}
+
+// capabilities answers GET /v1/capabilities with live operator discovery and defaults.
+func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.caller(w, r); !ok {
+		return
+	}
+	s.syncDiscovery(r.Context(), false)
+	writeJSON(w, http.StatusOK, s.cache.Capabilities(r.Context()))
 }
 
 // stsToken answers POST /v1/sts/token, minting a short-lived Ed25519 JWT
@@ -121,178 +120,4 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// v1NamespaceCollection serves canonical namespace-scoped REST paths:
-//
-//	/v1/namespaces/{namespace}/{collection}[/{name}[:action]]
-//	/v1/workspaces/{workspace}/{collection}[/{name}[:action]]  (alias)
-func (s *Server) v1NamespaceCollection(w http.ResponseWriter, r *http.Request) {
-	ns := strings.TrimSpace(chi.URLParam(r, "namespace"))
-	if ns == "" {
-		ns = strings.TrimSpace(chi.URLParam(r, "workspace"))
-	}
-	if ns != "" {
-		r.Header.Set(api.HeaderNamespace, ns)
-	}
-	if cluster := r.URL.Query().Get("cluster"); cluster != "" && r.Header.Get(api.HeaderCluster) == "" {
-		r.Header.Set(api.HeaderCluster, cluster)
-	}
-	collection := chi.URLParam(r, "collection")
-	tail := chi.URLParam(r, "*")
-	if isStreamingAction(tail) {
-		s.serveKindByPath(w, r, collection, tail)
-		return
-	}
-	s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-		s.serveKindByPath(rw, req, collection, tail)
-	})
-}
-
-// v1Collection serves top-level collection REST paths:
-//
-//	/v1/{collection}[/{name}[:action]]
-func (s *Server) v1Collection(w http.ResponseWriter, r *http.Request) {
-	if cluster := r.URL.Query().Get("cluster"); cluster != "" && r.Header.Get(api.HeaderCluster) == "" {
-		r.Header.Set(api.HeaderCluster, cluster)
-	}
-	if ns := r.URL.Query().Get("namespace"); ns != "" && r.Header.Get(api.HeaderNamespace) == "" {
-		r.Header.Set(api.HeaderNamespace, ns)
-	}
-	if ws := r.URL.Query().Get("workspace"); ws != "" && r.Header.Get(api.HeaderNamespace) == "" && r.Header.Get(api.HeaderWorkspace) == "" {
-		r.Header.Set(api.HeaderWorkspace, ws)
-	}
-	collection := chi.URLParam(r, "collection")
-	tail := chi.URLParam(r, "*")
-	if isStreamingAction(tail) {
-		s.serveKindByPath(w, r, collection, tail)
-		return
-	}
-	s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-		s.serveKindByPath(rw, req, collection, tail)
-	})
-}
-
-func isStreamingAction(tail string) bool {
-	tail = strings.Trim(tail, "/")
-	return strings.HasSuffix(tail, ":upload") ||
-		strings.HasSuffix(tail, ":exec") ||
-		strings.HasSuffix(tail, ":logs") ||
-		strings.HasSuffix(tail, ":dumpStacks")
-}
-
-type responseCapture struct {
-	header http.Header
-	code   int
-	body   bytes.Buffer
-}
-
-func newResponseCapture() *responseCapture {
-	return &responseCapture{header: make(http.Header)}
-}
-
-func (c *responseCapture) Header() http.Header { return c.header }
-
-func (c *responseCapture) WriteHeader(code int) {
-	if c.code == 0 {
-		c.code = code
-	}
-}
-
-func (c *responseCapture) Write(p []byte) (int, error) {
-	if c.code == 0 {
-		c.code = http.StatusOK
-	}
-	return c.body.Write(p)
-}
-
-func isDryRun(r *http.Request) bool {
-	v := strings.TrimSpace(r.URL.Query().Get("dryRun"))
-	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "all")
-}
-
-// withIdempotency enforces 24-hour Idempotency-Key replay and conflict
-// detection on mutating /v1 REST requests.
-func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-	idemKey := strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
-	if idemKey == "" {
-		idemKey = strings.TrimSpace(r.Header.Get(headerIdemKey))
-	}
-	if idemKey == "" || isDryRun(r) || (r.Method != http.MethodPost && r.Method != http.MethodPatch && r.Method != http.MethodPut) {
-		next(w, r)
-		return
-	}
-	p, ok := s.caller(w, r)
-	if !ok {
-		return
-	}
-	r = r.WithContext(withAuthPrincipal(r.Context(), p))
-	if r.Header.Get(headerIdemKey) == "" {
-		r.Header.Set(headerIdemKey, idemKey)
-	}
-
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	if err != nil {
-		writeErr(w, api.BadRequest("read body: "+err.Error(), ""))
-		return
-	}
-	if len(rawBody) > maxBody {
-		writeErr(w, &api.Error{
-			Status:  http.StatusRequestEntityTooLarge,
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("request body exceeds %d bytes", maxBody),
-		})
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(rawBody))
-	sum := sha256.Sum256(rawBody)
-	reqHash := hex.EncodeToString(sum[:])
-
-	cluster := r.Header.Get(api.HeaderCluster)
-	if cluster == "" {
-		cluster = r.URL.Query().Get("cluster")
-	}
-	ns := resolveRequestedNamespace(r)
-	scope := p.QualifiedUser() + "|" + cluster + "|" + ns + "|" + r.Method + ":" + r.URL.Path
-
-	now := time.Now().UTC()
-	if existing, ok := s.idem.get(scope, idemKey, now); ok {
-		if existing.requestHash != reqHash {
-			writeErr(w, &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "IDEMPOTENCY_CONFLICT",
-				Message: "Idempotency-Key was already used with a different request payload",
-				Hint:    "generate a fresh Idempotency-Key for a different request",
-			})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Idempotency-Replayed", "true")
-		w.WriteHeader(existing.statusCode)
-		_, _ = w.Write(existing.responseBody)
-		return
-	}
-
-	rec := newResponseCapture()
-	next(rec, r)
-	for k, vals := range rec.Header() {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
-	}
-	status := rec.code
-	if status == 0 {
-		status = http.StatusOK
-	}
-	respBytes := rec.body.Bytes()
-	if status >= 200 && status < 300 {
-		s.idem.save(scope, idemKey, idempotencyRecord{
-			requestHash:  reqHash,
-			statusCode:   status,
-			responseBody: respBytes,
-			expiresAt:    now.Add(idempotencyTTL),
-		}, now)
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(respBytes)
 }

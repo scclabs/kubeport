@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
 )
@@ -277,6 +278,7 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 		entry, _ := sc.Lookup(k.Kind, kc)
 		schemas[k.Kind] = componentSchemaForKind(k, &entry)
 	}
+	maps.Copy(schemas, domainv1.DomainComponentSchemas())
 
 	tags = append(tags,
 		map[string]any{"name": "Overview", "description": "Single-cluster & namespace overview endpoints"},
@@ -303,6 +305,7 @@ func BuildFrom(kc *kinds.Catalog, sc *schema.Catalog) map[string]any {
 		sort.Strings(tList)
 		xTagGroups = append(xTagGroups, map[string]any{"name": g, "tags": tList})
 	}
+	registerDomainOpenAPI(paths, allKinds, &tags, &xTagGroups)
 
 	return map[string]any{
 		"openapi": "3.1.0",

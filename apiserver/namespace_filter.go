@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -140,14 +141,14 @@ func (s *Server) collectKubeportRelatedNamespaces(ctx context.Context, sc *scope
 	return related
 }
 
-func (s *Server) filterKubeportNamespaces(ctx context.Context, c *call, sc *scoped, items []unstructured.Unstructured) []unstructured.Unstructured {
+func (s *Server) filterKubeportNamespaces(ctx context.Context, p *identity.Principal, sc *scoped, items []unstructured.Unstructured) []unstructured.Unstructured {
 	permitted := make([]unstructured.Unstructured, 0, len(items))
 	for i := range items {
-		if c.principal.AllowsNamespace(items[i].GetName()) {
+		if p.AllowsNamespace(items[i].GetName()) {
 			permitted = append(permitted, items[i])
 		}
 	}
-	if allowed := c.principal.AllowedNamespaces(); len(allowed) > 0 && !slices.Contains(allowed, "*") {
+	if allowed := p.AllowedNamespaces(); len(allowed) > 0 && !slices.Contains(allowed, "*") {
 		return permitted
 	}
 

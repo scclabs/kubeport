@@ -53,4 +53,7 @@ func TestValidateExternalLabelsAndSanitizeName(t *testing.T) {
 	if got := SanitizeName("My_Box 01!"); got != "my-box-01" {
 		t.Fatalf("SanitizeName = %q, want my-box-01", got)
 	}
+	if FieldManagerCore == FieldManagerInstanceType || FieldManagerInstanceType == FieldManagerProjection {
+		t.Fatal("SSA field managers must be distinct")
+	}
 }

@@ -54,16 +54,36 @@ type Routes struct {
 	STSToken http.HandlerFunc
 
 	// The semantic API's own metadata and identity.
-	Version    http.HandlerFunc
-	ListKinds  http.HandlerFunc
-	OpenAPI    http.Handler
-	Whoami     http.HandlerFunc
-	AuthVerify http.HandlerFunc
+	Version      http.HandlerFunc
+	Capabilities http.HandlerFunc
+	ListKinds    http.HandlerFunc
+	OpenAPI      http.Handler
+	Whoami       http.HandlerFunc
+	AuthVerify   http.HandlerFunc
 
 	// Manifest apply and single-cluster views.
 	Apply             http.HandlerFunc
 	Overview          http.HandlerFunc
 	NamespaceOverview http.HandlerFunc
+
+	// Product-domain composition REST routes.
+	Workspaces        http.HandlerFunc
+	InstanceTypes     http.HandlerFunc
+	SSHKeys           http.HandlerFunc
+	Volumes           http.HandlerFunc
+	DevBoxes          http.HandlerFunc
+	ImageBuilds       http.HandlerFunc
+	Models            http.HandlerFunc
+	TrainTasks        http.HandlerFunc
+	TrainTaskGroups   http.HandlerFunc
+	Benchmarks        http.HandlerFunc
+	InferenceServices http.HandlerFunc
+	Usage             http.HandlerFunc
+
+	// Cluster-admin raw CRD escape hatch (/v1/raw/...).
+	RawApply               http.HandlerFunc
+	RawNamespaceCollection http.HandlerFunc
+	RawCollection          http.HandlerFunc
 
 	// Canonical Google AIP /v1 REST routes.
 	V1NamespaceCollection http.HandlerFunc
@@ -167,6 +187,9 @@ func (s *Server) router() http.Handler {
 	// Canonical Google AIP REST API (/v1).
 	r.Route("/v1", func(r chi.Router) {
 		r.Get("/version", rt.Version)
+		if rt.Capabilities != nil {
+			r.Get("/capabilities", rt.Capabilities)
+		}
 		r.Get("/kinds", rt.ListKinds)
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
@@ -186,8 +209,85 @@ func (s *Server) router() http.Handler {
 			r.Post("/namespaces/{namespace}/apply", rt.Apply)
 			r.Post("/workspaces/{workspace}/apply", rt.Apply)
 		}
+		if rt.RawApply != nil || rt.RawNamespaceCollection != nil || rt.RawCollection != nil {
+			r.Route("/raw", func(r chi.Router) {
+				if rt.RawApply != nil {
+					r.Post("/apply", rt.RawApply)
+					r.Post("/namespaces/{namespace}/apply", rt.RawApply)
+					r.Post("/workspaces/{workspace}/apply", rt.RawApply)
+				}
+				if rt.RawNamespaceCollection != nil {
+					r.HandleFunc("/namespaces/{namespace}/{collection}", rt.RawNamespaceCollection)
+					r.HandleFunc("/namespaces/{namespace}/{collection}/*", rt.RawNamespaceCollection)
+					r.HandleFunc("/workspaces/{workspace}/{collection}", rt.RawNamespaceCollection)
+					r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.RawNamespaceCollection)
+				}
+				if rt.RawCollection != nil {
+					r.HandleFunc("/{collection}", rt.RawCollection)
+					r.HandleFunc("/{collection}/*", rt.RawCollection)
+				}
+			})
+		}
 
 		r.Get("/overview", rt.Overview)
+
+		if rt.Workspaces != nil {
+			r.HandleFunc("/workspaces", rt.Workspaces)
+			r.HandleFunc("/workspaces/{name}", rt.Workspaces)
+		}
+		if rt.InstanceTypes != nil {
+			r.HandleFunc("/instancetypes", rt.InstanceTypes)
+			r.HandleFunc("/instancetypes/{name}", rt.InstanceTypes)
+		}
+
+		mountDomainNamespace := func(prefix string) {
+			if rt.InstanceTypes != nil {
+				r.HandleFunc(prefix+"/instancetypes", rt.InstanceTypes)
+				r.HandleFunc(prefix+"/instancetypes/{name}", rt.InstanceTypes)
+			}
+			if rt.SSHKeys != nil {
+				r.HandleFunc(prefix+"/ssh-keys", rt.SSHKeys)
+			}
+			if rt.Volumes != nil {
+				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)
+				r.HandleFunc(prefix+"/volumes", rt.Volumes)
+				r.HandleFunc(prefix+"/volumes/*", rt.Volumes)
+			}
+			if rt.DevBoxes != nil {
+				r.HandleFunc(prefix+"/devboxes", rt.DevBoxes)
+				r.HandleFunc(prefix+"/devboxes/*", rt.DevBoxes)
+			}
+			if rt.ImageBuilds != nil {
+				r.HandleFunc(prefix+"/imagebuilds", rt.ImageBuilds)
+				r.HandleFunc(prefix+"/imagebuilds/*", rt.ImageBuilds)
+			}
+			if rt.Models != nil {
+				r.HandleFunc(prefix+"/models:export", rt.Models)
+				r.HandleFunc(prefix+"/models", rt.Models)
+				r.HandleFunc(prefix+"/models/*", rt.Models)
+			}
+			if rt.TrainTasks != nil {
+				r.HandleFunc(prefix+"/traintasks", rt.TrainTasks)
+				r.HandleFunc(prefix+"/traintasks/*", rt.TrainTasks)
+			}
+			if rt.TrainTaskGroups != nil {
+				r.HandleFunc(prefix+"/traintaskgroups", rt.TrainTaskGroups)
+				r.HandleFunc(prefix+"/traintaskgroups/*", rt.TrainTaskGroups)
+			}
+			if rt.Benchmarks != nil {
+				r.HandleFunc(prefix+"/benchmarks", rt.Benchmarks)
+				r.HandleFunc(prefix+"/benchmarks/*", rt.Benchmarks)
+			}
+			if rt.InferenceServices != nil {
+				r.HandleFunc(prefix+"/inferenceservices", rt.InferenceServices)
+				r.HandleFunc(prefix+"/inferenceservices/*", rt.InferenceServices)
+			}
+			if rt.Usage != nil {
+				r.HandleFunc(prefix+"/usage", rt.Usage)
+			}
+		}
+		mountDomainNamespace("/namespaces/{namespace}")
+		mountDomainNamespace("/workspaces/{workspace}")
 
 		// Canonical namespace-scoped AIP collections and overview.
 		if rt.NamespaceOverview != nil {

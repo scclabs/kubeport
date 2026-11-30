@@ -205,7 +205,6 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 	}
 
 	s.discMu.Lock()
-	defer s.discMu.Unlock()
 	if s.localDyn == nil || len(discoveredKinds) > 0 {
 		if len(discoveredKinds) > 0 {
 			s.kinds.ReplaceDiscovered(discoveredKinds)
@@ -213,6 +212,10 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 		}
 	}
 	s.discSyncedAt = time.Now()
+	s.discMu.Unlock()
+	if s.cache != nil && len(discoveredKinds) > 0 {
+		s.cache.SyncInformers()
+	}
 }
 
 func findOpenAPIKindSchema(schemas map[string]any, k *kinds.Kind) map[string]any {

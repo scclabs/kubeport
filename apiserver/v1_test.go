@@ -21,8 +21,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
@@ -88,51 +90,77 @@ func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 }
 
 func TestV1IdempotencyMiddlewareReplayAndConflict(t *testing.T) {
+	var mu sync.Mutex
+	var store map[string]any
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if serveNamespaceGet(w, r, nil) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box-1":
+			if store == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(store)
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+			rawBody, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(rawBody, &store)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(rawBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "west"}, Hash: identity.HashToken(westSecret)},
 	})
-	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
-	calls := 0
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.withIdempotency(w, r, func(rw http.ResponseWriter, _ *http.Request) {
-			calls++
-			writeJSON(rw, http.StatusCreated, map[string]any{"call": calls})
-		})
-	})
+	s1 := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	s2 := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv1 := newTestHTTPServer(t, s1)
+	srv2 := newTestHTTPServer(t, s2)
 
-	do := func(secret, path, body, key string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+	do := func(srv *httptest.Server, secret, path, body, key string) (int, http.Header, []byte) {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", key)
 		if secret != "" {
 			req.Header.Set("Authorization", "Bearer "+secret)
 		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		return rec
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, b
 	}
 
-	if unauth := do("", "/v1/namespaces/team-a/trainjobs", `{"name":"job-1"}`, "idem-123"); unauth.Code != http.StatusUnauthorized || calls != 0 {
-		t.Fatalf("unauthenticated call: code=%d calls=%d", unauth.Code, calls)
+	if st0, _, _ := do(srv1, "", "/v1/raw/namespaces/team-a/devboxes", `{"name":"box-1","image":"ubuntu"}`, "idem-123"); st0 != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated call: code=%d, want 401", st0)
 	}
-	r1 := do(testSecret, "/v1/namespaces/team-a/trainjobs", `{"name":"job-1"}`, "idem-123")
-	if r1.Code != http.StatusCreated || calls != 1 {
-		t.Fatalf("first call: code=%d calls=%d", r1.Code, calls)
+	st1, _, b1 := do(srv1, testSecret, "/v1/raw/namespaces/team-a/devboxes", `{"name":"box-1","image":"ubuntu"}`, "idem-123")
+	if st1 != http.StatusCreated {
+		t.Fatalf("first call: code=%d body=%s", st1, b1)
 	}
-	r2 := do(testSecret, "/v1/namespaces/team-a/trainjobs", `{"name":"job-1"}`, "idem-123")
-	if r2.Code != http.StatusCreated || calls != 1 || r2.Header().Get("X-Idempotency-Replayed") != "true" {
-		t.Fatalf("replay failed: code=%d calls=%d hdr=%v", r2.Code, calls, r2.Header())
+	// Replay hits a completely separate replica (srv2) using persisted K8s annotations.
+	st2, h2, b2 := do(srv2, testSecret, "/v1/raw/namespaces/team-a/devboxes", `{"name":"box-1","image":"ubuntu"}`, "idem-123")
+	if st2 != http.StatusOK || h2.Get("X-Idempotency-Replayed") != "true" {
+		t.Fatalf("replica-2 replay failed: code=%d hdr=%v body=%s", st2, h2, b2)
 	}
-	if leak := do("", "/v1/namespaces/team-a/trainjobs", `{"name":"job-1"}`, "idem-123"); leak.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated replay leaked: code=%d", leak.Code)
+	st3, _, b3 := do(srv2, testSecret, "/v1/raw/namespaces/team-a/devboxes", `{"name":"box-1","image":"python:3.12"}`, "idem-123")
+	if st3 != http.StatusConflict {
+		t.Fatalf("conflict call: code=%d body=%s", st3, b3)
 	}
-	r3 := do(testSecret, "/v1/namespaces/team-a/trainjobs", `{"name":"job-2"}`, "idem-123")
-	if r3.Code != http.StatusConflict || calls != 1 {
-		t.Fatalf("conflict call: code=%d calls=%d", r3.Code, calls)
-	}
-	huge := strings.Repeat("a", maxBody+1)
-	if rHuge := do(testSecret, "/v1/namespaces/team-a/trainjobs", huge, "idem-huge"); rHuge.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized body status = %d, want 413", rHuge.Code)
+	huge := strings.Repeat("a", raw.MaxBody+1)
+	if stHuge, _, _ := do(srv1, testSecret, "/v1/raw/namespaces/team-a/devboxes", huge, "idem-huge"); stHuge != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want 413", stHuge)
 	}
 }
 
@@ -274,11 +302,11 @@ func TestRPCRemovedAndK8sProxyRemoved(t *testing.T) {
 
 func postJSONStatus(t *testing.T, srv *httptest.Server, path, secret string, payload any) (status int, body []byte) {
 	t.Helper()
-	raw, err := json.Marshal(payload)
+	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, bytes.NewReader(payloadBytes))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/scclabs/kubeport/cli/ui"
+	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 )
 
 // Client calls the kp-apiserver semantic API.
@@ -235,9 +237,110 @@ func (c *Client) Patch(ctx context.Context, reqPath string, body, out any) error
 	return c.Do(ctx, http.MethodPatch, reqPath, body, out)
 }
 
+// Put is a convenience wrapper for PUT requests.
+func (c *Client) Put(ctx context.Context, reqPath string, body, out any) error {
+	return c.Do(ctx, http.MethodPut, reqPath, body, out)
+}
+
 // Delete is a convenience wrapper for DELETE requests.
 func (c *Client) Delete(ctx context.Context, reqPath string, out any) error {
 	return c.Do(ctx, http.MethodDelete, reqPath, nil, out)
+}
+
+// FileSession requests a short-lived Ed25519 STS WebDAV session for the active namespace.
+func (c *Client) FileSession(ctx context.Context, scope string, ttlSeconds int64) (*domainv1.FileSessionResponse, error) {
+	reqBody := domainv1.FileSessionRequest{Scope: scope, TTLSeconds: ttlSeconds}
+	var out domainv1.FileSessionResponse
+	if err := c.Post(ctx, c.NamespacedPath(true, "volumes:file-session"), reqBody, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// WebDAVList lists files/directories under remotePath on FileServer using STS bearer auth.
+func (c *Client) WebDAVList(ctx context.Context, baseURL, stsToken, remotePath string) ([]string, error) {
+	target := joinWebDAVURL(baseURL, remotePath)
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", target, http.NoBody)
+	if err != nil {
+		return nil, &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+stsToken)
+	req.Header.Set("Depth", "1")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
+	}
+	if resp.StatusCode >= 300 {
+		return nil, &ui.Error{Code: "FILESERVER_ERROR", Message: strings.TrimSpace(string(raw))}
+	}
+	var multi struct {
+		Responses []struct {
+			Href string `xml:"href"`
+		} `xml:"response"`
+	}
+	if xml.Unmarshal(raw, &multi) == nil && len(multi.Responses) > 0 {
+		out := make([]string, 0, len(multi.Responses))
+		for _, r := range multi.Responses {
+			out = append(out, r.Href)
+		}
+		return out, nil
+	}
+	return []string{strings.TrimSpace(string(raw))}, nil
+}
+
+// WebDAVUpload uploads a stream to remotePath on FileServer using STS bearer auth.
+func (c *Client) WebDAVUpload(ctx context.Context, baseURL, stsToken, remotePath string, body io.Reader) error {
+	target := joinWebDAVURL(baseURL, remotePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	if err != nil {
+		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+stsToken)
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return &ui.Error{Code: "FILESERVER_ERROR", Message: strings.TrimSpace(string(raw))}
+	}
+	return nil
+}
+
+// WebDAVDownload downloads remotePath from FileServer into dst using STS bearer auth.
+func (c *Client) WebDAVDownload(ctx context.Context, baseURL, stsToken, remotePath string, dst io.Writer) error {
+	target := joinWebDAVURL(baseURL, remotePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+stsToken)
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return &ui.Error{Code: "FILESERVER_ERROR", Message: strings.TrimSpace(string(raw))}
+	}
+	_, err = io.Copy(dst, resp.Body)
+	return err
+}
+
+func joinWebDAVURL(baseURL, remotePath string) string {
+	b := strings.TrimRight(baseURL, "/")
+	p := strings.TrimLeft(remotePath, "/")
+	if p == "" {
+		return b + "/"
+	}
+	return b + "/" + p
 }
 
 // Stream performs a request whose response is consumed as a byte stream.

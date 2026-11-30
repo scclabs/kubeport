@@ -66,6 +66,26 @@ linters:
             - pkg: "github.com/scclabs/kubeport/cli"
               desc: >-
                 pkg libraries stay below cli
+        pkg-domain-pure:
+          list-mode: lax
+          files:
+            - "pkg/domain/**"
+          deny:
+            - pkg: "k8s.io/client-go"
+              desc: >-
+                pkg/domain compilers must stay pure and zero-I/O
+            - pkg: "net/http"
+              desc: >-
+                pkg/domain compilers must stay pure and zero-I/O
+            - pkg: "os/exec"
+              desc: >-
+                pkg/domain compilers must stay pure and zero-I/O
+            - pkg: "github.com/scclabs/kubeport/apiserver"
+              desc: >-
+                pkg/domain stays below apiserver
+            - pkg: "github.com/scclabs/kubeport/cli"
+              desc: >-
+                pkg/domain stays below cli
 
     forbidigo:
       forbid:

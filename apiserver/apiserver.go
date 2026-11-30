@@ -26,17 +26,25 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
+	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/apiserver/handlers"
+	"github.com/scclabs/kubeport/apiserver/raw"
+	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/server"
+	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const defaultClusterName = "local"
@@ -84,6 +92,18 @@ type Config struct {
 	TrustedJWKSURL string
 	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
 	TrustedJWTIssuer string
+	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
+	EnableImpersonation bool
+	// SystemNamespace holds cluster-wide platform ConfigMaps and leader-election Leases.
+	SystemNamespace string
+	// LeaderElect enables Lease leader election for background projection self-healing.
+	LeaderElect bool
+	// DefaultStorageClass overrides the default block StorageClass for DevBoxes/Volumes.
+	DefaultStorageClass string
+	// DefaultRegistry overrides the default OCI registry prefix for ImageBuilds/DevBoxCommits.
+	DefaultRegistry string
+	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
+	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
 	Catalog *kinds.Catalog
 	// Schemas optionally pre-seeds OpenAPI/kpctl schemas (defaults to CoreSchemas).
@@ -94,13 +114,16 @@ type Config struct {
 
 // Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
-	cfg     Config
-	log     *slog.Logger
-	keys    *auth.Store
-	sts     *sts.Issuer
-	idem    *idempotencyCache
-	kinds   *kinds.Catalog
-	schemas *schema.Catalog
+	cfg        Config
+	log        *slog.Logger
+	keys       *auth.Store
+	sts        *sts.Issuer
+	kinds      *kinds.Catalog
+	schemas    *schema.Catalog
+	cache      *cache.Store
+	reconciler *reconciler.Reconciler
+	handlers   *handlers.Handler
+	raw        *raw.Handler
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -168,35 +191,135 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if schemaCat == nil {
 		schemaCat = schema.NewCatalog()
 	}
+	if cfg.SystemNamespace == "" {
+		cfg.SystemNamespace = wellknown.DefaultSystemNS
+	}
 
-	return &Server{
-		cfg:      cfg,
-		log:      log,
-		keys:     keys,
-		sts:      stsIssuer,
-		idem:     newIdempotencyCache(),
-		kinds:    kindCat,
-		schemas:  schemaCat,
-		localCfg: localCfg,
-		disc:     cfg.Discovery,
-	}, nil
-}
+	dynClient, _ := dynamic.NewForConfig(localCfg)
+	csClient, _ := kubernetes.NewForConfig(localCfg)
 
-type authCtxKey struct{}
+	cacheStore := cache.NewStore(&cache.StoreConfig{
+		ClusterName:       cfg.ClusterName,
+		SystemNamespace:   cfg.SystemNamespace,
+		DefaultStorageCls: cfg.DefaultStorageClass,
+		DefaultRegistry:   cfg.DefaultRegistry,
+		EnableVolTrash:    cfg.EnableVolTrash,
+		Kinds:             kindCat,
+		Dynamic:           dynClient,
+		Clientset:         csClient,
+		Log:               log,
+	})
 
-func withAuthPrincipal(ctx context.Context, p *identity.Principal) context.Context {
-	return context.WithValue(ctx, authCtxKey{}, p)
-}
+	rec := reconciler.New(&reconciler.Config{
+		Cache:           cacheStore,
+		SSA:             ssa.NewExecutor(dynClient),
+		Clientset:       csClient,
+		SystemNamespace: cfg.SystemNamespace,
+		LeaderElect:     cfg.LeaderElect,
+		Log:             log,
+	})
 
-func authPrincipalFromContext(ctx context.Context) (*identity.Principal, bool) {
-	p, ok := ctx.Value(authCtxKey{}).(*identity.Principal)
-	return p, ok && p != nil
+	s := &Server{
+		cfg:        cfg,
+		log:        log,
+		keys:       keys,
+		sts:        stsIssuer,
+		kinds:      kindCat,
+		schemas:    schemaCat,
+		cache:      cacheStore,
+		reconciler: rec,
+		localCfg:   localCfg,
+		localDyn:   dynClient,
+		disc:       cfg.Discovery,
+	}
+	s.handlers = handlers.New(&handlers.Deps{
+		ClusterName:  cfg.ClusterName,
+		CLIBinary:    cfg.CLIBinary,
+		Cache:        cacheStore,
+		STS:          stsIssuer,
+		Reconciler:   rec,
+		Log:          log,
+		Authenticate: s.authenticate,
+		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
+			return s.requireNamespaceExists(ctx, cluster, ns)
+		},
+		SyncDiscovery: s.syncDiscovery,
+		DynamicFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error) {
+			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
+			if sErr != nil {
+				return nil, sErr
+			}
+			return sc.dyn, nil
+		},
+		ClientsetFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (kubernetes.Interface, error) {
+			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
+			if sErr != nil {
+				return nil, sErr
+			}
+			return clientsetFor(sc.cfg)
+		},
+		StreamLogs: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
+			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
+			if sErr != nil {
+				writeErr(w, FromAPI(sErr))
+				return
+			}
+			s.streamLogs(w, r, sc, kind, name, ns)
+		},
+		ExecWorkload: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
+			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
+			if sErr != nil {
+				writeErr(w, FromAPI(sErr))
+				return
+			}
+			s.execWorkload(w, r, sc, kind, name, ns)
+		},
+		MapError: FromAPI,
+	})
+	rec.RegisterHook(s.handlers.ReconcileExtras)
+	s.raw = raw.NewHandler(&raw.Deps{
+		ClusterName:  cfg.ClusterName,
+		CLIBinary:    cfg.CLIBinary,
+		AllowRawPods: cfg.AllowRawPods,
+		Authenticate: s.authenticate,
+		LookupKind:   s.lookupKind,
+		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
+			return s.requireNamespaceExists(ctx, cluster, ns)
+		},
+		DynamicFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error) {
+			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
+			if sErr != nil {
+				return nil, sErr
+			}
+			return sc.dyn, nil
+		},
+		KindsCatalog: func() *kinds.Catalog { return s.kinds },
+		FilterKubeportNS: func(ctx context.Context, p *identity.Principal, items []unstructured.Unstructured) []unstructured.Unstructured {
+			sc, _ := s.scope(ctx, cfg.ClusterName)
+			return s.filterKubeportNamespaces(ctx, p, sc, items)
+		},
+		StreamLogs: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
+			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
+			if sErr != nil {
+				writeErr(w, FromAPI(sErr))
+				return
+			}
+			s.streamLogs(w, r, sc, kind, name, ns)
+		},
+		ExecWorkload: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
+			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
+			if sErr != nil {
+				writeErr(w, FromAPI(sErr))
+				return
+			}
+			s.execWorkload(w, r, sc, kind, name, ns)
+		},
+		MapError: FromAPI,
+	})
+	return s, nil
 }
 
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
-	if cached, ok := authPrincipalFromContext(r.Context()); ok {
-		return cached, nil
-	}
 	return s.keys.Authenticate(r)
 }
 
@@ -207,6 +330,10 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		s.refreshLocalVersion(ctx)
 		s.syncDiscovery(ctx, false)
+		s.cache.Start(ctx)
+		if s.reconciler != nil {
+			s.reconciler.Run(ctx)
+		}
 	}()
 
 	go func() {
@@ -230,6 +357,14 @@ func (s *Server) STS() *sts.Issuer { return s.sts }
 
 // Log exposes the structured logger.
 func (s *Server) Log() *slog.Logger { return s.log }
+
+// ReconcileNamespaceOnce runs one synchronous background projection pass for ns.
+func (s *Server) ReconcileNamespaceOnce(ctx context.Context, ns string) error {
+	if s.reconciler == nil {
+		return nil
+	}
+	return s.reconciler.ReconcileNamespace(ctx, ns)
+}
 
 func (s *Server) brandName() string {
 	if s.cfg.BrandName != "" {

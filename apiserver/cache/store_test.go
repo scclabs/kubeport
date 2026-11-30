@@ -1,0 +1,86 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cache
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+
+	"github.com/scclabs/kubeport/pkg/kinds"
+)
+
+func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/namespaces/kubeport-system/configmaps/workspace-platform":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"workspace-platform","namespace":"kubeport-system"},
+				"data":{"config.yaml":"trashRetention: 48h\nstorage:\n  sharedVolume:\n    storageClassName: shared-vast-cs\n    defaultSize: 20Gi\ningress:\n  domain: dev1.example.com\n  port: 7443\n"}
+			}`))
+		case "/api/v1/namespaces/kubeport-system/configmaps/kp-fileserver-config":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"kp-fileserver-config","namespace":"kubeport-system"},
+				"data":{"config.yaml":"fileServer:\n  idleTimeout: 30m\n"}
+			}`))
+		case "/apis/storage.k8s.io/v1/storageclasses":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"storage.k8s.io/v1","kind":"StorageClassList",
+				"items":[
+					{"metadata":{"name":"shared-vast-cs"},"provisioner":"csi.vastdata.com"},
+					{"metadata":{"name":"block-nvme","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rbd.csi.ceph.com"}
+				]
+			}`))
+		case "/apis/sshgw.scclabs.dev/v1alpha1/sshgateways":
+			_, _ = w.Write([]byte(`{"apiVersion":"sshgw.scclabs.dev/v1alpha1","kind":"SSHGatewayList","items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := kinds.NewCatalog(
+		kinds.Kind{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes"},
+		kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
+		kinds.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true},
+	)
+	st := NewStore(&StoreConfig{
+		ClusterName: "bz1-dev1",
+		Kinds:       cat,
+		Dynamic:     dyn,
+	})
+
+	caps := st.Capabilities(t.Context())
+	if caps.Cluster != "bz1-dev1" {
+		t.Fatalf("cluster = %q, want bz1-dev1", caps.Cluster)
+	}
+	if !caps.Modules["workspace"] || !caps.Modules["devbox"] || !caps.Modules["fileserver"] || !caps.Modules["voltrash"] {
+		t.Fatalf("expected enabled modules, got %+v", caps.Modules)
+	}
+	if caps.Modules["infersvc"] || caps.Modules["trainjob"] {
+		t.Fatalf("expected disabled modules infersvc/trainjob, got %+v", caps.Modules)
+	}
+	if caps.Defaults.StorageClass != "block-nvme" || caps.Defaults.SharedStorageClass != "shared-vast-cs" || caps.Defaults.TrashRetention != "48h" {
+		t.Fatalf("unexpected defaults: %+v", caps.Defaults)
+	}
+}

@@ -201,4 +201,16 @@ func TestOpenAPITagExtensionsOrderingAndRawSchemaExample(t *testing.T) {
 	if dbSchema["example"] == nil {
 		t.Fatalf("expected DevBox schema with RawSchema to preserve example, got %+v", dbSchema)
 	}
+
+	// Strongly typed product-domain DTO schemas and /v1/raw/... paths must be present.
+	for _, sName := range []string{"CapabilitiesResponse", "DevBoxCreateRequest", "InferenceCreateRequest", "DiagnoseResponse"} {
+		if _, ok := schemas[sName]; !ok {
+			t.Fatalf("missing domain schema %q", sName)
+		}
+	}
+	for _, pName := range []string{"/v1/capabilities", "/v1/namespaces/{namespace}/inferenceservices", "/v1/namespaces/{namespace}/devboxes/{name}:diagnose", "/v1/raw/namespaces/{namespace}/devboxes"} {
+		if _, ok := paths[pName]; !ok {
+			t.Fatalf("missing path %q", pName)
+		}
+	}
 }

@@ -18,41 +18,52 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/raw"
 	"github.com/scclabs/kubeport/apiserver/server"
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
-	c := newIdempotencyCache()
-	now := time.Now()
+func TestRawEndpointsRequireClusterAdmin(t *testing.T) {
+	k8sSrv, _ := newFakeLocalAPIServer(t)
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "alice", KeyID: "admin"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "tenant", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv := newTestHTTPServer(t, s)
 
-	c.save("scope", "huge", idempotencyRecord{
-		requestHash:  "h",
-		statusCode:   http.StatusOK,
-		responseBody: make([]byte, maxIdempotencyBodyBytes+1),
-		expiresAt:    now.Add(time.Hour),
-	}, now)
-	if _, ok := c.get("scope", "huge", now); ok {
-		t.Fatal("oversized response body should not be cached")
+	// Cluster admin can read /v1/raw/...
+	if st, _ := getStatus(t, srv, "/v1/raw/namespaces/team-a/devboxes", testSecret); st != http.StatusOK {
+		t.Fatalf("admin GET /v1/raw/namespaces/team-a/devboxes = %d, want 200", st)
 	}
 
-	for i := range maxIdempotencyEntries + 25 {
-		c.save("scope", "k-"+strconv.Itoa(i), idempotencyRecord{
-			requestHash:  "h",
-			statusCode:   http.StatusOK,
-			responseBody: []byte(`{"ok":true}`),
-			expiresAt:    now.Add(time.Duration(i+1) * time.Second),
-		}, now)
+	// Non-admin tenant receives 403 FORBIDDEN_RAW_ACCESS even in their own namespace.
+	for _, p := range []string{
+		"/v1/raw/namespaces/team-a/devboxes",
+		"/v1/raw/workspaces/team-a/devboxes",
+		"/v1/raw/workspaces",
+	} {
+		st, body := getStatus(t, srv, p, westSecret)
+		if st != http.StatusForbidden {
+			t.Fatalf("tenant GET %s = %d (%s), want 403", p, st, body)
+		}
+		var errDoc api.Error
+		if json.Unmarshal(body, &errDoc) != nil || errDoc.Code != api.CodeForbiddenRawAccess {
+			t.Fatalf("tenant GET %s code = %q, want %s", p, errDoc.Code, api.CodeForbiddenRawAccess)
+		}
 	}
-	if len(c.entries) > maxIdempotencyEntries {
-		t.Fatalf("cache size = %d, exceeds hard cap %d", len(c.entries), maxIdempotencyEntries)
+
+	if st, body := postJSONStatus(t, srv, "/v1/raw/namespaces/team-a/apply", westSecret, map[string]any{
+		"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: box-1\n",
+	}); st != http.StatusForbidden || !strings.Contains(string(body), api.CodeForbiddenRawAccess) {
+		t.Fatalf("tenant POST /v1/raw/.../apply = %d (%s), want 403 FORBIDDEN_RAW_ACCESS", st, body)
 	}
 }
 
@@ -76,8 +87,8 @@ func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
 	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", UID: "u1"}})
 
-	if err := sanitizeAndBindManifest(obj, true); err != nil {
-		t.Fatalf("sanitizeAndBindManifest: %v", err)
+	if err := raw.SanitizeAndBindManifest(obj, true); err != nil {
+		t.Fatalf("SanitizeAndBindManifest: %v", err)
 	}
 	if _, hasStatus := obj.Object["status"]; hasStatus {
 		t.Fatalf("expected status stripped: %+v", obj.Object["status"])

@@ -8,7 +8,7 @@ KubePort（`kp-apiserver` & `kpctl`）作为零数据库、无状态的单集群
 
 | 仓库 | 定位范围 | 用途说明 |
 | --- | --- | --- |
-| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群 API 网关、CLI 与 MCP | 无状态 REST 服务（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`）、Ed25519 STS 与边缘前向鉴权（`/v1/auth/verify`）、通用 CLI 与 STDIO MCP 服务端（`kpctl`）以及聚合全套算子的伞状 Helm Chart（`charts/kubeport`）。 |
+| [`scclabs/kubeport`](https://github.com/scclabs/kubeport) | 单集群领域编排网关、CLI 与 MCP | 无状态领域组合编排 REST 服务（`kp-apiserver`）、能力自适应 `/v1/capabilities`、分权 SSA 与 `Lease` 自愈、管理员 `/v1/raw/...` 逃生舱、内嵌 OpenAPI 3.1 Inspector、Ed25519 STS、领域/管理 CLI 与 12 个能力自适应 MCP 工具（`kpctl`），以及聚合 10 个算子 Subchart 的 `charts/kubeport`。 |
 
 ---
 

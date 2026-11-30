@@ -29,28 +29,34 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver"
 	"github.com/scclabs/kubeport/pkg/version"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 func main() {
 	var (
-		kubeconfig         = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
-		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
-		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
-		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
-		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
-		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
-		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
-		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
-		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
-		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		allowRawPods       = flag.Bool("allow-raw-pods", envBoolOr("KP_APISERVER_ALLOW_RAW_PODS", false), "allow POST/PATCH/DELETE on core v1 Pods (reads, :logs, and :exec remain enabled)")
-		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
-		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
-		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
-		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
-		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
-		debug              = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
+		kubeconfig          = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
+		clusterName         = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
+		clusterDisplayName  = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
+		clusterRegion       = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
+		enableConsole       = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
+		listenAddr          = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		consoleDir          = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
+		inspectorFile       = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
+		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
+		anon                = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		allowRawPods        = flag.Bool("allow-raw-pods", envBoolOr("KP_APISERVER_ALLOW_RAW_PODS", false), "allow POST/PATCH/DELETE on core v1 Pods (reads, :logs, and :exec remain enabled)")
+		stsKey              = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
+		brandName           = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
+		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
+		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
+		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps and leader-election Leases")
+		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
+		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
+		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
+		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
 
@@ -83,23 +89,28 @@ func main() {
 	}
 
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:        *clusterName,
-		ClusterDisplayName: *clusterDisplayName,
-		ClusterRegion:      *clusterRegion,
-		LocalConfig:        cfg,
-		ListenAddr:         *listenAddr,
-		ConsoleDir:         *consoleDir,
-		InspectorFile:      *inspectorFile,
-		DisableConsole:     !*enableConsole,
-		KeysFile:           *keysFile,
-		ConsoleURL:         *externalURL,
-		AllowAnonymous:     *anon,
-		AllowRawPods:       *allowRawPods,
-		STSSigningKey:      stsSigningKey,
-		BrandName:          *brandName,
-		CLIBinary:          *cliBinary,
-		TrustedJWKSURL:     *trustedJWKSURL,
-		TrustedJWTIssuer:   *trustedJWTIssuer,
+		ClusterName:         *clusterName,
+		ClusterDisplayName:  *clusterDisplayName,
+		ClusterRegion:       *clusterRegion,
+		LocalConfig:         cfg,
+		ListenAddr:          *listenAddr,
+		ConsoleDir:          *consoleDir,
+		InspectorFile:       *inspectorFile,
+		DisableConsole:      !*enableConsole,
+		KeysFile:            *keysFile,
+		ConsoleURL:          *externalURL,
+		AllowAnonymous:      *anon,
+		AllowRawPods:        *allowRawPods,
+		STSSigningKey:       stsSigningKey,
+		BrandName:           *brandName,
+		CLIBinary:           *cliBinary,
+		TrustedJWKSURL:      *trustedJWKSURL,
+		TrustedJWTIssuer:    *trustedJWTIssuer,
+		EnableImpersonation: *enableImpersonation,
+		SystemNamespace:     *systemNamespace,
+		LeaderElect:         *leaderElect,
+		DefaultStorageClass: *defaultStorageClass,
+		DefaultRegistry:     *defaultRegistry,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

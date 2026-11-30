@@ -1,0 +1,677 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package cache provides dynamic informer-backed read indices, cluster
+// capability probing, platform defaults resolution, and N-hop ownerReference
+// Pod topology traversal for kp-apiserver.
+package cache
+
+import (
+	"context"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/yaml"
+
+	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/wellknown"
+)
+
+// Core & well-known GroupVersionResources used across composition handlers.
+var (
+	GVRNamespaces   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
+	GVRPods         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+	GVRServices     = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	GVRPVCs         = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}
+	GVREvents       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
+	GVRNodes        = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
+	GVRConfigMaps   = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}
+	GVRStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
+
+	GVRReplicaSets  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}
+	GVRStatefulSets = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	GVRDeployments  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	GVRJobs         = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+	GVRCronJobs     = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
+
+	GVRWorkspaces      = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}
+	GVRInstanceTypes   = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}
+	GVRResourcePools   = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}
+	GVRDevBoxes        = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes"}
+	GVRDevBoxCommits   = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits"}
+	GVRImagePrewarms   = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms"}
+	GVRSSHGateways     = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
+	GVRSSHRoutes       = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes"}
+	GVRFileServers     = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
+	GVRImageBuilds     = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
+	GVRModelRepos      = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories"}
+	GVRModelArtifacts  = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelartifacts"}
+	GVRModelCaches     = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelcaches"}
+	GVRModelExports    = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelexports"}
+	GVRResourceUsages  = schema.GroupVersionResource{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages"}
+	GVRTrainTasks      = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks"}
+	GVRTrainTaskGroups = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups"}
+	GVRBenchmarkSuites = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites"}
+	GVRInferenceSvcs   = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices"}
+	GVRModelRoutes     = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "modelroutes"}
+	GVRTokenRateLimits = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies"}
+	GVRLoRABindings    = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "lorabindings"}
+	GVRRolloutChannels = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels"}
+)
+
+// PlatformConfig captures cluster defaults extracted from ConfigMaps and Flags.
+type PlatformConfig struct {
+	SystemNamespace     string
+	StorageClass        string
+	SharedStorageClass  string
+	DefaultSharedSize   string
+	TrashRetention      string
+	Registry            string
+	IngressDomain       string
+	IngressPort         int
+	IngressClass        string
+	FileServerIdle      string
+	FileServerAuthMode  string
+	SSHGatewayName      string
+	SSHGatewayNamespace string
+}
+
+// StoreConfig configures a Store instance.
+type StoreConfig struct {
+	ClusterName       string
+	SystemNamespace   string
+	DefaultStorageCls string
+	DefaultRegistry   string
+	EnableVolTrash    *bool
+	Kinds             *kinds.Catalog
+	Dynamic           dynamic.Interface
+	Clientset         kubernetes.Interface
+	Log               *slog.Logger
+}
+
+// Store maintains dynamic informer caches for safe core resources and
+// discovered CRDs, falling back to direct client-go reads before sync or in tests.
+type Store struct {
+	cfg StoreConfig
+	log *slog.Logger
+
+	mu        sync.RWMutex
+	stopCh    <-chan struct{}
+	factory   dynamicinformer.DynamicSharedInformerFactory
+	informers map[schema.GroupVersionResource]informers.GenericInformer
+	hooks     []func(namespace string)
+}
+
+// NewStore initializes a Store without starting background informers yet.
+func NewStore(cfg *StoreConfig) *Store {
+	if cfg == nil {
+		cfg = &StoreConfig{}
+	}
+	cp := *cfg
+	if cp.SystemNamespace == "" {
+		cp.SystemNamespace = wellknown.DefaultSystemNS
+	}
+	if cp.Kinds == nil {
+		cp.Kinds = kinds.DefaultCoreCatalog
+	}
+	log := cp.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Store{
+		cfg:       cp,
+		log:       log,
+		informers: map[schema.GroupVersionResource]informers.GenericInformer{},
+	}
+}
+
+// OnNamespaceChange registers a callback fired whenever watched namespaced
+// resources change in the informer cache.
+func (s *Store) OnNamespaceChange(fn func(namespace string)) {
+	if fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hooks = append(s.hooks, fn)
+	s.mu.Unlock()
+}
+
+// Start launches background dynamic informers for core and currently discovered
+// resources until ctx is cancelled.
+func (s *Store) Start(ctx context.Context) {
+	if s.cfg.Dynamic == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.factory == nil {
+		s.factory = dynamicinformer.NewDynamicSharedInformerFactory(s.cfg.Dynamic, 5*time.Minute)
+	}
+	s.stopCh = ctx.Done()
+	s.mu.Unlock()
+
+	s.SyncInformers()
+}
+
+// SyncInformers ensures informers are started for all tracked core GVRs and any
+// newly discovered allowed CRDs in s.cfg.Kinds.
+func (s *Store) SyncInformers() {
+	s.mu.RLock()
+	factory := s.factory
+	stopCh := s.stopCh
+	s.mu.RUnlock()
+	if factory == nil || stopCh == nil {
+		return
+	}
+
+	targets := []schema.GroupVersionResource{
+		GVRNamespaces,
+		GVRPods,
+		GVRServices,
+		GVRPVCs,
+		GVREvents,
+		GVRNodes,
+		GVRConfigMaps,
+		GVRReplicaSets,
+		GVRStatefulSets,
+		GVRDeployments,
+		GVRJobs,
+	}
+	allKinds := s.cfg.Kinds.All()
+	for i := range allKinds {
+		k := &allKinds[i]
+		if k.Group == "" {
+			continue
+		}
+		if shouldCacheGroup(k.Group) {
+			targets = append(targets, kinds.GVR(k))
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	added := false
+	for _, gvr := range targets {
+		if _, exists := s.informers[gvr]; exists {
+			continue
+		}
+		gen := factory.ForResource(gvr)
+		if isReconciledWatchGVR(gvr) {
+			_, _ = gen.Informer().AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+				AddFunc:    func(obj any) { s.emitNamespaceObj(obj) },
+				UpdateFunc: func(_, newObj any) { s.emitNamespaceObj(newObj) },
+				DeleteFunc: func(obj any) { s.emitNamespaceObj(obj) },
+			})
+		}
+		s.informers[gvr] = gen
+		added = true
+	}
+	if added {
+		factory.Start(stopCh)
+	}
+}
+
+func (s *Store) emitNamespaceObj(obj any) {
+	if ds, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = ds.Obj
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u == nil {
+		return
+	}
+	ns := u.GetNamespace()
+	if ns == "" {
+		return
+	}
+	s.mu.RLock()
+	hooks := append([]func(string){}, s.hooks...)
+	s.mu.RUnlock()
+	for _, fn := range hooks {
+		fn(ns)
+	}
+}
+
+func shouldCacheGroup(group string) bool {
+	if strings.HasSuffix(group, ".scclabs.dev") {
+		return true
+	}
+	switch group {
+	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io", "gateway.networking.k8s.io":
+		return true
+	default:
+		return false
+	}
+}
+
+func isReconciledWatchGVR(gvr schema.GroupVersionResource) bool {
+	switch gvr {
+	case GVRPVCs, GVRFileServers, GVRDevBoxes, GVRSSHRoutes, GVRInferenceSvcs, GVRModelRoutes, GVRTokenRateLimits, GVRLoRABindings:
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveGVR returns the discovered GVR for a group + plural/kind, falling back
+// to fallback when not yet discovered.
+func (s *Store) ResolveGVR(group, plural string, fallback schema.GroupVersionResource) schema.GroupVersionResource {
+	if s != nil && s.cfg.Kinds != nil {
+		if k, ok := s.cfg.Kinds.Lookup(plural + "." + group); ok {
+			return kinds.GVR(&k)
+		}
+	}
+	return fallback
+}
+
+// HasKind reports whether a resource matching plural.group (or kind.group) is
+// registered in the discovery catalog.
+func (s *Store) HasKind(group, pluralOrKind string) bool {
+	if s == nil || s.cfg.Kinds == nil {
+		return false
+	}
+	_, ok := s.cfg.Kinds.Lookup(pluralOrKind + "." + group)
+	return ok
+}
+
+// List returns unstructured objects for gvr (namespaced if ns != "", cluster-wide
+// or all-namespaces if ns == ""). Uses synced informer cache when ready, else
+// falls back to direct dynamic client listing.
+func (s *Store) List(ctx context.Context, gvr schema.GroupVersionResource, ns string) ([]unstructured.Unstructured, error) {
+	s.mu.RLock()
+	gen := s.informers[gvr]
+	s.mu.RUnlock()
+
+	if gen != nil && gen.Informer().HasSynced() {
+		lister := gen.Lister()
+		var objs []any
+		var err error
+		if ns != "" {
+			rawObjs, lErr := lister.ByNamespace(ns).List(labels.Everything())
+			err = lErr
+			for _, o := range rawObjs {
+				objs = append(objs, o)
+			}
+		} else {
+			rawObjs, lErr := lister.List(labels.Everything())
+			err = lErr
+			for _, o := range rawObjs {
+				objs = append(objs, o)
+			}
+		}
+		if err == nil {
+			out := make([]unstructured.Unstructured, 0, len(objs))
+			for _, o := range objs {
+				if u, ok := o.(*unstructured.Unstructured); ok && u != nil {
+					out = append(out, *u.DeepCopy())
+				}
+			}
+			sortUnstructuredByName(out)
+			return out, nil
+		}
+	}
+	return s.ListFresh(ctx, gvr, ns)
+}
+
+// ListFresh bypasses the informer cache and reads directly from kube-apiserver.
+func (s *Store) ListFresh(ctx context.Context, gvr schema.GroupVersionResource, ns string) ([]unstructured.Unstructured, error) {
+	if s.cfg.Dynamic == nil {
+		return nil, nil
+	}
+	ri := s.cfg.Dynamic.Resource(gvr)
+	var list *unstructured.UnstructuredList
+	var err error
+	if ns != "" {
+		list, err = ri.Namespace(ns).List(ctx, metav1.ListOptions{Limit: 500})
+	} else {
+		list, err = ri.List(ctx, metav1.ListOptions{Limit: 500})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return nil, nil
+	}
+	sortUnstructuredByName(list.Items)
+	return list.Items, nil
+}
+
+// Get returns one unstructured object by gvr, namespace, and name using the
+// informer cache when synced, falling back to direct dynamic Get.
+func (s *Store) Get(ctx context.Context, gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+	s.mu.RLock()
+	gen := s.informers[gvr]
+	s.mu.RUnlock()
+
+	if gen != nil && gen.Informer().HasSynced() {
+		var obj any
+		var err error
+		if ns != "" {
+			obj, err = gen.Lister().ByNamespace(ns).Get(name)
+		} else {
+			obj, err = gen.Lister().Get(name)
+		}
+		if err == nil {
+			if u, ok := obj.(*unstructured.Unstructured); ok && u != nil {
+				return u.DeepCopy(), nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		// Fall through to live GET on NotFound in case informer hasn't caught a recent write yet.
+	}
+	return s.GetFresh(ctx, gvr, ns, name)
+}
+
+// GetFresh reads directly from kube-apiserver bypassing local informer cache.
+func (s *Store) GetFresh(ctx context.Context, gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+	if s.cfg.Dynamic == nil {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: gvr.Group, Resource: gvr.Resource}, name)
+	}
+	ri := s.cfg.Dynamic.Resource(gvr)
+	if ns != "" {
+		return ri.Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	}
+	return ri.Get(ctx, name, metav1.GetOptions{})
+}
+
+// Dynamic returns the underlying dynamic.Interface.
+func (s *Store) Dynamic() dynamic.Interface { return s.cfg.Dynamic }
+
+// Clientset returns the typed kubernetes.Interface (may be nil in tests).
+func (s *Store) Clientset() kubernetes.Interface { return s.cfg.Clientset }
+
+// Kinds returns the live discovered Kind catalog.
+func (s *Store) Kinds() *kinds.Catalog { return s.cfg.Kinds }
+
+// PlatformConfig reads workspace-platform / kp-fileserver-config / StorageClasses
+// / SSHGateways to derive runtime defaults without hardcoded vendor strings.
+func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
+	pc := PlatformConfig{
+		SystemNamespace: s.cfg.SystemNamespace,
+		StorageClass:    s.cfg.DefaultStorageCls,
+		Registry:        s.cfg.DefaultRegistry,
+	}
+
+	if cm, err := s.Get(ctx, GVRConfigMaps, pc.SystemNamespace, wellknown.WorkspacePlatformCM); err == nil && cm != nil {
+		if raw, ok, _ := unstructured.NestedString(cm.Object, "data", "config.yaml"); ok && raw != "" {
+			var doc struct {
+				TrashRetention string `yaml:"trashRetention"`
+				Storage        struct {
+					DefaultStorageClass   string `yaml:"defaultStorageClass"`
+					DefaultTrashRetention string `yaml:"defaultTrashRetention"`
+					SharedVolume          struct {
+						StorageClassName string `yaml:"storageClassName"`
+						DefaultSize      string `yaml:"defaultSize"`
+					} `yaml:"sharedVolume"`
+				} `yaml:"storage"`
+				Ingress struct {
+					ClassName string `yaml:"className"`
+					Domain    string `yaml:"domain"`
+					Port      int    `yaml:"port"`
+				} `yaml:"ingress"`
+			}
+			if yaml.Unmarshal([]byte(raw), &doc) == nil {
+				pc.TrashRetention = firstNonEmpty(doc.TrashRetention, doc.Storage.DefaultTrashRetention)
+				pc.SharedStorageClass = doc.Storage.SharedVolume.StorageClassName
+				pc.DefaultSharedSize = doc.Storage.SharedVolume.DefaultSize
+				if pc.StorageClass == "" {
+					pc.StorageClass = doc.Storage.DefaultStorageClass
+				}
+				pc.IngressDomain = doc.Ingress.Domain
+				pc.IngressPort = doc.Ingress.Port
+				pc.IngressClass = doc.Ingress.ClassName
+			}
+		}
+	}
+
+	if cm, err := s.Get(ctx, GVRConfigMaps, pc.SystemNamespace, wellknown.FileServerConfigCM); err == nil && cm != nil {
+		if raw, ok, _ := unstructured.NestedString(cm.Object, "data", "config.yaml"); ok && raw != "" {
+			var doc struct {
+				FileServer struct {
+					IdleTimeout string `yaml:"idleTimeout"`
+					AuthMode    string `yaml:"authMode"`
+				} `yaml:"fileServer"`
+				Ingress struct {
+					ClassName string `yaml:"className"`
+					Domain    string `yaml:"domain"`
+					Port      int    `yaml:"port"`
+				} `yaml:"ingress"`
+			}
+			if yaml.Unmarshal([]byte(raw), &doc) == nil {
+				pc.FileServerIdle = doc.FileServer.IdleTimeout
+				pc.FileServerAuthMode = doc.FileServer.AuthMode
+				if pc.IngressDomain == "" {
+					pc.IngressDomain = doc.Ingress.Domain
+				}
+				if pc.IngressPort == 0 {
+					pc.IngressPort = doc.Ingress.Port
+				}
+				if pc.IngressClass == "" {
+					pc.IngressClass = doc.Ingress.ClassName
+				}
+			}
+		}
+	}
+
+	if pc.StorageClass == "" {
+		pc.StorageClass = s.detectDefaultStorageClass(ctx)
+	}
+	if pc.SharedStorageClass == "" {
+		pc.SharedStorageClass = pc.StorageClass
+	}
+	if pc.TrashRetention == "" {
+		pc.TrashRetention = "24h"
+	}
+
+	if s.HasKind("sshgw.scclabs.dev", "sshgateways") {
+		if gws, err := s.List(ctx, GVRSSHGateways, ""); err == nil && len(gws) > 0 {
+			pc.SSHGatewayName = gws[0].GetName()
+			pc.SSHGatewayNamespace = gws[0].GetNamespace()
+		}
+	}
+
+	return pc
+}
+
+func (s *Store) detectDefaultStorageClass(ctx context.Context) string {
+	scs, err := s.ListFresh(ctx, GVRStorageClass, "")
+	if err != nil || len(scs) == 0 {
+		return ""
+	}
+	for i := range scs {
+		ann := scs[i].GetAnnotations()
+		if ann["storageclass.kubernetes.io/is-default-class"] == "true" ||
+			ann["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
+			return scs[i].GetName()
+		}
+	}
+	// Prefer RWO/block StorageClass with volume expansion when no default annotation is present.
+	for i := range scs {
+		name := scs[i].GetName()
+		if strings.HasPrefix(name, "block-") {
+			return name
+		}
+	}
+	for i := range scs {
+		prov, _, _ := unstructured.NestedString(scs[i].Object, "provisioner")
+		if strings.Contains(prov, "rbd") || strings.Contains(prov, "local-path") {
+			return scs[i].GetName()
+		}
+	}
+	return scs[0].GetName()
+}
+
+func (s *Store) detectVolTrash(ctx context.Context, sysNS string) bool {
+	if s.cfg.EnableVolTrash != nil {
+		return *s.cfg.EnableVolTrash
+	}
+	if sysNS == "" {
+		sysNS = s.cfg.SystemNamespace
+	}
+	if cm, err := s.Get(ctx, GVRConfigMaps, sysNS, wellknown.WorkspacePlatformCM); err == nil && cm != nil {
+		if raw, ok, _ := unstructured.NestedString(cm.Object, "data", "config.yaml"); ok && strings.Contains(raw, "trashRetention") {
+			return true
+		}
+	}
+	return false
+}
+
+// FeatureEnabled reports whether a single logical domain feature is active
+// without probing unrelated platform ConfigMaps or StorageClasses.
+func (s *Store) FeatureEnabled(ctx context.Context, feature string) bool {
+	switch feature {
+	case "workspaces":
+		return s.HasKind("workspace.scclabs.dev", "workspaces")
+	case "instanceTypes":
+		return s.HasKind("workspace.scclabs.dev", "instancetypes")
+	case "volumes", "diagnose":
+		return true
+	case "volumeTrash":
+		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
+	case "fileSession":
+		return s.HasKind("fileserver.scclabs.dev", "fileservers")
+	case "devboxes":
+		return s.HasKind("devbox.scclabs.dev", "devboxes")
+	case "sshRoutes":
+		return s.HasKind("sshgw.scclabs.dev", "sshroutes")
+	case "imageBuilds":
+		return s.HasKind("imgbuild.scclabs.dev", "imagebuilds")
+	case "models":
+		return s.HasKind("modelhub.scclabs.dev", "modelcaches") || s.HasKind("modelhub.scclabs.dev", "modelartifacts")
+	case "modelMounts":
+		return s.HasKind("modelhub.scclabs.dev", "modelcaches")
+	case "trainTasks":
+		return s.HasKind("trainjob.scclabs.dev", "traintasks")
+	case "trainTaskGroups":
+		return s.HasKind("trainjob.scclabs.dev", "traintaskgroups")
+	case "benchmarks":
+		return s.HasKind("trainjob.scclabs.dev", "benchmarksuites")
+	case "inferences":
+		return s.HasKind("infer.scclabs.dev", "inferenceservices")
+	case "usage":
+		return s.HasKind("metering.scclabs.dev", "resourceusages") || s.HasKind("metering.scclabs.dev", "resourcemeters")
+	default:
+		return false
+	}
+}
+
+// Capabilities computes the cluster's capability-aware feature matrix from live
+// CRD discovery and platform configuration.
+func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse {
+	pc := s.PlatformConfig(ctx)
+	hasGroup := func(group string) bool {
+		all := s.cfg.Kinds.All()
+		for i := range all {
+			if all[i].Group == group {
+				return true
+			}
+		}
+		return false
+	}
+
+	workspaceOn := s.HasKind("workspace.scclabs.dev", "instancetypes") || s.HasKind("workspace.scclabs.dev", "workspaces")
+	devboxOn := s.HasKind("devbox.scclabs.dev", "devboxes")
+	sshgwOn := s.HasKind("sshgw.scclabs.dev", "sshroutes")
+	fileserverOn := s.HasKind("fileserver.scclabs.dev", "fileservers")
+	imgbuildOn := s.HasKind("imgbuild.scclabs.dev", "imagebuilds")
+	modelhubOn := s.HasKind("modelhub.scclabs.dev", "modelcaches") || s.HasKind("modelhub.scclabs.dev", "modelartifacts")
+	meteringOn := s.HasKind("metering.scclabs.dev", "resourceusages") || s.HasKind("metering.scclabs.dev", "resourcemeters")
+	trainjobOn := s.HasKind("trainjob.scclabs.dev", "traintasks")
+	infersvcOn := s.HasKind("infer.scclabs.dev", "inferenceservices")
+	voltrashOn := s.detectVolTrash(ctx, pc.SystemNamespace)
+
+	modules := map[string]bool{
+		"workspace":  workspaceOn,
+		"devbox":     devboxOn,
+		"sshgw":      sshgwOn,
+		"fileserver": fileserverOn,
+		"voltrash":   voltrashOn,
+		"imgbuild":   imgbuildOn,
+		"modelhub":   modelhubOn,
+		"metering":   meteringOn,
+		"trainjob":   trainjobOn,
+		"infersvc":   infersvcOn,
+		"kueue":      hasGroup("kueue.x-k8s.io"),
+		"trainer":    hasGroup("trainer.kubeflow.org"),
+		"jobset":     hasGroup("jobset.x-k8s.io"),
+		"lws":        hasGroup("leaderworkerset.x-k8s.io"),
+		"gateway":    hasGroup("gateway.networking.k8s.io"),
+	}
+
+	features := map[string]bool{
+		"workspaces":      s.HasKind("workspace.scclabs.dev", "workspaces"),
+		"instanceTypes":   s.HasKind("workspace.scclabs.dev", "instancetypes"),
+		"volumes":         true,
+		"volumeTrash":     voltrashOn,
+		"fileSession":     fileserverOn,
+		"devboxes":        devboxOn,
+		"sshRoutes":       sshgwOn,
+		"imageBuilds":     imgbuildOn,
+		"models":          modelhubOn,
+		"modelMounts":     s.HasKind("modelhub.scclabs.dev", "modelcaches"),
+		"trainTasks":      trainjobOn,
+		"trainTaskGroups": s.HasKind("trainjob.scclabs.dev", "traintaskgroups"),
+		"benchmarks":      s.HasKind("trainjob.scclabs.dev", "benchmarksuites"),
+		"inferences":      infersvcOn,
+		"usage":           meteringOn,
+		"diagnose":        true,
+	}
+
+	return domainv1.CapabilitiesResponse{
+		Cluster:  s.cfg.ClusterName,
+		Modules:  modules,
+		Features: features,
+		Defaults: domainv1.PlatformDefaults{
+			StorageClass:        pc.StorageClass,
+			SharedStorageClass:  pc.SharedStorageClass,
+			TrashRetention:      pc.TrashRetention,
+			Registry:            pc.Registry,
+			IngressDomain:       pc.IngressDomain,
+			IngressPort:         pc.IngressPort,
+			SSHGatewayName:      pc.SSHGatewayName,
+			SSHGatewayNamespace: pc.SSHGatewayNamespace,
+		},
+	}
+}
+
+func sortUnstructuredByName(items []unstructured.Unstructured) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].GetNamespace() != items[j].GetNamespace() {
+			return items[i].GetNamespace() < items[j].GetNamespace()
+		}
+		return items[i].GetName() < items[j].GetName()
+	})
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

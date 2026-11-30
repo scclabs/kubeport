@@ -61,13 +61,13 @@ func TestResolveWorkloadPodGenericOwnersAndRank(t *testing.T) {
 	}
 
 	rank0 := int32(0)
-	pod0, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank0, true)
+	pod0, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank0, nil, true)
 	if err != nil || pod0.Name != "job-big-w0" {
 		t.Fatalf("resolve rank 0 = (%v, %v), want job-big-w0", pod0, err)
 	}
 
 	rank1 := int32(1)
-	if _, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank1, true); !isAPIError(err, http.StatusConflict, "POD_NOT_RUNNING") {
+	if _, err := s.resolveWorkloadPod(t.Context(), sc, &tjKind, "job-big", "team-a", "", "", &rank1, nil, true); !isAPIError(err, http.StatusConflict, "POD_NOT_RUNNING") {
 		t.Fatalf("resolve pending rank 1 = %v, want 409 POD_NOT_RUNNING", err)
 	}
 }

@@ -1510,8 +1510,7 @@ const state = {
   maskTokenInCurl: true,
   resourceMode: 'live',
   loadedWorkloadsKey: '',
-  wsManual: false,
-  _oaInitialized: false
+  wsManual: false
 };
 
 function esc(s) {
@@ -2137,18 +2136,8 @@ async function loadOpenAPI() {
     state.groups.push({ name: 'Other Resources', description: 'Additional endpoints', tags: Array.from(extraTags) });
   }
 
-  if (!state._oaInitialized) {
-    state._oaInitialized = true;
-    if (state.endpoints.length > 80) {
-      for (const g of state.groups) {
-        if (g.name !== 'Platform' && g.name !== 'core/v1' && !g.name.endsWith('.scclabs.dev')) {
-          state.collapsedGroups.add(g.name);
-        }
-      }
-    }
-  }
-
-  populateApplyTemplates();
+  // Groups and tags all start expanded so the endpoint list is usable without a
+  // first click; collapsing stays available per group/tag and via Collapse.
   renderEndpoints();
   restoreEndpointFromHash();
 }

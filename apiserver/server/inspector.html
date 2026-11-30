@@ -851,21 +851,6 @@
     overflow-y: auto;
     padding-bottom: 8px;
   }
-  .grp-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 8px 12px;
-    background: var(--bg-subtle);
-    border-bottom: 1px solid var(--border);
-    cursor: pointer;
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: var(--fg);
-    user-select: none;
-  }
-  .grp-head:hover { background: var(--panel-hover); }
   .tag-head {
     display: flex;
     align-items: center;
@@ -1277,8 +1262,8 @@
           <div class="row between" style="font-size:11.5px">
             <span class="muted" id="ep-count">0 endpoints</span>
             <div class="row" style="gap:4px">
-              <button type="button" class="xs ghost" onclick="toggleAllGroups(true)" data-i18n="oa.expand">Expand</button>
-              <button type="button" class="xs ghost" onclick="toggleAllGroups(false)" data-i18n="oa.collapse">Collapse</button>
+              <button type="button" class="xs ghost" onclick="toggleAllTags(true)" data-i18n="oa.expand">Expand</button>
+              <button type="button" class="xs ghost" onclick="toggleAllTags(false)" data-i18n="oa.collapse">Collapse</button>
             </div>
           </div>
         </div>
@@ -1500,7 +1485,6 @@ const state = {
   cmdItems: [],
   cmdHighlightIdx: 0,
   methodFilter: 'ALL',
-  collapsedGroups: new Set(),
   collapsedTags: new Set(),
   selectedEpId: null,
   detailTab: 'try',
@@ -1510,8 +1494,7 @@ const state = {
   maskTokenInCurl: true,
   resourceMode: 'live',
   loadedWorkloadsKey: '',
-  wsManual: false,
-  _oaInitialized: false
+  wsManual: false
 };
 
 function esc(s) {
@@ -2137,18 +2120,8 @@ async function loadOpenAPI() {
     state.groups.push({ name: 'Other Resources', description: 'Additional endpoints', tags: Array.from(extraTags) });
   }
 
-  if (!state._oaInitialized) {
-    state._oaInitialized = true;
-    if (state.endpoints.length > 80) {
-      for (const g of state.groups) {
-        if (g.name !== 'Platform' && g.name !== 'core/v1' && !g.name.endsWith('.scclabs.dev')) {
-          state.collapsedGroups.add(g.name);
-        }
-      }
-    }
-  }
-
-  populateApplyTemplates();
+  // Groups and tags all start expanded so the endpoint list is usable without a
+  // first click; collapsing stays available per group/tag and via Collapse.
   renderEndpoints();
   restoreEndpointFromHash();
 }
@@ -2164,12 +2137,11 @@ function setMethodFilter(method) {
   renderEndpoints();
 }
 
-function toggleAllGroups(expand) {
+function toggleAllTags(expand) {
   if (expand) {
-    state.collapsedGroups.clear();
     state.collapsedTags.clear();
   } else {
-    state.groups.forEach(g => state.collapsedGroups.add(g.name));
+    state.endpoints.forEach(ep => state.collapsedTags.add(ep.tag));
   }
   renderEndpoints();
 }
@@ -2230,43 +2202,42 @@ function renderEndpoints() {
   }
 
   const autoExpand = q.length > 0;
-  let html = '';
+  const orderedTags = [];
+  const seenTags = new Set();
   for (const grp of state.groups) {
-    const activeTags = (grp.tags || []).filter(t => byTag.has(t));
-    if (!activeTags.length) continue;
-    const grpTotal = activeTags.reduce((s, t) => s + byTag.get(t).length, 0);
-    const grpCollapsed = !autoExpand && state.collapsedGroups.has(grp.name);
-    html += `<div class="grp-head" data-toggle-group="${esc(grp.name)}">
-      <span>${grpCollapsed ? '▸' : '▾'} ${esc(grp.name)}</span>
-      <span class="scope-mini">${grpTotal}</span>
+    for (const t of (grp.tags || [])) {
+      if (!seenTags.has(t) && byTag.has(t)) { seenTags.add(t); orderedTags.push(t); }
+    }
+  }
+  for (const t of byTag.keys()) {
+    if (!seenTags.has(t)) orderedTags.push(t);
+  }
+
+  let html = '';
+  for (const tagName of orderedTags) {
+    const eps = byTag.get(tagName);
+    const meta = state.tagMeta[tagName] || {};
+    const scope = meta['x-scope'] || '';
+    const shortScope = (scope === 'Workspace-scoped' || scope === 'Namespaced') ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
+    const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
+    html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
+      <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
+      <span class="row" style="gap:5px">${shortScope ? `<span class="scope-mini">${esc(shortScope)}</span>` : ''}<span class="muted" style="font-size:11px">${eps.length}</span></span>
     </div>`;
-    if (grpCollapsed) continue;
+    if (tagCollapsed) continue;
 
-    for (const tagName of activeTags) {
-      const eps = byTag.get(tagName);
-      const meta = state.tagMeta[tagName] || {};
-      const scope = meta['x-scope'] || '';
-      const shortScope = (scope === 'Workspace-scoped' || scope === 'Namespaced') ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
-      const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
-      html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
-        <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
-        <span class="row" style="gap:5px">${shortScope ? `<span class="scope-mini">${esc(shortScope)}</span>` : ''}<span class="muted" style="font-size:11px">${eps.length}</span></span>
+    for (const ep of eps) {
+      const sel = state.selectedEpId === ep.id ? 'sel' : '';
+      const dispPath = ep.path
+        .replace('/v1/namespaces/{namespace}/', '/v1/ns/{ns}/')
+        .replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
+      html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
+        <div class="ep-item-top">
+          <span class="m-badge m-${ep.method}">${ep.method}</span>
+          <span class="ep-path" title="${esc(ep.path)}">${esc(dispPath)}</span>
+        </div>
+        <div class="ep-sum">${esc(ep.summary)}</div>
       </div>`;
-      if (tagCollapsed) continue;
-
-      for (const ep of eps) {
-        const sel = state.selectedEpId === ep.id ? 'sel' : '';
-        const dispPath = ep.path
-          .replace('/v1/namespaces/{namespace}/', '/v1/ns/{ns}/')
-          .replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
-        html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
-          <div class="ep-item-top">
-            <span class="m-badge m-${ep.method}">${ep.method}</span>
-            <span class="ep-path" title="${esc(ep.path)}">${esc(dispPath)}</span>
-          </div>
-          <div class="ep-sum">${esc(ep.summary)}</div>
-        </div>`;
-      }
     }
   }
 
@@ -2284,14 +2255,6 @@ document.getElementById('method-chips').addEventListener('click', e => {
 });
 
 document.getElementById('ep-tree').addEventListener('click', e => {
-  const grp = e.target.closest('[data-toggle-group]');
-  if (grp) {
-    const name = grp.getAttribute('data-toggle-group');
-    if (state.collapsedGroups.has(name)) state.collapsedGroups.delete(name);
-    else state.collapsedGroups.add(name);
-    renderEndpoints();
-    return;
-  }
   const tag = e.target.closest('[data-toggle-tag]');
   if (tag) {
     const name = tag.getAttribute('data-toggle-tag');

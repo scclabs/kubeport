@@ -192,12 +192,6 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		return
 	}
 
-	resolvedModels, err := h.resolveModelMounts(r.Context(), ns, req.ModelMounts)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-
 	var authorizedKeys []string
 	var sourceCIDRs []string
 	if req.SSH != nil && req.SSH.Enabled {
@@ -211,7 +205,7 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 	}
 
 	caps := h.deps.Cache.Capabilities(r.Context())
-	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
+	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
@@ -254,9 +248,6 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 
 	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
 	view := h.projectDevBoxView(applied, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc))
-	if req.ModelMounts != nil {
-		view.ModelMounts = req.ModelMounts
-	}
 	h.writeCreatedOrReplay(w, false, view)
 }
 

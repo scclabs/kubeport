@@ -62,8 +62,6 @@ api:
   # rbac.authorization.k8s.io。writeResources 与 writeAPIGroups 共同决定
   # kp-apiserver 通过分权 SSA 实际写入的领域资源；readOnlyAPIGroups 仅授予
   # get/list/watch，用于状态投影、槽位计算与诊断。
-  # 声明允许通过动态发现暴露并授予 kp-apiserver ClusterRole 的非敏感 API Group。
-  # 严禁在此包含 secrets 或 rbac.authorization.k8s.io。
   rbac:
     writeAPIGroups:
       - workspace.scclabs.dev

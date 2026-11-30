@@ -1,17 +1,9 @@
 # KubePort 文档索引
 
-本目录包含无状态 `kp-apiserver` API 网关、`kpctl` CLI / MCP 客户端以及 `charts/kubeport` Helm Chart 的全部架构、设计与操作指南：
-
-- 架构设计
-  - [系统架构总览](./architecture/overview.md)
-  - [子项目与开源生态目录](./architecture/ecosystem.md)
-  - [安全与鉴权模型](./architecture/security-and-admission.md)
-- 详细设计
-  - [API Server、动态发现与客户端设计（`apiserver` & `cli`）](./design/apiserver-and-clients.md)
-  - [开箱即用编排网关架构规划与落地方案](./design/out-of-the-box-orchestration-plan.md)
-- 部署与集成
-  - [单集群部署指南](./deployment/standalone-and-demo.md)
-  - [REST API 集成参考（`/v1`）](./deployment/api-integration-reference.md)
-- 用户指南
-  - [快速上手（`kpctl` & MCP）](./user-guide/quickstart.md)
-  - [日志、容器执行与诊断](./user-guide/observability-and-diagnostics.md)
+- [架构与领域编排引擎](./architecture.md) — 三层拓扑、纯函数编译器、分域 SSA、8 跳缓存拓扑、Lease 自愈、能力矩阵与元数据契约
+- [安全与鉴权模型](./security.md) — Fail-Closed 认证、命名空间隔离、User Impersonation 与敏感资源排除
+- [REST API 集成参考（`/v1`）](./api-reference.md) — 幂等性、平台端点与全套产品领域接口
+- [`kpctl` CLI 与 MCP 使用指南](./cli-and-mcp.md) — 配置与 `KP_AGENT=1`、领域工作流、4 维诊断/`:logs`/`:exec` 与 STDIO MCP 工具
+- [子项目与开源生态目录](./ecosystem.md) — 10 个 `*.scclabs.dev` Operator 与上游云原生生态
+- [Helm Chart 部署与本地调试](../charts/kubeport/README.md) — 全栈/纯网关安装、参数说明与 `go run` 本地运行
+- [开发与 Agent 规范指南](../AGENTS.md) — 分层边界、日常校验循环与研发红线

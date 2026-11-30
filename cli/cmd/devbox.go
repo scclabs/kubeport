@@ -60,12 +60,12 @@ func NewDevBoxCommand(a *ui.Attributes) *cobra.Command {
 func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	var image, instanceType, resourcePool, rootDiskSize, rootDiskSC, cpu, memory string
 	var gpus, idleMinutes int
-	var volumes, models, envs, sshKeys, ports []string
-	var sshEnabled, preemptible, noDefaultSSHKeys bool
+	var volumes, envs, sshKeys, ports []string
+	var sshEnabled, noDefaultSSHKeys bool
 
 	c := &cobra.Command{
 		Use:   "create NAME",
-		Short: "Create a DevBox using InstanceType, volumes, models, and SSH composition",
+		Short: "Create a DevBox using InstanceType, volumes, and SSH composition",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := requireNSClient(a)
@@ -73,10 +73,6 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			volSpecs, err := parseVolumeSpecs(volumes)
-			if err != nil {
-				return err
-			}
-			modelSpecs, err := parseModelMountSpecs(models)
 			if err != nil {
 				return err
 			}
@@ -98,11 +94,9 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 				Image:                image,
 				InstanceType:         instanceType,
 				ResourcePool:         resourcePool,
-				Preemptible:          preemptible,
 				RootDiskSize:         rootDiskSize,
 				RootDiskStorageClass: rootDiskSC,
 				Volumes:              volSpecs,
-				ModelMounts:          modelSpecs,
 				Env:                  envSpecs,
 				Ports:                portSpecs,
 				IdleShutdownMinutes:  idleMinutes,
@@ -133,13 +127,11 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&rootDiskSize, "root-disk-size", "", "OverlayFS rootDisk size (e.g. 80Gi)")
 	c.Flags().StringVar(&rootDiskSC, "root-disk-sc", "", "rootDisk StorageClass override")
 	c.Flags().StringSliceVar(&volumes, "volume", nil, "volume mount name:/mount/path[:ro]")
-	c.Flags().StringSliceVar(&models, "model", nil, "model cache mount modelCacheName:/mount/path")
 	c.Flags().StringSliceVar(&envs, "env", nil, "environment variable KEY=VALUE")
 	c.Flags().StringSliceVar(&ports, "port", nil, "exposed port name:port")
 	c.Flags().BoolVar(&sshEnabled, "ssh", true, "enable SSH access and SSHRoute projection")
 	c.Flags().StringSliceVar(&sshKeys, "ssh-key", nil, "authorized SSH public keys (defaults to ~/.ssh/id_{ed25519,ecdsa,rsa}.pub)")
 	c.Flags().BoolVar(&noDefaultSSHKeys, "no-default-ssh-keys", false, "do not auto-add ~/.ssh/id_{ed25519,ecdsa,rsa}.pub when --ssh-key is empty")
-	c.Flags().BoolVar(&preemptible, "preemptible", false, "mark DevBox as spot/preemptible")
 	c.Flags().IntVar(&idleMinutes, "idle-shutdown-minutes", 0, "auto-stop after N idle minutes")
 	_ = c.MarkFlagRequired("image")
 	return c

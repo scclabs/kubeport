@@ -28,7 +28,7 @@
 | **Workspace** | `/v1/workspaces[/{name}]` | `GET` 列表/详情（按权限过滤）；`POST` 创建 / `DELETE` 删除（需管理员） |
 | **InstanceType** | `/v1/instancetypes[/{name}]`<br>`/v1/namespaces/{ns}/instancetypes[/{name}]` | `GET` 算力规格、GPU/RDMA 型号与实时节点可调度槽位 |
 | **Volume** | `/v1/namespaces/{ns}/volumes` (`?state=active\|trashed\|all`)<br>`/v1/namespaces/{ns}/volumes/{name}` | `POST` 建卷（同步挂载 `FileServer/default`）；`DELETE` 软删至回收站（`?purge=true` 物理删除，被挂载返回 `409 VOLUME_IN_USE`）；`POST :restore` / `:expand`（`Pending` 返回 `409 VOLUME_NOT_BOUND`）；`POST /volumes:file-session` 签发 WebDAV STS 会话 |
-| **DevBox** | `/v1/namespaces/{ns}/devboxes[/{name}]` | `GET` / `POST`（展开 `InstanceType` + 挂载卷/模型 + 伴生 `SSHRoute`）/ `DELETE`（级联清理 `SSHRoute`）；`POST :resize`（split-SSA 剥离 0-GPU 残留）；`POST :stop`/`:start`/`:restart`/`:reset-rootdisk`/`:commit`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
+| **DevBox** | `/v1/namespaces/{ns}/devboxes[/{name}]` | `GET` / `POST`（展开 `InstanceType` + 挂载卷 + 伴生 `SSHRoute`）/ `DELETE`（级联清理 `SSHRoute`）；`POST :resize`（split-SSA 剥离 0-GPU 残留）；`POST :stop`/`:start`/`:restart`/`:reset-rootdisk`/`:commit`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
 | **DevBox Commits** | `/v1/namespaces/{ns}/devboxes/{name}/commits[/{commit}]` | `GET` 查询指定 DevBox 的提交记录与详情 |
 | **ImageBuild** | `/v1/namespaces/{ns}/imagebuilds[/{name}]` | `GET` / `POST` / `DELETE`（无根 BuildKit 构建，支持 `prewarm`）；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
 | **Model** | `/v1/namespaces/{ns}/models[/{name}]` | `GET` 聚合视图（Artifact + Cache + Export）；`POST /models` 登记 Artifact；`DELETE` 删除 Cache 或 Export；`POST /models/{name}:cache`（触发预热）；`POST /models:export`（禁止引用已回收站卷：`409 VOLUME_TRASHED`） |
@@ -39,3 +39,4 @@
 
 - 工作负载的 `:logs`、`:exec` 与 `:diagnose` 支持 `?pod=`、`?rank=`、`?replica=` 定位底层具体 Pod。
 - DevBox 的 SSH 公钥仅随创建请求的 `ssh.authorizedKeys` 传入，网关不维护独立的公钥目录；`kpctl devbox create` 未指定 `--ssh-key` 时自动读取本机 `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`，网关同步合并 `sshgw-identity` 平台公钥以支持 SSH 网关登录。
+- DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这两个已移除字段会返回 `400` 而不是静默丢弃。

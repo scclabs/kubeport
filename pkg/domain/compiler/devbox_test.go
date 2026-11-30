@@ -43,9 +43,15 @@ func TestCompileDevBoxAndResizeDropsGPUFields(t *testing.T) {
 		Image:        "pytorch:25.08",
 		InstanceType: gpuIT.Name,
 		SSH:          &domainv1.DevBoxSSHConfig{Enabled: true},
-	}, gpuIT, pool, nil, []string{"ssh-ed25519 AAAA test"}, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, "alice")
+	}, gpuIT, pool, []string{"ssh-ed25519 AAAA test"}, &domainv1.PlatformDefaults{StorageClass: "block-nvme"}, "alice")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, hasPreemptible, _ := unstructured.NestedFieldNoCopy(bundle.Core.Object, "spec", "preemptible"); hasPreemptible {
+		t.Fatalf("DevBox spec must not carry the removed preemptible field: %+v", bundle.Core.Object)
+	}
+	if _, hasEnv, _ := unstructured.NestedSlice(bundle.Core.Object, "spec", "env"); hasEnv {
+		t.Fatalf("DevBox spec must not synthesize model-mount env vars: %+v", bundle.Core.Object)
 	}
 	if _, hasNodeSel, _ := unstructured.NestedStringMap(bundle.InstanceType.Object, "spec", "nodeSelector"); !hasNodeSel {
 		t.Fatal("expected GPU instance type patch to include nodeSelector")

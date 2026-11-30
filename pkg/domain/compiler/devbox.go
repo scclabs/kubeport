@@ -31,16 +31,6 @@ type DevBoxBundle struct {
 	InstanceType *unstructured.Unstructured
 }
 
-// ResolvedModelMount represents a verified ModelCache mount specification.
-type ResolvedModelMount struct {
-	ModelCache string
-	MountPath  string
-	ClaimName  string
-	SubPath    string
-	Mode       string
-	HostPath   string
-}
-
 // CompileDevBox compiles a DevBoxCreateRequest into split SSA objects
 // (Core + InstanceType).
 func CompileDevBox(
@@ -48,7 +38,6 @@ func CompileDevBox(
 	req *domainv1.DevBoxCreateRequest,
 	it *ParsedInstanceType,
 	pool *ParsedResourcePool,
-	modelMounts []ResolvedModelMount,
 	sshKeys []string,
 	defaults *domainv1.PlatformDefaults,
 	actor string,
@@ -103,16 +92,14 @@ func CompileDevBox(
 	}
 	annotations = wellknown.ApplyExternalLabels(annotations, req.ExternalLabels)
 
-	// Build volumes (DevBox.spec.volumes[] does not carry subPath, so modelCache
-	// subPaths are projected via env vars and tracked in response views).
-	volumesList := make([]any, 0, len(req.Volumes)+len(modelMounts))
-	seenVolNames := map[string]bool{}
+	// DevBox volumes are namespace PVCs. Model weights are mounted through the
+	// same volumes path; DevBox deliberately has no model-mount sugar.
+	volumesList := make([]any, 0, len(req.Volumes))
 	for _, v := range req.Volumes {
 		volName := wellknown.SanitizeName(v.Name)
 		if volName == "" {
 			volName = wellknown.SanitizeName(v.MountPath)
 		}
-		seenVolNames[volName] = true
 		volumesList = append(volumesList, map[string]any{
 			"name":      volName,
 			"mountPath": v.MountPath,
@@ -124,43 +111,17 @@ func CompileDevBox(
 		})
 	}
 
-	envList := make([]any, 0, len(req.Env)+len(modelMounts))
+	envList := make([]any, 0, len(req.Env))
 	for _, e := range req.Env {
 		envList = append(envList, map[string]any{
 			"name":  e.Name,
 			"value": e.Value,
 		})
 	}
-	for _, m := range modelMounts {
-		if m.ClaimName == "" {
-			continue
-		}
-		volName := "model-" + wellknown.SanitizeName(m.ModelCache)
-		if !seenVolNames[volName] {
-			seenVolNames[volName] = true
-			volumesList = append(volumesList, map[string]any{
-				"name":      volName,
-				"mountPath": m.MountPath,
-				"readOnly":  true,
-				"persistentVolumeClaim": map[string]any{
-					"claimName": m.ClaimName,
-					"readOnly":  true,
-				},
-			})
-		}
-		if m.SubPath != "" {
-			envKey := "MODEL_" + strings.ToUpper(strings.ReplaceAll(wellknown.SanitizeName(m.ModelCache), "-", "_")) + "_SUBPATH"
-			envList = append(envList, map[string]any{
-				"name":  envKey,
-				"value": m.SubPath,
-			})
-		}
-	}
 
 	spec := map[string]any{
 		"desiredState": "Running",
 		"image":        req.Image,
-		"preemptible":  req.Preemptible,
 		"rootDisk": map[string]any{
 			"size":             rootDiskSize,
 			"storageClassName": rootDiskSC,

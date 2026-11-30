@@ -275,6 +275,14 @@ func (s *Server) router() http.Handler {
 	return r
 }
 
+// consoleCSP confines the embedded console to same-origin resources. The page
+// is a single self-contained document with inline script and style, so inline
+// is allowed, but connect-src 'self' keeps a stolen Bearer token from being
+// exfiltrated to a third party by an injected element.
+const consoleCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
+	"form-action 'none'; frame-ancestors 'none'"
+
 // securityHeaders applies baseline HTTP defense-in-depth headers to API and
 // embedded console responses.
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
@@ -286,8 +294,26 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
+		if isConsoleDocumentPath(r.URL.Path) {
+			h.Set("Content-Security-Policy", consoleCSP)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isConsoleDocumentPath reports whether the request targets a console page
+// (rather than the REST API or a static asset) so CSP headers land on documents.
+func isConsoleDocumentPath(p string) bool {
+	switch {
+	case p == "/" || p == "/docs" || p == "/docs/":
+		return true
+	case strings.HasPrefix(p, "/v1/"), strings.HasPrefix(p, "/api/"),
+		strings.HasPrefix(p, "/k8s/"), strings.HasPrefix(p, "/__dev/"),
+		strings.HasPrefix(p, "/.well-known/"),
+		p == "/healthz", p == "/readyz":
+		return false
+	}
+	return filepath.Ext(p) == ""
 }
 
 // accessLog records one line per request at debug level.

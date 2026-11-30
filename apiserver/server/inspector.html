@@ -1245,6 +1245,20 @@
   <section id="tab-overview" style="display:none">
     <div id="overview-auth-hint" class="callout warn mb-16" style="display:none"></div>
     <div class="grid" id="overview-cards"></div>
+    <div class="card mb-16" id="overview-workloads-card" style="display:none">
+      <div class="row between mb-12">
+        <span class="card-title" style="margin:0" data-i18n="ov.workloads">Domain workloads</span>
+        <span class="muted" style="font-size:11.5px" data-i18n="ov.workloadsHint">Live counts from the gateway's shared informer cache. Click a card to browse that domain.</span>
+      </div>
+      <div class="grid" id="overview-workloads" style="margin-bottom:0"></div>
+    </div>
+    <div class="card mb-16" id="overview-caps-card" style="display:none">
+      <div class="row between mb-12">
+        <span class="card-title" style="margin:0" data-i18n="ov.caps">Capabilities &amp; platform defaults</span>
+        <span class="pill" id="caps-cluster"></span>
+      </div>
+      <div id="overview-caps"></div>
+    </div>
     <div id="overview-ws-strip" class="ws-strip" style="display:none"></div>
   </section>
 
@@ -1287,25 +1301,26 @@
     <div class="card mb-16">
       <div class="row between mb-12">
         <div class="row">
-          <strong data-i18n="res.title">Browse Cluster Resources &amp; CRD Schemas</strong>
+          <strong data-i18n="res.title">Domain Resource Browser</strong>
           <div class="segmented">
             <button type="button" class="active" id="res-mode-live" onclick="setResourceMode('live')" data-i18n="res.modeLive">Live Objects</button>
-            <button type="button" id="res-mode-schema" onclick="setResourceMode('schema')" data-i18n="res.modeSchema">CRD Schema</button>
+            <button type="button" id="res-mode-schema" onclick="setResourceMode('schema')" data-i18n="res.modeSchema">Domain Model</button>
           </div>
         </div>
         <div id="kind-meta-badges" class="row"></div>
       </div>
       <div class="row">
         <select id="kind-select" onchange="onKindChange()" style="min-width:250px"></select>
-        <select id="kind-view" style="width:140px">
-          <option value="summary">view=summary</option>
-          <option value="full">view=full</option>
+        <select id="kind-state" style="width:150px;display:none" onchange="fetchKind()">
+          <option value="active">state=active</option>
+          <option value="trashed">state=trashed</option>
+          <option value="all">state=all</option>
         </select>
-        <input id="kind-label" placeholder="labelSelector (e.g. app=train)" style="width:190px" />
-        <input id="kind-name" placeholder="item name (optional)" style="width:170px" />
+        <input id="kind-name" placeholder="item name (optional)" style="width:190px" onkeydown="if(event.key==='Enter')fetchKind()" />
         <button class="primary" onclick="fetchKind()" data-i18n="btn.query">Query</button>
         <button type="button" class="sm ghost" id="kind-back-btn" style="display:none" onclick="backToKindList()" data-i18n="res.backList">← Back to list</button>
       </div>
+      <div class="muted mt-8" style="font-size:11.5px" id="kind-cli-hint"></div>
     </div>
     <div id="res-live-panel" class="card">
       <div id="kind-table-wrap" class="mb-12" style="overflow-x:auto"></div>
@@ -1407,22 +1422,15 @@ const I18N = {
     'btn.clear': 'Clear',
     'btn.copy': 'Copy',
     'ov.colPool': 'Pool', 'ov.colFlavor': 'Flavor', 'ov.colGpus': 'GPUs', 'ov.colType': 'GPU Type', 'ov.colFree': 'Free GPU', 'ov.colStartable': 'Startable',
+    'ov.workloads': 'Domain workloads',
+    'ov.workloadsHint': 'Live counts from the gateway shared informer cache. Click a card to browse that domain.',
+    'ov.caps': 'Capabilities & platform defaults',
     'oa.expand': 'Expand', 'oa.collapse': 'Collapse',
     'oa.selectPrompt': 'Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.',
-    'res.title': 'Browse Cluster Resources & CRD Schemas',
-    'res.modeLive': 'Live Objects', 'res.modeSchema': 'CRD Schema',
+    'res.title': 'Domain Resource Browser',
+    'res.modeLive': 'Live Objects', 'res.modeSchema': 'Domain Model',
     'res.backList': '← Back to list',
-    'met.title': 'Physical Usage Summary & Outbox Records',
-    'met.sub': 'Exact-decimal physical usage totals (/v1/metering) and cursor-paginated outbox records (/v1/metering/records). Pricing-free.',
-    'met.bySpec': 'Usage by InstanceType & ResourcePool',
-    'met.recordsTitle': 'Outbox Records',
-    'met.nextPage': 'Next Page',
-    'met.clickQuery': 'Click Query to load metering usage and records.',
-    'met.rawJson': 'Raw JSON Response',
-    'app.sub': 'Strips status & server metadata fields, then applies YAML/JSON directly to the cluster.',
-    'app.hint': 'Namespaced resources automatically bind to the active namespace if metadata.namespace is omitted.',
-    'app.dryRun': 'Dry Run',
-    'app.submit': 'Apply Manifest',
+    'res.cliHint': 'Every list is namespace-scoped and backed by the typed domain API; there are no raw CRD or generic collection routes.',
     'auth.title': 'Authentication & Identity',
     'auth.current': 'Current Identity (/v1/whoami)',
     'auth.bearerTitle': 'Bearer API Key / Trusted JWT',
@@ -1439,22 +1447,15 @@ const I18N = {
     'btn.clear': '清空',
     'btn.copy': '复制',
     'ov.colPool': '资源池', 'ov.colFlavor': '实例规格', 'ov.colGpus': '总 GPU', 'ov.colType': 'GPU 型号', 'ov.colFree': '空闲 GPU', 'ov.colStartable': '可启动槽位',
+    'ov.workloads': '领域工作负载',
+    'ov.workloadsHint': '来自网关 SharedInformer 缓存的实时计数，点击卡片可直接浏览对应领域资源。',
+    'ov.caps': '能力矩阵与平台默认配置',
     'oa.expand': '全部展开', 'oa.collapse': '全部折叠',
     'oa.selectPrompt': '从左侧分类目录中选择任意 API 接口，即可查看参数/字段模型、生成 curl / kpctl / fetch 示例并发起实时调试请求。',
-    'res.title': '集群资源浏览与 CRD 模型参考',
-    'res.modeLive': '实时对象', 'res.modeSchema': 'CRD 字段模型',
+    'res.title': '领域资源浏览器',
+    'res.modeLive': '实时对象', 'res.modeSchema': '领域字段模型',
     'res.backList': '← 返回列表',
-    'met.title': '物理用量汇总与 Outbox 明细记录',
-    'met.sub': '基于高精度十进制聚合的纯物理用量（/v1/metering）与游标分页原始记录（/v1/metering/records），无计费字段。',
-    'met.bySpec': '按实例规格与资源池汇总',
-    'met.recordsTitle': 'Outbox 原始记录',
-    'met.nextPage': '下一页',
-    'met.clickQuery': '点击「查询」加载物理用量与 Outbox 明细。',
-    'met.rawJson': '原始 JSON 响应',
-    'app.sub': '自动剥离 status 与服务端元数据字段，直接向集群执行 Server-Side Apply。',
-    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Namespace。',
-    'app.dryRun': '试运行 (Dry Run)',
-    'app.submit': '提交 Apply',
+    'res.cliHint': '所有列表均为命名空间级强类型领域接口，不提供裸 CRD 透传或通用集合路由。',
     'auth.title': '认证凭证与当前身份',
     'auth.current': '当前会话身份 (/v1/whoami)',
     'auth.bearerTitle': 'Bearer API Key / 受信任 JWT',
@@ -1472,9 +1473,9 @@ const state = {
   groups: [],
   tagMeta: {},
   kinds: [],
-  inventoryRows: [],
   whoami: null,
   authStatus: null,
+  capabilities: null,
   clusterLabel: '',
   workspaces: [],
   wsLoadError: null,
@@ -1490,6 +1491,11 @@ const state = {
   detailTab: 'try',
   respTab: 'body',
   epResponses: new Map(),
+  apiDrafts: new Map(),
+  schemaExpanded: new Set(),
+  schemaCollapsed: new Set(),
+  tryAbort: null,
+  tryStreaming: false,
   reqHistory: [],
   maskTokenInCurl: true,
   resourceMode: 'live',
@@ -1626,36 +1632,16 @@ function saveAuth() {
 }
 
 /* Workspace & Namespace Picker Combobox */
-function isProjectNamespace(item, wsMap, allowedSet) {
-  const name = (item && item.name) || '';
-  if (!name) return false;
-  if (allowedSet && allowedSet.size > 0) return allowedSet.has(name);
-  if (wsMap && wsMap.has(name)) return true;
-  if (item && item.createdBy) return true;
-  if (name === 'kubeport' || name.startsWith('kubeport-')) return true;
-  const labels = (item && item.labels) || {};
-  const managedBy = labels['app.kubernetes.io/managed-by'];
-  if (managedBy === 'workspace' || managedBy === 'kubeport') return true;
-  if (labels['app.kubernetes.io/part-of'] === 'kubeport') return true;
-  for (const k of Object.keys(labels)) {
-    if (k.includes('.scclabs.dev/')) return true;
-  }
-  return false;
-}
-
-function classifyNamespace(item, wsMap) {
-  const name = (item && item.name) || '';
-  const labels = (item && item.labels) || {};
-  if (wsMap && wsMap.has(name)) return 'workspace';
-  if (labels['app.kubernetes.io/managed-by'] === 'workspace') return 'workspace';
-  for (const k of Object.keys(labels)) {
-    if (k.startsWith('workspace.scclabs.dev/')) {
-      return 'workspace';
-    }
-  }
-  if (name === 'kubeport' || name.startsWith('kubeport-') || name.endsWith('-system')) {
-    return 'system';
-  }
+// A workspace view with a distinct spec.namespace is a composed tenant; a
+// view whose name and namespace are the same is a native namespace served by
+// the gateway's degraded Workspace API.
+function classifyWorkspaceView(view) {
+  const ns = (view && (view.namespace || view.name)) || '';
+  if (!view || !ns) return 'user';
+  if (view.name && view.namespace && view.name !== view.namespace) return 'workspace';
+  const labels = view.externalLabels || {};
+  if (labels['workspace.scclabs.dev/name'] || labels['app.kubernetes.io/managed-by'] === 'workspace') return 'workspace';
+  if (ns === 'kubeport' || ns.startsWith('kubeport-') || ns.endsWith('-system')) return 'system';
   return 'user';
 }
 
@@ -1843,14 +1829,19 @@ function handleWorkspaceChange() {
   if (wkTab && wkTab.style.display !== 'none' && state.resourceMode === 'live') fetchKind();
 }
 
+function requestHeaders(headers = {}, omitDefaultWorkspace = false) {
+  const h = Object.assign({}, headers);
+  if (store.token) h['Authorization'] = 'Bearer ' + store.token;
+  if (store.ws && !omitDefaultWorkspace && !h['X-Kubeport-Namespace']) {
+    h['X-Kubeport-Namespace'] = store.ws;
+    h['X-Kubeport-Workspace'] = store.ws;
+  }
+  return h;
+}
+
 async function api(path, opts = {}) {
   const { omitDefaultWorkspace, ...fetchOpts } = opts;
-  const headers = Object.assign({}, fetchOpts.headers || {});
-  if (store.token) headers['Authorization'] = 'Bearer ' + store.token;
-  if (store.ws && !omitDefaultWorkspace && !headers['X-Kubeport-Namespace']) {
-    headers['X-Kubeport-Namespace'] = store.ws;
-    headers['X-Kubeport-Workspace'] = store.ws;
-  }
+  const headers = requestHeaders(fetchOpts.headers || {}, omitDefaultWorkspace);
   if (fetchOpts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
   const t0 = performance.now();
   const r = await fetch(path, Object.assign({}, fetchOpts, { headers }));
@@ -1936,11 +1927,15 @@ function renderAuthButton() {
 }
 
 async function loadWhoami() {
-  const [ver, who, nsList, wsObjList] = await Promise.all([
+  // /v1/workspaces is the single source for the namespace picker: it returns
+  // composed Workspace CRs when the workspace operator is installed and
+  // degrades to native Namespaces otherwise. There is no /v1/namespaces
+  // collection endpoint in the domain-only gateway.
+  const [ver, who, wsObjList, caps] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/namespaces?scope=kubeport'),
-    api('/v1/workspaces').catch(() => ({ ok: false }))
+    api('/v1/workspaces').catch(() => ({ ok: false, status: 'ERR' })),
+    api('/v1/capabilities').catch(() => ({ ok: false }))
   ]);
   if (ver.ok && ver.data) {
     state.clusterLabel = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.cluster || 'local') + ' · ' + (ver.data.version || 'dev');
@@ -1949,74 +1944,54 @@ async function loadWhoami() {
   }
   state.authStatus = who.status;
   state.whoami = (who.ok && who.data) ? who.data : null;
+  state.capabilities = (caps.ok && caps.data) ? caps.data : null;
   renderAuthButton();
+  renderCapabilities();
 
-  const allowedList = (who.ok && who.data && Array.isArray(who.data.namespaces)) ? who.data.namespaces : [];
-  const allowedSet = new Set(allowedList.filter(ns => ns && ns !== '*'));
+  const views = (wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) ? wsObjList.data.items : [];
+  state.wsLoadError = wsObjList.ok ? null : (wsObjList.status || 'ERR');
 
-  const wsMap = new Map();
-  if (wsObjList && wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) {
-    for (const w of wsObjList.data.items) {
-      if (!w || !w.name) continue;
-      const targetNs = w.namespace || (w.spec && w.spec.namespace) || w.name;
-      wsMap.set(targetNs, {
-        workspaceName: w.name,
-        displayName: w.displayName || (w.spec && w.spec.displayName) || ''
-      });
-    }
-  }
-
-  if (nsList.ok && nsList.data && Array.isArray(nsList.data.items)) {
-    state.wsLoadError = null;
-    let rawItems = nsList.data.items.filter(item => item && item.name);
-    if (nsList.data.scope !== 'kubeport') {
-      const matched = rawItems.filter(item => isProjectNamespace(item, wsMap, allowedSet));
-      const hasNonSys = matched.some(item => item.name !== 'kubeport' && !item.name.startsWith('kubeport-'));
-      if (!hasNonSys) {
-        const defItem = rawItems.find(item => item.name === 'default');
-        if (defItem) matched.push(defItem);
+  const seen = new Set();
+  const catRank = { workspace: 0, user: 1, system: 2 };
+  state.workspaces = views
+    .filter(v => v && (v.namespace || v.name))
+    .map(v => {
+      const ns = v.namespace || v.name;
+      return {
+        name: ns,
+        workspaceName: v.name && v.name !== ns ? v.name : '',
+        phase: v.phase || '',
+        category: classifyWorkspaceView(v),
+        displayName: v.displayName || ''
+      };
+    })
+    .filter(w => {
+      if (seen.has(w.name)) return false;
+      seen.add(w.name);
+      return true;
+    })
+    .sort((a, b) => {
+      const ra = catRank[a.category] ?? 1;
+      const rb = catRank[b.category] ?? 1;
+      if (ra !== rb) return ra - rb;
+      if (a.category === 'user') {
+        if (a.name === 'default' && b.name !== 'default') return -1;
+        if (b.name === 'default' && a.name !== 'default') return 1;
       }
-      rawItems = matched;
-    }
-    const catRank = { workspace: 0, user: 1, system: 2 };
-    state.workspaces = rawItems
-      .map(item => {
-        const wsInfo = wsMap.get(item.name);
-        const category = classifyNamespace(item, wsMap);
-        return {
-          name: item.name,
-          phase: item.phase || (item.status && item.status.phase) || '',
-          labels: item.labels || {},
-          category,
-          workspaceName: wsInfo ? wsInfo.workspaceName : '',
-          displayName: (wsInfo && wsInfo.displayName) || item.displayName || (item.spec && item.spec.displayName) || ''
-        };
-      })
-      .sort((a, b) => {
-        const ra = catRank[a.category] ?? 1;
-        const rb = catRank[b.category] ?? 1;
-        if (ra !== rb) return ra - rb;
-        if (a.category === 'user') {
-          if (a.name === 'default' && b.name !== 'default') return -1;
-          if (b.name === 'default' && a.name !== 'default') return 1;
-        }
-        return a.name.localeCompare(b.name);
-      });
-    if (store.ws && !state.wsManual && !state.workspaces.some(w => w.name === store.ws)) {
-      store.ws = '';
-    }
-    const nonSys = state.workspaces.filter(w => w.category !== 'system');
-    if (!store.ws && nonSys.length === 1 && state.workspaces.length === 1) {
-      store.ws = state.workspaces[0].name;
-    }
-  } else {
-    state.workspaces = [];
-    state.wsLoadError = nsList.status || 'ERR';
+      return a.name.localeCompare(b.name);
+    });
+
+  if (store.ws && !state.wsManual && !state.workspaces.some(w => w.name === store.ws)) {
+    store.ws = '';
+  }
+  if (!store.ws && state.workspaces.length === 1) {
+    store.ws = state.workspaces[0].name;
   }
   syncWorkspaceControls();
   renderWorkspaceMenu();
   renderOverviewWorkspaces();
   if (state.selectedEpId) renderEndpointDetail();
+  if (state.kinds.length) loadKinds();
 }
 
 /* Overview & Inventory */
@@ -2052,20 +2027,84 @@ async function loadOverview() {
   }
 
   const cards = document.getElementById('overview-cards');
+  const workloadsCard = document.getElementById('overview-workloads-card');
   if (ov.ok && ov.data && ov.data.cluster) {
-    const c = ov.data.cluster, p = ov.data.pods;
-    const rawNsCount = ov.data.namespaceCount != null ? ov.data.namespaceCount : '—';
-    const nsCount = state.wsLoadError == null ? state.workspaces.length : rawNsCount;
-    const kindCount = ov.data.kindCount != null ? ov.data.kindCount : (state.kinds.length || '—');
-    const grpCount = ov.data.crdGroups ? Object.keys(ov.data.crdGroups).length : '—';
+    const c = ov.data.cluster;
+    const p = ov.data.pods;
+    const nsCount = ov.data.namespaces != null ? ov.data.namespaces : '—';
+    const volCount = ov.data.volumes != null ? ov.data.volumes : '—';
     cards.innerHTML =
       `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Cluster', '集群')}</div></div><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || c.name)} · ${esc(c.kubernetesVersion || 'k8s')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Namespaces', '命名空间数')}</div></div><div class="stat">${esc(nsCount)}</div><div class="muted">${c.ready ? 'Ready' : esc(c.phase)} · region: ${esc(c.region || 'local')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Running Pods', '运行中 Pod')}</div></div><div class="stat">${p ? `${esc(p.running || 0)} / ${esc(p.total || 0)}` : '—'}</div><div class="muted">${p ? tr('running / total', '运行中 / 总数') : tr('Select a namespace to view pods', '选择命名空间查看 Pod')}</div></div>` +
-      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Discovered Kinds', '动态发现资源')}</div></div><div class="stat">${esc(kindCount)} <span class="muted" style="font-size:15px">/ ${esc(grpCount)} ${tr('groups', '组')}</span></div><div class="muted">${tr('Built-in core + live CRDs', '核心资源 + 运行时 CRD')}</div></div>`;
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Namespaces', '命名空间数')}</div></div><div class="stat">${esc(nsCount)}</div><div class="muted">${c.ready ? 'Ready' : esc(c.phase || 'unknown')} · region: ${esc(c.region || 'local')}</div></div>` +
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Active Volumes', '活跃数据卷')}</div></div><div class="stat">${esc(volCount)}</div><div class="muted">${tr('non-trashed data PVCs', '未回收的数据卷 PVC')}</div></div>` +
+      `<div class="card kpi-card"><div class="kpi-head"><div class="card-title">${tr('Running Pods', '运行中 Pod')}</div></div><div class="stat">${p ? `${esc(p.running || 0)} / ${esc(p.total || 0)}` : '—'}</div><div class="muted">${p ? tr('running / total', '运行中 / 总数') : tr('Select a namespace to view pods', '选择命名空间查看 Pod')}</div></div>`;
+    renderOverviewWorkloads(ov.data.workloads || {});
   } else {
+    if (workloadsCard) workloadsCard.style.display = 'none';
     cards.innerHTML = `<div class="card"><div class="card-title">${tr('Overview', '集群概览')}</div><pre>${highlightJSON(ov.data)}</pre></div>`;
   }
+}
+
+// WORKLOAD_CARDS maps the /v1/overview.workloads keys to their domain tag so a
+// count card can jump straight into that domain's resource browser.
+const WORKLOAD_CARDS = [
+  { key: 'devboxes', tag: 'DevBoxes', en: 'DevBoxes', zh: '开发机' },
+  { key: 'imagebuilds', tag: 'ImageBuilds', en: 'Image Builds', zh: '镜像构建' },
+  { key: 'models', tag: 'Models', en: 'Models', zh: '模型' },
+  { key: 'traintasks', tag: 'TrainTasks', en: 'Train Tasks', zh: '训练任务' },
+  { key: 'traintaskgroups', tag: 'TrainTaskGroups', en: 'Train Groups', zh: '训练组' },
+  { key: 'benchmarks', tag: 'Benchmarks', en: 'Benchmarks', zh: '基准测试' },
+  { key: 'inferenceservices', tag: 'InferenceServices', en: 'Inference', zh: '推理服务' }
+];
+
+function renderOverviewWorkloads(counts) {
+  const card = document.getElementById('overview-workloads-card');
+  const host = document.getElementById('overview-workloads');
+  if (!card || !host) return;
+  card.style.display = '';
+  host.innerHTML = WORKLOAD_CARDS.map(w => {
+    const n = counts[w.key] != null ? counts[w.key] : 0;
+    return `<button type="button" class="card kpi-card" style="text-align:left;cursor:pointer" onclick="openResourceDomain('${w.tag}')" title="${tr(`Browse ${w.en}`, `浏览${w.zh}`)}">
+      <div class="kpi-head"><div class="card-title">${esc(tr(w.en, w.zh))}</div><span class="muted" style="font-size:11px">${esc(w.key)}</span></div>
+      <div class="stat">${esc(n)}</div>
+    </button>`;
+  }).join('');
+}
+
+function renderCapabilities() {
+  const card = document.getElementById('overview-caps-card');
+  const host = document.getElementById('overview-caps');
+  if (!card || !host) return;
+  const caps = state.capabilities;
+  if (!caps) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+  const cluster = document.getElementById('caps-cluster');
+  if (cluster) cluster.textContent = caps.cluster || 'cluster';
+  const modules = Object.entries(caps.modules || {});
+  const enabled = modules.filter(([, v]) => v).length;
+  const features = Object.entries(caps.features || {});
+  const defaults = Object.entries(caps.defaults || {}).filter(([, v]) => v !== '' && v != null && v !== 0);
+  const badge = (name, on) => `<span class="pill ${on ? 'ok' : ''}" style="${on ? '' : 'opacity:.55'}" title="${esc(name)}"><span class="dot"></span>${esc(name)}</span>`;
+  host.innerHTML = `
+    <div class="mb-12">
+      <div class="row between mb-8">
+        <span class="soft" style="font-size:12px">${tr('Operator modules', '算子模块')} <b>${enabled}/${modules.length}</b></span>
+        <span class="muted" style="font-size:11px">${tr('disabled modules make their domain API return 501 CAPABILITY_DISABLED', '未启用的模块对应的领域 API 将返回 501 CAPABILITY_DISABLED')}</span>
+      </div>
+      <div class="row" style="gap:6px">${modules.map(([k, v]) => badge(k, v)).join('')}</div>
+    </div>
+    ${features.length ? `<div class="mb-12">
+      <div class="soft mb-8" style="font-size:12px">${tr('Gateway features', '网关能力开关')}</div>
+      <div class="row" style="gap:6px">${features.map(([k, v]) => badge(k, v)).join('')}</div>
+    </div>` : ''}
+    ${defaults.length ? `<div style="overflow-x:auto"><table>
+      <thead><tr><th>${tr('Platform default', '平台默认配置')}</th><th>${tr('Value', '取值')}</th></tr></thead>
+      <tbody>${defaults.map(([k, v]) => `<tr><td><code class="inline">${esc(k)}</code></td><td style="font-family:var(--font-mono);font-size:11.5px">${esc(v)}</td></tr>`).join('')}</tbody>
+    </table></div>` : ''}
+  `;
 }
 
 /* OpenAPI Parsing, Categorized Tree & Interactive Try-It-Out */
@@ -2159,29 +2198,24 @@ function renderEndpoints() {
   const baseFiltered = state.endpoints.filter(ep => {
     if (!q) return true;
     const meta = state.tagMeta[ep.tag] || {};
-    const aliases = (meta['x-aliases'] || []).join(' ').toLowerCase();
+    const cliHint = (meta['x-cli'] || '').toLowerCase();
     return ep.path.toLowerCase().includes(q)
       || ep.summary.toLowerCase().includes(q)
       || ep.description.toLowerCase().includes(q)
       || ep.tag.toLowerCase().includes(q)
       || ep.groupName.toLowerCase().includes(q)
-      || aliases.includes(q);
+      || cliHint.includes(q);
   });
 
-  const counts = { ALL: baseFiltered.length, GET: 0, POST: 0, PUT: 0, DELETE: 0 };
+  const counts = { ALL: baseFiltered.length, GET: 0, POST: 0, PUT: 0, PATCH: 0, DELETE: 0 };
   baseFiltered.forEach(e => {
-    const m = e.method === 'PATCH' ? 'PUT' : e.method;
-    counts[m] = (counts[m] || 0) + 1;
+    counts[e.method] = (counts[e.method] || 0) + 1;
   });
-  document.getElementById('method-chips').innerHTML = ['ALL', 'GET', 'POST', 'PUT', 'DELETE'].map(m =>
+  document.getElementById('method-chips').innerHTML = ['ALL', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(m =>
     `<button type="button" class="chip ${state.methodFilter === m ? 'active' : ''}" data-method="${m}">${m} <span class="muted">${counts[m] || 0}</span></button>`
   ).join('');
 
-  const visible = baseFiltered.filter(ep => {
-    if (state.methodFilter === 'ALL') return true;
-    if (state.methodFilter === 'PUT') return ep.method === 'PUT' || ep.method === 'PATCH';
-    return ep.method === state.methodFilter;
-  });
+  const visible = baseFiltered.filter(ep => state.methodFilter === 'ALL' || ep.method === state.methodFilter);
 
   document.getElementById('ep-count').textContent = `${visible.length} / ${state.endpoints.length} ${tr('endpoints', '个接口')}`;
 
@@ -2272,6 +2306,7 @@ document.getElementById('ep-tree').addEventListener('click', e => {
 function selectEndpoint(id, updateHash = true) {
   const ep = state.epById.get(id);
   if (!ep) return;
+  if (state.tryAbort) { state.tryAbort.abort(); state.tryAbort = null; }
   state.selectedEpId = id;
   if (updateHash) {
     location.hash = `#openapi/${ep.method}/${encodeURIComponent(ep.path)}`;
@@ -2335,19 +2370,6 @@ function exampleFromSchema(schema, seen = new Set(), depth = 0) {
   return {};
 }
 
-function actionsForTag(tag) {
-  switch (tag) {
-    case 'DevBox': return ['stop', 'start', 'suspend', 'resume', 'resize', 'commitImage'];
-    case 'InferService': return ['scale', 'rollout', 'pause', 'unpause', 'promote', 'rollback', 'exec', 'recreateInstance', 'isolateInstance', 'unisolateInstance'];
-    case 'SandboxClaim': return ['exec', 'release', 'download', 'upload'];
-    case 'TrainJob': return ['stop', 'start', 'suspend', 'resume', 'exec', 'dumpStacks'];
-    case 'TrainJobGroup': case 'RLJob': return ['stop', 'start', 'suspend', 'resume'];
-    case 'Workspace': return ['suspend', 'resume'];
-    case 'SSHGateway': case 'HTTPGateway': case 'GatewayRoute': case 'SSHRoute': case 'NetworkAccessPolicy': return ['enable', 'disable'];
-    default: return ['stop', 'start'];
-  }
-}
-
 function isPublicEndpoint(path) {
   return path === '/healthz' || path === '/readyz' || path.endsWith('/.well-known/jwks.json')
     || path.endsWith('/version') || path.endsWith('/openapi.json');
@@ -2360,8 +2382,6 @@ function defaultParamValue(p, tag) {
   }
   if (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') return store.ws || '';
   if (p.name === 'name') return 'demo-' + tag.toLowerCase();
-  if (p.name === 'action') return actionsForTag(tag)[0] || 'stop';
-  if (p.name === 'volume') return 'shared-data';
   return '';
 }
 
@@ -2436,6 +2456,43 @@ function formatPathHighlighted(p) {
   return esc(p).replace(/\{([^}]+)\}/g, '<span class="path-param">{$1}</span>');
 }
 
+// Per-endpoint drafts keep parameter and body edits alive while switching
+// between endpoints or tabs; nothing is sent until Send Request is pressed.
+function draftFor(epId) {
+  let d = state.apiDrafts.get(epId);
+  if (!d) { d = { params: {}, body: null }; state.apiDrafts.set(epId, d); }
+  return d;
+}
+
+function draftParamValue(ep, p) {
+  const d = state.apiDrafts.get(ep.id);
+  if (d && Object.prototype.hasOwnProperty.call(d.params, p.name)) return d.params[p.name];
+  return defaultParamValue(p, ep.tag);
+}
+
+function draftBody(ep, fallback) {
+  const d = state.apiDrafts.get(ep.id);
+  if (d && typeof d.body === 'string') return d.body;
+  return fallback;
+}
+
+function captureDraft() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep || state.detailTab !== 'try') return;
+  const d = draftFor(ep.id);
+  document.querySelectorAll('#ep-subtab-body .ep-param-in').forEach(inp => {
+    const name = inp.getAttribute('data-p-name') || (ep.parameters[Number(inp.getAttribute('data-p-idx'))] || {}).name;
+    if (name) d.params[name] = inp.value;
+  });
+  const bodyEl = document.getElementById('ep-try-body');
+  if (bodyEl) d.body = bodyEl.value;
+}
+
+function resetTryDraft() {
+  if (state.selectedEpId) state.apiDrafts.delete(state.selectedEpId);
+  renderDetailSubtab();
+}
+
 function renderEndpointDetail() {
   const ep = state.epById.get(state.selectedEpId);
   if (!ep) return;
@@ -2448,6 +2505,16 @@ function renderEndpointDetail() {
   else badges.push(`<span class="pill accent">Bearer Auth</span>`);
   if (scope) badges.push(`<span class="pill">${esc(scope)}</span>`);
   if (hasIdem) badges.push(`<span class="pill purple">Idempotency-Key (24h)</span>`);
+  const feature = meta['x-feature'];
+  if (feature) {
+    const features = (state.capabilities && state.capabilities.features) || {};
+    if (state.capabilities) {
+      const on = !!features[feature];
+      badges.push(`<span class="pill ${on ? 'ok' : 'warn'}">${esc(feature)} · ${on ? tr('enabled', '已启用') : tr('disabled → 501', '未启用 → 501')}</span>`);
+    } else {
+      badges.push(`<span class="pill">${esc(feature)}</span>`);
+    }
+  }
 
   const pane = document.getElementById('ep-detail');
   pane.innerHTML = `
@@ -2473,7 +2540,7 @@ function renderEndpointDetail() {
       <div class="row mb-12">${badges.join('')}</div>
       <div style="font-weight:600;margin-bottom:4px">${esc(ep.summary)}</div>
       ${ep.description ? `<div class="soft" style="font-size:12.5px">${esc(ep.description)}</div>` : ''}
-      ${(meta['x-aliases'] && meta['x-aliases'].length) ? `<div class="muted mt-8" style="font-size:11.5px">CLI aliases: ${meta['x-aliases'].map(a => `<code class="inline">${esc(a)}</code>`).join(' ')}</div>` : ''}
+      ${meta['x-cli'] ? `<div class="muted mt-8" style="font-size:11.5px">CLI: <code class="inline">${esc(meta['x-cli'])}</code>${meta['x-plural'] ? ` · collection <code class="inline">${esc(meta['x-plural'])}</code>` : ''}</div>` : ''}
     </div>
 
     <div class="card">
@@ -2560,42 +2627,22 @@ function renderDetailSubtab() {
 
   if (state.detailTab === 'try') {
     const paramsHtml = ep.parameters.length ? ep.parameters.map((p, idx) => {
-      const defVal = defaultParamValue(p, ep.tag);
+      const defVal = draftParamValue(ep, p);
       const enums = (p.schema && p.schema.enum) ? p.schema.enum : null;
       let inputHtml = '';
       if (enums && enums.length) {
-        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" oninput="updateResolvedPreview()">
+        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" data-p-name="${esc(p.name)}" onchange="updateResolvedPreview()">
           <option value="">(unset)</option>
           ${enums.map(v => `<option value="${esc(v)}" ${defVal === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}
-        </select>`;
-      } else if (p.name === 'view') {
-        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" onchange="updateResolvedPreview()">
-          <option value="">summary (default)</option>
-          <option value="summary">summary</option>
-          <option value="full">full</option>
-        </select>`;
-      } else if (p.name === 'scope' && ep.tag === 'ClusterImage') {
-        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" onchange="updateResolvedPreview()">
-          <option value="">All scopes</option>
-          <option value="devbox">devbox</option>
-          <option value="train">train</option>
-          <option value="infer">infer</option>
-          <option value="rl">rl</option>
-          <option value="sandbox">sandbox</option>
         </select>`;
       } else {
         const oninput = isBoundNamespaceParam(p) ? `onNamespaceParamInput(${idx}, this)` : 'updateResolvedPreview()';
         inputHtml = `<div class="row" style="gap:6px">
-          <input class="ep-param-in" data-p-idx="${idx}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="${oninput}" style="flex:1;font-family:var(--font-mono)" />
+          <input class="ep-param-in" data-p-idx="${idx}" data-p-name="${esc(p.name)}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="${oninput}" style="flex:1;font-family:var(--font-mono)" />
           ${p.name === 'Idempotency-Key' ? `<button type="button" class="xs" onclick="fillParamUUID(${idx})">UUID</button>` : ''}
         </div>`;
       }
-      if (p.name === 'action') {
-        const acts = actionsForTag(ep.tag);
-        inputHtml += `<div class="row mt-8" style="gap:4px">${acts.map(a =>
-          `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
-        ).join('')}</div>`;
-      } else if (isBoundNamespaceParam(p)) {
+      if (isBoundNamespaceParam(p)) {
         const chips = visibleNamespaces().slice(0, 8);
         if (chips.length) {
           inputHtml += `<div class="row mt-8" style="gap:4px">${chips.map(w =>
@@ -2617,6 +2664,7 @@ function renderDetailSubtab() {
     const hasBody = !!ep.requestBody || ['POST', 'PUT', 'PATCH'].includes(ep.method);
     const jsonMedia = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'];
     const defaultBody = jsonMedia ? JSON.stringify(exampleForEndpoint(ep, jsonMedia), null, 2) : '';
+    const bodyValue = draftBody(ep, defaultBody);
     const lastResp = state.epResponses.get(ep.id);
 
     host.innerHTML = `
@@ -2625,6 +2673,7 @@ function renderDetailSubtab() {
         <code id="ep-resolved-url"></code>
         <button type="button" class="sm" onclick="copyResolvedCurl(this)">${tr('Copy cURL', '复制 cURL')}</button>
         <button type="button" class="primary sm" id="ep-send-btn" onclick="executeTry()">${tr('Send Request', '发送请求')} <kbd style="background:rgba(0,0,0,0.2);color:inherit;border-color:rgba(255,255,255,0.25)">⌘↵</kbd></button>
+        <button type="button" class="sm ghost" onclick="resetTryDraft()" title="${tr('Restore example values and body', '恢复示例参数与请求体')}">${tr('Reset', '重置')}</button>
       </div>
 
       <div class="mb-16">
@@ -2644,7 +2693,7 @@ function renderDetailSubtab() {
             <button type="button" class="xs" onclick="document.getElementById('ep-try-body').value='';validateTryBody()">${tr('Clear', '清空')}</button>
           </div>
         </div>
-        <textarea id="ep-try-body" rows="8" style="width:100%" placeholder="{}" oninput="validateTryBody()" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')executeTry()">${esc(defaultBody)}</textarea>
+        <textarea id="ep-try-body" rows="8" style="width:100%" placeholder="{}" oninput="validateTryBody()" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')executeTry()">${esc(bodyValue)}</textarea>
       </div>` : ''}
 
       <div id="ep-resp-wrap">
@@ -2718,110 +2767,223 @@ function renderDetailSubtab() {
   }
 }
 
-function renderSchemaTable(rawSchema) {
-  const resolved = resolveRef(rawSchema);
-  if (!resolved) return '';
-  if (resolved.properties) {
-    const reqSet = new Set(resolved.required || []);
-    const rows = [];
-    const pushProps = (obj, prefix, depth) => {
-      const rObj = resolveRef(obj);
-      const rSet = new Set(rObj.required || []);
-      for (const [k, v] of Object.entries(rObj.properties || {})) {
-        const rv = resolveRef(v);
-        const fullKey = prefix ? `${prefix}.${k}` : k;
-        const typeStr = rv.type === 'array' ? `[]${(rv.items && rv.items.type) || 'object'}` : (rv.type || (rv._schemaName || 'any'));
-        rows.push({
-          name: fullKey,
-          type: typeStr,
-          req: rSet.has(k),
-          enums: rv.enum || (rv.items && rv.items.enum) || null,
-          desc: rv.description || ''
-        });
-        if (depth < 1 && rv.properties && (k === 'spec' || k === 'metadata' || k === 'cluster')) {
-          pushProps(rv, fullKey, depth + 1);
-        }
-      }
-    };
-    pushProps(resolved, '', 0);
-    if (!rows.length) return `<pre>${highlightJSON(resolved)}</pre>`;
-    return `<div style="overflow-x:auto"><table>
-      <thead><tr><th>Field</th><th>Type</th><th>Req</th><th>Description / Enum</th></tr></thead>
-      <tbody>${rows.map(r => `<tr>
-        <td><code class="inline">${esc(r.name)}</code></td>
-        <td><span style="font-family:var(--font-mono);font-size:11.5px;color:var(--accent)">${esc(r.type)}</span></td>
-        <td>${r.req ? `<span class="pill err" style="padding:1px 6px">yes</span>` : `<span class="muted">no</span>`}</td>
-        <td>${esc(r.desc)} ${r.enums ? `<div class="row mt-8" style="gap:4px">${r.enums.map(e => `<code class="inline">${esc(e)}</code>`).join('')}</div>` : ''}</td>
-      </tr>`).join('')}</tbody>
-    </table></div>`;
-  }
-  return `<pre>${highlightJSON(resolved)}</pre>`;
+function schemaRefName(raw) {
+  if (!raw || typeof raw !== 'object') return '';
+  if (raw.$ref) return raw.$ref.replace('#/components/schemas/', '');
+  if (raw._schemaName) return raw._schemaName;
+  return '';
 }
 
+// schemaTypeLabel keeps the concrete DTO name visible instead of collapsing
+// every object to "object": list responses read []DevBoxView, nested fields
+// read ResourceSpec, and only anonymous maps fall back to object.
+function schemaTypeLabel(raw) {
+  if (!raw || typeof raw !== 'object') return 'any';
+  if (raw.$ref) return schemaRefName(raw);
+  if (raw._schemaName) return raw._schemaName;
+  if (raw.type === 'array') return '[]' + schemaTypeLabel(raw.items || {});
+  if (raw.oneOf || raw.anyOf) return 'union';
+  if (raw.type === 'object' || raw.properties) return raw.additionalProperties ? 'map' : 'object';
+  return raw.type || 'any';
+}
+
+function schemaResolved(raw) {
+  return raw && raw.$ref ? resolveRef(raw) : raw;
+}
+
+function schemaEnum(raw) {
+  const r = schemaResolved(raw) || {};
+  if (r.enum) return r.enum;
+  if (r.type === 'array' && r.items) {
+    const it = schemaResolved(r.items) || {};
+    if (it.enum) return it.enum;
+  }
+  return null;
+}
+
+function schemaExpandable(raw) {
+  const r = schemaResolved(raw);
+  if (!r) return false;
+  if (r.properties && Object.keys(r.properties).length) return true;
+  if (r.type === 'array') {
+    const it = schemaResolved(r.items);
+    return !!(it && it.properties && Object.keys(it.properties).length);
+  }
+  return false;
+}
+
+function toggleSchemaNode(key, open, scopePanel) {
+  const expanded = new Set(state.schemaExpanded);
+  const collapsed = new Set(state.schemaCollapsed);
+  if (open) { expanded.delete(key); collapsed.add(key); }
+  else { collapsed.delete(key); expanded.add(key); }
+  state.schemaExpanded = expanded;
+  state.schemaCollapsed = collapsed;
+  if (scopePanel === 'resource' || (state.resourceMode === 'schema' && document.getElementById('tab-workloads').style.display !== 'none')) {
+    renderKindSchemaPanel();
+  } else {
+    renderDetailSubtab();
+  }
+}
+
+function renderSchemaTable(rawSchema, opts = {}) {
+  const root = schemaResolved(rawSchema);
+  if (!root) return '';
+  if (!root.properties) return `<pre>${highlightJSON(root)}</pre>`;
+  const expandDepth = opts.expandDepth != null ? opts.expandDepth : 1;
+  const rows = [];
+  const stack = [];
+  const walk = (schema, prefix, depth) => {
+    const r = schemaResolved(schema);
+    if (!r || !r.properties) return;
+    const reqSet = new Set(r.required || []);
+    for (const [k, propRaw] of Object.entries(r.properties)) {
+      const rv = schemaResolved(propRaw) || {};
+      const key = prefix ? `${prefix}.${k}` : k;
+      const name = schemaRefName(propRaw) || (rv.type === 'array' ? schemaRefName(rv.items) : '');
+      const expandable = schemaExpandable(propRaw);
+      const open = expandable && !state.schemaCollapsed.has(key)
+        && (depth < expandDepth || state.schemaExpanded.has(key));
+      rows.push({
+        key, label: k, depth,
+        type: schemaTypeLabel(propRaw),
+        req: reqSet.has(k),
+        enums: schemaEnum(propRaw),
+        desc: rv.description || '',
+        expandable, open
+      });
+      if (expandable && open && !stack.includes(name)) {
+        const child = rv.type === 'array' ? rv.items : propRaw.$ref ? rv : propRaw;
+        if (name) stack.push(name);
+        walk(child, key, depth + 1);
+        if (name) stack.pop();
+      }
+    }
+  };
+  walk(rawSchema, '', 0);
+  if (!rows.length) return `<pre>${highlightJSON(root)}</pre>`;
+  return `<div style="overflow-x:auto"><table>
+    <thead><tr><th>Field</th><th>Type</th><th>Req</th><th>Description / Enum</th></tr></thead>
+    <tbody>${rows.map(r => `<tr>
+      <td style="padding-left:${10 + r.depth * 18}px;white-space:nowrap">
+        ${r.expandable
+          ? `<button type="button" class="xs ghost" data-schema-key="${esc(r.key)}" data-schema-open="${r.open ? '1' : '0'}" data-schema-scope="${opts.scope || ''}" style="padding:0 4px;min-width:18px;font-size:10px">${r.open ? '▾' : '▸'}</button>`
+          : '<span style="display:inline-block;width:18px"></span>'}
+        <code class="inline">${esc(r.label)}</code>
+      </td>
+      <td><span style="font-family:var(--font-mono);font-size:11.5px;color:var(--accent)">${esc(r.type)}</span></td>
+      <td>${r.req ? `<span class="pill err" style="padding:1px 6px">yes</span>` : `<span class="muted">no</span>`}</td>
+      <td>${esc(r.desc)} ${r.enums ? `<div class="row mt-8" style="gap:4px">${r.enums.map(e => `<code class="inline">${esc(e)}</code>`).join('')}</div>` : ''}</td>
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function kpctlItemAction(ep) {
+  const m = ep.path.match(/\{name\}(?::([a-z-]+))?$/);
+  return { item: !!m, action: (m && m[1]) || '' };
+}
+
+// buildKpctlSnippet renders a command from the real kpctl command tree
+// (cli/cmd) for the selected endpoint, using the current namespace and name
+// fields. Domains without a CLI subcommand fall back to the REST endpoint.
 function buildKpctlSnippet(ep) {
   const meta = state.tagMeta[ep.tag] || {};
-  const singular = (meta['x-plural'] || ep.tag.toLowerCase()).replace(/s$/, '');
-  const plural = meta['x-plural'] || singular;
-  const isNamespaced = meta['x-scope'] === 'Namespaced' || meta['x-scope'] === 'Workspace-scoped' || ep.path.includes('{namespace}') || ep.path.includes('{workspace}');
-  const nsFlag = isNamespaced ? ` -n ${store.ws || 'default'}` : '';
-  if (ep.tag === 'Overview') {
-    if (ep.path.includes('/namespaces/{namespace}/overview') || ep.path.includes('/workspaces/{workspace}/overview')) {
-      return `kpctl cluster status -n ${store.ws || 'default'}`;
-    }
-    return 'kpctl cluster status' + (store.ws ? ` -n ${store.ws}` : '');
+  const ns = store.ws || 'default';
+  const nsFlag = ` -n ${ns}`;
+  const tag = ep.tag;
+  const cli = meta['x-cli'] || '';
+  const kind = (meta['x-kind'] || '').toLowerCase();
+  const { item, action } = kpctlItemAction(ep);
+  const name = '<name>';
+  const curlFallback = note => `# ${note}\ncurl -X ${ep.method} "${location.origin}${ep.path.replace('{namespace}', ns).replace('{name}', name)}" \\\n  -H "Authorization: Bearer <TOKEN>"`;
+
+  if (ep.path.endsWith(':logs')) {
+    if (['DevBoxes', 'ImageBuilds', 'TrainTasks', 'InferenceServices'].includes(tag)) return `${cli} logs ${name}${nsFlag} --tail 100 -f`;
+    return `kpctl logs ${kind}/${name}${nsFlag} --tail 100 -f`;
   }
-  if (ep.tag === 'System') {
-    if (ep.path.includes('kinds')) return 'kpctl kinds';
-    if (ep.path.includes('openapi.json')) return 'kpctl schema';
-    if (ep.path.includes('version')) return 'kpctl cluster version';
-    return 'kpctl version';
+  if (ep.path.endsWith(':exec')) {
+    if (['DevBoxes', 'TrainTasks', 'InferenceServices'].includes(tag)) return `${cli} exec ${name}${nsFlag} -- uname -a`;
+    return `kpctl exec ${kind}/${name}${nsFlag} -- uname -a`;
   }
-  if (ep.tag === 'Apply') {
-    return 'kpctl apply -f manifest.yaml' + (ep.path.includes('{namespace}') ? ` -n ${store.ws || 'default'}` : nsFlag);
+  if (ep.path.endsWith(':diagnose')) return `kpctl diagnose ${kind}/${name}${nsFlag}`;
+
+  switch (tag) {
+    case 'Overview':
+      return ep.path.includes('/{namespace}/') ? `kpctl cluster status${nsFlag}` : 'kpctl cluster status';
+    case 'System':
+      if (ep.path.includes('openapi.json')) return `kpctl types\n# full typed spec:\ncurl -s "${location.origin}/v1/openapi.json" | jq .`;
+      if (ep.path.includes('version')) return 'kpctl cluster version';
+      return `curl -sf "${location.origin}${ep.path}"`;
+    case 'Auth':
+      if (ep.path.includes('sts/token')) return `kpctl auth sts --audience fileserver --scope files:rw${nsFlag}`;
+      if (ep.path.includes('whoami')) return 'kpctl auth whoami';
+      return `curl -s "${location.origin}${ep.path}" -H "Authorization: Bearer <TOKEN>"`;
+    case 'Capabilities':
+      return 'kpctl capabilities';
+    case 'Workspaces':
+      return curlFallback('Workspace management is REST-only; kpctl has no workspace subcommand.');
+    case 'InstanceTypes':
+      return ep.path.endsWith('{name}') ? `kpctl types ${name}` : 'kpctl types';
+    case 'SSHKeys':
+      return ep.method === 'PUT' ? 'kpctl devbox ssh-keys set "$(cat ~/.ssh/id_ed25519.pub)"' : 'kpctl devbox ssh-keys get';
+    case 'Volumes':
+      if (ep.path.endsWith(':file-session')) return `kpctl volume session${nsFlag}`;
+      if (ep.path.endsWith(':expand')) return `kpctl volume expand ${name} --size 200Gi${nsFlag}`;
+      if (ep.path.endsWith(':restore')) return curlFallback('Volume restore is REST-only today.');
+      if (item && ep.method === 'DELETE') return `kpctl volume trash ${name}${nsFlag}`;
+      if (item) return `kpctl volume list --state all${nsFlag}`;
+      if (ep.method === 'POST') return `kpctl volume create ${name} --size 100Gi${nsFlag}`;
+      return `kpctl volume list --state active${nsFlag}`;
+    case 'DevBoxes':
+      if (ep.method === 'POST' && !item) return `kpctl devbox create ${name} --image ubuntu:24.04 --instance-type cpu-2c7g${nsFlag}`;
+      if (action === 'resize') return `kpctl devbox resize ${name} --instance-type gpu-5090-rdma-1x${nsFlag}`;
+      if (action === 'commit') return `kpctl devbox commit ${name} --repository my-env --tag v1${nsFlag}`;
+      if (['start', 'stop', 'restart', 'reset-rootdisk'].includes(action)) return `kpctl devbox ${action} ${name}${nsFlag}`;
+      if (item && ep.method === 'DELETE') return `kpctl devbox delete ${name}${nsFlag}`;
+      if (item) return `kpctl devbox get ${name}${nsFlag}`;
+      return `kpctl devbox${nsFlag}`;
+    case 'ImageBuilds':
+      if (ep.method === 'POST' && !item) return `kpctl image build ${name} --output registry.example.com/trainer:v1 -f Dockerfile${nsFlag}`;
+      if (item && ep.method === 'DELETE') return `kpctl image delete ${name}${nsFlag}`;
+      if (item) return `kpctl image get ${name}${nsFlag}`;
+      return `kpctl image${nsFlag}`;
+    case 'Models':
+      if (ep.path.endsWith(':cache')) return `kpctl model cache ${name} --strategy SharedFilesystem${nsFlag}`;
+      if (ep.path.endsWith(':export')) return `kpctl model export --source-volume datasets --target-artifact ft-model:v1${nsFlag}`;
+      if (item && ep.method === 'DELETE') return `kpctl model delete ${name}${nsFlag}`;
+      if (item) return `kpctl model get ${name}${nsFlag}`;
+      if (ep.method === 'POST') return curlFallback('Registering an external OCI artifact is REST-only today.');
+      return `kpctl model${nsFlag}`;
+    case 'TrainTasks':
+      if (ep.method === 'POST' && !item) return `kpctl train submit ${name} --image pytorch:25.08 --instance-type gpu-5090-rdma-1x -- torchrun train.py${nsFlag}`;
+      if (action === 'stop') return `kpctl train stop ${name}${nsFlag}`;
+      if (item && ep.method === 'DELETE') return `kpctl train delete ${name}${nsFlag}`;
+      if (item) return `kpctl train get ${name}${nsFlag}`;
+      return `kpctl train${nsFlag}`;
+    case 'TrainTaskGroups':
+      if (ep.method === 'POST' && !item) return `kpctl train group submit ${name} --image pytorch:25.08 --sweep LR=0.001,0.01${nsFlag}`;
+      return `kpctl train group list${nsFlag}`;
+    case 'Benchmarks':
+      if (ep.method === 'POST' && !item) return `kpctl train benchmark ${name} --preset nccl --nodes 2${nsFlag}`;
+      return curlFallback('Benchmark listing is REST-only; run one with kpctl train benchmark.');
+    case 'InferenceServices':
+      if (ep.method === 'POST' && !item) return `kpctl infer deploy ${name} --image vllm/vllm-openai:v0.6.0 --instance-type gpu-5090-rdma-1x --replicas 1${nsFlag}`;
+      if (action === 'scale') return `kpctl infer scale ${name} --replicas 2${nsFlag}`;
+      if (action === 'rollout') return `kpctl infer rollout ${name} --strategy Canary --canary-weight 20${nsFlag}`;
+      if (['suspend', 'unsuspend'].includes(action)) return `kpctl infer ${action} ${name}${nsFlag}`;
+      if (item && ep.method === 'DELETE') return `kpctl infer delete ${name}${nsFlag}`;
+      if (item) return `kpctl infer get ${name}${nsFlag}`;
+      return `kpctl infer${nsFlag}`;
+    case 'Usage':
+      return `kpctl usage --group-by workload${nsFlag}`;
   }
-  if (ep.tag === 'Auth') {
-    if (ep.path.includes('sts/token')) return `kpctl auth sts --audience ssh-gateway --scope ssh:connect${store.ws ? ` -n ${store.ws}` : ' -n default'}`;
-    return 'kpctl auth whoami';
-  }
-  if (ep.path.endsWith(':logs')) return `kpctl logs ${singular}/<name>${nsFlag} -f`;
-  if (ep.path.endsWith(':exec')) return `kpctl exec ${singular}/<name>${nsFlag} -- uname -a`;
-  if (ep.path.endsWith(':suspend') || ep.path.endsWith(':unsuspend') || ep.path.endsWith(':scale') || ep.path.endsWith(':{action}')) {
-    return `kpctl apply -f ${singular}.yaml${nsFlag}`;
-  }
-  if (ep.method === 'POST') return `kpctl apply -f ${singular}.yaml${nsFlag}\n# inspect schema:\nkpctl schema ${ep.tag}`;
-  if (ep.method === 'PATCH') return `kpctl apply -f ${singular}.yaml${nsFlag}`;
-  if (ep.method === 'DELETE') return `kpctl delete ${singular} <name>${nsFlag}`;
-  if (ep.path.endsWith('/{name}')) return `kpctl describe ${singular} <name>${nsFlag}`;
-  return `kpctl get ${plural}${nsFlag}`;
+  if (cli) return `${cli}${nsFlag}`;
+  return curlFallback('No matching kpctl subcommand; call the REST endpoint directly.');
 }
 
 function fillParamUUID(idx) {
   const inp = document.querySelector(`.ep-param-in[data-p-idx="${idx}"]`);
   if (inp) { inp.value = uuid4(); updateResolvedPreview(); }
-}
-
-function pickActionChip(idx, action) {
-  const inp = document.querySelector(`.ep-param-in[data-p-idx="${idx}"]`);
-  if (inp) { inp.value = action; updateResolvedPreview(); }
-  const bodyEl = document.getElementById('ep-try-body');
-  if (bodyEl) {
-    const presets = {
-      stop: { reason: 'paused by operator' },
-      suspend: { reason: 'idle suspend' },
-      freeze: { reason: 'maintenance' },
-      start: {}, resume: {}, unsuspend: {}, unfreeze: {}, pause: {}, unpause: {}, release: {}, enable: {}, disable: {},
-      scale: { replicas: 2 },
-      rollout: { image: 'registry.example.com/kubeport/vllm:latest', strategy: 'RollingUpdate' },
-      resize: { instanceType: 'gpu-a100-1x' },
-      commitImage: { targetImage: 'registry.example.com/kubeport/devbox-snapshot:v1' },
-      exec: { rank: 0, command: ['nvidia-smi'] },
-      dumpStacks: { timeoutSeconds: 15 }
-    };
-    if (presets[action] !== undefined) {
-      bodyEl.value = JSON.stringify(presets[action], null, 2);
-      validateTryBody();
-    }
-  }
 }
 
 function activeEndpointWorkspace(ep) {
@@ -2983,87 +3145,215 @@ function renderTryResponseHTML(res) {
   `;
 }
 
+function recordRequestHistory(ep, url, status, ms) {
+  state.reqHistory = [{ epId: ep.id, method: ep.method, url, status, ms }]
+    .concat(state.reqHistory.filter(h => !(h.epId === ep.id && h.url === url)))
+    .slice(0, 5);
+  renderRequestHistory();
+}
+
+function cancelTry() {
+  if (state.tryAbort) state.tryAbort.abort();
+}
+
+function confirmDangerousRequest(ep, url) {
+  const destructive = ep.method === 'DELETE' || ep.path.endsWith(':reset-rootdisk') || ep.path.endsWith(':purge');
+  const purging = /(?:^|[?&])purge=true/.test(url);
+  if (!destructive && !purging) return true;
+  return window.confirm(tr(
+    `This operation is destructive and may not be reversible: ${ep.method} ${ep.path}. Continue?`,
+    `该操作具有破坏性且可能不可恢复：${ep.method} ${ep.path}。确认继续？`
+  ));
+}
+
 async function executeTry() {
   const ep = state.epById.get(state.selectedEpId);
   if (!ep) return;
+  captureDraft();
   const { url, headers, body } = buildResolvedRequest();
-  const opts = { method: ep.method, headers, omitDefaultWorkspace: true };
-  if (body && !['GET', 'HEAD'].includes(ep.method)) opts.body = body;
+  if (!confirmDangerousRequest(ep, url)) return;
+
   const wrap = document.getElementById('ep-resp-wrap');
   const sendBtn = document.getElementById('ep-send-btn');
   if (sendBtn) sendBtn.disabled = true;
+  if (state.tryAbort) state.tryAbort.abort();
+  const ctrl = new AbortController();
+  state.tryAbort = ctrl;
+  const opts = { method: ep.method, headers: requestHeaders(headers, true), signal: ctrl.signal };
+  if (body && !['GET', 'HEAD'].includes(ep.method)) opts.body = body;
+
+  // :logs is a plain-text (optionally endless) stream: render it incrementally
+  // and expose a Cancel button instead of awaiting the whole response body.
+  if (ep.path.endsWith(':logs')) {
+    await streamLogs(ep, url, opts, wrap);
+    if (sendBtn) sendBtn.disabled = false;
+    if (state.tryAbort === ctrl) state.tryAbort = null;
+    return;
+  }
+
   wrap.innerHTML = `<div class="row muted"><span class="spinner"></span><span>${tr('Sending request...', '请求发送中...')}</span></div>`;
+  const t0 = performance.now();
   try {
-    const res = await api(url, opts);
+    const r = await fetch(url, opts);
+    const ms = Math.round(performance.now() - t0);
+    const text = await r.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch {}
+    const res = { status: r.status, statusText: r.statusText, ok: r.ok, data, raw: text, ms, headers: r.headers };
     state.epResponses.set(ep.id, res);
-    state.reqHistory = [{ epId: ep.id, method: ep.method, url, status: res.status, ms: res.ms }]
-      .concat(state.reqHistory.filter(h => !(h.epId === ep.id && h.url === url)))
-      .slice(0, 5);
-    renderRequestHistory();
+    recordRequestHistory(ep, url, r.status, ms);
     wrap.innerHTML = renderTryResponseHTML(res);
   } catch (err) {
-    wrap.innerHTML = `<div class="callout warn">${esc(err.message || String(err))}</div>`;
+    wrap.innerHTML = (err && err.name === 'AbortError')
+      ? `<div class="callout warn">${tr('Request cancelled.', '请求已取消。')}</div>`
+      : `<div class="callout warn">${esc(err.message || String(err))}</div>`;
   } finally {
+    if (state.tryAbort === ctrl) state.tryAbort = null;
     if (sendBtn) sendBtn.disabled = false;
   }
 }
 
+async function streamLogs(ep, url, opts, wrap) {
+  state.tryStreaming = true;
+  wrap.innerHTML = `
+    <div class="row between mb-8">
+      <div class="row muted"><span class="spinner"></span><span>${tr('Streaming logs...', '日志流式接收中...')}</span></div>
+      <button type="button" class="sm" onclick="cancelTry()">${tr('Cancel', '取消')}</button>
+    </div>
+    <pre id="ep-stream-out" style="min-height:140px;max-height:520px"></pre>
+    <div id="ep-stream-meta" class="muted mt-8" style="font-size:11.5px;font-family:var(--font-mono)"></div>`;
+  const out = document.getElementById('ep-stream-out');
+  const meta = document.getElementById('ep-stream-meta');
+  const t0 = performance.now();
+  try {
+    const r = await fetch(url, opts);
+    if (meta) {
+      meta.textContent = `HTTP ${r.status} · pod=${r.headers.get('X-Kubeport-Pod') || '-'} · container=${r.headers.get('X-Kubeport-Container') || '-'}`;
+    }
+    if (!r.ok || !r.body) {
+      const text = await r.text();
+      if (out) out.textContent = text;
+      if (!r.ok) {
+        state.epResponses.set(ep.id, { status: r.status, statusText: r.statusText, ok: false, data: text, raw: text, ms: Math.round(performance.now() - t0), headers: r.headers });
+      }
+      return;
+    }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let acc = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      acc += dec.decode(value, { stream: true });
+      if (out) { out.textContent = acc; out.scrollTop = out.scrollHeight; }
+    }
+    acc += dec.decode();
+    if (out) out.textContent = acc;
+    const ms = Math.round(performance.now() - t0);
+    state.epResponses.set(ep.id, { status: r.status, statusText: r.statusText, ok: true, data: acc, raw: acc, ms, headers: r.headers });
+    recordRequestHistory(ep, url, r.status, ms);
+    if (meta) meta.textContent += ` · ${tr('stream closed', '流已结束')}`;
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      if (meta) meta.textContent += ` · ${tr('cancelled', '已取消')}`;
+      showToast(tr('Log stream cancelled', '日志流已取消'), 'warn');
+    } else {
+      wrap.innerHTML = `<div class="callout warn">${esc(err.message || String(err))}</div>`;
+    }
+  } finally {
+    state.tryStreaming = false;
+  }
+}
+
 /* Resources & Schemas Tab */
+// loadKinds builds the resource browser catalog from the OpenAPI domain tags:
+// each tag declares its collection path, DTO schemas, backing capability
+// feature and supported :actions, so the UI never hardcodes the gateway routes.
 async function loadKinds() {
   const sel = document.getElementById('kind-select');
-  // The gateway exposes only the typed domain API, so the explorer's kind
-  // catalog comes from the static OpenAPI tags — never from a live kind list.
-  if (state.openapi && state.openapi.tags) {
-    state.kinds = state.openapi.tags.filter(t => t['x-plural']).map(t => ({
-      name: t.name.toLowerCase(),
-      kind: t.name,
-      group: (t['x-group'] || '').split('/')[0] || '',
-      version: (t['x-group'] || '').split('/')[1] || 'v1alpha1',
-      plural: t['x-plural'],
-      namespaced: t['x-scope'] === 'Workspace-scoped' || t['x-scope'] === 'Namespaced',
-      clusterScoped: t['x-scope'] === 'Cluster-scoped',
-      aliases: t['x-aliases'] || []
-    }));
-  } else {
-    state.kinds = [];
-  }
+  const tags = (state.openapi && state.openapi.tags) || [];
+  state.kinds = tags.filter(t => t && t['x-collectionPath']).map(t => ({
+    tag: t.name,
+    kind: t['x-kind'] || t.name,
+    plural: t['x-plural'] || '',
+    scope: t['x-scope'] || '',
+    namespaced: (t['x-scope'] || '').startsWith('Namespaced'),
+    collectionPath: t['x-collectionPath'],
+    viewSchema: t['x-viewSchema'] || '',
+    createSchema: t['x-createSchema'] || '',
+    actions: t['x-actions'] || [],
+    cli: t['x-cli'] || '',
+    feature: t['x-feature'] || '',
+    description: t.description || ''
+  }));
 
-  const kindMap = new Map(state.kinds.map(k => [k.kind, k]));
+  const kindMap = new Map(state.kinds.map(k => [k.tag, k]));
   let optionsHtml = '';
   const used = new Set();
   for (const grp of state.groups) {
     const matched = (grp.tags || []).map(t => kindMap.get(t)).filter(Boolean);
     if (!matched.length) continue;
     optionsHtml += `<optgroup label="${esc(grp.name)}">` + matched.map(k => {
-      used.add(k.kind);
-      return `<option value="${esc(k.kind)}">${esc(k.kind)} (${esc(k.plural)} · ${k.namespaced ? 'NS' : 'Cluster'})</option>`;
+      used.add(k.tag);
+      return `<option value="${esc(k.tag)}">${esc(k.tag)} (${esc(k.plural)} · ${k.namespaced ? 'NS' : 'Cluster'})</option>`;
     }).join('') + `</optgroup>`;
   }
-  const rest = state.kinds.filter(k => !used.has(k.kind));
+  const rest = state.kinds.filter(k => !used.has(k.tag));
   if (rest.length) {
-    optionsHtml += rest.map(k => `<option value="${esc(k.kind)}">${esc(k.kind)} (${esc(k.plural)})</option>`).join('');
+    optionsHtml += rest.map(k => `<option value="${esc(k.tag)}">${esc(k.tag)} (${esc(k.plural)})</option>`).join('');
   }
-  sel.innerHTML = optionsHtml || '<option value="">Connect to load kinds</option>';
+  if (sel) sel.innerHTML = optionsHtml || '<option value="">Sign in to load domains</option>';
   onKindChange();
 }
 
 function currentKindObj() {
-  const kindName = document.getElementById('kind-select').value;
-  return state.kinds.find(k => k.kind === kindName) || null;
+  const sel = document.getElementById('kind-select');
+  const tag = sel ? sel.value : '';
+  return state.kinds.find(k => k.tag === tag) || null;
+}
+
+function openResourceDomain(tag) {
+  switchTab('workloads', document.querySelector('#main-nav button[data-tab="workloads"]'));
+  const sel = document.getElementById('kind-select');
+  if (!sel) return;
+  if (!Array.from(sel.options).some(o => o.value === tag)) loadKinds();
+  sel.value = tag;
+  setResourceMode('live');
+  onKindChange();
 }
 
 function onKindChange() {
   const k = currentKindObj();
   const badges = document.getElementById('kind-meta-badges');
   const nameInput = document.getElementById('kind-name');
+  const stateSel = document.getElementById('kind-state');
+  const cliHint = document.getElementById('kind-cli-hint');
   if (nameInput) nameInput.value = '';
   const backBtn = document.getElementById('kind-back-btn');
   if (backBtn) backBtn.style.display = 'none';
-  if (!k) { badges.innerHTML = ''; return; }
-  badges.innerHTML =
-    `<span class="pill">${esc(k.group)}/${esc(k.version)}</span>` +
+  if (stateSel) stateSel.style.display = k && k.tag === 'Volumes' ? '' : 'none';
+  if (!k) {
+    if (badges) badges.innerHTML = '';
+    if (cliHint) cliHint.textContent = tr('Sign in to inspect the gateway capability matrix.', '登录后可查看网关能力矩阵与领域资源。');
+    return;
+  }
+  let badgesHtml =
     `<span class="pill ${k.namespaced ? 'accent' : 'purple'}">${k.namespaced ? 'Namespaced' : 'Cluster-scoped'}</span>` +
-    (k.aliases && k.aliases.length ? `<span class="pill">aliases: ${esc(k.aliases.join(', '))}</span>` : '');
+    `<span class="pill">${esc(k.collectionPath)}</span>`;
+  if (k.feature) {
+    if (state.capabilities) {
+      const on = !!(state.capabilities.features || {})[k.feature];
+      badgesHtml += `<span class="pill ${on ? 'ok' : 'warn'}">${esc(k.feature)} · ${on ? tr('enabled', '已启用') : tr('disabled → 501', '未启用 → 501')}</span>`;
+    } else {
+      badgesHtml += `<span class="pill">${esc(k.feature)}</span>`;
+    }
+  }
+  if (badges) badges.innerHTML = badgesHtml;
+  if (cliHint) {
+    cliHint.innerHTML = `${esc(k.description)}` +
+      (k.cli ? ` · CLI: <code class="inline">${esc(k.cli)}</code>` : '') +
+      ` · ${esc(tr('Directly backed by the typed domain API.', '直接由强类型领域 API 提供。'))}`;
+  }
   if (state.resourceMode === 'schema') {
     renderKindSchemaPanel();
   } else {
@@ -3090,79 +3380,119 @@ function setResourceMode(mode) {
 function renderKindSchemaPanel() {
   const k = currentKindObj();
   const panel = document.getElementById('res-schema-panel');
-  if (!k || !state.openapi || !state.openapi.components || !state.openapi.components.schemas) {
-    panel.innerHTML = `<div class="muted">${tr('OpenAPI schema not loaded yet.', 'OpenAPI 模型尚未加载。')}</div>`;
+  if (!panel) return;
+  const schemas = (state.openapi && state.openapi.components && state.openapi.components.schemas) || {};
+  if (!k) {
+    panel.innerHTML = `<div class="muted">${tr('Select a domain to inspect its DTO schemas.', '选择一个领域以查看其 DTO 字段模型。')}</div>`;
     return;
   }
-  const s = state.openapi.components.schemas[k.kind];
-  if (!s) {
-    panel.innerHTML = `<div class="muted">No schema found for ${esc(k.kind)}.</div>`;
+  const reqSchema = k.createSchema ? schemas[k.createSchema] : null;
+  const viewSchema = k.viewSchema ? schemas[k.viewSchema] : null;
+  if (!reqSchema && !viewSchema) {
+    panel.innerHTML = `<div class="muted">${tr('No DTO schema is published for this domain.', '该领域未发布 DTO 字段模型。')}</div>`;
     return;
   }
-  const spec = (s.properties && s.properties.spec) || {};
-  const yamlEx = s.example ? toYAML(s.example) : '';
   panel.innerHTML = `
     <div class="row between mb-12">
-      <div><strong>${esc(k.kind)}</strong> <span class="muted">(${esc(k.group)}/${esc(k.version)})</span></div>
+      <div><strong>${esc(k.tag)}</strong> <span class="muted">${esc(k.collectionPath)}</span></div>
+      <div class="row"><span class="pill">${esc(k.kind)}</span>${k.cli ? `<span class="pill">${esc(k.cli)}</span>` : ''}</div>
     </div>
-    <div class="mb-16">${renderSchemaTable(spec)}</div>
-    ${yamlEx ? `<div class="code-shell"><div class="code-head"><span>Example YAML</span><button type="button" class="xs" data-copy-text="${esc(yamlEx)}">${tr('Copy', '复制')}</button></div><pre>${esc(yamlEx)}</pre></div>` : ''}
+    ${reqSchema ? `<div class="mb-16">
+      <div class="card-title">${tr('Create / update payload', '创建 / 更新请求')} · ${esc(k.createSchema)}</div>
+      ${renderSchemaTable(reqSchema, { scope: 'resource', expandDepth: 1 })}
+    </div>` : ''}
+    ${viewSchema ? `<div>
+      <div class="card-title">${tr('Read view', '读取视图')} · ${esc(k.viewSchema)}</div>
+      ${renderSchemaTable(viewSchema, { scope: 'resource', expandDepth: 1 })}
+    </div>` : ''}
   `;
+}
+
+function renderKindTable(items, k) {
+  if (!items.length) return `<div class="muted">${tr('0 objects found in this scope.', '当前范围内未找到资源对象。')}</div>`;
+  const actionButtons = (it) => {
+    const name = it.name;
+    const links = [`<button type="button" class="xs" data-inspect-name="${esc(name)}">${tr('Inspect', '查看')}</button>`];
+    if (k.actions.includes('logs')) links.push(`<button type="button" class="xs ghost" data-domain-action="logs" data-domain-tag="${esc(k.tag)}" data-domain-name="${esc(name)}">:logs</button>`);
+    if (k.actions.includes('diagnose')) links.push(`<button type="button" class="xs ghost" data-domain-action="diagnose" data-domain-tag="${esc(k.tag)}" data-domain-name="${esc(name)}">:diagnose</button>`);
+    return links.join(' ');
+  };
+  return `<table>
+    <thead><tr><th>Name</th><th>Namespace</th><th>State</th><th>Summary</th><th></th></tr></thead>
+    <tbody>${items.map(it => {
+      const name = it.name || '-';
+      const ns = it.namespace || it.workspace || '-';
+      const phase = it.powerState || it.phase || it.state || (it.ready !== undefined ? (it.ready ? 'Ready' : 'NotReady') : '-');
+      const sum = it.displayName || it.image || it.outputImage || it.repository || it.message || it.url || '';
+      const pCls = (phase === 'Running' || phase === 'Ready' || phase === 'Succeeded' || phase === 'Active' || phase === 'Bound') ? 'ok' : ((phase === 'Stopped' || phase === 'Pending' || phase === 'Suspended' || phase === 'trashed') ? 'warn' : '');
+      return `<tr>
+        <td><code class="inline">${esc(name)}</code></td>
+        <td class="muted">${esc(ns)}</td>
+        <td><span class="pill ${pCls}">${esc(phase)}</span></td>
+        <td class="muted">${esc(sum)}</td>
+        <td style="white-space:nowrap">${actionButtons(it)}</td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table>`;
 }
 
 async function fetchKind() {
   const k = currentKindObj();
   if (!k) return;
   setResourceMode('live');
-  const name = document.getElementById('kind-name').value.trim();
-  const view = document.getElementById('kind-view').value;
-  const label = document.getElementById('kind-label').value.trim();
-  const ws = store.ws;
-  state.loadedWorkloadsKey = `${k.kind}|${ws}`;
+  const nameInput = document.getElementById('kind-name');
+  const name = nameInput ? nameInput.value.trim() : '';
   const backBtn = document.getElementById('kind-back-btn');
   if (backBtn) backBtn.style.display = name ? '' : 'none';
 
-  let path = (k.namespaced && ws) ? `/v1/namespaces/${encodeURIComponent(ws)}/${k.plural}` : `/v1/${k.plural}`;
+  const ns = store.ws || (state.workspaces[0] && state.workspaces[0].name) || 'default';
+  let path = k.collectionPath.includes('{namespace}')
+    ? k.collectionPath.replace('{namespace}', encodeURIComponent(ns))
+    : k.collectionPath;
   if (name) path += '/' + encodeURIComponent(name);
-  const q = new URLSearchParams();
-  if (!name && view) q.set('view', view);
-  if (!name && label) q.set('labelSelector', label);
-  const qs = q.toString();
-  const res = await api(qs ? `${path}?${qs}` : path);
+  if (!name && k.tag === 'Volumes') {
+    const st = document.getElementById('kind-state');
+    if (st && st.value) path += '?state=' + encodeURIComponent(st.value);
+  }
+  state.loadedWorkloadsKey = `${k.tag}|${ns}|${name}`;
+  const res = await api(path);
 
   const tblWrap = document.getElementById('kind-table-wrap');
-  if (res.ok && res.data && Array.isArray(res.data.items)) {
-    const items = res.data.items;
-    if (items.length) {
-      tblWrap.innerHTML = `<table>
-        <thead><tr><th>Name</th><th>Namespace / Workspace</th><th>Phase / Status</th><th>Summary</th><th></th></tr></thead>
-        <tbody>${items.map(it => {
-          const itemName = it.name || (it.metadata && it.metadata.name) || '-';
-          const itemNS = it.workspace || it.namespace || (it.metadata && it.metadata.namespace) || '-';
-          const phase = it.phase || (it.status && it.status.phase) || (it.ready !== undefined ? (it.ready ? 'Ready' : 'NotReady') : '-');
-          const sum = it.displayName || (it.spec && it.spec.displayName) || (it.spec && it.spec.image) || '';
-          const pCls = (phase === 'Running' || phase === 'Ready' || phase === 'Succeeded') ? 'ok' : ((phase === 'Suspended' || phase === 'Pending') ? 'warn' : '');
-          return `<tr>
-            <td><code class="inline">${esc(itemName)}</code></td>
-            <td>${esc(itemNS)}</td>
-            <td><span class="pill ${pCls}">${esc(phase)}</span></td>
-            <td class="muted">${esc(sum)}</td>
-            <td><button type="button" class="xs" data-inspect-name="${esc(itemName)}">${tr('Inspect', '查看')}</button></td>
-          </tr>`;
-        }).join('')}</tbody>
-      </table>`;
+  if (tblWrap) {
+    if (res.ok && res.data && Array.isArray(res.data.items)) {
+      tblWrap.innerHTML = renderKindTable(res.data.items, k);
+    } else if (res.ok && res.data && res.data.name) {
+      tblWrap.innerHTML = renderKindTable([res.data], k);
     } else {
-      tblWrap.innerHTML = `<div class="muted">${tr('0 items found.', '未找到资源对象。')}</div>`;
+      tblWrap.innerHTML = '';
     }
-  } else {
-    tblWrap.innerHTML = '';
   }
-  document.getElementById('kind-out').innerHTML = highlightJSON(res.data);
+  const out = document.getElementById('kind-out');
+  if (out) out.innerHTML = highlightJSON(res.data);
 }
 
 function inspectKindItem(name) {
-  document.getElementById('kind-name').value = name;
+  const nameInput = document.getElementById('kind-name');
+  if (nameInput) nameInput.value = name;
   fetchKind();
+}
+
+// openDomainAction jumps from a resource row into the matching :action endpoint
+// with namespace and name pre-filled, so logs/diagnose are one click away.
+function openDomainAction(tag, action, name) {
+  const ep = state.endpoints.find(e => e.tag === tag && e.path.endsWith(':' + action));
+  if (!ep) {
+    showToast(tr(`No :${action} endpoint for ${tag}`, `${tag} 没有 :${action} 接口`), 'warn');
+    return;
+  }
+  const d = draftFor(ep.id);
+  const ns = store.ws || (state.workspaces[0] && state.workspaces[0].name) || 'default';
+  d.params['namespace'] = ns;
+  for (const p of ep.parameters) {
+    if (p.name === 'name') d.params['name'] = name;
+  }
+  switchTab('openapi', document.querySelector('#main-nav button[data-tab="openapi"]'));
+  selectEndpoint(ep.id, true);
 }
 
 /* Command Palette (Cmd+K / Ctrl+K) */
@@ -3205,8 +3535,8 @@ function buildCmdItems(q) {
     }
   }
   for (const k of state.kinds) {
-    if (!q || k.kind.toLowerCase().includes(q) || k.plural.toLowerCase().includes(q)) {
-      items.push({ type: 'kind', value: k.kind, title: `${k.kind} (${k.plural})`, meta: k.namespaced ? 'Namespaced' : 'Cluster', badge: 'CRD' });
+    if (!q || k.tag.toLowerCase().includes(q) || (k.plural || '').toLowerCase().includes(q)) {
+      items.push({ type: 'kind', value: k.tag, title: `${k.tag} (${k.plural})`, meta: k.namespaced ? 'Namespaced' : 'Cluster', badge: 'DOMAIN' });
     }
   }
   let epAdded = 0;
@@ -3265,62 +3595,66 @@ function runCmdItem(idx) {
 function renderGuide() {
   const zh = state.lang === 'zh';
   const origin = location.origin;
-  const ws = store.ws || 'default';
-  const recipe1 = `curl -s "${origin}/v1/overview" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/openapi.json"`;
-  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","rootDisk":{"size":"20Gi","storageClassName":"block-nvme"}}}'`;
-  const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"namespace":"${ws}","audience":"fileserver","scope":"files:rw","ttl_seconds":900}'`;
-  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake watch-api\n\n# With API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-anonymous"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
+  const ns = store.ws || 'default';
+  const recipe1 = `curl -s "${origin}/v1/version"\ncurl -s "${origin}/v1/overview" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/capabilities" -H "Authorization: Bearer <TOKEN>"`;
+  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ns}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"nvcr.io/nvidia/pytorch:25.08-py3","instanceType":"gpu-5090-rdma-1x","rootDiskSize":"20Gi"}'`;
+  const recipe3 = `# follow=true keeps the response open; Ctrl-C (or the Cancel button) stops it\ncurl -N "${origin}/v1/namespaces/${ns}/devboxes/my-box:logs?follow=true&tailLines=200" \\\n  -H "Authorization: Bearer <TOKEN>"`;
+  const recipe4 = `kpctl capabilities\nkpctl types\nkpctl devbox list -n ${ns}\nkpctl devbox logs my-box -n ${ns} -f\nKP_AGENT=1 kpctl devbox get my-box -n ${ns}   # JSON errors: {code,message,hint,retryable}`;
+  const devCmd = `# Full Go + UI hot reload (Go rebuild + inspector.html live reload):\nmake watch-api\n\n# With an API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-anonymous"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
   document.getElementById('guide-content').innerHTML = `
     <div class="callout mb-16">
       <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
       ${zh
-        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、第三方 SaaS、Agent）均严格通过规范的 /v1 REST 接口交互，底层 Kubernetes APIServer 与 Operator 不对外暴露。'
-        : 'Stateless single-cluster REST control plane gateway. External clients (kpctl, Web Console, SaaS, AI Agents) interact strictly via canonical /v1 REST endpoints; Kubernetes API servers and operators are never exposed externally.'}
+        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、MCP Agent、第三方 SaaS）只能通过强类型领域 API 交互；网关不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply，也不暴露裸 Pod 路由。'
+        : 'Stateless single-cluster REST control plane gateway. Every client (kpctl, Web Console, MCP agents, SaaS) talks only to the strongly typed domain API; dynamic CRD passthrough, generic collection CRUD, multi-document apply and bare-Pod routes are intentionally absent.'}
     </div>
 
     <div class="guide-grid mb-16">
       <div class="card">
-        <div class="card-title">${zh ? '1. 认证方式与请求头规范' : '1. Authentication & Routing Headers'}</div>
+        <div class="card-title">${zh ? '1. 认证与路由请求头' : '1. Authentication & Routing Headers'}</div>
         <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px" class="soft">
-          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '通过 --keys-file 配置，适用于 CI、Agent、脚本与单集群调试。' : 'Configured via --keys-file; ideal for CI, agents, scripts, and standalone debugging.'}</li>
-          <li><b>Trusted Delegated JWT / STS JWT</b>: ${zh ? '支持 --trusted-jwks-url 校验或本机 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'Supports --trusted-jwks-url verification and local Ed25519 STS tokens.'}</li>
-          <li><code class="inline">X-Kubeport-Workspace</code>: ${zh ? '当使用 /v1/{plural} 或 /v1/volumes/... 等未在路径中携带工作空间的路径时选定租户空间。' : 'Selects the tenant workspace when calling header-scoped /v1/{plural} or /v1/volumes/... routes.'}</li>
-          <li><code class="inline">Idempotency-Key</code>: ${zh ? '支持 24 小时内存级幂等重放；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : '24h in-memory replay window; reusing a key with a different payload returns 409.'}</li>
+          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '由 --keys-file 配置，适用于 CI、Agent 与脚本。' : 'configured via --keys-file; ideal for CI, agents and scripts.'}</li>
+          <li><b>Trusted JWT / STS JWT</b>: ${zh ? '由 --trusted-jwks-url 校验，或通过 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'verified through --trusted-jwks-url, or minted as short-lived Ed25519 tokens via POST /v1/sts/token.'}</li>
+          <li><code class="inline">X-Kubeport-Namespace</code>: ${zh ? '为 /v1/overview、/v1/auth/verify 等未携带命名空间路径的接口指定目标命名空间。' : 'selects the target namespace for path-less routes such as /v1/overview and /v1/auth/verify.'}</li>
+          <li><code class="inline">X-Kubeport-Cluster</code>: ${zh ? '必须与网关所属集群一致，否则返回 404 NOT_FOUND。' : 'must match the gateway cluster; a mismatch returns 404 NOT_FOUND.'}</li>
+          <li><code class="inline">Idempotency-Key</code>: ${zh ? '写入请求携带时，{key, sha256(body), timestamp} 持久化在目标主资源 Annotation 中，多副本无状态一致；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : 'writes persist {key, sha256(body), timestamp} on the target resource annotation, so replay protection is cluster-wide and replica-independent; the same key with a different body returns 409 IDEMPOTENCY_CONFLICT.'}</li>
         </ul>
       </div>
 
       <div class="card">
-        <div class="card-title">${zh ? '2. 规范 /v1 (Google AIP) 路由约定' : '2. Canonical /v1 (Google AIP) Routing Conventions'}</div>
+        <div class="card-title">${zh ? '2. 唯一契约：强类型领域路由' : '2. The Only Contract: Typed Domain Routes'}</div>
         <table>
           <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>${zh ? '规范路径' : 'Canonical Path'}</th></tr></thead>
           <tbody>
-            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/namespaces/{ns}/{plural}</code> · <code class="inline">/v1/workspaces/{ns}/{plural}</code></td></tr>
-            <tr><td>${zh ? 'Header 作用域集合' : 'Header-scoped'}</td><td><code class="inline">/v1/{plural}</code> + <code class="inline">X-Kubeport-Namespace</code></td></tr>
-            <tr><td>${zh ? '集群级集合' : 'Cluster-scoped'}</td><td><code class="inline">/v1/{plural}</code></td></tr>
-            <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
-            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET /v1/.../{name}:logs?follow=true</code></td></tr>
-            <tr><td>${zh ? 'Pod 命令执行' : 'Exec'}</td><td><code class="inline">POST /v1/.../{name}:exec</code></td></tr>
-            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code></td></tr>
+            <tr><td>${zh ? '领域集合 / 单项' : 'Domain collection / item'}</td><td><code class="inline">/v1/namespaces/{ns}/{domain}</code> · <code class="inline">/{name}</code></td></tr>
+            <tr><td>${zh ? '兼容别名' : 'Compatible alias'}</td><td><code class="inline">/v1/workspaces/{ns}/{domain}</code></td></tr>
+            <tr><td>${zh ? '工作空间 / 命名空间目录' : 'Workspace / namespace catalog'}</td><td><code class="inline">/v1/workspaces</code></td></tr>
+            <tr><td>${zh ? '动作调用' : 'Custom action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
+            <tr><td>${zh ? '日志 / 执行 / 诊断' : 'Logs / exec / diagnose'}</td><td><code class="inline">:logs?follow=</code> · <code class="inline">:exec</code> · <code class="inline">:diagnose</code></td></tr>
+            <tr><td>${zh ? '试运行写入' : 'Write dry-run'}</td><td><code class="inline">?dryRun=true</code> ${zh ? '（Kubernetes dry-run 语义）' : '(Kubernetes dry-run semantics)'}</td></tr>
+            <tr><td>${zh ? '已移除' : 'Removed'}</td><td><code class="inline">/v1/apply</code>, <code class="inline">/v1/raw/...</code>, <code class="inline">/v1/{plural}</code>, ${zh ? '裸 Pod' : 'bare Pod'} → 404</td></tr>
           </tbody>
         </table>
       </div>
     </div>
 
     <div class="card mb-16">
-      <div class="card-title">${zh ? '3. 标准资源动作矩阵 (:{action})' : '3. Standard Action Verbs (:{action})'}</div>
+      <div class="card-title">${zh ? '3. 领域动作矩阵 (:{action})' : '3. Domain Action Matrix (:{action})'}</div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Action</th><th>${zh ? '适用资源' : 'Target Kinds'}</th><th>${zh ? '请求体示例 (JSON)' : 'JSON Payload Example'}</th><th>${zh ? '语义说明' : 'Behavior'}</th></tr></thead>
+          <thead><tr><th>Endpoint</th><th>${zh ? '请求体示例' : 'Payload Example'}</th><th>${zh ? '语义' : 'Behavior'}</th></tr></thead>
           <tbody>
-            <tr><td><code class="inline">:stop / :suspend / :freeze</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{"reason":"maintenance"}</code></td><td class="soft">${zh ? '设置 spec.suspend=true 并记录暂停原因，释放算力但保留持久化数据。' : 'Sets spec.suspend=true and records suspend reason; preserves persistent disks.'}</td></tr>
-            <tr><td><code class="inline">:start / :resume / :unsuspend</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '清除暂停原因并恢复 spec.suspend=false。' : 'Clears suspend reason and sets spec.suspend=false.'}</td></tr>
-            <tr><td><code class="inline">:exec / :dumpStacks</code></td><td>TrainJob</td><td><code class="inline">{"rank":0,"command":["nvidia-smi"]}</code></td><td class="soft">${zh ? '在指定 worker rank 执行非交互诊断命令，或聚合全部 rank 堆栈定位卡死。' : 'Runs non-interactive exec on a TrainJob rank or dumps all rank stacks.'}</td></tr>
-            <tr><td><code class="inline">:resize</code></td><td>DevBox</td><td><code class="inline">{"instanceType":"a100-1"}</code></td><td class="soft">${zh ? '调整开发机计算规格或资源配置。' : 'Resizes DevBox instanceType, resources, or scheduling.'}</td></tr>
-            <tr><td><code class="inline">:commitImage / :commit</code></td><td>DevBox</td><td><code class="inline">{"targetImage":"reg/ns/img:v1"}</code></td><td class="soft">${zh ? '创建 Snapshot ImageBuild，将容器根文件系统固化为新镜像。' : 'Creates a Snapshot ImageBuild CRD from the running DevBox.'}</td></tr>
-            <tr><td><code class="inline">:scale / :rollout / :pause / :unpause / :promote / :rollback / :exec</code></td><td>InferService</td><td><code class="inline">{"replicas":3} / {"image":"..."}</code></td><td class="soft">${zh ? '扩缩容、灰度发布/晋升/回滚、暂停、实例级 exec/隔离/重建。' : 'Scales replicas, rolls out/promotes/rolls back, pauses, or runs instance ops.'}</td></tr>
-            <tr><td><code class="inline">:exec / :upload / :download / :release</code></td><td>SandboxClaim</td><td><code class="inline">{"command":["python3","-V"]}</code></td><td class="soft">${zh ? '沙箱内命令执行、tar 文件上传下载与归还沙箱池。' : 'Runs pod exec, streams tar upload/download (?path=), or releases sandbox.'}</td></tr>
-            <tr><td><code class="inline">:enable / :disable</code></td><td>Gateways, Routes, NetworkAccessPolicy</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '切换 spec.disabled 开关控制网关与路由放行。' : 'Toggles spec.disabled on gateway and network policy resources.'}</td></tr>
+            <tr><td><code class="inline">devboxes/{name}:start|:stop|:restart|:reset-rootdisk</code></td><td><code class="inline">{}</code></td><td class="soft">${zh ? '切换 DevBox 电源状态；reset-rootdisk 重建 OverlayFS 根盘（破坏性，控制台会二次确认）。' : 'Toggles DevBox power state; reset-rootdisk rebuilds the OverlayFS root disk (destructive, confirmed in the console).'}</td></tr>
+            <tr><td><code class="inline">devboxes/{name}:resize</code></td><td><code class="inline">{"instanceType":"gpu-5090-rdma-1x"}</code></td><td class="soft">${zh ? '通过分权 SSA 原子替换算力与 GPU 调度字段。' : 'Atomically replaces compute and GPU scheduling fields via split SSA.'}</td></tr>
+            <tr><td><code class="inline">devboxes/{name}:commit</code></td><td><code class="inline">{"repository":"my-env","tag":"v1"}</code></td><td class="soft">${zh ? '创建 DevBoxCommit 快照，可选联动 ImagePrewarm。' : 'Creates a DevBoxCommit snapshot with optional ImagePrewarm.'}</td></tr>
+            <tr><td><code class="inline">volumes/{name}</code> DELETE</td><td><code class="inline">?purge=true</code></td><td class="soft">${zh ? '默认软删除到 VolTrash；purge=true 立即永久删除（破坏性）。' : 'Soft-deletes into VolTrash by default; purge=true deletes permanently (destructive).'}</td></tr>
+            <tr><td><code class="inline">volumes/{name}:restore</code> / <code class="inline">:expand</code></td><td><code class="inline">{"size":"200Gi"}</code></td><td class="soft">${zh ? '从回收站恢复并重新挂载 FileServer；或扩容 Bound PVC。' : 'Restores from the recycle bin and remounts FileServer, or expands a Bound PVC.'}</td></tr>
+            <tr><td><code class="inline">volumes:file-session</code></td><td><code class="inline">{"scope":"files:rw","ttlSeconds":900}</code></td><td class="soft">${zh ? '确保 FileServer/default 并签发短效 Ed25519 STS JWT。' : 'Ensures FileServer/default and mints a short-lived Ed25519 STS JWT.'}</td></tr>
+            <tr><td><code class="inline">models/{name}:cache</code> / <code class="inline">models:export</code></td><td><code class="inline">{"strategy":"SharedFilesystem"}</code></td><td class="soft">${zh ? '触发 ModelCache 预热，或将 PVC 文件导出为 ModelHub OCI 制品。' : 'Triggers ModelCache warmup, or exports PVC files as ModelHub OCI artifacts.'}</td></tr>
+            <tr><td><code class="inline">traintasks/{name}:stop</code></td><td><code class="inline">{}</code></td><td class="soft">${zh ? '暂停/停止训练任务并保留数据卷。' : 'Suspends the TrainTask while preserving volumes.'}</td></tr>
+            <tr><td><code class="inline">inferenceservices/{name}:scale|:rollout</code></td><td><code class="inline">{"replicas":2} / {"strategy":"Canary","canaryWeight":20}</code></td><td class="soft">${zh ? '调整副本数，或推进 Canary / RL RolloutChannel 发布。' : 'Scales replicas, or advances a Canary / RL RolloutChannel.'}</td></tr>
+            <tr><td><code class="inline">workspaces</code> POST</td><td><code class="inline">{"name":"team-a","namespace":"team-a"}</code></td><td class="soft">${zh ? '集群管理员创建/更新 Workspace；未安装 workspace 算子时自动退化为原生 Namespace（可选 ResourceQuota）。' : 'Cluster-admin creates/updates a Workspace; without the workspace operator it degrades to native Namespace management (optional ResourceQuota).'}</td></tr>
           </tbody>
         </table>
       </div>
@@ -3328,35 +3662,39 @@ function renderGuide() {
 
     <div class="guide-grid mb-16">
       <div class="card">
-        <div class="card-title">${zh ? '4. 结构化错误码表' : '4. Structured Error Vocabulary'}</div>
+        <div class="card-title">${zh ? '4. 结构化错误码' : '4. Structured Error Vocabulary'}</div>
         <div style="overflow-x:auto">
           <table>
-            <thead><tr><th>Code</th><th>HTTP</th><th>${zh ? '含义与排查建议' : 'Meaning & Hint'}</th></tr></thead>
+            <thead><tr><th>Code</th><th>HTTP</th><th>${zh ? '含义' : 'Meaning'}</th></tr></thead>
             <tbody>
-              <tr><td><code class="inline">UNAUTHENTICATED</code></td><td>401</td><td class="soft">${zh ? '缺少或无效 Bearer Token，请检查 API Key 或上游 JWT。' : 'Missing/invalid token; pass Bearer kp_sk_... or a trusted JWT.'}</td></tr>
-              <tr><td><code class="inline">FORBIDDEN</code></td><td>403</td><td class="soft">${zh ? '资源池或共享卷等物理隔离限制拦截，或 STS 令牌校验拒绝。' : 'Blocked by physical pool/volume workspace isolation or STS scope check.'}</td></tr>
-              <tr><td><code class="inline">WORKSPACE_REQUIRED</code></td><td>400</td><td class="soft">${zh ? '操作单个命名空间级资源时未指定 Workspace。' : 'Specify workspace via path, ?workspace=, or X-Kubeport-Workspace.'}</td></tr>
-              <tr><td><code class="inline">IDEMPOTENCY_CONFLICT</code></td><td>409</td><td class="soft">${zh ? '同一 Idempotency-Key 携带了不同的请求体。' : 'Same Idempotency-Key reused with a different request payload.'}</td></tr>
-              <tr><td><code class="inline">NOT_FOUND / ALREADY_EXISTS</code></td><td>404 / 409</td><td class="soft">${zh ? '资源或集群名称不存在，或同名资源已存在。' : 'Resource missing or conflicting object already exists.'}</td></tr>
+              <tr><td><code class="inline">UNAUTHENTICATED</code></td><td>401</td><td class="soft">${zh ? '缺少或无效的 Bearer 凭证。' : 'Missing or invalid Bearer credential.'}</td></tr>
+              <tr><td><code class="inline">FORBIDDEN</code></td><td>403</td><td class="soft">${zh ? '凭证无目标命名空间权限。' : 'Credential is not authorized for the target namespace.'}</td></tr>
+              <tr><td><code class="inline">CAPABILITY_DISABLED</code></td><td>501</td><td class="soft">${zh ? '该领域对应的算子模块未安装；退化模式下部分能力仍可用。' : 'The operator module backing this domain is not installed; some features still degrade gracefully.'}</td></tr>
+              <tr><td><code class="inline">IDEMPOTENCY_CONFLICT</code></td><td>409</td><td class="soft">${zh ? '同一 Idempotency-Key 携带了不同请求体。' : 'Same Idempotency-Key reused with a different body.'}</td></tr>
+              <tr><td><code class="inline">VOLUME_IN_USE</code> / <code class="inline">CONFLICT</code></td><td>409</td><td class="soft">${zh ? '卷仍被挂载，或资源状态冲突。' : 'Volume is still mounted, or the resource is in a conflicting state.'}</td></tr>
+              <tr><td><code class="inline">NOT_FOUND</code> / <code class="inline">ALREADY_EXISTS</code></td><td>404 / 409</td><td class="soft">${zh ? '资源或路由不存在；或同名对象已存在。' : 'Resource or route does not exist; or an object with that name already exists.'}</td></tr>
+              <tr><td><code class="inline">BAD_REQUEST</code> / <code class="inline">INVALID</code></td><td>400</td><td class="soft">${zh ? '请求体或参数校验失败。' : 'Request body or parameter validation failed.'}</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-title">${zh ? '5. 常用 curl 调用示例' : '5. Quick curl Recipes'}</div>
-        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '查询可启动库存与开发机列表' : 'Inventory & DevBoxes'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r1').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <div class="card-title">${zh ? '5. curl 快速示例' : '5. Quick curl Recipes'}</div>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '版本、概览与能力矩阵' : 'Version, overview & capabilities'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r1').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r1" class="mb-12">${esc(recipe1)}</pre>
-        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '幂等创建 DevBox' : 'Idempotent DevBox Create'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r2').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '幂等创建 DevBox（扁平 DTO，无 spec 嵌套）' : 'Idempotent DevBox create (flat DTO, no spec nesting)'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r2').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r2" class="mb-12">${esc(recipe2)}</pre>
-        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '签发数据面短效 STS JWT' : 'Mint Data-Plane STS JWT'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r3').textContent, this)">${tr('Copy', '复制')}</button></div>
-        <pre id="g-r3">${esc(recipe3)}</pre>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '流式拉取日志' : 'Stream logs'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r3').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <pre id="g-r3" class="mb-12">${esc(recipe3)}</pre>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? 'kpctl 与 Agent 机器模式' : 'kpctl & agent machine mode'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r4').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <pre id="g-r4">${esc(recipe4)}</pre>
       </div>
     </div>
 
     <div class="card">
       <div class="row between mb-8">
-        <span class="card-title" style="margin:0">${zh ? '6. 本地双层热加载开发指南 (Go + HTML)' : '6. Local Hot-Reload Dev Workflow (Go + HTML)'}</span>
+        <span class="card-title" style="margin:0">${zh ? '6. 本地双层热加载开发 (Go + HTML)' : '6. Local Hot-Reload Dev Workflow (Go + HTML)'}</span>
         <button type="button" class="xs" onclick="copyText(document.getElementById('g-dev').textContent, this)">${tr('Copy', '复制')}</button>
       </div>
       <div class="soft mb-8" style="font-size:12.5px">
@@ -3413,6 +3751,12 @@ function initInitialTab() {
 }
 
 /* Delegated UI actions */
+document.addEventListener('input', e => {
+  if (e.target && e.target.closest && e.target.closest('#ep-subtab-body')) captureDraft();
+});
+document.addEventListener('change', e => {
+  if (e.target && e.target.closest && e.target.closest('#ep-subtab-body')) captureDraft();
+});
 document.addEventListener('click', e => {
   const cmdItem = e.target.closest('[data-cmd-idx]');
   if (cmdItem) { runCmdItem(Number(cmdItem.getAttribute('data-cmd-idx'))); return; }
@@ -3439,8 +3783,16 @@ document.addEventListener('click', e => {
   }
   const copyBtn = e.target.closest('[data-copy-text]');
   if (copyBtn) { copyText(copyBtn.getAttribute('data-copy-text'), copyBtn); return; }
-  const actBtn = e.target.closest('[data-act-idx]');
-  if (actBtn) { pickActionChip(Number(actBtn.getAttribute('data-act-idx')), actBtn.getAttribute('data-act-name')); return; }
+  const domainBtn = e.target.closest('[data-domain-action]');
+  if (domainBtn) {
+    openDomainAction(domainBtn.getAttribute('data-domain-tag'), domainBtn.getAttribute('data-domain-action'), domainBtn.getAttribute('data-domain-name'));
+    return;
+  }
+  const schemaBtn = e.target.closest('[data-schema-key]');
+  if (schemaBtn) {
+    toggleSchemaNode(schemaBtn.getAttribute('data-schema-key'), schemaBtn.getAttribute('data-schema-open') === '1', schemaBtn.getAttribute('data-schema-scope'));
+    return;
+  }
   const inspBtn = e.target.closest('[data-inspect-name]');
   if (inspBtn) { inspectKindItem(inspBtn.getAttribute('data-inspect-name')); }
 });

@@ -145,6 +145,11 @@ func structSchema(t reflect.Type, defs map[string]any, seen map[reflect.Type]boo
 			required = append(required, fieldName)
 		}
 		prop := collectSchema(f.Type, defs, seen)
+		if d := describeField(t.Name(), f.Name); d != "" {
+			if _, has := prop["description"]; !has {
+				prop["description"] = d
+			}
+		}
 		if enumRaw := strings.TrimSpace(f.Tag.Get("enum")); enumRaw != "" {
 			if _, isRef := prop["$ref"]; !isRef {
 				prop["enum"] = strings.Split(enumRaw, ",")
@@ -161,4 +166,154 @@ func structSchema(t reflect.Type, defs map[string]any, seen map[reflect.Type]boo
 		out["required"] = required
 	}
 	return out
+}
+
+// commonFieldDescriptions documents fields whose meaning is the same across
+// every DTO. Type-scoped entries in fieldDescriptions win over these.
+var commonFieldDescriptions = map[string]string{
+	"name":           "Resource name (DNS-1123 label, unique within the namespace).",
+	"namespace":      "Target Kubernetes namespace.",
+	"displayName":    "Human-friendly display name.",
+	"image":          "Container image reference.",
+	"instanceType":   "Compute flavor from /v1/instancetypes; omit when resources are set explicitly.",
+	"resourcePool":   "Physical resource pool constraint.",
+	"resources":      "Explicit CPU/memory/GPU request when instanceType is omitted.",
+	"preemptible":    "Allow preemption by higher-priority workloads.",
+	"volumes":        "Namespace PVC mounts bound into the workload.",
+	"modelMounts":    "ModelCache artifacts mounted into the workload.",
+	"env":            "Container environment variables.",
+	"command":        "Container entrypoint command.",
+	"args":           "Container entrypoint arguments.",
+	"queueName":      "Kueue LocalQueue used for admission.",
+	"externalLabels": "Additional labels projected onto the composed Kubernetes objects.",
+	"phase":          "Observed lifecycle phase.",
+	"message":        "Human-readable status detail.",
+	"conditions":     "Kubernetes-style status conditions.",
+	"createdAt":      "RFC3339 creation timestamp.",
+	"size":           "Storage request, such as 100Gi.",
+	"storageClass":   "StorageClass for the backing PVC.",
+	"replicas":       "Desired replica count.",
+	"workers":        "Distributed worker count.",
+}
+
+// fieldDescriptions maps "Type.Field" to a precise field description. Only
+// fields whose semantics are not obvious need an entry.
+var fieldDescriptions = map[string]string{
+	"WorkspaceCreateRequest.sharedVolume":   "Default shared volume created with the workspace.",
+	"WorkspaceCreateRequest.trashRetention": "How long trashed volumes are retained before purge.",
+	"WorkspaceCreateRequest.deletionPolicy": "Keep or delete namespace data when the workspace is deleted.",
+	"WorkspaceCreateRequest.maxPods":        "ResourceQuota cap on pods in the workspace namespace.",
+	"WorkspaceCreateRequest.maxStorageGiB":  "ResourceQuota cap on storage requests in GiB.",
+	"WorkspaceView.clusterQueue":            "Kueue ClusterQueue backing this workspace.",
+	"WorkspaceView.localQueue":              "Kueue LocalQueue created in the workspace namespace.",
+	"WorkspaceView.sharedVolume":            "Name of the workspace's default shared volume.",
+	"WorkspaceView.allocatedGPUs":           "GPU allocation per resource pool.",
+
+	"InstanceTypeView.cpu":              "CPU request per replica.",
+	"InstanceTypeView.memory":           "Memory request per replica.",
+	"InstanceTypeView.gpus":             "GPUs per replica.",
+	"InstanceTypeView.gpuModel":         "GPU model name.",
+	"InstanceTypeView.rdma":             "Whether the flavor provides RDMA networking.",
+	"InstanceTypeView.schedulableCount": "Real-time number of slots that can start now.",
+
+	"VolumeCreateRequest.accessMode":         "PVC access mode.",
+	"VolumeCreateRequest.exposeInFileServer": "Mount the volume into the namespace FileServer.",
+	"VolumeView.state":                       "active, trashed, or purged.",
+	"VolumeView.mountedBy":                   "Workloads currently mounting this volume.",
+	"VolumeView.trashedAt":                   "When the volume was moved to the recycle bin.",
+	"VolumeView.purgeAfter":                  "When VolTrash will permanently delete the volume.",
+
+	"FileSessionRequest.scope":        "Granted FileServer scope.",
+	"FileSessionRequest.ttlSeconds":   "Requested session lifetime in seconds.",
+	"FileSessionResponse.url":         "FileServer WebDAV endpoint.",
+	"FileSessionResponse.accessToken": "Short-lived Ed25519 STS JWT for WebDAV.",
+	"FileSessionResponse.mounts":      "Volumes exposed at this endpoint.",
+
+	"DevBoxCreateRequest.rootDiskSize":        "Persistent root disk size.",
+	"DevBoxCreateRequest.persistWorkspace":    "Keep the workspace disk when the DevBox stops.",
+	"DevBoxCreateRequest.ssh":                 "SSH access and SSHRoute projection settings.",
+	"DevBoxCreateRequest.ports":               "HTTP/gRPC ports exposed through the northbound route.",
+	"DevBoxCreateRequest.idleShutdownMinutes": "Stop the DevBox after this many idle minutes.",
+	"DevBoxCreateRequest.maxRuntimeHours":     "Maximum running hours before automatic stop.",
+	"DevBoxResizeRequest.resources":           "Explicit resources replacing the InstanceType.",
+	"DevBoxCommitRequest.repository":          "Target OCI repository for the snapshot.",
+	"DevBoxCommitRequest.tag":                 "Snapshot tag.",
+	"DevBoxCommitRequest.prewarm":             "Prewarm the snapshot on all feasible nodes.",
+	"DevBoxView.powerState":                   "Requested power state such as Running or Stopped.",
+	"DevBoxView.startingStep":                 "Current startup stage while the pod initializes.",
+	"DevBoxView.podName":                      "Owned Pod name used by :logs and :exec.",
+	"DevBoxView.sshCommand":                   "Ready-to-run SSH command for this DevBox.",
+	"DevBoxView.endpoints":                    "Published northbound URLs.",
+
+	"ImageBuildCreateRequest.outputImage":          "Fully qualified output image reference.",
+	"ImageBuildCreateRequest.credentialsSecretRef": "Registry credential secret reference.",
+	"ImageBuildCreateRequest.git":                  "Git source used by BuildKit.",
+	"ImageBuildCreateRequest.prewarm":              "Prewarm the built image on nodes.",
+	"ImageBuildView.digest":                        "Built image digest.",
+	"ImageBuildView.images":                        "All image references produced by the build.",
+
+	"ModelView.repository":               "OCI repository holding the artifact.",
+	"ModelView.versionTag":               "Artifact version tag.",
+	"ModelView.artifactType":             "FullWeight, LoRAAdapter, or DraftModel.",
+	"ModelView.cacheState":               "ModelCache warmup state as seen by workloads.",
+	"ModelView.mountSpec":                "Resolved zero-copy mount location.",
+	"ModelRegisterRequest.ociDigest":     "Immutable OCI digest of the published artifact.",
+	"ModelExportRequest.sourceVolume":    "PVC volume whose files are exported.",
+	"ModelExportRequest.includePatterns": "Glob patterns of files to include.",
+	"ModelExportRequest.excludePatterns": "Glob patterns of files to skip.",
+	"ModelCacheRequest.strategy":         "Cache storage strategy.",
+	"ModelCacheRequest.enableP2P":        "Enable peer-to-peer cache distribution.",
+
+	"TrainTaskCreateRequest.workers":                 "Number of distributed workers.",
+	"TrainTaskCreateRequest.maxRetries":              "Maximum retries after failure.",
+	"TrainTaskCreateRequest.maxPreemptions":          "Maximum preemptions before the task fails.",
+	"TrainTaskCreateRequest.maxRuntimeSeconds":       "Wall-clock runtime cap.",
+	"TrainTaskCreateRequest.queueTimeoutSeconds":     "Maximum time waiting in the Kueue queue.",
+	"TrainTaskCreateRequest.autoRestart":             "Restart the task automatically after failure.",
+	"TrainTaskCreateRequest.ttlSecondsAfterFinished": "Garbage-collect the finished task after this delay.",
+	"TrainTaskView.desiredState":                     "Requested power state such as Running or Stopped.",
+	"TrainTaskView.restartCount":                     "Number of restarts observed.",
+	"TrainTaskGroupCreateRequest.maxParallelism":     "Maximum trials running at once.",
+	"TrainTaskGroupCreateRequest.template":           "TrainTask template applied to every trial.",
+	"TrainTaskGroupCreateRequest.sweep":              "Hyperparameter search definition.",
+	"TrainTaskGroupView.trials":                      "Child trials and their phases.",
+	"BenchmarkCreateRequest.preset":                  "Preset benchmark definition.",
+	"BenchmarkCreateRequest.workerCounts":            "Worker-count sweep points.",
+	"BenchmarkView.bestMetric":                       "Best observed metric per key.",
+
+	"InferenceCreateRequest.engine":               "Serving engine such as vllm or sglang.",
+	"InferenceCreateRequest.replicas":             "Initial replica count.",
+	"InferenceCreateRequest.tensorParallelSize":   "Tensor-parallel degree.",
+	"InferenceCreateRequest.pipelineParallelSize": "Pipeline-parallel degree.",
+	"InferenceCreateRequest.topologyMode":         "Placement topology for the inference workers.",
+	"InferenceCreateRequest.autoscaling":          "KEDA autoscaling policy.",
+	"InferenceCreateRequest.route":                "Projected ModelRoute settings.",
+	"InferenceCreateRequest.rateLimit":            "Projected TokenRateLimitPolicy settings.",
+	"InferenceCreateRequest.loraAdapters":         "Projected LoRABinding adapters.",
+	"InferenceView.url":                           "Public inference endpoint URL.",
+	"InferenceView.desiredReplicas":               "Requested replica count.",
+	"InferenceView.readyReplicas":                 "Replicas currently ready to serve.",
+	"InferenceView.eppServiceEndpoint":            "Endpoint picker service endpoint.",
+	"InferenceScaleRequest.replicas":              "Target replica count.",
+	"InferenceRolloutRequest.strategy":            "Rollout strategy.",
+	"InferenceRolloutRequest.canaryWeight":        "Canary traffic percentage.",
+
+	"UsageQueryResponse.groupBy":          "Bucket dimension: workload, kind, or instanceType.",
+	"UsageQueryResponse.totals":           "Aggregated metrics over the window.",
+	"UsageBucket.metrics":                 "Metrics for this bucket.",
+	"DiagnoseResponse.queue":              "Kueue admission diagnosis.",
+	"DiagnoseResponse.pods":               "Owned pods and container state.",
+	"DiagnoseResponse.events":             "Recent Warning events on the workload tree.",
+	"DiagnoseResponse.hints":              "Suggested remediation steps.",
+	"PodDiagnosis.containers":             "Container-level state and crash logs.",
+	"ContainerDiagnosis.previousCrashLog": "Tail of the previous container instance's logs.",
+}
+
+// describeField returns the description for a struct field, preferring the
+// type-scoped entry and falling back to the shared one.
+func describeField(typeName, fieldName string) string {
+	if d, ok := fieldDescriptions[typeName+"."+fieldName]; ok {
+		return d
+	}
+	return commonFieldDescriptions[fieldName]
 }

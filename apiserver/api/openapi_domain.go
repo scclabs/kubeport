@@ -27,14 +27,15 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		"get": operation("Workspaces", "List Workspaces", nil, map[string]any{"200": jsonResponse("Workspaces.", listSchemaRef("WorkspaceView"))}),
 		"post": operationWithDescAndExample("Workspaces", "Create or update Workspace", "Provision Workspace CR and LocalQueue.",
 			"Cluster-admin operation that creates/updates a Workspace CR and initializes FileServer/default. "+
-				"When the workspace operator is disabled, the gateway degrades to managing native Namespaces (plus an optional ResourceQuota).",
+				"When the workspace operator is disabled, the gateway degrades to managing native Namespaces (plus an optional ResourceQuota). "+
+				"This collection is also the single source for the console's namespace picker.",
 			[]any{idempotencyKeyParam()},
 			jsonRequestBody("#/components/schemas/WorkspaceCreateRequest", map[string]any{"name": "team-a", "displayName": "Team A"}),
-			map[string]any{"201": jsonResponse("Workspace.", map[string]any{"$ref": "#/components/schemas/WorkspaceView"})}),
+			map[string]any{"201": jsonResponse("Workspace.", schemaRef("WorkspaceView"))}),
 	}
 	paths["/v1/workspaces/{name}"] = map[string]any{
-		"get":    operation("Workspaces", "Get Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Workspace.", map[string]any{"$ref": "#/components/schemas/WorkspaceView"})}),
-		"delete": operation("Workspaces", "Delete Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"})}),
+		"get":    operation("Workspaces", "Get Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Workspace.", schemaRef("WorkspaceView"))}),
+		"delete": operation("Workspaces", "Delete Workspace", []any{nameParam()}, map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))}),
 	}
 	paths["/v1/instancetypes"] = map[string]any{
 		"get": operation("InstanceTypes", "List all InstanceTypes", nil, map[string]any{"200": jsonResponse("InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
@@ -61,9 +62,9 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}"] = map[string]any{
 		"get": operation("Volumes", "Get Volume details", []any{namespacePathParam(), nameParam()},
-			map[string]any{"200": jsonResponse("Volume details.", map[string]any{"$ref": "#/components/schemas/VolumeView"})}),
+			map[string]any{"200": jsonResponse("Volume details.", schemaRef("VolumeView"))}),
 		"delete": operation("Volumes", "Soft-trash or purge Volume", []any{namespacePathParam(), nameParam(), queryParam("purge", "permanently delete immediately when true")},
-			map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"})}),
+			map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}:restore"] = map[string]any{
 		"post": operation("Volumes", "Restore trashed Volume and remount FileServer", []any{namespacePathParam(), nameParam()},
@@ -133,9 +134,9 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	}
 	paths["/v1/namespaces/{namespace}/models/{name}"] = map[string]any{
 		"get": operation("Models", "Get Model or ModelExport status", []any{namespacePathParam(), nameParam()},
-			map[string]any{"200": jsonResponse("Model view.", map[string]any{"$ref": "#/components/schemas/ModelView"})}),
+			map[string]any{"200": jsonResponse("Model view.", schemaRef("ModelView"))}),
 		"delete": operation("Models", "Delete ModelCache or ModelExport", []any{namespacePathParam(), nameParam()},
-			map[string]any{"200": jsonResponse("Deleted.", map[string]any{"type": "object"})}),
+			map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/models/{name}:cache"] = map[string]any{
 		"post": operationWithDescAndExample("Models", "Prewarm ModelCache", "Trigger cluster ModelCache warmup.", "",
@@ -200,19 +201,19 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	}
 
 	*tags = append(*tags,
-		map[string]any{"name": "Capabilities", "description": "Cluster operator module matrix & defaults"},
-		map[string]any{"name": "Workspaces", "description": "Composed Workspace provisioning & catalog"},
-		map[string]any{"name": "InstanceTypes", "description": "Compute flavors & live node schedulable slots"},
-		map[string]any{"name": "SSHKeys", "description": "Per-user namespace SSH public key preferences"},
-		map[string]any{"name": "Volumes", "description": "PVC + FileServer auto-mount + VolTrash recycle bin"},
-		map[string]any{"name": "DevBoxes", "description": "Composed interactive DevBox orchestration"},
-		map[string]any{"name": "ImageBuilds", "description": "In-cluster BuildKit image builds & prewarming"},
-		map[string]any{"name": "Models", "description": "ModelArtifact registration, ModelCache warmup & ModelExport"},
-		map[string]any{"name": "TrainTasks", "description": "Distributed TrainTask composition"},
-		map[string]any{"name": "TrainTaskGroups", "description": "Hyperparameter sweeps & TrainTask groups"},
-		map[string]any{"name": "Benchmarks", "description": "Cluster NCCL & storage benchmarks"},
-		map[string]any{"name": "InferenceServices", "description": "5-in-1 MaaS inference orchestration"},
-		map[string]any{"name": "Usage", "description": "Namespace metering aggregation"},
+		domainTag("Capabilities", "Cluster operator module matrix & defaults", "capabilities", "Cluster-scoped", "Capabilities", "", "", "kpctl capabilities", "", nil, ""),
+		domainTag("Workspaces", "Composed Workspace provisioning & catalog", "workspaces", "Cluster-scoped", "Workspace", "WorkspaceView", "WorkspaceCreateRequest", "", "workspaces", nil, "/v1/workspaces"),
+		domainTag("InstanceTypes", "Compute flavors & live node schedulable slots", "instancetypes", "Cluster-scoped", "InstanceType", "InstanceTypeView", "", "kpctl types", "instanceTypes", nil, "/v1/namespaces/{namespace}/instancetypes"),
+		domainTag("SSHKeys", "Per-user namespace SSH public key preferences", "ssh-keys", "Namespaced", "SSHKeys", "SSHKeysView", "SSHKeysUpdateRequest", "kpctl devbox ssh-keys", "", nil, "/v1/namespaces/{namespace}/ssh-keys"),
+		domainTag("Volumes", "PVC + FileServer auto-mount + VolTrash recycle bin", "volumes", "Namespaced", "Volume", "VolumeView", "VolumeCreateRequest", "kpctl volume", "volumes", nil, "/v1/namespaces/{namespace}/volumes"),
+		domainTag("DevBoxes", "Composed interactive DevBox orchestration", "devboxes", "Namespaced", "DevBox", "DevBoxView", "DevBoxCreateRequest", "kpctl devbox", "devboxes", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/devboxes"),
+		domainTag("ImageBuilds", "In-cluster BuildKit image builds & prewarming", "imagebuilds", "Namespaced", "ImageBuild", "ImageBuildView", "ImageBuildCreateRequest", "kpctl image", "imageBuilds", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/imagebuilds"),
+		domainTag("Models", "ModelArtifact registration, ModelCache warmup & ModelExport", "models", "Namespaced", "Model", "ModelView", "ModelRegisterRequest", "kpctl model", "models", nil, "/v1/namespaces/{namespace}/models"),
+		domainTag("TrainTasks", "Distributed TrainTask composition", "traintasks", "Namespaced", "TrainTask", "TrainTaskView", "TrainTaskCreateRequest", "kpctl train", "trainTasks", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/traintasks"),
+		domainTag("TrainTaskGroups", "Hyperparameter sweeps & TrainTask groups", "traintaskgroups", "Namespaced", "TrainTaskGroup", "TrainTaskGroupView", "TrainTaskGroupCreateRequest", "kpctl train group", "trainTaskGroups", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/traintaskgroups"),
+		domainTag("Benchmarks", "Cluster NCCL & storage benchmarks", "benchmarks", "Namespaced", "BenchmarkSuite", "BenchmarkView", "BenchmarkCreateRequest", "kpctl train benchmark", "benchmarks", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/benchmarks"),
+		domainTag("InferenceServices", "5-in-1 MaaS inference orchestration", "inferenceservices", "Namespaced", "InferenceService", "InferenceView", "InferenceCreateRequest", "kpctl infer", "inferences", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/inferenceservices"),
+		domainTag("Usage", "Namespace metering aggregation", "usage", "Namespaced", "Usage", "UsageQueryResponse", "", "kpctl usage", "usage", nil, "/v1/namespaces/{namespace}/usage"),
 	)
 
 	*xTagGroups = append(*xTagGroups,
@@ -246,7 +247,7 @@ func mergeDomainItemOps(paths map[string]any, basePath, tag, kindName, reqSchema
 			"404": errorResponse("Not found."),
 		})
 	item["delete"] = operation(tag, "Delete "+kindName, []any{namespacePathParam(), nameParam()},
-		map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"})})
+		map[string]any{"200": jsonResponse("Deletion status.", schemaRef("DeletionResponse"))})
 }
 
 func addDiagnosePath(paths map[string]any, basePath, tag string) {
@@ -258,20 +259,62 @@ func addDiagnosePath(paths map[string]any, basePath, tag string) {
 
 func addLogsExecPaths(paths map[string]any, basePath, tag, kindName string) {
 	paths[basePath+"/{name}:logs"] = map[string]any{
-		"get": operation(tag, "Stream "+kindName+" logs", append([]any{namespacePathParam(), nameParam()},
-			queryParam("pod", "target pod name override"),
-			queryParam("container", "container name"),
-			queryParam("rank", "worker rank for multi-pod workloads"),
-			queryParam("replica", "replica index"),
-			queryParam("tailLines", "trailing lines (default 200)"),
-			queryParam("follow", "stream live logs when true"),
-		), map[string]any{"200": map[string]any{"description": "Plain-text log stream"}}),
+		"get": operation(tag, "Stream "+kindName+" logs",
+			[]any{namespacePathParam(), nameParam(),
+				queryParam("pod", "target pod name override"),
+				queryParam("container", "container name"),
+				queryParam("role", "worker role for multi-pod workloads"),
+				queryParam("rank", "worker rank for multi-pod workloads"),
+				queryParam("replica", "replica index"),
+				queryParam("tailLines", "trailing lines (default 200)"),
+				queryParam("follow", "stream live logs when true"),
+				queryParam("previous", "read the previous terminated container instance when true"),
+			}, map[string]any{
+				"200": map[string]any{
+					"description": "Plain-text log stream. Response headers X-Kubeport-Pod and X-Kubeport-Container identify the resolved pod.",
+					"content":     map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}},
+				},
+			}),
 	}
 	paths[basePath+"/{name}:exec"] = map[string]any{
 		"post": operationWithDescAndExample(tag, "Exec command in "+kindName, "Run one non-interactive command in a workload pod.",
-			"Resolves the owning pod (optionally by pod/rank/replica) and runs the command in its container.",
+			"Resolves the owning pod (optionally by pod/role/rank/replica) and runs the command in its container.",
 			[]any{namespacePathParam(), nameParam()},
 			jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"uname", "-a"}}),
-			map[string]any{"200": jsonResponse("Stdout, stderr, exitCode.", map[string]any{"type": "object"})}),
+			map[string]any{"200": jsonResponse("Exec result.", schemaRef("ExecResponse"))}),
 	}
+}
+
+// domainTag builds one OpenAPI tag with the structured metadata the Inspector
+// uses to drive its domain resource browser, capability badges and CLI
+// snippets. These extensions are part of the published contract: any client
+// can discover a domain's collection path, DTO schemas, backing capability
+// feature, supported workload actions and CLI verb without hardcoding them.
+func domainTag(name, description, plural, scope, kind, viewSchema, createSchema, cli, feature string, actions []string, collectionPath string) map[string]any {
+	t := map[string]any{
+		"name":        name,
+		"description": description,
+		"x-plural":    plural,
+		"x-scope":     scope,
+		"x-kind":      kind,
+	}
+	if viewSchema != "" {
+		t["x-viewSchema"] = viewSchema
+	}
+	if createSchema != "" {
+		t["x-createSchema"] = createSchema
+	}
+	if cli != "" {
+		t["x-cli"] = cli
+	}
+	if feature != "" {
+		t["x-feature"] = feature
+	}
+	if len(actions) > 0 {
+		t["x-actions"] = actions
+	}
+	if collectionPath != "" {
+		t["x-collectionPath"] = collectionPath
+	}
+	return t
 }

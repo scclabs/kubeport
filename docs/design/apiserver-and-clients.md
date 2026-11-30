@@ -11,7 +11,7 @@
 - **HTTP 路由骨架（`apiserver/server/server.go`、`apiserver/http_table.go`）**：
   - `/healthz`、`/readyz`、`/.well-known/jwks.json`、`/v1/version`、`/v1/capabilities`、`/v1/whoami`、`/v1/openapi.json`
   - `/v1/workspaces[/{name}]`、`/v1/instancetypes[/{name}]`
-  - `/v1/namespaces/{namespace}/{ssh-keys|volumes|devboxes|imagebuilds|models|traintasks|traintaskgroups|benchmarks|inferenceservices|usage}` 及其操作端点（`/v1/workspaces/{workspace}/...` 三段及以上兼容映射）
+  - `/v1/namespaces/{namespace}/{volumes|devboxes|imagebuilds|models|traintasks|traintaskgroups|benchmarks|inferenceservices|usage}` 及其操作端点（`/v1/workspaces/{workspace}/...` 三段及以上兼容映射）
   - `/v1/sts/token`、`/v1/auth/verify`；未知路径返回结构化 `404 NOT_FOUND`
 
 ## `kpctl` 与 MCP（`cli/`）

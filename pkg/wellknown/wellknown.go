@@ -88,7 +88,6 @@ const (
 
 	// Namespace-scoped singleton resource names.
 	ManagedFileServerName = "default"
-	UserSSHKeysConfigMap  = "kubeport-ssh-keys"
 	DefaultSystemNS       = "kubeport-system"
 	WorkspacePlatformCM   = "workspace-platform"
 	FileServerConfigCM    = "kp-fileserver-config"

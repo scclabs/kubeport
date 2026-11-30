@@ -17,7 +17,7 @@ kpctl volume trash datasets          # 软删进入回收站
 kpctl volume restore datasets        # 从回收站恢复并重新挂载
 
 # 3. 交互式 DevBox 开发机（支持 GPU->CPU 无残留降配与 SSH）
-kpctl devbox ssh-keys set "ssh-ed25519 AAAA... dev@workstation"
+#    默认自动读取本机 ~/.ssh/id_{ed25519,ecdsa,rsa}.pub；也可用 --ssh-key 显式指定
 kpctl devbox create pt-dev --image pytorch:25.08 --instance-type gpu-5090-rdma-1x --volume datasets:/data
 kpctl devbox ssh pt-dev
 kpctl devbox resize pt-dev --instance-type cpu-16c61g

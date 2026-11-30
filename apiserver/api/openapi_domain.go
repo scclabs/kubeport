@@ -44,14 +44,6 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		"get": operation("InstanceTypes", "List namespace-available InstanceTypes with real-time slot counts", []any{namespacePathParam()},
 			map[string]any{"200": jsonResponse("Available InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
 	}
-	paths["/v1/namespaces/{namespace}/ssh-keys"] = map[string]any{
-		"get": operation("SSHKeys", "Get caller's default SSH keys", []any{namespacePathParam()},
-			map[string]any{"200": jsonResponse("SSH keys.", map[string]any{"$ref": "#/components/schemas/SSHKeysView"})}),
-		"put": operationWithDescAndExample("SSHKeys", "Save caller's default SSH keys", "Validate and persist SSH public keys in namespace.", "",
-			[]any{namespacePathParam()},
-			jsonRequestBody("#/components/schemas/SSHKeysUpdateRequest", map[string]any{"keys": []string{"ssh-ed25519 AAAA..."}}),
-			map[string]any{"200": jsonResponse("Saved SSH keys.", map[string]any{"$ref": "#/components/schemas/SSHKeysView"})}),
-	}
 	paths["/v1/namespaces/{namespace}/volumes"] = map[string]any{
 		"get": operation("Volumes", "List namespace data Volumes", []any{namespacePathParam(), queryParam("state", "active (default) | trashed | all")},
 			map[string]any{"200": jsonResponse("Volumes.", listSchemaRef("VolumeView"))}),
@@ -204,7 +196,6 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		domainTag("Capabilities", "Cluster operator module matrix & defaults", "capabilities", "Cluster-scoped", "Capabilities", "", "", "kpctl capabilities", "", nil, ""),
 		domainTag("Workspaces", "Composed Workspace provisioning & catalog", "workspaces", "Cluster-scoped", "Workspace", "WorkspaceView", "WorkspaceCreateRequest", "", "workspaces", nil, "/v1/workspaces"),
 		domainTag("InstanceTypes", "Compute flavors & live node schedulable slots", "instancetypes", "Cluster-scoped", "InstanceType", "InstanceTypeView", "", "kpctl types", "instanceTypes", nil, "/v1/namespaces/{namespace}/instancetypes"),
-		domainTag("SSHKeys", "Per-user namespace SSH public key preferences", "ssh-keys", "Namespaced", "SSHKeys", "SSHKeysView", "SSHKeysUpdateRequest", "kpctl devbox ssh-keys", "", nil, "/v1/namespaces/{namespace}/ssh-keys"),
 		domainTag("Volumes", "PVC + FileServer auto-mount + VolTrash recycle bin", "volumes", "Namespaced", "Volume", "VolumeView", "VolumeCreateRequest", "kpctl volume", "volumes", nil, "/v1/namespaces/{namespace}/volumes"),
 		domainTag("DevBoxes", "Composed interactive DevBox orchestration", "devboxes", "Namespaced", "DevBox", "DevBoxView", "DevBoxCreateRequest", "kpctl devbox", "devboxes", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/devboxes"),
 		domainTag("ImageBuilds", "In-cluster BuildKit image builds & prewarming", "imagebuilds", "Namespaced", "ImageBuild", "ImageBuildView", "ImageBuildCreateRequest", "kpctl image", "imageBuilds", []string{"logs", "exec", "diagnose"}, "/v1/namespaces/{namespace}/imagebuilds"),
@@ -220,7 +211,7 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		map[string]any{
 			"name": "Domain API",
 			"tags": []string{
-				"Capabilities", "Workspaces", "InstanceTypes", "SSHKeys", "Volumes",
+				"Capabilities", "Workspaces", "InstanceTypes", "Volumes",
 				"DevBoxes", "ImageBuilds", "Models", "TrainTasks", "TrainTaskGroups",
 				"Benchmarks", "InferenceServices", "Usage",
 			},

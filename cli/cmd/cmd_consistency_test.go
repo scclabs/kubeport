@@ -187,7 +187,7 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 		}, "volume create"},
 		{func() error {
 			c := NewDevBoxCommand(a)
-			c.SetArgs([]string{"create", "box-1", "--image", "ubuntu:24.04", "--instance-type", "cpu-2c7g"})
+			c.SetArgs([]string{"create", "box-1", "--image", "ubuntu:24.04", "--instance-type", "cpu-2c7g", "--no-default-ssh-keys"})
 			return c.ExecuteContext(t.Context())
 		}, "devbox create"},
 		{func() error {

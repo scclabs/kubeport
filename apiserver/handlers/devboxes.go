@@ -198,21 +198,20 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		return
 	}
 
-	var mergedSSHKeys []string
+	var authorizedKeys []string
 	var sourceCIDRs []string
 	if req.SSH != nil && req.SSH.Enabled {
-		explicitKeys, err := compiler.ValidateAndNormalizeSSHKeys(req.SSH.AuthorizedKeys)
+		keys, err := compiler.ValidateAndNormalizeSSHKeys(req.SSH.AuthorizedKeys)
 		if err != nil {
 			h.writeErr(w, api.BadRequest(err.Error(), ""))
 			return
 		}
-		storedKeys, _ := h.loadUserSSHKeys(r.Context(), ns, sshKeysConfigMapKey(p))
-		mergedSSHKeys = compiler.MergeSSHKeys(explicitKeys, storedKeys)
+		authorizedKeys = keys
 		sourceCIDRs = req.SSH.SourceCIDRs
 	}
 
 	caps := h.deps.Cache.Capabilities(r.Context())
-	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, mergedSSHKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
+	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, resolvedModels, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return

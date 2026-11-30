@@ -67,7 +67,6 @@ type Routes struct {
 	// Product-domain composition REST routes.
 	Workspaces        http.HandlerFunc
 	InstanceTypes     http.HandlerFunc
-	SSHKeys           http.HandlerFunc
 	Volumes           http.HandlerFunc
 	DevBoxes          http.HandlerFunc
 	ImageBuilds       http.HandlerFunc
@@ -210,9 +209,6 @@ func (s *Server) router() http.Handler {
 			if rt.InstanceTypes != nil {
 				r.HandleFunc(prefix+"/instancetypes", rt.InstanceTypes)
 				r.HandleFunc(prefix+"/instancetypes/{name}", rt.InstanceTypes)
-			}
-			if rt.SSHKeys != nil {
-				r.HandleFunc(prefix+"/ssh-keys", rt.SSHKeys)
 			}
 			if rt.Volumes != nil {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)

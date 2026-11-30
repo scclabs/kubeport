@@ -139,20 +139,6 @@ type InstanceTypeView struct {
 	Phase            string   `json:"phase,omitempty"`
 }
 
-// --- SSH Keys ---
-
-// SSHKeysUpdateRequest replaces the authenticated user's default SSH keys in a namespace.
-type SSHKeysUpdateRequest struct {
-	Keys []string `json:"keys"`
-}
-
-// SSHKeysView reports the authenticated user's stored SSH keys in a namespace.
-type SSHKeysView struct {
-	Namespace string   `json:"namespace"`
-	User      string   `json:"user"`
-	Keys      []string `json:"keys"`
-}
-
 // --- Volumes & FileServer ---
 
 // VolumeCreateRequest creates a namespace data PersistentVolumeClaim and syncs FileServer.

@@ -57,7 +57,6 @@ func baseTestRoutes() Routes {
 		NamespaceOverview: okHandler,
 		Workspaces:        okHandler,
 		InstanceTypes:     okHandler,
-		SSHKeys:           okHandler,
 		Volumes:           okHandler,
 		DevBoxes:          okHandler,
 		ImageBuilds:       okHandler,

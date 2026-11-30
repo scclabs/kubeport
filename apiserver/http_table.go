@@ -38,7 +38,6 @@ func (s *Server) Routes() server.Routes {
 
 		Workspaces:        s.handlers.Workspaces,
 		InstanceTypes:     s.handlers.InstanceTypes,
-		SSHKeys:           s.handlers.SSHKeys,
 		Volumes:           s.handlers.VolumesCollection,
 		DevBoxes:          s.handlers.DevBoxesCollection,
 		ImageBuilds:       s.handlers.ImageBuildsCollection,

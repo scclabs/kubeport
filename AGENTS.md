@@ -1,8 +1,8 @@
 # kubeport — 开发与 Agent 指南
 
-`kubeport` 是面向云原生 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排 REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`），以及 CLI/MCP 客户端（`kpctl`）。它在保持**零算子 Go 代码依赖**的同时，通过纯函数领域编译器（`pkg/domain/compiler`）、SharedInformer 缓存、分权 Server-Side Apply、Lease 自愈协调器与 N 跳 Owner 图实现开箱即用编排。对外契约是**唯一、强类型、确定性的 Domain API**：不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply；OpenAPI 3.1 文档完全由 `pkg/domain/v1` DTO 生成，与集群中安装了哪些算子无关。
+`kubeport` 是面向云原生 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排 REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`），以及 CLI/MCP 客户端（`kpctl`）。它在保持**零算子 Go 代码依赖**的同时，通过纯函数领域编译器（`pkg/domain/compiler`）、SharedInformer 缓存、分权 Server-Side Apply、Lease 自愈协调器与 8 跳 Owner 图实现开箱即用编排。对外契约是**唯一、强类型、确定性的 Domain API**：不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply；OpenAPI 3.1 文档完全由 `pkg/domain/v1` DTO 生成，与集群中安装了哪些算子无关。
 
-各独立 Operator 子项目（[`workspace`](https://github.com/scclabs/workspace)、[`devbox`](https://github.com/scclabs/devbox)、[`sshgw`](https://github.com/scclabs/sshgw)、[`fileserver`](https://github.com/scclabs/fileserver)、[`metering`](https://github.com/scclabs/metering)、[`trainjob`](https://github.com/scclabs/trainjob)、[`imgbuild`](https://github.com/scclabs/imgbuild)、[`modelhub`](https://github.com/scclabs/modelhub)、[`infersvc`](https://github.com/scclabs/infersvc)、[`voltrash`](https://github.com/scclabs/voltrash)）在独立仓库中自治维护。完整生态依赖请参阅 [`docs/architecture/ecosystem.md`](./docs/architecture/ecosystem.md)。
+10 个独立 Operator 子项目（`*.scclabs.dev`）在各自仓库自治维护，完整仓库与生态依赖参阅 [`docs/ecosystem.md`](./docs/ecosystem.md)。
 
 Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 
@@ -61,13 +61,11 @@ helm dependency build charts/kubeport && helm lint charts/kubeport && helm templ
 本地热加载开发：
 
 ```bash
-make watch-api  # air 监听 .go/.mod/.sum：Go 变更自动重建；inspector.html 由磁盘直读，浏览器经 /__dev/inspector-meta 轮询自动刷新
-curl -s 127.0.0.1:8080/v1/version   # commit 字段即二进制对应的 git 版本，与 git rev-parse --short HEAD 不一致说明仍在跑旧进程
+make watch-api  # air 监听 .go/.mod/.sum；inspector.html 磁盘直读并经 /__dev/inspector-meta 自动刷新
+curl -s 127.0.0.1:8080/v1/version   # commit 与 git rev-parse --short HEAD 不一致说明仍在跑旧进程
 ```
 
-`.air.apiserver.toml` 通过 `hack/dev-build-apiserver.sh` 构建：注入 `pkg/version` 版本信息，并在 `git pull`/切分支与编译发生竞态时自动重试，避免 air 静默地持续运行半切换源码树产出的旧二进制。
-
-`make watch-api` 优先使用系统中已安装的 `air`（`$AIR` 覆盖 → `PATH` → 常见 Go/Homebrew 安装路径），只有都找不到时才安装固定版本 `$(AIR_VERSION)` 到 `bin/tools/air`；`ensure-air` 还会先创建 `bin/`，因为旧版 air 只对 `tmp_dir` 做非递归 `mkdir`。不能用 `bin/air` 放二进制：那是 air 自己的构建 `tmp_dir`（见 `.air.apiserver.toml`），占用后 air 无法启动。
+`make watch-api` 优先复用已安装的 `air`（`$AIR` → `PATH` → Go/Homebrew 路径），找不到才安装至 `bin/tools/air` 并通过 `hack/dev-build-apiserver.sh` 注入 `pkg/version`（切分支构建竞态自动重试）；`bin/air` 为 air 构建 `tmp_dir`（见 `.air.apiserver.toml`），切勿占用。
 
 ## 核心开发约定
 

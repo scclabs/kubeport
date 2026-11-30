@@ -42,6 +42,9 @@ api:
     enabled: false
   # 可选：覆盖默认块存储类与默认镜像仓库前缀。
   defaultStorageClass: ""
+  # 弃用写端点（迁移到原生 CRD）的 Sunset 日期，YYYY-MM-DD 或 RFC3339；留空不发送
+  # Sunset 头。仅在结构化日志 event=deprecated_write 连续两周为零后再填写。
+  deprecationSunset: ""
   # 共享（ReadWriteMany）存储类；留空时自动选择第一个支持 RWX 的 StorageClass。
   sharedStorageClass: ""
   defaultRegistry: ""

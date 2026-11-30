@@ -1,6 +1,6 @@
 # KubePort REST API 集成参考（`/v1`）
 
-除 `:logs` 流、`/.well-known/jwks.json` 与 `/`、`/docs` Inspector 外，所有接口均返回 JSON，并通过 `Authorization: Bearer <token>` 鉴权。错误统一返回 `{"code","message","hint","retryable"}`。
+除 `:logs` 流、`/.well-known/jwks.json`、`/metrics`（Prometheus 文本）与 `/`、`/docs` Inspector 外，所有接口均返回 JSON，并通过 `Authorization: Bearer <token>` 鉴权。错误统一返回 `{"code","message","hint","retryable"}`。
 
 ## 通用请求约定
 
@@ -18,6 +18,8 @@
 | `GET` | `/v1/whoami` | 查询当前调用方身份、授权命名空间与管理员标记 |
 | `GET` | `/v1/openapi.json` | 由 `pkg/domain/v1` DTO 静态生成的 Domain OpenAPI 3.1 规范 |
 | `GET` | `/v1/overview`、`/v1/namespaces/{namespace}/overview` | 集群与命名空间概览摘要 |
+| `GET` | `/metrics` | Prometheus 文本导出：弃用写入计数、最近命中时间与审计窗口起点（见第 3 节） |
+| `GET` | `/v1/deprecations` | 弃用写入审计报告（JSON，需鉴权，见第 3 节） |
 | `POST` | `/v1/sts/token` | 签发短效 Ed25519 STS JWT（`FileServer` 数据面传输等） |
 | `GET`/`POST` | `/v1/auth/verify` | 供 Gateway API / Ingress 调用的前向鉴权端点 |
 
@@ -43,3 +45,12 @@
 - DevBox 的 rootDisk 采用嵌套 `rootDisk {size, storageClassName, retentionDaysAfterStop}`，与 devbox CRD 对齐；`size`/`storageClassName` 缺省依次取 `api.devbox.defaultRootDiskSize`/`api.devbox.rootDiskStorageClass`、InstanceType 系统盘与集群默认 StorageClass，`retentionDaysAfterStop` 缺省由 CRD 默认值（15 天）决定。`persistWorkspace` 不再暴露，`/workspace` 持久化由 devbox 控制器默认开启。
 - DevBox HTTP 北向仅使用 Gateway API：`access.ports[]` 按 `protocol` 投射 `HTTPRoute`/`GRPCRoute`，由 `api.devbox.http.enabled` 与父 Gateway（`api.devbox.http.parentRef` → `api.gateway.*` → 平台 `gateway.*`）共同决定，URL 协议与端口由 `api.devbox.http.scheme`/`publicHttpsPort` 控制，不再创建 Ingress。读取视图从 `spec.access.ports` 实时合成 `endpoints.ports`，不依赖 devbox `status.endpoints`。
 - DevBox 不提供 `modelMounts` 与 `preemptible`：模型权重、数据集与共享存储统一通过 `volumes` 挂载已有 PVC（`modelMounts` 仅保留给 `TrainTask` 与 `InferenceService`）；抢占语义尚未在调度侧闭环，暂不在 DevBox 请求中暴露；请求体携带这些已移除字段（`rootDiskSize`、`rootDiskStorageClass`、`persistWorkspace`、`modelMounts`、`preemptible`）会返回 `400` 而不是静默丢弃。
+
+## 3. 弃用标记与写入审计
+
+上表部分领域写端点正在迁移到原生 CRD。迁移的收尾判定是「连续两周零写流量」，因此网关同时让**非零**与**为零**可见：
+
+- **响应头**：命中的写请求返回 `Deprecation: true`（RFC 9745）与 `Warning: 299 - "kubeport: this write path is deprecated; use <替代 CRD>"`（RFC 7234）；配置 `--deprecation-sunset`（或环境变量 `KP_APISERVER_DEPRECATION_SUNSET`，接受 `YYYY-MM-DD` 或 RFC3339，纯日期按 UTC 当日 23:59:59 计）后追加 `Sunset: <HTTP-date>`（RFC 8594）。默认不发送 `Sunset`——它是对调用方的承诺，须在零流量窗口观测结束后再开启。
+- **覆盖范围**：`workspaces`、`volumes`、`devboxes`、`imagebuilds`、`models`、`traintasks`、`traintaskgroups`、`benchmarks`、`inferenceservices` 的 `POST`/`PATCH`/`PUT`/`DELETE`。`GET`/`HEAD`/`OPTIONS`、只读族（`instancetypes`、`storageclasses`、`usage`）与永久动作（`:exec`、`:logs`、`:diagnose`、`volumes:file-session`）既不标记也不计数——这些能力在 CRUD 写路径下线后继续保留。
+- **观测口径**：`GET /metrics` 导出 `kubeport_deprecated_write_requests_total{family,method}`、`kubeport_deprecated_write_last_seen_timestamp_seconds{family}` 与 `kubeport_deprecation_window_start_timestamp_seconds`；每个族从启动起即以 0 导出（未命中时 `method="none"`），让看板呈现「无流量」而不是「无序列」。`GET /v1/deprecations` 返回同一份数据的 JSON 报告（每族替换物、计数、首次/最近命中与 `zeroThisRun`）。
+- **持久证据**：两处计数都只覆盖当前进程，重启即归零。两周零流量的持久证据是每条命中写请求输出的结构化日志 `event=deprecated_write`（含 `family`、`method`、`path`、`replacement`、`family_total`），由日志管线留存并审计。

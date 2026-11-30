@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/apiserver"
+	"github.com/scclabs/kubeport/apiserver/deprecation"
 	"github.com/scclabs/kubeport/pkg/version"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
@@ -54,6 +55,7 @@ func main() {
 		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
 		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps and leader-election Leases")
 		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
+		deprecationSunset   = flag.String("deprecation-sunset", envOr("KP_APISERVER_DEPRECATION_SUNSET", ""), "Sunset date (YYYY-MM-DD or RFC3339) advertised on retiring domain write endpoints; empty omits the Sunset header")
 		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
 		sharedStorageClass  = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
 		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
@@ -98,6 +100,12 @@ func main() {
 		}
 	}
 
+	deprecationSunsetTime, sunsetErr := deprecation.ParseSunsetDate(*deprecationSunset)
+	if sunsetErr != nil {
+		log.Error("invalid --deprecation-sunset", "value", *deprecationSunset, "err", sunsetErr)
+		os.Exit(1)
+	}
+
 	s, err := apiserver.New(apiserver.Config{
 		ClusterName:                *clusterName,
 		ClusterDisplayName:         *clusterDisplayName,
@@ -118,6 +126,7 @@ func main() {
 		EnableImpersonation:        *enableImpersonation,
 		SystemNamespace:            *systemNamespace,
 		LeaderElect:                *leaderElect,
+		DeprecationSunset:          deprecationSunsetTime,
 		DefaultStorageClass:        *defaultStorageClass,
 		SharedStorageClass:         *sharedStorageClass,
 		DefaultRegistry:            *defaultRegistry,

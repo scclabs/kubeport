@@ -59,7 +59,7 @@ func NewDevBoxCommand(a *ui.Attributes) *cobra.Command {
 
 func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	var image, instanceType, resourcePool, rootDiskSize, rootDiskSC, cpu, memory string
-	var gpus, idleMinutes int
+	var gpus, idleMinutes, rootDiskRetention int
 	var volumes, envs, sshKeys, ports []string
 	var sshEnabled, noDefaultSSHKeys bool
 
@@ -89,17 +89,24 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 				}
 				portSpecs = append(portSpecs, domainv1.DevBoxPort{Name: pName, Port: pNum, Protocol: "HTTP"})
 			}
+			var rootDisk *domainv1.DevBoxRootDiskSpec
+			if rootDiskSize != "" || rootDiskSC != "" || cmd.Flags().Changed("root-disk-retention-days") {
+				rootDisk = &domainv1.DevBoxRootDiskSpec{Size: rootDiskSize, StorageClassName: rootDiskSC}
+				if cmd.Flags().Changed("root-disk-retention-days") {
+					days := rootDiskRetention
+					rootDisk.RetentionDaysAfterStop = &days
+				}
+			}
 			req := domainv1.DevBoxCreateRequest{
-				Name:                 args[0],
-				Image:                image,
-				InstanceType:         instanceType,
-				ResourcePool:         resourcePool,
-				RootDiskSize:         rootDiskSize,
-				RootDiskStorageClass: rootDiskSC,
-				Volumes:              volSpecs,
-				Env:                  envSpecs,
-				Ports:                portSpecs,
-				IdleShutdownMinutes:  idleMinutes,
+				Name:                args[0],
+				Image:               image,
+				InstanceType:        instanceType,
+				ResourcePool:        resourcePool,
+				RootDisk:            rootDisk,
+				Volumes:             volSpecs,
+				Env:                 envSpecs,
+				Ports:               portSpecs,
+				IdleShutdownMinutes: idleMinutes,
 			}
 			if cpu != "" || memory != "" || gpus > 0 {
 				req.Resources = &domainv1.ResourceSpec{CPU: cpu, Memory: memory, GPUs: gpus}
@@ -126,6 +133,7 @@ func newDevBoxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().IntVar(&gpus, "gpus", 0, "explicit GPU count fallback")
 	c.Flags().StringVar(&rootDiskSize, "root-disk-size", "", "OverlayFS rootDisk size (e.g. 80Gi)")
 	c.Flags().StringVar(&rootDiskSC, "root-disk-sc", "", "rootDisk StorageClass override")
+	c.Flags().IntVar(&rootDiskRetention, "root-disk-retention-days", 0, "release the DevBox after N days stopped (0 keeps it)")
 	c.Flags().StringSliceVar(&volumes, "volume", nil, "volume mount name:/mount/path[:ro]")
 	c.Flags().StringSliceVar(&envs, "env", nil, "environment variable KEY=VALUE")
 	c.Flags().StringSliceVar(&ports, "port", nil, "exposed port name:port")

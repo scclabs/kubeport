@@ -80,3 +80,58 @@ func TestCompileDevBoxAndResizeDropsGPUFields(t *testing.T) {
 		t.Fatalf("expected non-controller ownerRef pointing to pt-dev, got %v", owners)
 	}
 }
+
+func TestCompileDevBoxRootDiskDefaultsAndRetention(t *testing.T) {
+	defaults := &domainv1.PlatformDefaults{
+		StorageClass:               "cluster-default",
+		DevBoxRootDiskStorageClass: "block-nvme",
+		DevBoxDefaultRootDiskSize:  "120Gi",
+	}
+	it := &ParsedInstanceType{Name: "cpu-8c", SystemDiskGiB: 80}
+	days := 7
+
+	bundle, err := CompileDevBox("team-a", &domainv1.DevBoxCreateRequest{
+		Name:     "rd-dev",
+		Image:    "ubuntu:24.04",
+		RootDisk: &domainv1.DevBoxRootDiskSpec{RetentionDaysAfterStop: &days},
+	}, it, nil, nil, defaults, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDisk, _, _ := unstructured.NestedMap(bundle.Core.Object, "spec", "rootDisk")
+	if rootDisk["size"] != "120Gi" {
+		t.Fatalf("rootDisk.size = %v, want the platform default to win over the InstanceType system disk", rootDisk["size"])
+	}
+	if rootDisk["storageClassName"] != "block-nvme" {
+		t.Fatalf("rootDisk.storageClassName = %v, want the DevBox root disk StorageClass", rootDisk["storageClassName"])
+	}
+	if rootDisk["retentionDaysAfterStop"] != int64(7) {
+		t.Fatalf("rootDisk.retentionDaysAfterStop = %v, want 7", rootDisk["retentionDaysAfterStop"])
+	}
+	if _, has := rootDisk["persistWorkspace"]; has {
+		t.Fatalf("kubeport must leave persistWorkspace to the devbox CRD default: %+v", rootDisk)
+	}
+	view := ProjectDevBoxViewWithAccess(bundle.Core, DevBoxViewAccess{})
+	if view.RootDisk == nil || view.RootDisk.Size != "120Gi" || view.RootDisk.StorageClassName != "block-nvme" {
+		t.Fatalf("root disk view = %+v", view.RootDisk)
+	}
+	if view.RootDisk.RetentionDaysAfterStop == nil || *view.RootDisk.RetentionDaysAfterStop != 7 {
+		t.Fatalf("root disk retention view = %+v", view.RootDisk.RetentionDaysAfterStop)
+	}
+
+	explicit, err := CompileDevBox("team-a", &domainv1.DevBoxCreateRequest{
+		Name:     "rd-dev",
+		Image:    "ubuntu:24.04",
+		RootDisk: &domainv1.DevBoxRootDiskSpec{Size: "200Gi", StorageClassName: "block-nvme-hi"},
+	}, it, nil, nil, defaults, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDisk, _, _ = unstructured.NestedMap(explicit.Core.Object, "spec", "rootDisk")
+	if rootDisk["size"] != "200Gi" || rootDisk["storageClassName"] != "block-nvme-hi" {
+		t.Fatalf("explicit root disk ignored: %+v", rootDisk)
+	}
+	if _, has := rootDisk["retentionDaysAfterStop"]; has {
+		t.Fatalf("unset retention must defer to the devbox CRD default: %+v", rootDisk)
+	}
+}

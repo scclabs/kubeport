@@ -430,9 +430,14 @@ func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv
 	if req == nil || len(classes) == 0 {
 		return nil
 	}
-	sc := strings.TrimSpace(req.RootDiskStorageClass)
+	sc := ""
+	size := ""
+	if req.RootDisk != nil {
+		sc = strings.TrimSpace(req.RootDisk.StorageClassName)
+		size = strings.TrimSpace(req.RootDisk.Size)
+	}
 	if sc == "" && defaults != nil {
-		sc = strings.TrimSpace(defaults.StorageClass)
+		sc = firstNonEmptyString(defaults.DevBoxRootDiskStorageClass, defaults.StorageClass)
 	}
 	if sc == "" {
 		return nil
@@ -452,8 +457,8 @@ func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv
 			Hint:    "choose a block StorageClass whose usableFor includes rootdisk",
 		}
 	}
-	if strings.TrimSpace(req.RootDiskSize) != "" {
-		return ValidateVolumeSizeRange(req.RootDiskSize, &class)
+	if size != "" {
+		return ValidateVolumeSizeRange(size, &class)
 	}
 	return nil
 }

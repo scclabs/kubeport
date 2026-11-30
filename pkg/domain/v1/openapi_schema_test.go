@@ -51,9 +51,19 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 		t.Fatalf("unexpected required fields on DevBoxCreateRequest: %v", reqFields)
 	}
 	devboxProps, _ := devboxReq["properties"].(map[string]any)
-	for _, removed := range []string{"preemptible", "modelMounts"} {
+	for _, removed := range []string{"rootDiskSize", "rootDiskStorageClass", "persistWorkspace", "preemptible", "modelMounts"} {
 		if _, ok := devboxProps[removed]; ok {
 			t.Fatalf("DevBoxCreateRequest must not expose removed field %q", removed)
 		}
+	}
+	if _, ok := devboxProps["rootDisk"]; !ok {
+		t.Fatal("DevBoxCreateRequest must expose the nested rootDisk spec")
+	}
+	viewProps, _ := schemas["DevBoxView"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := viewProps["rootDiskPVC"]; ok {
+		t.Fatal("DevBoxView must not flatten rootDiskPVC")
+	}
+	if _, ok := viewProps["rootDisk"]; !ok {
+		t.Fatal("DevBoxView must expose the nested rootDisk view")
 	}
 }

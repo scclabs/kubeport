@@ -251,10 +251,9 @@ var fieldDescriptions = map[string]string{
 	"FileSessionResponse.accessToken": "Short-lived Ed25519 STS JWT for WebDAV.",
 	"FileSessionResponse.mounts":      "Volumes exposed at this endpoint.",
 
-	"DevBoxCreateRequest.rootDiskSize":        "Persistent root disk size.",
-	"DevBoxCreateRequest.persistWorkspace":    "Keep the workspace disk when the DevBox stops.",
+	"DevBoxCreateRequest.rootDisk":            "Overlay root disk size, StorageClass, and post-stop retention.",
 	"DevBoxCreateRequest.ssh":                 "SSH access and SSHRoute projection settings.",
-	"DevBoxCreateRequest.ports":               "HTTP/gRPC ports exposed through the northbound route.",
+	"DevBoxCreateRequest.ports":               "HTTP/gRPC ports projected as Gateway API routes.",
 	"DevBoxCreateRequest.idleShutdownMinutes": "Stop the DevBox after this many idle minutes.",
 	"DevBoxCreateRequest.maxRuntimeHours":     "Maximum running hours before automatic stop.",
 	"DevBoxResizeRequest.resources":           "Explicit resources replacing the InstanceType.",
@@ -265,6 +264,7 @@ var fieldDescriptions = map[string]string{
 	"DevBoxView.startingStep":                 "Current startup stage while the pod initializes.",
 	"DevBoxView.podName":                      "Owned Pod name used by :logs and :exec.",
 	"DevBoxView.sshCommand":                   "Ready-to-run SSH command for this DevBox.",
+	"DevBoxView.rootDisk":                     "Bound root disk PVC and retention policy.",
 	"DevBoxView.endpoints":                    "Published northbound URLs.",
 
 	"ImageBuildCreateRequest.outputImage":          "Fully qualified output image reference.",

@@ -71,7 +71,6 @@ var (
 	GVRSSHRoutes       = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes"}
 	GVRHTTPRoutes      = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 	GVRGRPCRoutes      = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}
-	GVRIngresses       = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	GVRFileServers     = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
 	GVRImageBuilds     = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
 	GVRModelRepos      = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories"}
@@ -106,16 +105,19 @@ type PlatformConfig struct {
 	SSHGatewayNamespace string
 	Storage             domainv1.StorageCatalogConfig
 
-	// DevBox northbound assembly settings. Explicit API-server flags win; empty
-	// values fall back to the platform ConfigMap or live discovery.
-	DevBoxSSHGatewayName      string
-	DevBoxSSHGatewayNamespace string
-	DevBoxHTTPMode            string
-	DevBoxHTTPParentName      string
-	DevBoxHTTPParentNamespace string
-	DevBoxIngressClass        string
-	DevBoxDomain              string
-	DevBoxPublicHTTPSPort     int
+	// DevBox northbound assembly and storage settings. Explicit API-server flags
+	// win; empty values fall back to the platform ConfigMap or live discovery.
+	DevBoxSSHGatewayName       string
+	DevBoxSSHGatewayNamespace  string
+	DevBoxHTTPEnabled          bool
+	DevBoxHTTPParentName       string
+	DevBoxHTTPParentNamespace  string
+	DevBoxHTTPSectionName      string
+	DevBoxDomain               string
+	DevBoxScheme               string
+	DevBoxPublicHTTPSPort      int
+	DevBoxRootDiskStorageClass string
+	DevBoxDefaultRootDiskSize  string
 }
 
 // StoreConfig configures a Store instance.
@@ -126,17 +128,21 @@ type StoreConfig struct {
 	DefaultRegistry   string
 	EnableVolTrash    *bool
 
-	// DevBox SSH/HTTP assembly overrides supplied by kp-apiserver flags.
-	DevBoxSSHGateway      string
-	DevBoxHTTPMode        string
-	DevBoxHTTPParentRef   string
-	DevBoxIngressClass    string
-	DevBoxDomain          string
-	DevBoxPublicHTTPSPort int
-	Kinds                 *kinds.Catalog
-	Dynamic               dynamic.Interface
-	Clientset             kubernetes.Interface
-	Log                   *slog.Logger
+	// DevBox SSH/Gateway API assembly and storage overrides supplied by
+	// kp-apiserver flags. DevBoxHTTPEnabled nil means enabled.
+	DevBoxSSHGateway           string
+	DevBoxHTTPEnabled          *bool
+	DevBoxHTTPParentRef        string
+	DevBoxHTTPSectionName      string
+	DevBoxDomain               string
+	DevBoxScheme               string
+	DevBoxPublicHTTPSPort      int
+	DevBoxRootDiskStorageClass string
+	DevBoxDefaultRootDiskSize  string
+	Kinds                      *kinds.Catalog
+	Dynamic                    dynamic.Interface
+	Clientset                  kubernetes.Interface
+	Log                        *slog.Logger
 }
 
 // Store maintains dynamic informer caches for safe core resources and
@@ -287,7 +293,7 @@ func shouldCacheGroup(group string) bool {
 		return true
 	}
 	switch group {
-	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io", "gateway.networking.k8s.io", "networking.k8s.io":
+	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io", "gateway.networking.k8s.io":
 		return true
 	default:
 		return false
@@ -296,7 +302,7 @@ func shouldCacheGroup(group string) bool {
 
 func isReconciledWatchGVR(gvr schema.GroupVersionResource) bool {
 	switch gvr {
-	case GVRPVCs, GVRFileServers, GVRDevBoxes, GVRSSHRoutes, GVRInferenceSvcs, GVRModelRoutes, GVRTokenRateLimits, GVRLoRABindings:
+	case GVRPVCs, GVRFileServers, GVRDevBoxes, GVRSSHRoutes, GVRHTTPRoutes, GVRGRPCRoutes, GVRInferenceSvcs, GVRModelRoutes, GVRTokenRateLimits, GVRLoRABindings:
 		return true
 	default:
 		return false
@@ -442,6 +448,16 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 		StorageClass:    s.cfg.DefaultStorageCls,
 		Registry:        s.cfg.DefaultRegistry,
 	}
+	// Gateway API settings published by the platform ConfigMap. Explicit
+	// kp-apiserver flags win over these.
+	var platformGateway struct {
+		ParentRef       string
+		ParentName      string
+		ParentNamespace string
+		SectionName     string
+		Domain          string
+		Port            int
+	}
 
 	if cm, err := s.Get(ctx, GVRConfigMaps, pc.SystemNamespace, wellknown.WorkspacePlatformCM); err == nil && cm != nil {
 		if raw, ok, _ := unstructured.NestedString(cm.Object, "data", "config.yaml"); ok && raw != "" {
@@ -460,6 +476,14 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 					Domain    string `yaml:"domain"`
 					Port      int    `yaml:"port"`
 				} `yaml:"ingress"`
+				Gateway struct {
+					ParentRef       string `yaml:"parentRef"`
+					ParentName      string `yaml:"parentName"`
+					ParentNamespace string `yaml:"parentNamespace"`
+					SectionName     string `yaml:"sectionName"`
+					Domain          string `yaml:"domain"`
+					Port            int    `yaml:"port"`
+				} `yaml:"gateway"`
 			}
 			if yaml.Unmarshal([]byte(raw), &doc) == nil {
 				pc.TrashRetention = firstNonEmpty(doc.TrashRetention, doc.Storage.DefaultTrashRetention)
@@ -471,6 +495,12 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 				pc.IngressDomain = doc.Ingress.Domain
 				pc.IngressPort = doc.Ingress.Port
 				pc.IngressClass = doc.Ingress.ClassName
+				platformGateway.ParentRef = doc.Gateway.ParentRef
+				platformGateway.ParentName = doc.Gateway.ParentName
+				platformGateway.ParentNamespace = doc.Gateway.ParentNamespace
+				platformGateway.SectionName = doc.Gateway.SectionName
+				platformGateway.Domain = doc.Gateway.Domain
+				platformGateway.Port = doc.Gateway.Port
 			}
 		}
 	}
@@ -534,20 +564,29 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 		pc.TrashRetention = "24h"
 	}
 
-	pc.DevBoxHTTPMode = firstNonEmpty(s.cfg.DevBoxHTTPMode, compiler.DevBoxHTTPModeAuto)
-	pc.DevBoxIngressClass = firstNonEmpty(s.cfg.DevBoxIngressClass, pc.IngressClass)
-	pc.DevBoxDomain = firstNonEmpty(s.cfg.DevBoxDomain, pc.IngressDomain)
+	pc.DevBoxHTTPEnabled = s.cfg.DevBoxHTTPEnabled == nil || *s.cfg.DevBoxHTTPEnabled
+	pc.DevBoxDomain = firstNonEmpty(s.cfg.DevBoxDomain, platformGateway.Domain, pc.IngressDomain)
+	pc.DevBoxScheme = firstNonEmpty(s.cfg.DevBoxScheme, "https")
 	pc.DevBoxPublicHTTPSPort = s.cfg.DevBoxPublicHTTPSPort
+	if pc.DevBoxPublicHTTPSPort <= 0 {
+		pc.DevBoxPublicHTTPSPort = platformGateway.Port
+	}
 	if pc.DevBoxPublicHTTPSPort <= 0 {
 		pc.DevBoxPublicHTTPSPort = pc.IngressPort
 	}
 	if pc.DevBoxPublicHTTPSPort <= 0 {
 		pc.DevBoxPublicHTTPSPort = 443
 	}
-	if ref := splitNamespacedRef(s.cfg.DevBoxHTTPParentRef, pc.SystemNamespace); ref.name != "" {
+	if ref := splitNamespacedRef(firstNonEmpty(s.cfg.DevBoxHTTPParentRef, platformGateway.ParentRef), pc.SystemNamespace); ref.name != "" {
 		pc.DevBoxHTTPParentNamespace = ref.namespace
 		pc.DevBoxHTTPParentName = ref.name
+	} else if platformGateway.ParentName != "" {
+		pc.DevBoxHTTPParentName = platformGateway.ParentName
+		pc.DevBoxHTTPParentNamespace = firstNonEmpty(platformGateway.ParentNamespace, pc.SystemNamespace)
 	}
+	pc.DevBoxHTTPSectionName = firstNonEmpty(s.cfg.DevBoxHTTPSectionName, platformGateway.SectionName)
+	pc.DevBoxRootDiskStorageClass = strings.TrimSpace(s.cfg.DevBoxRootDiskStorageClass)
+	pc.DevBoxDefaultRootDiskSize = strings.TrimSpace(s.cfg.DevBoxDefaultRootDiskSize)
 
 	if ref := splitNamespacedRef(s.cfg.DevBoxSSHGateway, pc.SystemNamespace); ref.name != "" {
 		pc.DevBoxSSHGatewayNamespace = ref.namespace
@@ -749,17 +788,22 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 		Modules:  modules,
 		Features: features,
 		Defaults: domainv1.PlatformDefaults{
-			StorageClass:          pc.StorageClass,
-			SharedStorageClass:    pc.SharedStorageClass,
-			TrashRetention:        pc.TrashRetention,
-			Registry:              pc.Registry,
-			IngressDomain:         pc.IngressDomain,
-			IngressPort:           pc.IngressPort,
-			SSHGatewayName:        pc.SSHGatewayName,
-			SSHGatewayNamespace:   pc.SSHGatewayNamespace,
-			DevBoxHTTPMode:        pc.DevBoxHTTPMode,
-			DevBoxDomain:          pc.DevBoxDomain,
-			DevBoxPublicHTTPSPort: pc.DevBoxPublicHTTPSPort,
+			StorageClass:               pc.StorageClass,
+			SharedStorageClass:         pc.SharedStorageClass,
+			TrashRetention:             pc.TrashRetention,
+			Registry:                   pc.Registry,
+			IngressDomain:              pc.IngressDomain,
+			IngressPort:                pc.IngressPort,
+			SSHGatewayName:             pc.SSHGatewayName,
+			SSHGatewayNamespace:        pc.SSHGatewayNamespace,
+			DevBoxHTTPEnabled:          pc.DevBoxHTTPEnabled,
+			DevBoxHTTPParentName:       pc.DevBoxHTTPParentName,
+			DevBoxHTTPParentNamespace:  pc.DevBoxHTTPParentNamespace,
+			DevBoxDomain:               pc.DevBoxDomain,
+			DevBoxScheme:               pc.DevBoxScheme,
+			DevBoxPublicHTTPSPort:      pc.DevBoxPublicHTTPSPort,
+			DevBoxRootDiskStorageClass: pc.DevBoxRootDiskStorageClass,
+			DevBoxDefaultRootDiskSize:  pc.DevBoxDefaultRootDiskSize,
 		},
 	}
 }

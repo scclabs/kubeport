@@ -36,6 +36,12 @@ func TestDevBoxCreateDropsRemovedFlags(t *testing.T) {
 	if c.Flags().Lookup("volume") == nil {
 		t.Fatal("kpctl devbox create must keep --volume for PVC mounts")
 	}
+	if c.Flags().Lookup("persist-workspace") != nil {
+		t.Fatal("kpctl devbox create must not expose the removed --persist-workspace flag")
+	}
+	if c.Flags().Lookup("root-disk-retention-days") == nil {
+		t.Fatal("kpctl devbox create must expose --root-disk-retention-days")
+	}
 }
 
 func encodeSSHBlob(parts ...[]byte) string {

@@ -40,12 +40,14 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
-  {{- if ne (.Values.api.devbox.httpMode | default "auto") "disabled" }}
-  {{- if ne (.Values.api.devbox.httpMode | default "auto") "gateway-api" }}
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- $devboxHTTPEnabled := true }}
+  {{- if and .Values.api.devbox .Values.api.devbox.http (hasKey .Values.api.devbox.http "enabled") }}
+  {{- $devboxHTTPEnabled = .Values.api.devbox.http.enabled }}
   {{- end }}
+  {{- if $devboxHTTPEnabled }}
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   {{- end }}
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
@@ -163,20 +165,34 @@ spec:
             {{- if .sshGateway }}
             - --devbox-ssh-gateway={{ .sshGateway }}
             {{- end }}
-            - --devbox-http-mode={{ .httpMode | default "auto" }}
-            {{- if .httpParentRef }}
-            - --devbox-http-parent-ref={{ .httpParentRef }}
+            {{- if .rootDiskStorageClass }}
+            - --devbox-root-disk-storage-class={{ .rootDiskStorageClass }}
+            {{- end }}
+            {{- if .defaultRootDiskSize }}
+            - --devbox-default-root-disk-size={{ .defaultRootDiskSize }}
+            {{- end }}
+            {{- $http := .http | default dict }}
+            {{- if hasKey $http "enabled" }}
+            - --devbox-http-enabled={{ $http.enabled }}
+            {{- end }}
+            {{- if $http.parentRef }}
+            - --devbox-http-parent-ref={{ $http.parentRef }}
             {{- else if and $.Values.api.gateway.enabled $.Values.api.gateway.parentName }}
             - --devbox-http-parent-ref={{ $.Values.api.gateway.parentNamespace | default $.Release.Namespace }}/{{ $.Values.api.gateway.parentName }}
             {{- end }}
-            {{- if .ingressClass }}
-            - --devbox-ingress-class={{ .ingressClass }}
+            {{- if $http.sectionName }}
+            - --devbox-http-section-name={{ $http.sectionName }}
+            {{- else if and $.Values.api.gateway.enabled $.Values.api.gateway.sectionName }}
+            - --devbox-http-section-name={{ $.Values.api.gateway.sectionName }}
             {{- end }}
-            {{- if .domain }}
-            - --devbox-domain={{ .domain }}
+            {{- if $http.domain }}
+            - --devbox-domain={{ $http.domain }}
             {{- end }}
-            {{- if .publicHttpsPort }}
-            - --devbox-public-https-port={{ .publicHttpsPort }}
+            {{- if $http.scheme }}
+            - --devbox-http-scheme={{ $http.scheme }}
+            {{- end }}
+            {{- if $http.publicHttpsPort }}
+            - --devbox-public-https-port={{ $http.publicHttpsPort }}
             {{- end }}
             {{- end }}
             {{- if .Values.api.keysSecret }}

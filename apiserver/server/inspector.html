@@ -379,6 +379,50 @@
     background: var(--border);
     margin: 4px 2px;
   }
+  .ws-sec-label {
+    padding: 5px 8px 3px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .ws-sys-toggle {
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--fg-soft);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    cursor: pointer;
+  }
+  .ws-sys-toggle:hover {
+    border-color: var(--accent-border);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .ws-kind-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    background: var(--bg-subtle);
+  }
+  .ws-kind-badge.ws {
+    color: var(--accent);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .ws-kind-badge.sys {
+    opacity: 0.8;
+  }
   .ws-menu-empty {
     padding: 8px 10px;
     font-size: 11.5px;
@@ -604,6 +648,42 @@
   }
   .ws-chip-dot.ok { background: var(--ok); }
   .ws-chip-dot.warn { background: var(--warn); }
+  .ws-chip.ws-kind-workspace {
+    border-color: var(--accent-border);
+  }
+  .ws-chip.ws-kind-system {
+    border-style: dashed;
+    color: var(--muted);
+    opacity: 0.85;
+  }
+  .ws-chip.ws-kind-system:hover,
+  .ws-chip.ws-kind-system.active {
+    opacity: 1;
+  }
+  .ws-chip-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .ws-chip.ws-kind-workspace .ws-chip-tag {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+  .ws-chip.ws-toggle-btn {
+    border-style: dashed;
+    color: var(--muted);
+    font-family: var(--font-sans);
+  }
+  .ws-chip.ws-toggle-btn:hover {
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
 
   /* Tables & Code */
   table { width: 100%; border-collapse: collapse; }
@@ -1426,7 +1506,9 @@ const store = {
     } catch {}
     return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
   },
-  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} }
+  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} },
+  get showSysNs() { try { return localStorage.getItem('kp_show_sys_ns') === '1'; } catch { return false; } },
+  set showSysNs(v) { try { localStorage.setItem('kp_show_sys_ns', v ? '1' : '0'); } catch {} }
 };
 
 const I18N = {
@@ -1536,7 +1618,8 @@ const state = {
   maskTokenInCurl: true,
   resourceMode: 'live',
   loadedWorkloadsKey: '',
-  meteringNextToken: ''
+  showSysNs: store.showSysNs,
+  _oaInitialized: false
 };
 
 function esc(s) {
@@ -1667,7 +1750,58 @@ function saveAuth() {
   store.ws = document.getElementById('ws').value.trim();
 }
 
-/* Workspace Picker Combobox */
+/* Workspace & Namespace Picker Combobox */
+const SYSTEM_NS_NAMES = new Set([
+  'cert-manager', 'cilium', 'containerssh', 'envoy-gateway-system',
+  'fuse-device-plugin', 'hami', 'harbor', 'harbor-s3', 'istio-system',
+  'local-path-storage', 'mon', 'monitoring', 'nccl-watchdog', 'nfd',
+  'scheduler-plugins', 'snapshotter', 'spegel', 'spiderpool', 'velero',
+  'arc-runners'
+]);
+
+function classifyNamespace(item, wsMap) {
+  const name = (item && item.name) || '';
+  const labels = (item && item.labels) || {};
+  if (wsMap && wsMap.has(name)) return 'workspace';
+  if (labels['app.kubernetes.io/managed-by'] === 'workspace') return 'workspace';
+  for (const k of Object.keys(labels)) {
+    if (k.startsWith('workspace.scclabs.dev/') || k.startsWith('kubeport.scclabs.dev/')) {
+      return 'workspace';
+    }
+  }
+  if (name === 'default') return 'user';
+  if (
+    name.startsWith('kube-') ||
+    name.endsWith('-system') ||
+    name.endsWith('-systems') ||
+    /(^|-)csi(-|$)/.test(name) ||
+    name.endsWith('-operator') ||
+    name.startsWith('cilium-') ||
+    name.startsWith('ingress-') ||
+    name.startsWith('knative-') ||
+    name.startsWith('k3k-') ||
+    SYSTEM_NS_NAMES.has(name) ||
+    labels['networking.knative.dev/ingress-provider'] ||
+    labels['control-plane']
+  ) {
+    return 'system';
+  }
+  return 'user';
+}
+
+function visibleNamespaces(includeActiveSys = true) {
+  if (state.showSysNs) return state.workspaces;
+  return state.workspaces.filter(w => w.category !== 'system' || (includeActiveSys && store.ws && w.name === store.ws));
+}
+
+function toggleSystemNamespaces(ev) {
+  if (ev) ev.stopPropagation();
+  state.showSysNs = !state.showSysNs;
+  store.showSysNs = state.showSysNs;
+  renderWorkspaceMenu();
+  renderOverviewWorkspaces();
+}
+
 function syncWorkspaceControls() {
   const wsEl = document.getElementById('ws');
   const clearBtn = document.getElementById('ws-clear');
@@ -1680,10 +1814,8 @@ function syncWorkspaceControls() {
   }
   if (clearBtn) {
     clearBtn.style.display = store.ws ? '' : 'none';
-    clearBtn.title = tr('Clear workspace', '清除工作空间筛选');
+    clearBtn.title = tr('Clear namespace', '清除命名空间筛选');
   }
-  const metWs = document.getElementById('met-ws');
-  if (metWs && !metWs.value.trim()) metWs.placeholder = store.ws || 'workspace (optional)';
 }
 
 function getWorkspaceMenuEntries() {
@@ -1699,7 +1831,8 @@ function getWorkspaceMenuEntries() {
       all: true
     });
   }
-  for (const w of state.workspaces) {
+  const source = query ? state.workspaces : visibleNamespaces(true);
+  for (const w of source) {
     if (query && !w.name.toLowerCase().includes(query) && !(w.displayName || '').toLowerCase().includes(query)) {
       continue;
     }
@@ -1707,6 +1840,7 @@ function getWorkspaceMenuEntries() {
       value: w.name,
       label: w.name,
       phase: w.phase,
+      category: w.category,
       displayName: w.displayName
     });
   }
@@ -1726,23 +1860,47 @@ function renderWorkspaceMenu() {
   const entries = getWorkspaceMenuEntries();
   if (state.wsHighlightIdx >= entries.length) state.wsHighlightIdx = entries.length - 1;
 
-  const headStatus = state.wsLoadError
-    ? `HTTP ${esc(state.wsLoadError)}`
-    : `${esc(state.workspaces.length)}`;
+  const nonSysCount = state.workspaces.filter(w => w.category !== 'system').length;
+  const sysCount = state.workspaces.length - nonSysCount;
+  let headRight = '';
+  if (state.wsLoadError) {
+    headRight = `<span>HTTP ${esc(state.wsLoadError)}</span>`;
+  } else {
+    const shownCount = state.showSysNs ? state.workspaces.length : nonSysCount;
+    const toggleHtml = sysCount > 0
+      ? `<button type="button" class="ws-sys-toggle" data-toggle-sys-ns="1">${state.showSysNs ? tr(`Hide sys (${sysCount})`, `隐藏系统 (${sysCount})`) : tr(`Show sys (${sysCount})`, `显示系统 (${sysCount})`)}</button>`
+      : '';
+    headRight = `<span class="row" style="gap:6px">${toggleHtml}<span>${esc(shownCount)}</span></span>`;
+  }
 
-  let html = `<div class="ws-menu-head"><span>${tr('Namespaces', '命名空间')}</span><span>${headStatus}</span></div>`;
+  let html = `<div class="ws-menu-head"><span>${tr('Namespaces', '命名空间')}</span>${headRight}</div>`;
+  const wsEl = document.getElementById('ws');
+  const isFiltering = state.wsFilterActive && wsEl && wsEl.value.trim() !== '';
+  let shownSysHeader = false;
   html += entries.map((entry, idx) => {
     const isSel = entry.value === store.ws;
     const isHi = idx === state.wsHighlightIdx;
     const cls = ['ws-opt', isSel ? 'selected' : '', isHi ? 'active-idx' : ''].filter(Boolean).join(' ');
+    let secHeader = '';
+    if (!isFiltering && entry.category === 'system' && !shownSysHeader) {
+      shownSysHeader = true;
+      secHeader = `<div class="ws-sec-label">${tr('System Namespaces', '系统命名空间')}</div>`;
+    }
     let meta = '';
     if (entry.all) {
       meta = `<span class="ws-phase">${esc(entry.meta)}</span>`;
     } else if (entry.custom) {
       meta = `<span class="ws-phase">${tr('Use value', '手动输入')}</span>`;
-    } else if (entry.phase) {
-      const pCls = entry.phase === 'Running' ? 'ok' : ((entry.phase === 'Suspended' || entry.phase === 'Pending') ? 'warn' : '');
-      meta = `<span class="ws-phase ${pCls}">${esc(entry.phase)}</span>`;
+    } else {
+      if (entry.category === 'workspace') {
+        meta += `<span class="ws-kind-badge ws">WS</span>`;
+      } else if (entry.category === 'system') {
+        meta += `<span class="ws-kind-badge sys">SYS</span>`;
+      }
+      if (entry.phase) {
+        const pCls = entry.phase === 'Running' ? 'ok' : ((entry.phase === 'Suspended' || entry.phase === 'Pending') ? 'warn' : '');
+        meta += `<span class="ws-phase ${pCls}">${esc(entry.phase)}</span>`;
+      }
     }
     if (isSel) meta += `<span>✓</span>`;
     const titleAttr = entry.displayName ? ` title="${esc(entry.displayName)}"` : '';
@@ -1750,7 +1908,7 @@ function renderWorkspaceMenu() {
     const labelText = entry.all
       ? `<span>${esc(entry.label)}</span>`
       : `<span class="ws-opt-name">${esc(entry.label)}</span>`;
-    return `<button type="button" class="${cls}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-ws-pick="${esc(entry.value)}"${titleAttr}>${labelText}<span class="ws-opt-meta">${meta}</span></button>${divider}`;
+    return `${secHeader}<button type="button" class="${cls}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-ws-pick="${esc(entry.value)}"${titleAttr}>${labelText}<span class="ws-opt-meta">${meta}</span></button>${divider}`;
   }).join('');
 
   if (state.wsLoadError === 401) {
@@ -1925,10 +2083,11 @@ function renderAuthButton() {
 }
 
 async function loadWhoami() {
-  const [ver, who, wsList] = await Promise.all([
+  const [ver, who, nsList, wsObjList] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/namespaces')
+    api('/v1/namespaces'),
+    api('/v1/workspaces').catch(() => ({ ok: false }))
   ]);
   if (ver.ok && ver.data) {
     state.clusterLabel = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.cluster || 'local') + ' · ' + (ver.data.version || 'dev');
@@ -1938,27 +2097,57 @@ async function loadWhoami() {
   state.authStatus = who.status;
   state.whoami = (who.ok && who.data) ? who.data : null;
   renderAuthButton();
-  if (wsList.ok && wsList.data && Array.isArray(wsList.data.items)) {
+
+  const wsMap = new Map();
+  if (wsObjList && wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) {
+    for (const w of wsObjList.data.items) {
+      if (!w || !w.name) continue;
+      const targetNs = w.namespace || (w.spec && w.spec.namespace) || w.name;
+      wsMap.set(targetNs, {
+        workspaceName: w.name,
+        displayName: w.displayName || (w.spec && w.spec.displayName) || ''
+      });
+    }
+  }
+
+  if (nsList.ok && nsList.data && Array.isArray(nsList.data.items)) {
     state.wsLoadError = null;
-    state.workspaces = wsList.data.items
+    const catRank = { workspace: 0, user: 1, system: 2 };
+    state.workspaces = nsList.data.items
       .filter(item => item && item.name)
-      .map(item => ({
-        name: item.name,
-        phase: item.phase || (item.status && item.status.phase) || '',
-        displayName: item.displayName || (item.spec && item.spec.displayName) || ''
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    if (!store.ws && state.workspaces.length === 1) {
+      .map(item => {
+        const wsInfo = wsMap.get(item.name);
+        const category = classifyNamespace(item, wsMap);
+        return {
+          name: item.name,
+          phase: item.phase || (item.status && item.status.phase) || '',
+          labels: item.labels || {},
+          category,
+          workspaceName: wsInfo ? wsInfo.workspaceName : '',
+          displayName: (wsInfo && wsInfo.displayName) || item.displayName || (item.spec && item.spec.displayName) || ''
+        };
+      })
+      .sort((a, b) => {
+        const ra = catRank[a.category] ?? 1;
+        const rb = catRank[b.category] ?? 1;
+        if (ra !== rb) return ra - rb;
+        if (a.category === 'user') {
+          if (a.name === 'default' && b.name !== 'default') return -1;
+          if (b.name === 'default' && a.name !== 'default') return 1;
+        }
+        return a.name.localeCompare(b.name);
+      });
+    const nonSys = state.workspaces.filter(w => w.category !== 'system');
+    if (!store.ws && nonSys.length === 1 && state.workspaces.length === 1) {
       store.ws = state.workspaces[0].name;
     }
   } else {
     state.workspaces = [];
-    state.wsLoadError = wsList.status || 'ERR';
+    state.wsLoadError = nsList.status || 'ERR';
   }
   syncWorkspaceControls();
   renderWorkspaceMenu();
   renderOverviewWorkspaces();
-  renderMeterWorkspaceChips();
   if (state.selectedEpId) renderEndpointDetail();
 }
 
@@ -1971,13 +2160,23 @@ function renderOverviewWorkspaces() {
     return;
   }
   host.style.display = 'flex';
+  const list = visibleNamespaces(true);
+  const sysCount = state.workspaces.filter(w => w.category === 'system').length;
   const chips = [
     `<button type="button" class="ws-chip ${store.ws === '' ? 'active' : ''}" data-ws-pick=""><span>${tr('All', '全部')} (${state.workspaces.length})</span></button>`
   ];
-  for (const w of state.workspaces) {
-    const dCls = w.phase === 'Running' ? 'ok' : ((w.phase === 'Suspended' || w.phase === 'Pending') ? 'warn' : '');
+  for (const w of list) {
+    const dCls = (w.phase === 'Running' || w.phase === 'Active') ? 'ok' : ((w.phase === 'Suspended' || w.phase === 'Pending') ? 'warn' : '');
+    const cat = w.category || 'user';
     const title = w.displayName ? `${w.displayName} (${w.phase || 'Unknown'})` : (w.phase || w.name);
-    chips.push(`<button type="button" class="ws-chip ${store.ws === w.name ? 'active' : ''}" data-ws-pick="${esc(w.name)}" title="${esc(title)}"><span class="ws-chip-dot ${dCls}"></span><span>${esc(w.name)}</span></button>`);
+    const tag = cat === 'workspace' ? `<span class="ws-chip-tag">WS</span>` : (cat === 'system' ? `<span class="ws-chip-tag">SYS</span>` : '');
+    chips.push(`<button type="button" class="ws-chip ${store.ws === w.name ? 'active' : ''} ws-kind-${cat}" data-ws-pick="${esc(w.name)}" title="${esc(title)}"><span class="ws-chip-dot ${dCls}"></span><span>${esc(w.name)}</span>${tag}</button>`);
+  }
+  if (sysCount > 0) {
+    const toggleText = state.showSysNs
+      ? tr(`Hide system (${sysCount})`, `隐藏系统 (${sysCount})`)
+      : tr(`+ System (${sysCount})`, `+ 系统 (${sysCount})`);
+    chips.push(`<button type="button" class="ws-chip ws-toggle-btn" data-toggle-sys-ns="1">${esc(toggleText)}</button>`);
   }
   host.innerHTML = `<span class="ws-strip-label">${tr('Namespaces', '命名空间')}</span>` + chips.join('');
 }
@@ -2083,6 +2282,17 @@ async function loadOpenAPI() {
     state.groups.push({ name: 'Other Resources', description: 'Additional endpoints', tags: Array.from(extraTags) });
   }
 
+  if (!state._oaInitialized) {
+    state._oaInitialized = true;
+    if (state.endpoints.length > 80) {
+      for (const g of state.groups) {
+        if (g.name !== 'Platform' && g.name !== 'core/v1' && !g.name.endsWith('.scclabs.dev')) {
+          state.collapsedGroups.add(g.name);
+        }
+      }
+    }
+  }
+
   populateApplyTemplates();
   renderEndpoints();
   restoreEndpointFromHash();
@@ -2181,7 +2391,7 @@ function renderEndpoints() {
       const eps = byTag.get(tagName);
       const meta = state.tagMeta[tagName] || {};
       const scope = meta['x-scope'] || '';
-      const shortScope = scope === 'Workspace-scoped' ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
+      const shortScope = (scope === 'Workspace-scoped' || scope === 'Namespaced') ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
       const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
       html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
         <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
@@ -2191,7 +2401,9 @@ function renderEndpoints() {
 
       for (const ep of eps) {
         const sel = state.selectedEpId === ep.id ? 'sel' : '';
-        const dispPath = ep.path.replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
+        const dispPath = ep.path
+          .replace('/v1/namespaces/{namespace}/', '/v1/ns/{ns}/')
+          .replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
         html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
           <div class="ep-item-top">
             <span class="m-badge m-${ep.method}">${ep.method}</span>
@@ -2278,19 +2490,23 @@ function resolveRef(schema, seen = new Set()) {
   return schema;
 }
 
-function exampleFromSchema(schema, seen = new Set()) {
+function exampleFromSchema(schema, seen = new Set(), depth = 0) {
   if (!schema) return null;
+  if (depth > 4) return {};
   const resolved = resolveRef(schema, seen);
   if (resolved.example !== undefined) return resolved.example;
   if (resolved.enum && resolved.enum.length) return resolved.enum[0];
   if (resolved.type === 'array') {
-    const item = exampleFromSchema(resolved.items, seen);
+    if (depth >= 4) return [];
+    const item = exampleFromSchema(resolved.items, seen, depth + 1);
     return item !== null ? [item] : [];
   }
   if (resolved.type === 'object' || resolved.properties) {
+    if (depth >= 4) return {};
     const out = {};
     for (const [k, v] of Object.entries(resolved.properties || {})) {
-      const ex = exampleFromSchema(v, seen);
+      if (depth === 0 && k === 'status') continue;
+      const ex = exampleFromSchema(v, seen, depth + 1);
       if (ex !== null) out[k] = ex;
     }
     return out;
@@ -2320,8 +2536,11 @@ function isPublicEndpoint(path) {
 }
 
 function defaultParamValue(p, tag) {
-  if (p.name === 'workspace') return store.ws || (state.workspaces[0] && state.workspaces[0].name) || 'default';
-  if (p.name === 'X-Kubeport-Workspace') return store.ws || '';
+  const nonSys = visibleNamespaces(false);
+  if (p.name === 'namespace' || p.name === 'workspace') {
+    return store.ws || (nonSys[0] && nonSys[0].name) || (state.workspaces[0] && state.workspaces[0].name) || 'default';
+  }
+  if (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') return store.ws || '';
   if (p.name === 'name') return 'demo-' + tag.toLowerCase();
   if (p.name === 'action') return actionsForTag(tag)[0] || 'stop';
   if (p.name === 'volume') return 'shared-data';
@@ -2490,10 +2709,13 @@ function renderDetailSubtab() {
         inputHtml += `<div class="row mt-8" style="gap:4px">${acts.map(a =>
           `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
         ).join('')}</div>`;
-      } else if ((p.name === 'workspace' || p.name === 'X-Kubeport-Workspace') && state.workspaces.length) {
-        inputHtml += `<div class="row mt-8" style="gap:4px">${state.workspaces.map(w =>
-          `<button type="button" class="xs ghost" data-ws-param-idx="${idx}" data-ws-param-val="${esc(w.name)}">${esc(w.name)}</button>`
-        ).join('')}</div>`;
+      } else if (p.name === 'namespace' || p.name === 'workspace' || p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') {
+        const chips = visibleNamespaces(false).slice(0, 8);
+        if (chips.length) {
+          inputHtml += `<div class="row mt-8" style="gap:4px">${chips.map(w =>
+            `<button type="button" class="xs ghost" data-ws-param-idx="${idx}" data-ws-param-val="${esc(w.name)}">${esc(w.name)}</button>`
+          ).join('')}</div>`;
+        }
       }
       return `<div>
         <div class="row" style="gap:5px">
@@ -2506,8 +2728,8 @@ function renderDetailSubtab() {
     }).join('') : `<div class="muted">${tr('This endpoint takes no path, query, or header parameters.', '此接口无需路径、查询或请求头参数。')}</div>`;
 
     const hasBody = !!ep.requestBody || ['POST', 'PUT', 'PATCH'].includes(ep.method);
-    const jsonSchema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
-    const defaultBody = jsonSchema ? JSON.stringify(exampleForEndpoint(ep, jsonSchema), null, 2) : '';
+    const jsonMedia = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'];
+    const defaultBody = jsonMedia ? JSON.stringify(exampleForEndpoint(ep, jsonMedia), null, 2) : '';
     const lastResp = state.epResponses.get(ep.id);
 
     host.innerHTML = `
@@ -2650,35 +2872,39 @@ function renderSchemaTable(rawSchema) {
 
 function buildKpctlSnippet(ep) {
   const meta = state.tagMeta[ep.tag] || {};
-  const kindSingular = (meta['x-plural'] || ep.tag.toLowerCase()).replace(/s$/, '');
-  const plural = meta['x-plural'] || kindSingular;
-  const wsFlag = meta['x-scope'] === 'Workspace-scoped' ? ` --workspace ${store.ws || 'default'}` : '';
+  const singular = (meta['x-plural'] || ep.tag.toLowerCase()).replace(/s$/, '');
+  const plural = meta['x-plural'] || singular;
+  const isNamespaced = meta['x-scope'] === 'Namespaced' || meta['x-scope'] === 'Workspace-scoped' || ep.path.includes('{namespace}') || ep.path.includes('{workspace}');
+  const nsFlag = isNamespaced ? ` -n ${store.ws || 'default'}` : '';
+  if (ep.tag === 'Overview') {
+    if (ep.path.includes('/namespaces/{namespace}/overview') || ep.path.includes('/workspaces/{workspace}/overview')) {
+      return `kpctl cluster status -n ${store.ws || 'default'}`;
+    }
+    return 'kpctl cluster status' + (store.ws ? ` -n ${store.ws}` : '');
+  }
   if (ep.tag === 'System') {
-    if (ep.path.includes('inventory')) return 'kpctl cluster capacity' + (store.ws ? ` --workspace ${store.ws}` : '');
-    if (ep.path.includes('workspaces/{workspace}/overview')) return 'kpctl workspace overview' + (store.ws ? ` ${store.ws}` : ' default');
-    if (ep.path.includes('workspaces/{workspace}/capacity')) return 'kpctl workspace capacity' + (store.ws ? ` ${store.ws}` : ' default');
-    if (ep.path.includes('overview')) return 'kpctl cluster status';
-    if (ep.path.includes('apply')) return 'kpctl apply -f manifest.yaml';
-    if (ep.path.includes('kinds')) return 'kpctl schema --list';
+    if (ep.path.includes('kinds')) return 'kpctl kinds';
+    if (ep.path.includes('openapi.json')) return 'kpctl schema';
+    if (ep.path.includes('version')) return 'kpctl cluster version';
     return 'kpctl version';
   }
-  if (ep.tag === 'STS') return `kpctl auth sts --audience ssh-gateway --scope ssh:connect${wsFlag}`;
-  if (ep.tag === 'Auth' || ep.tag === 'Identity') return 'kpctl auth whoami';
-  if (ep.tag === 'Metering') return (ep.path.includes('records') ? 'kpctl metering records' : 'kpctl metering summary') + wsFlag;
-  if (ep.tag === 'Volumes') return `kpctl storage ls <volume>:/${wsFlag}`;
-  const modCmd = {
-    DevBox: 'kpctl devbox', TrainJob: 'kpctl train', TrainJobGroup: 'kpctl train group', BenchmarkSuite: 'kpctl train benchmark',
-    InferService: 'kpctl infer', RLJob: 'kpctl rl', SandboxClaim: 'kpctl sandbox', SandboxPool: 'kpctl sandbox',
-    Workspace: 'kpctl workspace', ImageBuild: 'kpctl image builds', ClusterImage: 'kpctl image',
-    GatewayRoute: 'kpctl gateway route', SSHRoute: 'kpctl gateway ssh-route', NetworkAccessPolicy: 'kpctl gateway policy'
-  }[ep.tag];
-  if (ep.path.endsWith('/instances')) return `kpctl infer instances <name>${wsFlag}`;
-  if (ep.path.endsWith('/logs')) return modCmd ? `${modCmd} logs <name>${wsFlag} -f` : `kpctl get ${plural} <name>${wsFlag}`;
-  if (ep.path.endsWith(':{action}')) return modCmd ? `${modCmd} <action> <name>${wsFlag}` : `kpctl apply -f ${kindSingular}.yaml${wsFlag}`;
-  if (ep.method === 'POST') return `kpctl apply -f ${kindSingular}.yaml${wsFlag}\n# inspect schema:\nkpctl schema ${kindSingular} --example`;
-  if (ep.method === 'DELETE') return (modCmd && !modCmd.includes('cluster')) ? `${modCmd} delete <name>${wsFlag}` : `kpctl apply -f ${kindSingular}.yaml${wsFlag}`;
-  if (ep.path.endsWith('/{name}')) return `kpctl get ${plural} <name>${wsFlag} -o yaml`;
-  return `kpctl get ${plural}${wsFlag}`;
+  if (ep.tag === 'Apply') {
+    return 'kpctl apply -f manifest.yaml' + (ep.path.includes('{namespace}') ? ` -n ${store.ws || 'default'}` : nsFlag);
+  }
+  if (ep.tag === 'Auth') {
+    if (ep.path.includes('sts/token')) return `kpctl auth sts --audience ssh-gateway --scope ssh:connect${store.ws ? ` -n ${store.ws}` : ' -n default'}`;
+    return 'kpctl auth whoami';
+  }
+  if (ep.path.endsWith(':logs')) return `kpctl logs ${singular}/<name>${nsFlag} -f`;
+  if (ep.path.endsWith(':exec')) return `kpctl exec ${singular}/<name>${nsFlag} -- uname -a`;
+  if (ep.path.endsWith(':suspend') || ep.path.endsWith(':unsuspend') || ep.path.endsWith(':scale') || ep.path.endsWith(':{action}')) {
+    return `kpctl apply -f ${singular}.yaml${nsFlag}`;
+  }
+  if (ep.method === 'POST') return `kpctl apply -f ${singular}.yaml${nsFlag}\n# inspect schema:\nkpctl schema ${ep.tag}`;
+  if (ep.method === 'PATCH') return `kpctl apply -f ${singular}.yaml${nsFlag}`;
+  if (ep.method === 'DELETE') return `kpctl delete ${singular} <name>${nsFlag}`;
+  if (ep.path.endsWith('/{name}')) return `kpctl describe ${singular} <name>${nsFlag}`;
+  return `kpctl get ${plural}${nsFlag}`;
 }
 
 function fillParamUUID(idx) {
@@ -2724,17 +2950,30 @@ function activeEndpointWorkspace(ep) {
   return store.ws || (state.workspaces[0] && state.workspaces[0].name) || '';
 }
 
-function exampleForEndpoint(ep, schema) {
-  const base = exampleFromSchema(schema);
+function exampleForEndpoint(ep, mediaObj) {
+  let base = null;
+  if (mediaObj && mediaObj.example !== undefined) {
+    base = mediaObj.example;
+  } else if (mediaObj && mediaObj.schema) {
+    base = exampleFromSchema(mediaObj.schema);
+  } else if (mediaObj) {
+    base = exampleFromSchema(mediaObj);
+  }
   if (base === null || base === undefined) return base;
   const ex = JSON.parse(JSON.stringify(base));
   const ws = activeEndpointWorkspace(ep);
   if (ws) {
-    if (ep && ep.path === '/v1/apply' && ex && typeof ex.manifest === 'string') {
+    if ((ep.path === '/v1/apply' || ep.path === '/v1/namespaces/{namespace}/apply') && ex && typeof ex.manifest === 'string') {
       ex.manifest = ex.manifest.replace(/(\bnamespace:\s*)default\b/, `$1${ws}`);
+    }
+    if (ex && typeof ex === 'object' && ex.metadata && typeof ex.metadata.namespace === 'string') {
+      ex.metadata.namespace = ws;
     }
     if (ex && typeof ex === 'object' && typeof ex.workspace === 'string' && ex.workspace === 'default') {
       ex.workspace = ws;
+    }
+    if (ex && typeof ex === 'object' && typeof ex.namespace === 'string' && ex.namespace === 'default') {
+      ex.namespace = ws;
     }
   }
   return ex;
@@ -2744,9 +2983,9 @@ function fillBodyExample() {
   const ep = state.epById.get(state.selectedEpId);
   const el = document.getElementById('ep-try-body');
   if (!ep || !el) return;
-  const schema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
-  if (schema) {
-    el.value = JSON.stringify(exampleForEndpoint(ep, schema), null, 2);
+  const jsonMedia = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'];
+  if (jsonMedia) {
+    el.value = JSON.stringify(exampleForEndpoint(ep, jsonMedia), null, 2);
     validateTryBody();
   }
 }
@@ -2897,7 +3136,7 @@ async function loadKinds() {
       group: (t['x-group'] || '').split('/')[0] || '',
       version: (t['x-group'] || '').split('/')[1] || 'v1alpha1',
       plural: t['x-plural'],
-      namespaced: t['x-scope'] === 'Workspace-scoped',
+      namespaced: t['x-scope'] === 'Workspace-scoped' || t['x-scope'] === 'Namespaced',
       clusterScoped: t['x-scope'] === 'Cluster-scoped',
       aliases: t['x-aliases'] || []
     }));
@@ -3158,9 +3397,11 @@ function buildCmdItems(q) {
   if (!q || 'all namespaces'.includes(q)) {
     items.push({ type: 'ws', value: '', title: tr('All namespaces', '全部命名空间'), meta: 'Namespace', badge: 'NS' });
   }
-  for (const w of state.workspaces) {
+  const wsSource = q ? state.workspaces : visibleNamespaces(false);
+  for (const w of wsSource) {
     if (!q || w.name.toLowerCase().includes(q) || (w.displayName || '').toLowerCase().includes(q)) {
-      items.push({ type: 'ws', value: w.name, title: w.name, meta: w.phase || 'Workspace', badge: 'WS' });
+      const badge = w.category === 'workspace' ? 'WS' : (w.category === 'system' ? 'SYS' : 'NS');
+      items.push({ type: 'ws', value: w.name, title: w.name, meta: w.displayName || w.phase || (w.category === 'system' ? 'System' : 'Namespace'), badge });
     }
   }
   for (const k of state.kinds) {
@@ -3226,7 +3467,7 @@ function renderGuide() {
   const origin = location.origin;
   const ws = store.ws || 'default';
   const recipe1 = `curl -s "${origin}/v1/kinds" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/namespaces/${ws}/pods" -H "Authorization: Bearer <TOKEN>"`;
-  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"ubuntu:24.04"}'`;
+  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","rootDisk":{"size":"20Gi","storageClassName":"block-nvme"}}}'`;
   const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"namespace":"${ws}","audience":"fileserver","scope":"files:rw","ttl_seconds":900}'`;
   const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake dev-apiserver\n\n# Or custom flags:\nmake dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
@@ -3375,6 +3616,8 @@ function initInitialTab() {
 document.addEventListener('click', e => {
   const cmdItem = e.target.closest('[data-cmd-idx]');
   if (cmdItem) { runCmdItem(Number(cmdItem.getAttribute('data-cmd-idx'))); return; }
+  const sysToggle = e.target.closest('[data-toggle-sys-ns]');
+  if (sysToggle) { toggleSystemNamespaces(e); return; }
   const wsPick = e.target.closest('[data-ws-pick]');
   if (wsPick) { selectWorkspace(wsPick.getAttribute('data-ws-pick')); return; }
   if (state.wsMenuOpen && !e.target.closest('#ws-picker')) { closeWorkspaceMenu(true); }
@@ -3525,9 +3768,12 @@ if (wsInput) {
 }
 
 async function refreshCurrent() {
-  await loadWhoami();
-  await loadOpenAPI();
-  await Promise.all([loadOverview(), loadKinds()]);
+  try { await loadWhoami(); } catch (err) { console.error('loadWhoami failed:', err); }
+  try { await loadOpenAPI(); } catch (err) { console.error('loadOpenAPI failed:', err); }
+  await Promise.all([
+    loadOverview().catch(err => console.error('loadOverview failed:', err)),
+    loadKinds().catch(err => console.error('loadKinds failed:', err))
+  ]);
 }
 
 applyLang();

@@ -67,6 +67,8 @@ curl -s 127.0.0.1:8080/v1/version   # commit 字段即二进制对应的 git 版
 
 `.air.apiserver.toml` 通过 `hack/dev-build-apiserver.sh` 构建：注入 `pkg/version` 版本信息，并在 `git pull`/切分支与编译发生竞态时自动重试，避免 air 静默地持续运行半切换源码树产出的旧二进制。
 
+`make watch-api` 优先使用系统中已安装的 `air`（`$AIR` 覆盖 → `PATH` → 常见 Go/Homebrew 安装路径），只有都找不到时才安装固定版本 `$(AIR_VERSION)` 到 `bin/tools/air`；`ensure-air` 还会先创建 `bin/`，因为旧版 air 只对 `tmp_dir` 做非递归 `mkdir`。不能用 `bin/air` 放二进制：那是 air 自己的构建 `tmp_dir`（见 `.air.apiserver.toml`），占用后 air 无法启动。
+
 ## 核心开发约定
 
 - **纯 Domain API 边界**：所有业务仅通过 `/v1/namespaces/{namespace}/...` 强类型领域路由编排（`/v1/workspaces/{workspace}/...` 兼容映射）。网关**不暴露** `/v1/raw/...`、`/v1/apply`、`/v1/kinds`、`/v1/schema` 或任意通用集合路由；未知路径统一返回结构化 `404 NOT_FOUND`。新增能力必须进入 `pkg/domain/v1` DTO、`pkg/domain/compiler` 与领域处理器，而不是打开透传后门。

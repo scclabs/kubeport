@@ -52,6 +52,24 @@ const (
 	// AnnotationExternalLabels holds JSON-encoded external labels submitted by upstream callers.
 	AnnotationExternalLabels = "kubeport.scclabs.dev/external-labels"
 
+	// AnnotationDisplayName and AnnotationDescription carry optional human
+	// metadata on domain resources that have no native display fields.
+	AnnotationDisplayName = "kubeport.scclabs.dev/display-name"
+	AnnotationDescription = "kubeport.scclabs.dev/description"
+
+	// StorageClass catalog annotations let platform operators curate the
+	// advertised storage catalog through GitOps without restarting the gateway.
+	AnnotationStorageClassEnabled       = "kubeport.scclabs.dev/storage-class-enabled"
+	AnnotationStorageClassDisplayName   = "kubeport.scclabs.dev/storage-class-display-name"
+	AnnotationStorageClassDescription   = "kubeport.scclabs.dev/storage-class-description"
+	AnnotationStorageClassTier          = "kubeport.scclabs.dev/storage-class-tier"
+	AnnotationStorageClassAccessModes   = "kubeport.scclabs.dev/storage-class-access-modes"
+	AnnotationStorageClassUsableFor     = "kubeport.scclabs.dev/storage-class-usable-for"
+	AnnotationStorageClassMinSize       = "kubeport.scclabs.dev/storage-class-min-size"
+	AnnotationStorageClassMaxSize       = "kubeport.scclabs.dev/storage-class-max-size"
+	AnnotationStorageClassDefaultBlock  = "kubeport.scclabs.dev/storage-class-default-block"
+	AnnotationStorageClassDefaultShared = "kubeport.scclabs.dev/storage-class-default-shared"
+
 	// Ownership and high-level composition provenance labels.
 	LabelManagedBy    = "kubeport.scclabs.dev/managed-by"    // "kp-apiserver"
 	LabelInstanceType = "kubeport.scclabs.dev/instance-type" // source InstanceType name
@@ -91,6 +109,7 @@ const (
 	DefaultSystemNS       = "kubeport-system"
 	WorkspacePlatformCM   = "workspace-platform"
 	FileServerConfigCM    = "kp-fileserver-config"
+	StorageConfigCM       = "kp-storage-config"
 
 	// Split Server-Side Apply field managers.
 	FieldManagerCore         = "kp-apiserver-core"

@@ -43,6 +43,34 @@ api:
   # 可选：覆盖默认块存储类与默认镜像仓库前缀。
   defaultStorageClass: ""
   defaultRegistry: ""
+  # 存储类目录（GET /v1/[namespaces/{ns}/]storageclasses）：kp-apiserver 读取
+  # 只读 ConfigMap kp-storage-config，无需重启即可通过 StorageClass 注解再叠加
+  # 覆写。mode=auto 自动发现全部 StorageClass（exclude 与 enabled=false 除外），
+  # mode=allowlist 仅暴露 classes 中声明且集群实际存在的类。
+  storage:
+    mode: auto
+    # 为空时沿用 api.defaultStorageClass 与 workspace-platform 配置。
+    defaultBlockClass: ""
+    defaultSharedClass: ""
+    # 支持精确名称或 glob（如 "*-internal"）。
+    exclude: []
+    # 每个类的产品元数据覆写；未声明时按 CSI provisioner 安全推断 access mode。
+    # classes:
+    #   - name: ceph-fs
+    #     displayName: 高性能共享存储 (RWX)
+    #     tier: shared-fs
+    #     accessModes: [ReadWriteMany, ReadOnlyMany]
+    #     usableFor: [data, modelcache]
+    #     minSize: 1Gi
+    #     maxSize: 10Ti
+    #     defaultShared: true
+    #   - name: block-nvme
+    #     displayName: 高性能 NVMe 块存储 (RWO)
+    #     tier: block-nvme
+    #     accessModes: [ReadWriteOnce]
+    #     usableFor: [data, rootdisk]
+    #     defaultBlock: true
+    classes: []
   # DevBox 北向组装：kp-apiserver 按集群能力投射 SSHRoute 与 HTTPRoute/GRPCRoute
   # （无 Gateway API 时回退 Ingress），并在读取时实时合成外部访问地址。
   devbox:

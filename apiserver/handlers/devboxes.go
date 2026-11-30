@@ -220,9 +220,13 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 	}
 
 	caps := h.deps.Cache.Capabilities(r.Context())
+	if err := compiler.ValidateDevBoxRootDisk(&req, &caps.Defaults, h.deps.Cache.StorageClasses(r.Context())); err != nil {
+		h.writeStorageErr(w, err)
+		return
+	}
 	bundle, err := compiler.CompileDevBox(ns, &req, it, pool, authorizedKeys, &caps.Defaults, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
-		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		h.writeStorageErr(w, err)
 		return
 	}
 	if len(sourceCIDRs) > 0 {

@@ -42,7 +42,7 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox
-    version: "0.5.0"
+    version: "0.6.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: devbox.enabled
   - name: sshgw
@@ -50,7 +50,7 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: sshgw.enabled
   - name: fileserver
-    version: "0.4.0"
+    version: "0.5.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: fileserver.enabled
   - name: voltrash
@@ -70,10 +70,10 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: metering.enabled
   - name: trainjob
-    version: "0.2.2"
+    version: "0.3.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: trainjob.enabled
   - name: infersvc
-    version: "0.1.1"
+    version: "0.2.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: infersvc.enabled

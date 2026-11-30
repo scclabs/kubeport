@@ -74,6 +74,12 @@ helm template kp charts/kubeport -n kubeport-system >/dev/null
 | `api.impersonation.enabled` | `false` | 开启 Kubernetes User Impersonation 并配合 `templates/tenant-rbac.yaml`（`kubeport:namespace-member`）实施集群级二次 RBAC 隔离 |
 | `api.defaultStorageClass` | `""` | 覆盖默认的块存储 `StorageClass`（供 DevBox rootDisk 与 Volume 默认使用） |
 | `api.defaultRegistry` | `""` | 覆盖默认的 OCI 镜像仓库前缀（供 ImageBuild 与 DevBoxCommit 默认使用） |
+| `api.devbox.sshGateway` | `""` | DevBox SSH 网关 `<namespace>/<name>`；为空时自动发现集群中的第一个 `SSHGateway` |
+| `api.devbox.httpMode` | `auto` | DevBox HTTP 投射模式：`auto`（优先 Gateway API，回退 Ingress）、`gateway-api`、`ingress` 或 `disabled` |
+| `api.devbox.httpParentRef` | `""` | Gateway API 父网关 `<namespace>/<name>`；为空时复用 `api.gateway` 的父网关 |
+| `api.devbox.ingressClass` | `""` | Ingress 模式的类名；为空时使用平台 `ingress.className` |
+| `api.devbox.domain` | `""` | DevBox 公共访问域名后缀；为空时使用平台 `ingress.domain` |
+| `api.devbox.publicHttpsPort` | `0` | 外部 HTTPS 端口；`0` 表示使用平台 `ingress.port`，仍为空时按 `443`（集群如使用 `7443` 请显式设置） |
 | `api.keysSecret` | `""` | 包含静态 API Key 配置（键名 `api.keysSecretKey`）的 Secret 名称 |
 | `api.trustedJwksUrl` | `""` | 上游可信 Bearer JWT 的 JWKS 公钥端点 URL |
 | `api.trustedJwtIssuer` | `""` | 上游可信 Bearer JWT 的 `iss` 声明校验值 |

@@ -498,7 +498,7 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	}
 	var dbView domainv1.DevBoxView
 	_ = json.Unmarshal(dbRaw, &dbView)
-	if dbView.SSHRouteName != "pt-dev-ssh" || !strings.Contains(dbView.SSHCommand, "ssh.example.com") {
+	if dbView.SSHRouteName != "pt-dev" || !strings.Contains(dbView.SSHCommand, "pt-dev.team-a.svc") {
 		t.Fatalf("unexpected SSH view: %+v", dbView)
 	}
 

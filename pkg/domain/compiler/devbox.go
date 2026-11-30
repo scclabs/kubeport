@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
@@ -368,98 +367,6 @@ func CompileDevBoxActionPatch(action string, now time.Time) (map[string]any, err
 	}
 }
 
-// DevBoxSSHRouteName returns the gateway-projected companion SSHRoute name,
-// distinct from <devbox-name> which the devbox controller owns when gatewayRef is set.
-func DevBoxSSHRouteName(devboxName string) string {
-	return devboxName + "-ssh"
-}
-
-// CompileDevBoxSSHRoute builds a companion sshgw.scclabs.dev/v1alpha1 SSHRoute
-// pointing to the DevBox backend Service.
-func CompileDevBoxSSHRoute(
-	box *unstructured.Unstructured,
-	gatewayName, gatewayNS string,
-	sourceCIDRs []string,
-) *unstructured.Unstructured {
-	if box == nil {
-		return nil
-	}
-	sshEnabled, _, _ := unstructured.NestedBool(box.Object, "spec", "access", "ssh", "enabled")
-	keys, _, _ := unstructured.NestedStringSlice(box.Object, "spec", "access", "ssh", "authorizedKeys")
-	if !sshEnabled || len(keys) == 0 {
-		return nil
-	}
-
-	if gatewayName == "" {
-		gatewayName = "default"
-	}
-	if gatewayNS == "" {
-		gatewayNS = wellknown.DefaultSystemNS
-	}
-	username, _, _ := unstructured.NestedString(box.Object, "spec", "access", "ssh", "username")
-	if username == "" {
-		username = wellknown.SanitizeName(box.GetNamespace() + "-" + box.GetName())
-		if len(username) > 32 {
-			username = username[:32]
-		}
-	}
-
-	rule := map[string]any{
-		"matches":        []any{map[string]any{"username": username}},
-		"authorizedKeys": stringSliceToAny(keys),
-		"backendRefs": []any{
-			map[string]any{
-				"name":     box.GetName(),
-				"port":     int64(22),
-				"username": "root",
-			},
-		},
-	}
-	if len(sourceCIDRs) > 0 {
-		rule["allowedCIDRs"] = stringSliceToAny(sourceCIDRs)
-	}
-
-	route := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "sshgw.scclabs.dev/v1alpha1",
-			"kind":       "SSHRoute",
-			"metadata": map[string]any{
-				"name":      DevBoxSSHRouteName(box.GetName()),
-				"namespace": box.GetNamespace(),
-				"labels": map[string]any{
-					wellknown.LabelManagedBy:  wellknown.ManagedByValue,
-					wellknown.LabelParentKind: "DevBox",
-					wellknown.LabelParentName: box.GetName(),
-				},
-				"annotations": map[string]any{
-					wellknown.AnnotationParentGen: fmt.Sprintf("%d", box.GetGeneration()),
-				},
-			},
-			"spec": map[string]any{
-				"parentRefs": []any{
-					map[string]any{
-						"name":      gatewayName,
-						"namespace": gatewayNS,
-					},
-				},
-				"rules": []any{rule},
-			},
-		},
-	}
-	if box.GetUID() != "" {
-		f := false
-		route.SetOwnerReferences([]metav1.OwnerReference{{
-			APIVersion:         "devbox.scclabs.dev/v1alpha1",
-			Kind:               "DevBox",
-			Name:               box.GetName(),
-			UID:                box.GetUID(),
-			Controller:         &f,
-			BlockOwnerDeletion: &f,
-		}})
-	}
-	return route
-}
-
 // CompileDevBoxCommit builds a DevBoxCommit CR (and optional ImagePrewarm CR).
 func CompileDevBoxCommit(
 	ns, boxName string,
@@ -576,8 +483,25 @@ func ProjectDevBoxCommitView(obj *unstructured.Unstructured) domainv1.DevBoxComm
 	}
 }
 
-// ProjectDevBoxView aggregates DevBox status, flavor metadata, volumes, and SSHRoute command.
+// DevBoxViewAccess carries the companion route objects and cluster-level
+// gateway settings used to synthesize read-side access endpoints.
+type DevBoxViewAccess struct {
+	SSHRoute        *unstructured.Unstructured
+	SSHGateway      *unstructured.Unstructured
+	Domain          string
+	PublicHTTPSPort int
+}
+
+// ProjectDevBoxView aggregates DevBox status, flavor metadata, volumes, and the
+// companion SSHRoute command.
 func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) domainv1.DevBoxView {
+	return ProjectDevBoxViewWithAccess(box, DevBoxViewAccess{SSHRoute: sshRoute, SSHGateway: sshGateway})
+}
+
+// ProjectDevBoxViewWithAccess aggregates the DevBox read view and synthesizes
+// endpoints from the current gateway configuration, keeping response keys
+// compatible with the pre-decoupling DevBox status.endpoints.
+func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxViewAccess) domainv1.DevBoxView {
 	if box == nil {
 		return domainv1.DevBoxView{}
 	}
@@ -593,7 +517,7 @@ func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) dom
 	nodeName, _, _ := unstructured.NestedString(box.Object, "status", "nodeName")
 	podName, _, _ := unstructured.NestedString(box.Object, "status", "podName")
 	rootDiskPVC, _, _ := unstructured.NestedString(box.Object, "status", "rootDiskPVC")
-	endpoints, _, _ := unstructured.NestedMap(box.Object, "status", "endpoints")
+	statusEndpoints, _, _ := unstructured.NestedMap(box.Object, "status", "endpoints")
 
 	var resSpec *domainv1.ResourceSpec
 	if rMap, ok, _ := unstructured.NestedMap(box.Object, "spec", "resources"); ok && len(rMap) > 0 {
@@ -637,13 +561,45 @@ func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) dom
 		}
 	}
 
-	sshCommand, _, _ := unstructured.NestedString(endpoints, "ssh")
-	sshRouteName := ""
-	if sshRoute != nil {
-		sshRouteName = sshRoute.GetName()
-		if sshCommand == "" {
-			sshCommand = buildSSHCommand(sshRoute, sshGateway)
+	endpoints := map[string]any{}
+	for key, value := range statusEndpoints {
+		endpoints[key] = value
+	}
+	sshEndpoint := DevBoxEndpointSSH(box, access.SSHRoute, access.SSHGateway)
+	if sshEndpoint != "" {
+		endpoints["ssh"] = sshEndpoint
+	}
+	if domain := strings.TrimSpace(access.Domain); domain != "" {
+		if _, ok := devBoxJupyterPort(box); ok {
+			host := DevBoxHTTPHost(box, "jupyter", domain)
+			endpoints["jupyter"] = DevBoxHTTPURL(host, access.PublicHTTPSPort, "https")
 		}
+		publicPorts := map[string]any{}
+		for _, port := range devBoxExtraPorts(box) {
+			scheme := "https"
+			if strings.EqualFold(port.Protocol, "GRPC") {
+				scheme = "grpcs"
+			}
+			host := DevBoxHTTPHost(box, port.Name, domain)
+			publicPorts[port.Name] = DevBoxHTTPURL(host, access.PublicHTTPSPort, scheme)
+		}
+		if len(publicPorts) > 0 {
+			endpoints["ports"] = publicPorts
+		} else {
+			delete(endpoints, "ports")
+		}
+	}
+	if len(endpoints) == 0 {
+		endpoints = nil
+	}
+
+	sshCommand := ""
+	if sshEndpoint != "" {
+		sshCommand = SSHTargetCommand(sshEndpoint)
+	}
+	sshRouteName := ""
+	if access.SSHRoute != nil {
+		sshRouteName = access.SSHRoute.GetName()
 	}
 
 	var createdAt string
@@ -674,42 +630,6 @@ func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) dom
 		CreatedAt:      createdAt,
 		ExternalLabels: wellknown.ExtractExternalLabels(ann),
 	}
-}
-
-func buildSSHCommand(sshRoute, sshGateway *unstructured.Unstructured) string {
-	rules, ok, _ := unstructured.NestedSlice(sshRoute.Object, "spec", "rules")
-	if !ok || len(rules) == 0 {
-		return ""
-	}
-	r0, ok := rules[0].(map[string]any)
-	if !ok {
-		return ""
-	}
-	matches, _, _ := unstructured.NestedSlice(r0, "matches")
-	if len(matches) == 0 {
-		return ""
-	}
-	m0, _ := matches[0].(map[string]any)
-	user, _ := m0["username"].(string)
-	if user == "" || sshGateway == nil {
-		return ""
-	}
-	addrs, _, _ := unstructured.NestedStringSlice(sshGateway.Object, "status", "addresses")
-	if len(addrs) == 0 {
-		return ""
-	}
-	port := int64(22)
-	if listeners, ok, _ := unstructured.NestedSlice(sshGateway.Object, "spec", "listeners"); ok && len(listeners) > 0 {
-		if l0, ok := listeners[0].(map[string]any); ok {
-			if p, ok, _ := unstructured.NestedInt64(l0, "port"); ok && p > 0 {
-				port = p
-			}
-		}
-	}
-	if port == 22 {
-		return fmt.Sprintf("ssh %s@%s", user, addrs[0])
-	}
-	return fmt.Sprintf("ssh %s@%s -p %d", user, addrs[0], port)
 }
 
 func extractConditionViews(u *unstructured.Unstructured) []domainv1.ConditionView {

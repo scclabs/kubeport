@@ -37,6 +37,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/yaml"
 
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
@@ -67,6 +68,9 @@ var (
 	GVRImagePrewarms   = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms"}
 	GVRSSHGateways     = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
 	GVRSSHRoutes       = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes"}
+	GVRHTTPRoutes      = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	GVRGRPCRoutes      = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}
+	GVRIngresses       = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	GVRFileServers     = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
 	GVRImageBuilds     = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
 	GVRModelRepos      = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories"}
@@ -99,6 +103,17 @@ type PlatformConfig struct {
 	FileServerAuthMode  string
 	SSHGatewayName      string
 	SSHGatewayNamespace string
+
+	// DevBox northbound assembly settings. Explicit API-server flags win; empty
+	// values fall back to the platform ConfigMap or live discovery.
+	DevBoxSSHGatewayName      string
+	DevBoxSSHGatewayNamespace string
+	DevBoxHTTPMode            string
+	DevBoxHTTPParentName      string
+	DevBoxHTTPParentNamespace string
+	DevBoxIngressClass        string
+	DevBoxDomain              string
+	DevBoxPublicHTTPSPort     int
 }
 
 // StoreConfig configures a Store instance.
@@ -108,10 +123,18 @@ type StoreConfig struct {
 	DefaultStorageCls string
 	DefaultRegistry   string
 	EnableVolTrash    *bool
-	Kinds             *kinds.Catalog
-	Dynamic           dynamic.Interface
-	Clientset         kubernetes.Interface
-	Log               *slog.Logger
+
+	// DevBox SSH/HTTP assembly overrides supplied by kp-apiserver flags.
+	DevBoxSSHGateway      string
+	DevBoxHTTPMode        string
+	DevBoxHTTPParentRef   string
+	DevBoxIngressClass    string
+	DevBoxDomain          string
+	DevBoxPublicHTTPSPort int
+	Kinds                 *kinds.Catalog
+	Dynamic               dynamic.Interface
+	Clientset             kubernetes.Interface
+	Log                   *slog.Logger
 }
 
 // Store maintains dynamic informer caches for safe core resources and
@@ -260,7 +283,7 @@ func shouldCacheGroup(group string) bool {
 		return true
 	}
 	switch group {
-	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io", "gateway.networking.k8s.io":
+	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io", "gateway.networking.k8s.io", "networking.k8s.io":
 		return true
 	default:
 		return false
@@ -487,10 +510,30 @@ func (s *Store) PlatformConfig(ctx context.Context) PlatformConfig {
 		pc.TrashRetention = "24h"
 	}
 
-	if s.HasKind("sshgw.scclabs.dev", "sshgateways") {
+	pc.DevBoxHTTPMode = firstNonEmpty(s.cfg.DevBoxHTTPMode, compiler.DevBoxHTTPModeAuto)
+	pc.DevBoxIngressClass = firstNonEmpty(s.cfg.DevBoxIngressClass, pc.IngressClass)
+	pc.DevBoxDomain = firstNonEmpty(s.cfg.DevBoxDomain, pc.IngressDomain)
+	pc.DevBoxPublicHTTPSPort = s.cfg.DevBoxPublicHTTPSPort
+	if pc.DevBoxPublicHTTPSPort <= 0 {
+		pc.DevBoxPublicHTTPSPort = pc.IngressPort
+	}
+	if pc.DevBoxPublicHTTPSPort <= 0 {
+		pc.DevBoxPublicHTTPSPort = 443
+	}
+	if ref := splitNamespacedRef(s.cfg.DevBoxHTTPParentRef, pc.SystemNamespace); ref.name != "" {
+		pc.DevBoxHTTPParentNamespace = ref.namespace
+		pc.DevBoxHTTPParentName = ref.name
+	}
+
+	if ref := splitNamespacedRef(s.cfg.DevBoxSSHGateway, pc.SystemNamespace); ref.name != "" {
+		pc.DevBoxSSHGatewayNamespace = ref.namespace
+		pc.DevBoxSSHGatewayName = ref.name
+	} else if s.HasKind("sshgw.scclabs.dev", "sshgateways") {
 		if gws, err := s.List(ctx, GVRSSHGateways, ""); err == nil && len(gws) > 0 {
 			pc.SSHGatewayName = gws[0].GetName()
 			pc.SSHGatewayNamespace = gws[0].GetNamespace()
+			pc.DevBoxSSHGatewayName = pc.SSHGatewayName
+			pc.DevBoxSSHGatewayNamespace = pc.SSHGatewayNamespace
 		}
 	}
 
@@ -646,14 +689,17 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 		Modules:  modules,
 		Features: features,
 		Defaults: domainv1.PlatformDefaults{
-			StorageClass:        pc.StorageClass,
-			SharedStorageClass:  pc.SharedStorageClass,
-			TrashRetention:      pc.TrashRetention,
-			Registry:            pc.Registry,
-			IngressDomain:       pc.IngressDomain,
-			IngressPort:         pc.IngressPort,
-			SSHGatewayName:      pc.SSHGatewayName,
-			SSHGatewayNamespace: pc.SSHGatewayNamespace,
+			StorageClass:          pc.StorageClass,
+			SharedStorageClass:    pc.SharedStorageClass,
+			TrashRetention:        pc.TrashRetention,
+			Registry:              pc.Registry,
+			IngressDomain:         pc.IngressDomain,
+			IngressPort:           pc.IngressPort,
+			SSHGatewayName:        pc.SSHGatewayName,
+			SSHGatewayNamespace:   pc.SSHGatewayNamespace,
+			DevBoxHTTPMode:        pc.DevBoxHTTPMode,
+			DevBoxDomain:          pc.DevBoxDomain,
+			DevBoxPublicHTTPSPort: pc.DevBoxPublicHTTPSPort,
 		},
 	}
 }
@@ -674,4 +720,22 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+type namespacedRef struct {
+	namespace string
+	name      string
+}
+
+// splitNamespacedRef parses "<namespace>/<name>" or "<name>". The default
+// namespace is only applied when the name is bare.
+func splitNamespacedRef(value, defaultNS string) namespacedRef {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return namespacedRef{}
+	}
+	if ns, name, ok := strings.Cut(value, "/"); ok {
+		return namespacedRef{namespace: strings.TrimSpace(ns), name: strings.TrimSpace(name)}
+	}
+	return namespacedRef{namespace: defaultNS, name: value}
 }

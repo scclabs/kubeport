@@ -40,6 +40,13 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if ne (.Values.api.devbox.httpMode | default "auto") "disabled" }}
+  {{- if ne (.Values.api.devbox.httpMode | default "auto") "gateway-api" }}
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
+  {{- end }}
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
@@ -151,6 +158,26 @@ spec:
             {{- end }}
             {{- if .Values.api.defaultRegistry }}
             - --default-registry={{ .Values.api.defaultRegistry }}
+            {{- end }}
+            {{- with .Values.api.devbox }}
+            {{- if .sshGateway }}
+            - --devbox-ssh-gateway={{ .sshGateway }}
+            {{- end }}
+            - --devbox-http-mode={{ .httpMode | default "auto" }}
+            {{- if .httpParentRef }}
+            - --devbox-http-parent-ref={{ .httpParentRef }}
+            {{- else if and $.Values.api.gateway.enabled $.Values.api.gateway.parentName }}
+            - --devbox-http-parent-ref={{ $.Values.api.gateway.parentNamespace | default $.Release.Namespace }}/{{ $.Values.api.gateway.parentName }}
+            {{- end }}
+            {{- if .ingressClass }}
+            - --devbox-ingress-class={{ .ingressClass }}
+            {{- end }}
+            {{- if .domain }}
+            - --devbox-domain={{ .domain }}
+            {{- end }}
+            {{- if .publicHttpsPort }}
+            - --devbox-public-https-port={{ .publicHttpsPort }}
+            {{- end }}
             {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
@@ -266,6 +293,46 @@ spec:
       backendRefs:
         - name: {{ $apiName }}
           port: {{ .Values.api.service.port }}
+{{- end }}
+{{- if and .Values.devbox.enabled .Values.sshgw.enabled }}
+{{- $sshNS := .Release.Namespace }}
+{{- if .Values.sshgw.gateway }}
+{{- $sshNS = .Values.sshgw.gateway.namespace | default $sshNS }}
+{{- end }}
+---
+# Least-privilege read of the sshgw platform identity public key. The gateway
+# logs in to DevBox backends with it; the cluster-wide ClusterRole deliberately
+# never grants Secret access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $apiName }}-ssh-identity
+  namespace: {{ $sshNS }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["sshgw-identity"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $apiName }}-ssh-identity
+  namespace: {{ $sshNS }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $apiName }}-ssh-identity
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

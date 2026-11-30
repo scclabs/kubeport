@@ -89,7 +89,8 @@ $(BINARIES):
 
 .PHONY: ensure-air
 ensure-air: ## Verify air is installed, preferring a system copy; install a pinned copy otherwise.
-	@if [ -f "$(LOCALBIN)/air" ]; then \
+	@mkdir -p $(LOCALBIN); \
+	if [ -f "$(LOCALBIN)/air" ]; then \
 		echo "ensure-air: removing stale $(LOCALBIN)/air (that path is air's build tmp_dir)" >&2; \
 		rm -f "$(LOCALBIN)/air"; \
 	fi; \

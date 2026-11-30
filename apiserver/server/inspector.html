@@ -1670,7 +1670,7 @@ function syncWorkspaceControls() {
     if (document.activeElement !== wsEl || !state.wsFilterActive) {
       wsEl.value = store.ws;
     }
-    wsEl.placeholder = tr('Namespace', '命名空间');
+    wsEl.placeholder = tr('Search namespace…', '搜索命名空间…');
     wsEl.setAttribute('aria-expanded', state.wsMenuOpen ? 'true' : 'false');
   }
   if (clearBtn) {
@@ -2228,9 +2228,9 @@ function renderEndpoints() {
 
     for (const ep of eps) {
       const sel = state.selectedEpId === ep.id ? 'sel' : '';
-      const dispPath = ep.path
-        .replace('/v1/namespaces/{namespace}/', '/v1/ns/{ns}/')
-        .replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
+      // Show the real path so the tree and the detail pane agree; long paths
+      // ellipsize in CSS and keep the full path in the title.
+      const dispPath = ep.path;
       html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
         <div class="ep-item-top">
           <span class="m-badge m-${ep.method}">${ep.method}</span>
@@ -3418,7 +3418,9 @@ document.addEventListener('click', e => {
   if (cmdItem) { runCmdItem(Number(cmdItem.getAttribute('data-cmd-idx'))); return; }
   const wsPick = e.target.closest('[data-ws-pick]');
   if (wsPick) { selectWorkspace(wsPick.getAttribute('data-ws-pick')); return; }
-  if (state.wsMenuOpen && !e.target.closest('#ws-picker')) { closeWorkspaceMenu(true); }
+  // Clicking away cancels the search: committing the typed text here would
+  // turn a partial query into the active namespace. Enter still commits it.
+  if (state.wsMenuOpen && !e.target.closest('#ws-picker')) { closeWorkspaceMenu(false); }
   const histBtn = e.target.closest('[data-hist-idx]');
   if (histBtn) {
     const h = state.reqHistory[Number(histBtn.getAttribute('data-hist-idx'))];
@@ -3528,7 +3530,12 @@ if (wsMenu) {
   wsMenu.addEventListener('mousedown', e => e.preventDefault());
 }
 if (wsInput) {
-  wsInput.addEventListener('focus', () => openWorkspaceMenu(false));
+  wsInput.addEventListener('focus', () => {
+    openWorkspaceMenu(false);
+    // The input carries the active namespace; selecting it lets the first
+    // keystroke replace it instead of appending to it, so typing searches.
+    wsInput.select();
+  });
   wsInput.addEventListener('click', () => {
     if (!state.wsMenuOpen) openWorkspaceMenu(false);
   });
@@ -3551,8 +3558,13 @@ if (wsInput) {
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      const firstMatch = entries.find(en => !en.custom);
       if (state.wsMenuOpen && state.wsHighlightIdx >= 0 && entries[state.wsHighlightIdx]) {
         selectWorkspace(entries[state.wsHighlightIdx].value);
+      } else if (state.wsFilterActive && firstMatch) {
+        // Enter while searching picks the first match instead of committing the
+        // partial query as a namespace.
+        selectWorkspace(firstMatch.value);
       } else {
         selectWorkspace(wsInput.value.trim());
       }

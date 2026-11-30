@@ -296,6 +296,12 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 // reaches chi's Recoverer and the request is logged either way.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The embedded inspector polls /__dev/inspector-meta every second while
+		// hot reload is on; logging it would drown out real requests.
+		if strings.HasPrefix(r.URL.Path, "/__dev/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
@@ -96,6 +98,23 @@ type Config struct {
 	DefaultStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix for ImageBuilds/DevBoxCommits.
 	DefaultRegistry string
+	// DevBoxSSHGateway publishes DevBoxes on "<namespace>/<name>" (empty
+	// auto-detects the first installed SSHGateway).
+	DevBoxSSHGateway string
+	// DevBoxHTTPMode selects the HTTP companion projection: auto, gateway-api,
+	// ingress, or disabled.
+	DevBoxHTTPMode string
+	// DevBoxHTTPParentRef is the Gateway API parent gateway "<namespace>/<name>".
+	DevBoxHTTPParentRef string
+	// DevBoxIngressClass is the Ingress class used when HTTPMode falls back to
+	// Ingress (empty uses the platform default).
+	DevBoxIngressClass string
+	// DevBoxDomain is the public DNS suffix for DevBox HTTP endpoints (empty
+	// uses the platform ingress domain).
+	DevBoxDomain string
+	// DevBoxPublicHTTPSPort is the external HTTPS port used in synthesized URLs
+	// (0 uses the platform ingress port, then 443).
+	DevBoxPublicHTTPSPort int
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -180,20 +199,48 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if cfg.SystemNamespace == "" {
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
+	if cfg.DevBoxHTTPMode == "" {
+		cfg.DevBoxHTTPMode = compiler.DevBoxHTTPModeAuto
+	}
+	switch cfg.DevBoxHTTPMode {
+	case compiler.DevBoxHTTPModeAuto, compiler.DevBoxHTTPModeGatewayAPI, compiler.DevBoxHTTPModeIngress, compiler.DevBoxHTTPModeDisabled:
+	default:
+		return nil, fmt.Errorf("apiserver: unsupported DevBoxHTTPMode %q (want auto, gateway-api, ingress, or disabled)", cfg.DevBoxHTTPMode)
+	}
+	for _, ref := range []struct {
+		flag  string
+		value string
+	}{
+		{"--devbox-ssh-gateway", cfg.DevBoxSSHGateway},
+		{"--devbox-http-parent-ref", cfg.DevBoxHTTPParentRef},
+	} {
+		if strings.TrimSpace(ref.value) != "" && !validNamespacedRef(ref.value) {
+			return nil, fmt.Errorf("apiserver: %s must be <namespace>/<name>, got %q", ref.flag, ref.value)
+		}
+	}
+	if cfg.DevBoxPublicHTTPSPort < 0 || cfg.DevBoxPublicHTTPSPort > 65535 {
+		return nil, fmt.Errorf("apiserver: DevBoxPublicHTTPSPort %d is out of range", cfg.DevBoxPublicHTTPSPort)
+	}
 
 	dynClient, _ := dynamic.NewForConfig(localCfg)
 	csClient, _ := kubernetes.NewForConfig(localCfg)
 
 	cacheStore := cache.NewStore(&cache.StoreConfig{
-		ClusterName:       cfg.ClusterName,
-		SystemNamespace:   cfg.SystemNamespace,
-		DefaultStorageCls: cfg.DefaultStorageClass,
-		DefaultRegistry:   cfg.DefaultRegistry,
-		EnableVolTrash:    cfg.EnableVolTrash,
-		Kinds:             kindCat,
-		Dynamic:           dynClient,
-		Clientset:         csClient,
-		Log:               log,
+		ClusterName:           cfg.ClusterName,
+		SystemNamespace:       cfg.SystemNamespace,
+		DefaultStorageCls:     cfg.DefaultStorageClass,
+		DefaultRegistry:       cfg.DefaultRegistry,
+		DevBoxSSHGateway:      cfg.DevBoxSSHGateway,
+		DevBoxHTTPMode:        cfg.DevBoxHTTPMode,
+		DevBoxHTTPParentRef:   cfg.DevBoxHTTPParentRef,
+		DevBoxIngressClass:    cfg.DevBoxIngressClass,
+		DevBoxDomain:          cfg.DevBoxDomain,
+		DevBoxPublicHTTPSPort: cfg.DevBoxPublicHTTPSPort,
+		EnableVolTrash:        cfg.EnableVolTrash,
+		Kinds:                 kindCat,
+		Dynamic:               dynClient,
+		Clientset:             csClient,
+		Log:                   log,
 	})
 
 	rec := reconciler.New(&reconciler.Config{
@@ -402,4 +449,9 @@ func (s *Server) refreshLocalVersion(ctx context.Context) {
 	}
 	s.localVerProbed = true
 	s.localVerMu.Unlock()
+}
+
+func validNamespacedRef(ref string) bool {
+	ns, name, ok := strings.Cut(strings.TrimSpace(ref), "/")
+	return ok && strings.TrimSpace(ns) != "" && strings.TrimSpace(name) != ""
 }

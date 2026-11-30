@@ -145,15 +145,12 @@ func (h *Handler) listDevBoxes(w http.ResponseWriter, r *http.Request, ns string
 		h.writeErr(w, err)
 		return
 	}
-	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	access := h.devBoxViewAccess(r.Context(), &pc)
 	items := make([]domainv1.DevBoxView, 0, len(boxes))
 	for i := range boxes {
 		b := &boxes[i]
-		route := routesByName[compiler.DevBoxSSHRouteName(b.GetName())]
-		if route == nil {
-			route = routesByName[b.GetName()]
-		}
-		items = append(items, compiler.ProjectDevBoxView(b, route, gw))
+		items = append(items, h.projectDevBoxView(b, routesByName, gw, access))
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"kind": "DevBox", "items": items, "total": len(items)})
 }
@@ -164,12 +161,8 @@ func (h *Handler) getDevBox(w http.ResponseWriter, r *http.Request, ns, name str
 		h.writeErr(w, err)
 		return
 	}
-	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
-	route := routesByName[compiler.DevBoxSSHRouteName(name)]
-	if route == nil {
-		route = routesByName[name]
-	}
-	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(box, route, gw))
+	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	h.writeJSON(w, http.StatusOK, h.projectDevBoxView(box, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc)))
 }
 
 func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
@@ -244,8 +237,8 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		return
 	}
 	if replayed {
-		routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
-		h.writeCreatedOrReplay(w, true, compiler.ProjectDevBoxView(createdCore, routesByName[compiler.DevBoxSSHRouteName(req.Name)], gw))
+		routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+		h.writeCreatedOrReplay(w, true, h.projectDevBoxView(createdCore, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc)))
 		return
 	}
 
@@ -254,15 +247,17 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		h.writeErr(w, err)
 		return
 	}
-	if h.deps.Reconciler != nil && caps.Features["sshRoutes"] {
-		if rErr := h.deps.Reconciler.ReconcileDevBoxSSHRoute(r.Context(), applied, sourceCIDRs); rErr != nil && h.deps.Log != nil {
-			h.deps.Log.Warn("devboxes: SSHRoute projection deferred to reconciler", "namespace", ns, "devbox", req.Name, "err", rErr)
+	if h.deps.Reconciler != nil && caps.Features["devboxes"] {
+		if rErr := h.deps.Reconciler.ProjectDevBoxAccess(r.Context(), applied); rErr != nil && h.deps.Log != nil {
+			h.deps.Log.Warn("devboxes: access projection deferred to reconciler", "namespace", ns, "devbox", req.Name, "err", rErr)
 		}
 	}
 
-	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
-	view := compiler.ProjectDevBoxView(applied, routesByName[compiler.DevBoxSSHRouteName(req.Name)], gw)
-	view.ModelMounts = req.ModelMounts
+	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	view := h.projectDevBoxView(applied, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc))
+	if req.ModelMounts != nil {
+		view.ModelMounts = req.ModelMounts
+	}
 	h.writeCreatedOrReplay(w, false, view)
 }
 
@@ -296,8 +291,8 @@ func (h *Handler) resizeDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		h.writeErr(w, err)
 		return
 	}
-	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
-	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(updated, routesByName[compiler.DevBoxSSHRouteName(name)], gw))
+	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	h.writeJSON(w, http.StatusOK, h.projectDevBoxView(updated, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc)))
 }
 
 func (h *Handler) actDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name, action string) {
@@ -320,8 +315,8 @@ func (h *Handler) actDevBox(w http.ResponseWriter, r *http.Request, p *identity.
 		h.writeErr(w, err)
 		return
 	}
-	routesByName, gw := h.loadSSHGatewayAndRoutes(r.Context(), ns)
-	h.writeJSON(w, http.StatusOK, compiler.ProjectDevBoxView(updated, routesByName[compiler.DevBoxSSHRouteName(name)], gw))
+	routesByName, gw, pc := h.loadSSHGatewayAndRoutes(r.Context(), ns)
+	h.writeJSON(w, http.StatusOK, h.projectDevBoxView(updated, routesByName, gw, h.devBoxViewAccess(r.Context(), &pc)))
 }
 
 func (h *Handler) commitDevBox(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -386,28 +381,67 @@ func (h *Handler) deleteDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		h.writeErr(w, err)
 		return
 	}
-	if h.deps.Cache.HasKind("sshgw.scclabs.dev", "sshroutes") {
-		_, _ = h.systemSSA().DeleteIfExists(r.Context(), cache.GVRSSHRoutes, ns, compiler.DevBoxSSHRouteName(name))
+	if h.deps.Reconciler != nil {
+		h.deps.Reconciler.WithdrawDevBoxAccess(r.Context(), ns, name)
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "kind": "DevBox", "name": name, "namespace": ns})
 }
 
-func (h *Handler) loadSSHGatewayAndRoutes(ctx context.Context, ns string) (routes map[string]*unstructured.Unstructured, gw *unstructured.Unstructured) {
+func (h *Handler) loadSSHGatewayAndRoutes(ctx context.Context, ns string) (routes map[string]*unstructured.Unstructured, gw *unstructured.Unstructured, pc cache.PlatformConfig) {
 	routes = map[string]*unstructured.Unstructured{}
 	if !h.deps.Cache.HasKind("sshgw.scclabs.dev", "sshroutes") {
-		return routes, nil
+		return routes, nil, pc
 	}
+	pc = h.deps.Cache.PlatformConfig(ctx)
 	if list, err := h.deps.Cache.List(ctx, cache.GVRSSHRoutes, ns); err == nil {
 		for i := range list {
 			item := list[i]
 			routes[item.GetName()] = &item
 		}
 	}
-	pc := h.deps.Cache.PlatformConfig(ctx)
-	if pc.SSHGatewayName != "" {
-		if g, err := h.deps.Cache.Get(ctx, cache.GVRSSHGateways, pc.SSHGatewayNamespace, pc.SSHGatewayName); err == nil && !apierrors.IsNotFound(err) {
+	gatewayName := firstNonEmpty(pc.DevBoxSSHGatewayName, pc.SSHGatewayName)
+	gatewayNS := firstNonEmpty(pc.DevBoxSSHGatewayNamespace, pc.SSHGatewayNamespace)
+	if gatewayName != "" {
+		if g, err := h.deps.Cache.Get(ctx, cache.GVRSSHGateways, gatewayNS, gatewayName); err == nil && !apierrors.IsNotFound(err) {
 			gw = g
 		}
 	}
-	return routes, gw
+	return routes, gw, pc
+}
+
+// devBoxViewAccess captures the cluster-level URL settings once per request so
+// listing many DevBoxes does not re-probe platform ConfigMaps and StorageClasses.
+func (h *Handler) devBoxViewAccess(ctx context.Context, pc *cache.PlatformConfig) compiler.DevBoxViewAccess {
+	gatewayAPI := h.deps.Cache.HasKind("gateway.networking.k8s.io", "httproutes")
+	ingress := h.deps.Cache.HasKind("networking.k8s.io", "ingresses")
+	if !gatewayAPI && !ingress {
+		return compiler.DevBoxViewAccess{}
+	}
+	if pc.SystemNamespace == "" {
+		fresh := h.deps.Cache.PlatformConfig(ctx)
+		pc = &fresh
+	}
+	domain := pc.DevBoxDomain
+	mode := compiler.ResolveDevBoxHTTPMode(pc.DevBoxHTTPMode, gatewayAPI, ingress)
+	if mode == compiler.DevBoxHTTPModeDisabled {
+		domain = ""
+	}
+	return compiler.DevBoxViewAccess{Domain: domain, PublicHTTPSPort: pc.DevBoxPublicHTTPSPort}
+}
+
+// projectDevBoxView resolves the companion route for box and synthesizes the
+// response from the current gateway configuration.
+func (h *Handler) projectDevBoxView(
+	box *unstructured.Unstructured,
+	routes map[string]*unstructured.Unstructured,
+	gw *unstructured.Unstructured,
+	access compiler.DevBoxViewAccess,
+) domainv1.DevBoxView {
+	route := routes[compiler.DevBoxSSHRouteName(box.GetName())]
+	if route == nil {
+		route = routes[compiler.DevBoxLegacySSHRouteName(box.GetName())]
+	}
+	access.SSHRoute = route
+	access.SSHGateway = gw
+	return compiler.ProjectDevBoxViewWithAccess(box, access)
 }

@@ -64,11 +64,11 @@ func TestCompileDevBoxAndResizeDropsGPUFields(t *testing.T) {
 		t.Fatalf("CPU resize must omit tolerations so SSA removes them: %+v", cpuPatch.Object)
 	}
 
-	// Companion SSHRoute gets distinct -ssh suffix so devbox controller does not delete it.
+	// Companion SSHRoute keeps the DevBox name so historical SSH configs still work.
 	bundle.Core.SetUID("uid-123")
-	route := CompileDevBoxSSHRoute(bundle.Core, "default", "kubeport-system", []string{"10.0.0.0/8"})
-	if route == nil || route.GetName() != "pt-dev-ssh" {
-		t.Fatalf("expected companion SSHRoute pt-dev-ssh, got %v", route)
+	route := CompileDevBoxSSHRoute(bundle.Core, "default", "kubeport-system", []string{"ssh-ed25519 AAAA user"}, []string{"10.0.0.0/8"})
+	if route == nil || route.GetName() != "pt-dev" {
+		t.Fatalf("expected companion SSHRoute pt-dev, got %v", route)
 	}
 	if owners := route.GetOwnerReferences(); len(owners) != 1 || owners[0].Name != "pt-dev" {
 		t.Fatalf("expected non-controller ownerRef pointing to pt-dev, got %v", owners)

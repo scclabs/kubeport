@@ -27,6 +27,10 @@ type PlatformDefaults struct {
 	IngressPort         int    `json:"ingressPort,omitempty"`
 	SSHGatewayName      string `json:"sshGatewayName,omitempty"`
 	SSHGatewayNamespace string `json:"sshGatewayNamespace,omitempty"`
+	// DevBox northbound assembly defaults.
+	DevBoxHTTPMode        string `json:"devboxHttpMode,omitempty"`
+	DevBoxDomain          string `json:"devboxDomain,omitempty"`
+	DevBoxPublicHTTPSPort int    `json:"devboxPublicHttpsPort,omitempty"`
 }
 
 // CapabilitiesResponse describes installed operator modules and enabled

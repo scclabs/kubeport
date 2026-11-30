@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -55,6 +56,12 @@ func main() {
 		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
 		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
 		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
+		devboxSSHGateway    = flag.String("devbox-ssh-gateway", envOr("KP_APISERVER_DEVBOX_SSH_GATEWAY", ""), "publish DevBoxes on this SSH gateway as <namespace>/<name> (empty auto-detects the first installed SSHGateway)")
+		devboxHTTPMode      = flag.String("devbox-http-mode", envOr("KP_APISERVER_DEVBOX_HTTP_MODE", "auto"), "DevBox HTTP projection: auto, gateway-api, ingress, or disabled")
+		devboxHTTPParentRef = flag.String("devbox-http-parent-ref", envOr("KP_APISERVER_DEVBOX_HTTP_PARENT_REF", ""), "Gateway API parent gateway for DevBox HTTPRoutes as <namespace>/<name>")
+		devboxIngressClass  = flag.String("devbox-ingress-class", envOr("KP_APISERVER_DEVBOX_INGRESS_CLASS", ""), "Ingress class for DevBox HTTP routes when falling back to Ingress")
+		devboxDomain        = flag.String("devbox-domain", envOr("KP_APISERVER_DEVBOX_DOMAIN", ""), "public DNS suffix for DevBox HTTP endpoints (empty uses the platform ingress domain)")
+		devboxHTTPSPort     = flag.Int("devbox-public-https-port", envIntOr("KP_APISERVER_DEVBOX_PUBLIC_HTTPS_PORT", 0), "external HTTPS port used in DevBox URLs (0 uses the platform ingress port, then 443)")
 		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
@@ -88,27 +95,33 @@ func main() {
 	}
 
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:         *clusterName,
-		ClusterDisplayName:  *clusterDisplayName,
-		ClusterRegion:       *clusterRegion,
-		LocalConfig:         cfg,
-		ListenAddr:          *listenAddr,
-		ConsoleDir:          *consoleDir,
-		InspectorFile:       *inspectorFile,
-		DisableConsole:      !*enableConsole,
-		KeysFile:            *keysFile,
-		ConsoleURL:          *externalURL,
-		AllowAnonymous:      *anon,
-		STSSigningKey:       stsSigningKey,
-		BrandName:           *brandName,
-		CLIBinary:           *cliBinary,
-		TrustedJWKSURL:      *trustedJWKSURL,
-		TrustedJWTIssuer:    *trustedJWTIssuer,
-		EnableImpersonation: *enableImpersonation,
-		SystemNamespace:     *systemNamespace,
-		LeaderElect:         *leaderElect,
-		DefaultStorageClass: *defaultStorageClass,
-		DefaultRegistry:     *defaultRegistry,
+		ClusterName:           *clusterName,
+		ClusterDisplayName:    *clusterDisplayName,
+		ClusterRegion:         *clusterRegion,
+		LocalConfig:           cfg,
+		ListenAddr:            *listenAddr,
+		ConsoleDir:            *consoleDir,
+		InspectorFile:         *inspectorFile,
+		DisableConsole:        !*enableConsole,
+		KeysFile:              *keysFile,
+		ConsoleURL:            *externalURL,
+		AllowAnonymous:        *anon,
+		STSSigningKey:         stsSigningKey,
+		BrandName:             *brandName,
+		CLIBinary:             *cliBinary,
+		TrustedJWKSURL:        *trustedJWKSURL,
+		TrustedJWTIssuer:      *trustedJWTIssuer,
+		EnableImpersonation:   *enableImpersonation,
+		SystemNamespace:       *systemNamespace,
+		LeaderElect:           *leaderElect,
+		DefaultStorageClass:   *defaultStorageClass,
+		DefaultRegistry:       *defaultRegistry,
+		DevBoxSSHGateway:      *devboxSSHGateway,
+		DevBoxHTTPMode:        *devboxHTTPMode,
+		DevBoxHTTPParentRef:   *devboxHTTPParentRef,
+		DevBoxIngressClass:    *devboxIngressClass,
+		DevBoxDomain:          *devboxDomain,
+		DevBoxPublicHTTPSPort: *devboxHTTPSPort,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)
@@ -154,6 +167,18 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	raw, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return fallback
+	}
+	return value
 }
 
 func envBoolOr(key string, fallback bool) bool {

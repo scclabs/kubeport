@@ -70,7 +70,7 @@ func TestReconcilerHealsStaleFileServerAndMissingSSHRoute(t *testing.T) {
 					"spec":{"access":{"ssh":{"enabled":true,"authorizedKeys":["ssh-ed25519 AAAA test"]}}}
 				}]
 			}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/sshgw.scclabs.dev/v1alpha1/namespaces/team-a/sshroutes/box-1-ssh":
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/sshgw.scclabs.dev/v1alpha1/namespaces/team-a/sshroutes/box-1":
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(raw, &appliedRoute)
 			_ = json.NewEncoder(w).Encode(appliedRoute)
@@ -89,7 +89,11 @@ func TestReconcilerHealsStaleFileServerAndMissingSSHRoute(t *testing.T) {
 		kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
 		kinds.Kind{Name: "sshroute", Kind: "SSHRoute", Group: "sshgw.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true},
 	)
-	store := cache.NewStore(&cache.StoreConfig{Kinds: cat, Dynamic: dyn})
+	store := cache.NewStore(&cache.StoreConfig{
+		Kinds:            cat,
+		Dynamic:          dyn,
+		DevBoxSSHGateway: "kubeport-system/default",
+	})
 	rec := New(&Config{Cache: store, SSA: ssa.NewExecutor(dyn)})
 
 	// First attempt fails transiently on FileServer.
@@ -111,7 +115,7 @@ func TestReconcilerHealsStaleFileServerAndMissingSSHRoute(t *testing.T) {
 	if len(mounts) != 1 || mounts[0].(map[string]any)["claimName"] != "vol-active" {
 		t.Fatalf("expected only vol-active mounted after healing, got %v", mounts)
 	}
-	if appliedRoute == nil || appliedRoute["metadata"].(map[string]any)["name"] != "box-1-ssh" {
-		t.Fatalf("expected companion SSHRoute box-1-ssh healed, got %v", appliedRoute)
+	if appliedRoute == nil || appliedRoute["metadata"].(map[string]any)["name"] != "box-1" {
+		t.Fatalf("expected companion SSHRoute box-1 healed, got %v", appliedRoute)
 	}
 }

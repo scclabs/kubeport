@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
@@ -123,7 +124,7 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 		Name:   "nccl-check",
 		Preset: "nccl",
 		Nodes:  2,
-	}, it, nil, "team-a-lq", "alice")
+	}, it, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +132,21 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 	if len(wc) != 1 || wc[0] != int64(2) {
 		t.Fatalf("unexpected workerCounts: %v", wc)
 	}
-	// BenchmarkSuite has no native instanceTypeRef and keeps gateway expansion.
-	if expanded, _, _ := unstructured.NestedString(bench.Object, "spec", "instanceType"); expanded != it.Name {
-		t.Fatalf("benchmark spec.instanceType = %q, want %q", expanded, it.Name)
+	// BenchmarkSuite now carries the flavor natively; the trainjob operator
+	// resolves it on every child TrainTask, so the gateway writes no expansion.
+	if ref, _, _ := unstructured.NestedString(bench.Object, "spec", "instanceTypeRef"); ref != it.Name {
+		t.Fatalf("benchmark spec.instanceTypeRef = %q, want %q", ref, it.Name)
+	}
+	for _, field := range []string{"instanceType", "gpuType"} {
+		if _, found, _ := unstructured.NestedString(bench.Object, "spec", field); found {
+			t.Fatalf("benchmark spec.%s must not be expanded from the flavor", field)
+		}
+	}
+	if _, found, _ := unstructured.NestedMap(bench.Object, "spec", "resources"); found {
+		t.Fatal("benchmark spec.resources must not be expanded from the flavor")
+	}
+	if got := bench.GetLabels()[wellknown.LabelInstanceType]; got != it.Name {
+		t.Fatalf("benchmark instance-type label = %q, want %q", got, it.Name)
 	}
 
 	grp, err := CompileTrainTaskGroup("team-a", &domainv1.TrainTaskGroupCreateRequest{
@@ -178,6 +191,33 @@ func TestProjectTrainTaskViewInstanceTypePrecedence(t *testing.T) {
 	delete(obj.Object["spec"].(map[string]any), "instanceTypeRef")
 	if got := ProjectTrainTaskView(obj).InstanceType; got != "legacy-flavor" {
 		t.Fatalf("InstanceType = %q, want legacy-flavor", got)
+	}
+}
+
+func TestProjectBenchmarkViewInstanceTypePrecedence(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "trainjob.scclabs.dev/v1alpha1",
+		"kind":       "BenchmarkSuite",
+		"metadata": map[string]any{
+			"name":      "nccl-1",
+			"namespace": "team-a",
+			"labels":    map[string]any{wellknown.LabelInstanceType: "label-flavor"},
+		},
+		"spec": map[string]any{
+			"instanceTypeRef": "ref-flavor",
+			"instanceType":    "legacy-flavor",
+		},
+	}}
+	if got := ProjectBenchmarkView(obj).InstanceType; got != "ref-flavor" {
+		t.Fatalf("InstanceType = %q, want ref-flavor", got)
+	}
+	delete(obj.Object["spec"].(map[string]any), "instanceTypeRef")
+	if got := ProjectBenchmarkView(obj).InstanceType; got != "legacy-flavor" {
+		t.Fatalf("InstanceType = %q, want legacy-flavor", got)
+	}
+	delete(obj.Object["spec"].(map[string]any), "instanceType")
+	if got := ProjectBenchmarkView(obj).InstanceType; got != "label-flavor" {
+		t.Fatalf("InstanceType = %q, want label-flavor", got)
 	}
 }
 

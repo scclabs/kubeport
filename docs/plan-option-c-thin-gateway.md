@@ -297,8 +297,8 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding` 伴生编排与快照调谐删除；`FileServer/default`
   只确保单例、挂载交还 `fileserver` 算子自动发现。推理 `spec.modelRef` 现按 ModelArtifact 身份写入
   （取自 `ModelCache.spec.artifactRef`），由 `infersvc` 算子原生绑定 Ready 缓存；网关保留的 claim
-  快照仅用于回落与卷占用校验，算子解析结果优先。唯一保留的网关展开项是 `BenchmarkSuite`
-  规格展开；它是外部 CRD 阻塞，证据、责任方与退出判据见 §5.2。
+  快照仅用于回落与卷占用校验，算子解析结果优先。`BenchmarkSuite` 的最后一个展开项也已随
+  trainjob `v0.3.1` 闭环（见 §5.2）：网关不再展开任何算力规格。
 
 ### 5.2 范围收口（D2=B 网关侧已完成）
 
@@ -312,20 +312,15 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   `spec.routing` / `spec.rateLimit` / `spec.loras`；推理 `spec.modelRef` 按 ModelArtifact 身份
   写入（取自 `ModelCache.spec.artifactRef`），Ready 缓存由 `infersvc` 绑定；`FileServer` 挂载由
   `fileserver` 自动发现。网关侧不再解析 `ModelCache`→PVC，也不再维护伴生 CR。
-- **唯一保留项：`BenchmarkSuite` 规格展开，外部阻塞已逐条核实**（trainjob 仓库，非本仓库可改）：
-
-  | 证据 | 结论 |
-  | --- | --- |
-  | `api/v1alpha1/benchmarksuite_types.go:76-79` | `spec.instanceType` 只写标签（"sets workspace.scclabs.dev/instance-type on child TrainTasks"），无 `instanceTypeRef`、无 `modelMounts` |
-  | `internal/controller/benchmarksuite_controller.go:492-495` | 控制器把 `Resources` / `GPUType` / 标签式 `InstanceType` 原样复制给子 `TrainTask` |
-  | `internal/controller/instancetype.go:41-58` | `resolveInstanceType` 只读 `spec.instanceTypeRef`，为空直接返回 |
-  | `internal/webhook/v1alpha1/traintask_webhook.go:56` | 唯一 webhook 是 `admission.Validator`（只校验、无 defaulting），不存在 `instanceType` → `instanceTypeRef` 的翻译路径 |
-
-  因此一旦网关停止展开，`BenchmarkSuite` 的子任务将没有任何算力规格——展开必须保留到上游
-  补齐字段为止。**责任方**：trainjob 维护团队。**退出判据**：`BenchmarkSuiteSpec` 增加
-  `instanceTypeRef`（可同时增加 `modelMounts`）→ 重新生成 CRD 并随 Chart 发布 →
-  `make sync-crds` 固化契约 → kubeport 删除 `CompileBenchmarkSuite` 的规格展开并改为透传。
-  在此之前，[`docs/architecture.md`](./architecture.md) 如实标注该差异。
+- **最后一个展开项 `BenchmarkSuite` 已闭环**（trainjob `v0.3.1`）：此前 `BenchmarkSuiteSpec`
+  只有标签式 `spec.instanceType`，而子 `TrainTask` 的 `resolveInstanceType` 只读
+  `spec.instanceTypeRef`（`internal/controller/instancetype.go:41-58`），网关因此只能自行展开
+  规格。trainjob [#47](https://github.com/scclabs/trainjob/pull/47) 为 `BenchmarkSuiteSpec`
+  增加 `instanceTypeRef` 并由控制器复制到每个 ladder step，随 `v0.3.1` Chart 发布；kubeport
+  同期把 `charts/kubeport` 的 trainjob 依赖升级到 `0.3.1`、`make sync-crds` 固化
+  `contracts/crds/`，`CompileBenchmarkSuite` 只写 `spec.instanceTypeRef`（显式 `resources`
+  时仍写用户给定规格），`ProjectBenchmarkView` 按 `instanceTypeRef` → 旧 `instanceType` →
+  标签投影。至此网关不再展开任何算力规格：资源、`gpuType`、调度与 RDMA 全部由算子从 flavor 解析。
 
 ## 6. 风险登记簿与缓解策略
 

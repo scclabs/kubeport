@@ -330,7 +330,6 @@ func CompileBenchmarkSuite(
 	ns string,
 	req *domainv1.BenchmarkCreateRequest,
 	it *ParsedInstanceType,
-	pool *ParsedResourcePool,
 	queueName, actor string,
 ) (*unstructured.Unstructured, error) {
 	if req == nil || strings.TrimSpace(req.Name) == "" {
@@ -386,9 +385,13 @@ func CompileBenchmarkSuite(
 		return nil, err
 	}
 
-	spec := compileTrainResourcesAndScheduling(it, pool, req.Resources)
-	delete(spec, "nodeSelector")
-	delete(spec, "tolerations")
+	// The trainjob operator resolves the flavor on every child TrainTask, so the
+	// gateway sends only the reference (or the user's explicit resources).
+	shape := &domainv1.TrainTaskCreateRequest{Resources: req.Resources}
+	if it != nil {
+		shape.InstanceType = it.Name
+	}
+	spec := compileTrainUserShape(shape, nil)
 	spec["image"] = image
 	spec["workerCounts"] = wcAny
 	if len(cmd) > 0 {
@@ -505,7 +508,10 @@ func ProjectTrainTaskGroupView(obj *unstructured.Unstructured) domainv1.TrainTas
 // ProjectBenchmarkView formats a BenchmarkSuite CR into a BenchmarkView DTO.
 func ProjectBenchmarkView(obj *unstructured.Unstructured) domainv1.BenchmarkView {
 	image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
-	itName, _, _ := unstructured.NestedString(obj.Object, "spec", "instanceType")
+	itName, _, _ := unstructured.NestedString(obj.Object, "spec", "instanceTypeRef")
+	if itName == "" {
+		itName, _, _ = unstructured.NestedString(obj.Object, "spec", "instanceType")
+	}
 	if itName == "" {
 		itName = obj.GetLabels()[wellknown.LabelInstanceType]
 	}
@@ -648,58 +654,4 @@ func compileFaultTolerance(req *domainv1.TrainTaskCreateRequest) map[string]any 
 		ft["autoRestart"] = *req.AutoRestart
 	}
 	return ft
-}
-
-func compileTrainResourcesAndScheduling(it *ParsedInstanceType, pool *ParsedResourcePool, explicit *domainv1.ResourceSpec) map[string]any {
-	spec := map[string]any{}
-	resMap := map[string]any{}
-	var gpuType string
-	var rdma bool
-
-	if it != nil {
-		if it.Name != "" {
-			spec["instanceType"] = it.Name
-		}
-		resMap["cpu"] = fmt.Sprintf("%d", it.CPU)
-		resMap["memory"] = it.Memory
-		resMap["gpusPerWorker"] = it.GPUs
-		gpuType = it.GPUModel
-		rdma = it.RDMA
-	} else if explicit != nil {
-		if explicit.CPU != "" {
-			resMap["cpu"] = explicit.CPU
-		}
-		if explicit.Memory != "" {
-			resMap["memory"] = explicit.Memory
-		}
-		resMap["gpusPerWorker"] = int64(explicit.GPUs)
-		gpuType = explicit.GPUModel
-		rdma = explicit.RDMA
-	}
-	if len(resMap) > 0 {
-		spec["resources"] = resMap
-	}
-	if gpuType != "" {
-		spec["gpuType"] = gpuType
-	}
-	if rdma {
-		spec["rdma"] = true
-	}
-	if nodeSel, tols := MergeInstanceTypeScheduling(it, pool); len(nodeSel) > 0 || len(tols) > 0 {
-		if len(nodeSel) > 0 {
-			nsAny := make(map[string]any, len(nodeSel))
-			for k, v := range nodeSel {
-				nsAny[k] = v
-			}
-			spec["nodeSelector"] = nsAny
-		}
-		if len(tols) > 0 {
-			tAny := make([]any, 0, len(tols))
-			for _, t := range tols {
-				tAny = append(tAny, t)
-			}
-			spec["tolerations"] = tAny
-		}
-	}
-	return spec
 }

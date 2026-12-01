@@ -70,7 +70,7 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: metering.enabled
   - name: trainjob
-    version: "0.3.0"
+    version: "0.3.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: trainjob.enabled
   - name: infersvc

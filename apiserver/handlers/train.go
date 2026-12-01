@@ -318,12 +318,12 @@ func (h *Handler) createBenchmark(w http.ResponseWriter, r *http.Request, p *ide
 		h.writeErr(w, err)
 		return
 	}
-	it, pool, err := h.resolveInstanceTypeAndPool(r.Context(), req.InstanceType, req.ResourcePool)
+	it, _, err := h.resolveInstanceTypeAndPool(r.Context(), req.InstanceType, req.ResourcePool)
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
-	obj, err := compiler.CompileBenchmarkSuite(ns, &req, it, pool, h.resolveDefaultQueue(r.Context(), ns), api.SanitizeIdentity(p.QualifiedUser()))
+	obj, err := compiler.CompileBenchmarkSuite(ns, &req, it, h.resolveDefaultQueue(r.Context(), ns), api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return

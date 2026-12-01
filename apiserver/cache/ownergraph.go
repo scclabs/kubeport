@@ -30,6 +30,7 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const maxOwnerHops = 8
@@ -312,9 +313,9 @@ func podMatchesLabels(pod *corev1.Pod, kind *kinds.Kind, name string) bool {
 	candidates := []string{
 		"app.kubernetes.io/instance",
 		"app.kubernetes.io/name",
-		"kubeport.scclabs.dev/job",
-		"kubeport.scclabs.dev/service",
-		"devbox.scclabs.dev/devbox",
+		wellknown.LabelPodJob,
+		wellknown.LabelPodService,
+		wellknown.LabelDevBoxName,
 		"infer.scclabs.dev/service",
 		"trainer.kubeflow.org/trainjob-name",
 		"jobset.sigs.k8s.io/jobset-name",
@@ -339,7 +340,7 @@ func podMatchesLabels(pod *corev1.Pod, kind *kinds.Kind, name string) bool {
 // PodMatchesRole reports whether pod matches a role filter.
 func PodMatchesRole(pod *corev1.Pod, role string) bool {
 	for _, k := range []string{
-		"kubeport.scclabs.dev/role",
+		wellknown.LabelPodRole,
 		"role",
 		"app.kubernetes.io/component",
 		"jobset.sigs.k8s.io/replicatedjob-name",
@@ -357,7 +358,7 @@ func PodMatchesRole(pod *corev1.Pod, role string) bool {
 func PodMatchesRank(pod *corev1.Pod, rank int32) bool {
 	want := strconv.Itoa(int(rank))
 	for _, k := range []string{
-		"kubeport.scclabs.dev/rank",
+		wellknown.LabelPodRank,
 		"batch.kubernetes.io/job-completion-index",
 		"leaderworkerset.sigs.k8s.io/worker-index",
 		"apps.kubernetes.io/pod-index",
@@ -373,7 +374,7 @@ func PodMatchesRank(pod *corev1.Pod, rank int32) bool {
 func PodMatchesReplica(pod *corev1.Pod, replica int32) bool {
 	want := strconv.Itoa(int(replica))
 	for _, k := range []string{
-		"kubeport.scclabs.dev/replica",
+		wellknown.LabelPodReplica,
 		"leaderworkerset.sigs.k8s.io/group-index",
 		"jobset.sigs.k8s.io/job-index",
 		"apps.kubernetes.io/pod-index",

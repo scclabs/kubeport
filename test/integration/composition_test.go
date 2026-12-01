@@ -542,30 +542,55 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 		t.Fatalf("expected GPU/scheduling fields stripped on 0-GPU resize, got spec=%+v", specMap)
 	}
 
-	// Delete DevBox -> Scenario 3: Simulate FileServer write failure during soft delete -> reconciler self-heals!
+	// Delete DevBox -> Scenario 3: a transient FileServer write failure must not
+	// fail the soft delete (best effort), and the periodic sweep leaves the
+	// namespace FileServer to the fileserver operator.
 	st, _, _ = callGW(t, h1, http.MethodDelete, "/v1/namespaces/team-a/devboxes/pt-dev", intTenantSecret, nil)
 	if st != http.StatusOK {
 		t.Fatalf("DELETE devbox = %d", st)
 	}
 	k8s.mu.Lock()
 	k8s.failFS = true
+	// Seed the pre-handover shape: a gateway-managed FileServer/default whose
+	// spec still carries explicit volume mounts.
+	k8s.objs[k8s.key("fileservers", "team-a", "default")] = map[string]any{
+		"apiVersion": "fileserver.scclabs.dev/v1alpha1",
+		"kind":       "FileServer",
+		"metadata": map[string]any{
+			"name": "default", "namespace": "team-a",
+			"labels": map[string]any{"kubeport.scclabs.dev/managed-by": "kp-apiserver"},
+		},
+		"spec": map[string]any{
+			"authMode":     "External",
+			"volumeMounts": []any{map[string]any{"name": "datasets", "claimName": "datasets"}},
+		},
+	}
 	k8s.mu.Unlock()
 	st, _, _ = callGW(t, h1, http.MethodDelete, "/v1/namespaces/team-a/volumes/datasets", intTenantSecret, nil)
 	if st != http.StatusOK {
 		t.Fatalf("DELETE /volumes/datasets = %d", st)
 	}
+	k8s.mu.Lock()
+	fsWriteAttempted := !k8s.failFS
+	k8s.mu.Unlock()
+	if !fsWriteAttempted {
+		t.Fatal("expected the trash path to attempt a legacy FileServer mount prune")
+	}
 	if err := srv1.ReconcileNamespaceOnce(t.Context(), "team-a"); err != nil {
 		t.Fatalf("ReconcileNamespaceOnce: %v", err)
 	}
+	// The failed prune is not retried by the sweep: FileServer convergence is
+	// the fileserver operator's job now.
 	k8s.mu.Lock()
 	fsObj := k8s.objs[k8s.key("fileservers", "team-a", "default")]
 	k8s.mu.Unlock()
 	fsSpec, _ := fsObj["spec"].(map[string]any)
-	if mounts, _ := fsSpec["volumeMounts"].([]any); len(mounts) != 0 {
-		t.Fatalf("expected reconciler self-heal to empty FileServer volumeMounts after trashed volume, got %v", mounts)
+	if mounts, _ := fsSpec["volumeMounts"].([]any); len(mounts) != 1 {
+		t.Fatalf("sweep must not write the FileServer, got %v", mounts)
 	}
 
-	// Restore volume -> remounted in FileServer/default!
+	// Restore volume -> the next volume write clears the legacy mounts once and
+	// the operator auto-discovers the restored RWX claim itself.
 	st, _, _ = callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/volumes/datasets:restore", intTenantSecret, nil)
 	if st != http.StatusOK {
 		t.Fatalf("POST :restore = %d", st)
@@ -573,11 +598,17 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	k8s.mu.Lock()
 	fsAfterRestore := k8s.objs[k8s.key("fileservers", "team-a", "default")]
 	k8s.mu.Unlock()
-	if mounts, _ := fsAfterRestore["spec"].(map[string]any)["volumeMounts"].([]any); len(mounts) != 1 {
-		t.Fatalf("expected restored volume remounted, got %v", mounts)
+	restoredSpec, _ := fsAfterRestore["spec"].(map[string]any)
+	if mounts, found := restoredSpec["volumeMounts"].([]any); found && len(mounts) != 0 {
+		t.Fatalf("restore must not remount via the gateway, got %v", mounts)
+	}
+	if restoredSpec["authMode"] != "External" {
+		t.Fatalf("FileServer/default lost its platform spec: %+v", restoredSpec)
 	}
 
-	// Scenario 5: 5-in-1 InferenceService + PATCH removing rateLimit prunes TokenRateLimitPolicy.
+	// Scenario 5: native InferenceService fields. POST writes routing/rateLimit/
+	// loras onto the CR itself (no companion CRs); PATCH nulling rateLimit prunes
+	// just that block and leaves the rest of the spec intact.
 	st, _, infRaw := callGW(t, h1, http.MethodPost, "/v1/namespaces/team-a/inferenceservices", intTenantSecret, domainv1.InferenceCreateRequest{
 		Name: "qwen", Image: "vllm:latest", InstanceType: "gpu-5090-rdma-1x",
 		Route:        &domainv1.InferenceRouteSpec{Enabled: true, ModelName: "qwen-2.5"},
@@ -587,16 +618,32 @@ func TestSixEndToEndCompositionScenarios(t *testing.T) {
 	if st != http.StatusCreated {
 		t.Fatalf("POST /inferenceservices = %d (%s)", st, string(infRaw))
 	}
+	k8s.mu.Lock()
+	_, companionRL := k8s.objs[k8s.key("tokenratelimitpolicies", "team-a", "qwen-ratelimit")]
+	_, companionRoute := k8s.objs[k8s.key("modelroutes", "team-a", "qwen")]
+	k8s.mu.Unlock()
+	if companionRL || companionRoute {
+		t.Fatalf("inference companions must not be created: rateLimit=%v route=%v", companionRL, companionRoute)
+	}
 	st, _, pInf := callGW(t, h1, http.MethodPatch, "/v1/namespaces/team-a/inferenceservices/qwen", intTenantSecret, map[string]any{"rateLimit": nil})
 	if st != http.StatusOK || strings.Contains(string(pInf), `"rateLimit":{`) {
 		t.Fatalf("PATCH /inferenceservices = %d (%s)", st, string(pInf))
 	}
 	k8s.mu.Lock()
-	_, rlStillExists := k8s.objs[k8s.key("tokenratelimitpolicies", "team-a", "qwen-ratelimit")]
-	_, routeExists := k8s.objs[k8s.key("modelroutes", "team-a", "qwen")]
+	infSvc := deepCloneMap(k8s.objs[k8s.key("inferenceservices", "team-a", "qwen")])
 	k8s.mu.Unlock()
-	if rlStillExists || !routeExists {
-		t.Fatalf("expected rate limit pruned and route kept: rlExists=%v routeExists=%v", rlStillExists, routeExists)
+	infSpec, _ := infSvc["spec"].(map[string]any)
+	if _, found := infSpec["rateLimit"]; found {
+		t.Fatalf("rateLimit should be pruned from the CR spec: %+v", infSpec)
+	}
+	if routing, _ := infSpec["routing"].(map[string]any); routing == nil || routing["enabled"] != true {
+		t.Fatalf("routing must survive an unrelated PATCH: %+v", infSpec)
+	}
+	if _, found := infSpec["loras"]; !found {
+		t.Fatalf("loras must survive an unrelated PATCH: %+v", infSpec)
+	}
+	if infSpec["instanceTypeRef"] != "gpu-5090-rdma-1x" {
+		t.Fatalf("instanceTypeRef must be passed through by name: %+v", infSpec)
 	}
 
 	// Scenario 4: Capability degradation when optional operators are absent.

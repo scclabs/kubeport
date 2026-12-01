@@ -119,7 +119,7 @@ func (h *Handler) Workspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.deps.Reconciler != nil && targetNS != "" {
 			if _, nsErr := h.deps.Cache.GetFresh(r.Context(), cache.GVRNamespaces, "", targetNS); nsErr == nil {
-				if fsErr := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), targetNS, true); fsErr != nil && h.deps.Log != nil {
+				if fsErr := h.deps.Reconciler.EnsureManagedFileServer(r.Context(), targetNS); fsErr != nil && h.deps.Log != nil {
 					h.deps.Log.Warn("workspaces: bootstrap FileServer failed", "namespace", targetNS, "err", fsErr)
 				}
 			}

@@ -139,7 +139,7 @@
 | Reconciler | 监听资源 | 收敛动作 | 退场条件 |
 | --- | --- | --- | --- |
 | **`DevBoxAccessReconciler`** | `DevBox`、`SSHRoute`、`HTTPRoute`、`GRPCRoute`、`SSHGateway`、`sshgw-identity` Secret | 1. 合并 `sshgw-identity` 公钥进 `DevBox` 投影字段；<br>2. 创建/更新/清理伴生 `SSHRoute`、`HTTPRoute`、`GRPCRoute`（`controller=false` `ownerReference`）；<br>3. 合成 SSH 命令与 HTTP/gRPC 公网 URL，回写至 `DevBox.status.endpoints`（D3；内容不变不触发更新） | 长期保留（跨 `devbox`、`sshgw`、`gateway-api` 三个独立生态） |
-| **`ManagedFileServerReconciler`** | `PersistentVolumeClaim`、`FileServer` | 过滤非系统/非软删/RWX 活跃数据 PVC，声明式收敛 `FileServer/default.spec.volumeMounts`，0 卷时清空挂载触发缩容 | 当 `fileserver` Operator 原生支持按 Label Selector 自动挂载 PVC 后，通过开关关闭 |
+| **~~`ManagedFileServerReconciler`~~（已退场）** | `PersistentVolumeClaim`、`FileServer` | 原：过滤非系统/非软删/RWX 活跃数据 PVC，声明式收敛 `FileServer/default.spec.volumeMounts` | **已关闭**：`fileserver` 算子按标签自动发现挂载；网关只确保单例存在，周期巡检不再写 `FileServer`，遗留显式挂载在下一次卷写操作时清空一次 |
 | **`ImagePrewarmReconciler`** | `ImageBuild`、`ImagePrewarm` | 监听带 `kubeport.scclabs.dev/prewarm=true` 且 `status.phase=Succeeded` 的 `ImageBuild`，幂等创建集群级 `ImagePrewarm` | 若 `imgbuild` 后续直接内置节点预热能力时可关闭 |
 
 #### Admission Webhook 清单（运行于 `kp-controller` 同进程或独立 Webhook 服务）
@@ -282,9 +282,12 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   CR 字段，缺失键继续由 `spec.access.ports` 与 SSHRoute/Gateway 合成。
 - **D4 观察进行中**：0.3.1 修复了写入审计的路由挂载（此前 `/metrics` 与 `/v1/deprecations` 未生效），
   0.3.2 起在 bz1-dev1 持续验证；上线以来 `event=deprecated_write` 为零。删路由前仍需连续两周零写流量。
-- **Phase 1 仍按 D2=B 冻结**：`cmd/kp-controller`、Webhook 与伴生投影迁移不实施。devbox 0.6.0 /
-  trainjob 0.3.0 / infersvc 0.2.0 已原生支持 `instanceTypeRef` 与 `modelMounts`，网关侧对应展开逻辑的
-  下线属于 Phase 3 删除项，与 D4 窗口一同推进。
+- **D2=B 网关侧已交付**：`cmd/kp-controller`、Webhook 与伴生投影迁移仍不实施，但网关自身已退出翻译层。
+  `DevBox` / `TrainTask` / `InferenceService` 改为原生写入 `spec.instanceTypeRef`；`TrainTask` 透传
+  `spec.modelMounts`（不再解析 `ModelCache`→PVC）；推理 `routing`/`rateLimit`/`loras` 直写主 CR，
+  `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding` 伴生编排与快照调谐删除；`FileServer/default`
+  只确保单例、挂载交还 `fileserver` 算子自动发现。剩余项：`BenchmarkSuite` 规格展开与推理
+  `modelRef` 的 claim 解析（CRD 尚未提供等价原生字段），随 D4 窗口与算子演进推进。
 
 ## 6. 风险登记簿与缓解策略
 

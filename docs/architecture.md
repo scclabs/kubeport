@@ -27,7 +27,7 @@ SharedInformer 缓存（apiserver/cache）
         └─► Lease 自愈协调器（apiserver/reconciler）收敛派生资源
 ```
 
-- **写入路径**：校验请求后，编译器读取缓存中的 `InstanceType`、`PVC`、`ModelCache`、`Workspace` 与 `workspace-platform` 默认配置，产出确定性对象集合，再由 SSA 执行器按字段所有权写入主资源与伴生资源。
+- **写入路径**：校验请求后，编译器读取缓存中的 `InstanceType`、`PVC`、`ModelCache`、`Workspace` 与 `workspace-platform` 默认配置，产出确定性对象集合；算力规格尽量以 `instanceTypeRef` 引用交给算子解析，SSA 执行器按字段所有权写入主资源与必要的伴生资源。
 - **读取路径**：列表与详情视图由缓存对象经投影函数聚合，需要越过 Watch 延迟强一致读取时使用 `ListFresh` / `GetFresh` 穿透读。
 
 ## 2. 纯函数编译器（`pkg/domain/compiler`）
@@ -35,10 +35,10 @@ SharedInformer 缓存（apiserver/cache）
 编译器包零 IO、零网络、零 `client-go` 依赖，输入请求 DTO 与只读依赖快照，输出待 Apply 对象集合与 `*View` 投影结果，支持毫秒级表驱动单测：
 
 - **算力与槽位**：解析 `InstanceType` 物理规格并按节点可分配资源计算实时可调度槽位。
-- **存储与文件服务**：将 `StorageClass` 投影为不含 CSI `parameters` 的安全目录（访问模式、扩容能力、默认块/共享类）；Helm `storageClasses` 为空时自动发现全部类，非空时作为白名单并可覆写展示名与访问模式。据此校验卷请求、生成 PVC 创建/软删/恢复/扩容补丁，并仅把 RWX 卷派生进 `FileServer/default.spec.volumeMounts`。
+- **存储与文件服务**：将 `StorageClass` 投影为不含 CSI `parameters` 的安全目录（访问模式、扩容能力、默认块/共享类）；Helm `storageClasses` 为空时自动发现全部类，非空时作为白名单并可覆写展示名与访问模式。据此校验卷请求、生成 PVC 创建/软删/恢复/扩容补丁，并仅确保 `FileServer/default` 单例存在——挂载集合由 fileserver 算子按标签自动发现（D2=B），网关不再派生。
 - **DevBox 与接入路由**：展开规格并校验卷/模型挂载，规范化调用方 `ssh.authorizedKeys`，投影 `SSHRoute` 与 Gateway API `HTTPRoute`/`GRPCRoute`，并在读取时合成外部访问视图（DevBox 不创建 Ingress）。
 - **构建与模型**：转换 `ImageBuild` 配方并补全默认仓库；解析 `ModelCache` 零拷贝 `subPath` 挂载并构造 `ModelExport`。
-- **训练与推理**：展开 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`；五合一合成与按需清理 `InferenceService`、`ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`。
+- **训练与推理**：编译 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`——`instanceTypeRef` 与 `modelMounts` 原生透传（仅 `BenchmarkSuite` 仍由网关展开规格）；`InferenceService` 的 `routing`/`rateLimit`/`loras` 直接写入原生 `spec`，不再拆分伴生 CR。
 - **诊断与用量**：聚合工作负载 Conditions、Kueue `Workload`、Pod 状态与 Warning `Event`；汇总多维 `ResourceUsage` 与请求幂等摘要。
 
 ## 3. 分域 Server-Side Apply（`apiserver/ssa`）
@@ -49,7 +49,7 @@ SharedInformer 缓存（apiserver/cache）
 | --- | --- | --- |
 | `kp-apiserver-core` | 镜像、命令、环境变量、自定义挂载、网关标签与注解 | 锁定用户意图，不触碰算子控制器维护的运行时字段 |
 | `kp-apiserver-instancetype` | CPU、内存、GPU、`shmRatio`、RDMA 等扩展设备、`nodeSelector`、`tolerations` | 改配时以同一 manager 重新 Apply，原子移除旧规格残留（如 GPU→CPU 降配） |
-| `kp-apiserver-projection` | `FileServer/default` 挂载、`SSHRoute`、`HTTPRoute`/`GRPCRoute`、`ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`、`DevBoxCommit`、`ImagePrewarm` | 按主资源最新状态全量重算，幂等覆盖伴生资源 |
+| `kp-apiserver-projection` | `FileServer/default` 单例与一次性遗留挂载清理、`SSHRoute`、`HTTPRoute`/`GRPCRoute`、`DevBoxCommit`、`ImagePrewarm` | 按主资源最新状态全量重算，幂等覆盖伴生资源 |
 
 伴生资源通过 `ownerReferences` 指向主资源，且 `controller: false`、`blockOwnerDeletion: false`：主资源删除由 Kubernetes GC 级联回收，同时不与算子控制器争夺 owner 语义；规格不再需要某个伴生对象时由协调器删除。
 
@@ -63,9 +63,9 @@ SharedInformer 缓存（apiserver/cache）
 
 网关内嵌轻量协调循环，通过 `coordination.k8s.io/v1` 的 `Lease/kp-apiserver-reconciler` 选主（Informer 事件 250ms 去抖 + 60s 周期巡检兜底），多副本下仅 Leader 执行补齐收敛：
 
-1. **托管文件服务**：扫描活跃 PVC，排除删除中、已软删（`kubeport.scclabs.dev/volume-state=Trashed` 或 `voltrash.scclabs.dev/*`）、`rootdisk` 等内部卷，以及显式声明为非 RWX 的卷（避免 ReadWriteOnce 卷触发 Multi-Attach），生成确定性 `FileServer/default.spec.volumeMounts`；活跃卷为 0 时清空挂载以触发缩容。
+1. **托管文件服务**：仅在需要时确保 `FileServer/default` 单例存在，且不写 `spec.volumeMounts`——挂载集合由 fileserver 算子自动发现。历史上由网关写入的显式挂载在下一次卷写操作时清空一次；周期巡检不再写 `FileServer`。
 2. **DevBox 访问面**：按集群能力与 `api.devbox.*` 配置补齐或清理 `SSHRoute`、`HTTPRoute`/`GRPCRoute`，并维护 `sshgw-identity` 公钥合并。
-3. **推理伴生资源**：校验带 `kubeport.scclabs.dev/managed-by=kp-apiserver` 的 `InferenceService`，重跑编译器补齐缺失或代际落后的 `ModelRoute`、`TokenRateLimitPolicy`、`LoRABinding`。
+3. **推理**：不再有伴生资源需要收敛；`routing`/`rateLimit`/`loras` 与 `instanceTypeRef` 由编译器直接写入 `InferenceService.spec`。
 
 ## 6. 能力矩阵（`GET /v1/capabilities`）
 
@@ -74,13 +74,13 @@ SharedInformer 缓存（apiserver/cache）
 | 模块 | 探测依据 | 启用时的编排行为 | 缺失时的降级 |
 | --- | --- | --- | --- |
 | `workspace` | `Workspace` / `InstanceType` | 按名展开 `InstanceType`，计算可调度槽位，注入 Kueue 队列 | 需显式传入 `resources: {cpu, memory, gpus}`，基于原生 `Namespace` 运行 |
-| `fileserver` | `FileServer` | `Volume` 变更同步 `FileServer/default`，开放 `:file-session` WebDAV | 仍管理 PVC 生命周期；`:file-session` 返回 `CAPABILITY_DISABLED` |
+| `fileserver` | `FileServer` | 卷写操作时确保 `FileServer/default` 单例存在（不写挂载），开放 `:file-session` WebDAV | 仍管理 PVC 生命周期；`:file-session` 返回 `CAPABILITY_DISABLED` |
 | `voltrash` | `workspace-platform` 中 `trashRetention` | `DELETE /volumes/{name}` 默认软删进入回收站，支持 `:restore` | 先从 `FileServer` 卸载，再直接物理删除 PVC |
 | `sshgw` | `SSHRoute` | 含公钥的 `DevBox` 自动派生 `SSHRoute` 并合成 SSH 命令 | 不生成路由，保留 `:exec`、`:logs` 与集群内 Service 访问 |
 | `modelhub` | `ModelCache` / `ModelArtifact` | `TrainTask`、`InferenceService` 支持 `modelMounts` 只读挂载；`DevBox` 统一通过 `volumes` 挂载 PVC | 禁用 `modelMounts`，改用 `volumes` 挂载已有 PVC |
 | `imgbuild` | `ImageBuild` | 集群内无根 BuildKit 构建，可联动 `ImagePrewarm` | `imagebuilds` 领域不可用（`501 CAPABILITY_DISABLED`） |
 | `trainjob` | `TrainTask` | 分布式训练、超参扫描与基准压测 | `traintasks` / `traintaskgroups` / `benchmarks` 不可用 |
-| `infersvc` | `InferenceService` | 主负载 + `ModelRoute` + `TokenRateLimitPolicy` + `LoRABinding` 五合一 | `inferenceservices` 不可用 |
+| `infersvc` | `InferenceService` | 主负载与 `routing`/`rateLimit`/`loras`/`instanceTypeRef` 原生字段编排 | `inferenceservices` 不可用 |
 | `metering` | `ResourceUsage` / `ResourceMeter` | `/usage` 用量汇总 | 用量接口返回 `CAPABILITY_DISABLED` |
 | `kueue` / `trainer` / `jobset` / `lws` / `gateway` | 对应上游 API Group | 诊断读取排队状态；训练/推理/路由按上游原语编排 | 相关诊断与投影能力自动省略 |
 

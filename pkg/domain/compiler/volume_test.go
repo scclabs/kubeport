@@ -19,72 +19,39 @@ import (
 	"testing"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-func TestDeriveManagedFileServerExcludesTrashedAndRootDisk(t *testing.T) {
-	now := metav1.Now()
-	pvcs := []unstructured.Unstructured{
-		{
-			Object: map[string]any{
-				"metadata": map[string]any{
-					"name": "data-b", "namespace": "team-a",
-					"labels": map[string]any{wellknown.LabelVolumeState: wellknown.VolumeStateActive, wellknown.LabelVolumeRole: wellknown.VolumeRoleData},
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"metadata": map[string]any{
-					"name": "data-a", "namespace": "team-a",
-					"labels": map[string]any{wellknown.LabelVolumeState: wellknown.VolumeStateActive, wellknown.LabelVolumeRole: wellknown.VolumeRoleData},
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"metadata": map[string]any{
-					"name": "trashed-vol", "namespace": "team-a",
-					"labels": map[string]any{wellknown.LabelVolumeState: wellknown.VolumeStateTrashed, wellknown.LabelFileServerIgnore: "true"},
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"metadata": map[string]any{
-					"name": "box-1-rootdisk", "namespace": "team-a",
-					"labels": map[string]any{"app.kubernetes.io/managed-by": "devbox"},
-				},
-			},
-		},
-		{
-			Object: map[string]any{
-				"metadata": map[string]any{
-					"name": "deleting-vol", "namespace": "team-a",
-					"deletionTimestamp": now.Format(time.RFC3339),
-				},
-			},
-		},
+// D2=B: the gateway only materializes the FileServer singleton. Claim
+// discovery is the fileserver operator's job, so the spec must not carry an
+// explicit mount list — an empty one is what enables auto-discovery.
+func TestNewManagedFileServerHasNoExplicitMounts(t *testing.T) {
+	fs := NewManagedFileServer("team-a", "", "30m")
+	if fs.GetName() != wellknown.ManagedFileServerName || fs.GetNamespace() != "team-a" {
+		t.Fatalf("singleton = %s/%s", fs.GetNamespace(), fs.GetName())
+	}
+	if fs.GetLabels()[wellknown.LabelManagedBy] != wellknown.ManagedByValue {
+		t.Fatalf("managed-by label = %q", fs.GetLabels()[wellknown.LabelManagedBy])
+	}
+	if _, found, _ := unstructured.NestedSlice(fs.Object, "spec", "volumeMounts"); found {
+		t.Fatal("spec.volumeMounts must be absent so operator auto-discovery activates")
+	}
+	if mode, _, _ := unstructured.NestedString(fs.Object, "spec", "authMode"); mode != "External" {
+		t.Fatalf("authMode = %q, want the External default", mode)
+	}
+	if idle, _, _ := unstructured.NestedString(fs.Object, "spec", "idleTimeout"); idle != "30m" {
+		t.Fatalf("idleTimeout = %q, want 30m", idle)
 	}
 
-	fs := DeriveManagedFileServer("team-a", pvcs, "External", "30m")
-	mounts, ok, _ := unstructured.NestedSlice(fs.Object, "spec", "volumeMounts")
-	if !ok || len(mounts) != 2 {
-		t.Fatalf("expected 2 deterministic mounts, got %v", mounts)
+	blank := NewManagedFileServer("team-a", "Token", "")
+	if _, found, _ := unstructured.NestedString(blank.Object, "spec", "idleTimeout"); found {
+		t.Fatal("idleTimeout must be omitted when the platform config leaves it blank")
 	}
-	if mounts[0].(map[string]any)["claimName"] != "data-a" || mounts[1].(map[string]any)["claimName"] != "data-b" {
-		t.Fatalf("unexpected mount order: %v", mounts)
-	}
-
-	// When all volumes are trashed, volumeMounts becomes empty slice (scaling to 0).
-	fsEmpty := DeriveManagedFileServer("team-a", pvcs[2:], "", "")
-	emptyMounts, _, _ := unstructured.NestedSlice(fsEmpty.Object, "spec", "volumeMounts")
-	if len(emptyMounts) != 0 {
-		t.Fatalf("expected 0 mounts when all active volumes removed, got %v", emptyMounts)
+	if mode, _, _ := unstructured.NestedString(blank.Object, "spec", "authMode"); mode != "Token" {
+		t.Fatalf("authMode = %q, want Token", mode)
 	}
 }
 
@@ -187,23 +154,6 @@ func TestCompileVolumeRWODefaultNotExposed(t *testing.T) {
 	var sve *StorageValidationError
 	if !errors.As(err, &sve) || sve.Code != "VOLUME_RWO_NOT_SHAREABLE" || !sve.Conflict {
 		t.Fatalf("expected RWO exposure conflict, got %v", err)
-	}
-}
-
-func TestDeriveManagedFileServerSkipsRWOPVCs(t *testing.T) {
-	pvcs := []unstructured.Unstructured{
-		testPVC("shared-a", []string{"ReadWriteMany"}, nil),
-		testPVC("block-b", []string{"ReadWriteOnce"}, nil),
-		testPVC("legacy-no-modes", nil, nil),
-	}
-	fs := DeriveManagedFileServer("team-a", pvcs, "External", "")
-	mounts, _, _ := unstructured.NestedSlice(fs.Object, "spec", "volumeMounts")
-	names := make([]string, 0, len(mounts))
-	for _, m := range mounts {
-		names = append(names, m.(map[string]any)["claimName"].(string))
-	}
-	if len(names) != 2 || names[0] != "legacy-no-modes" || names[1] != "shared-a" {
-		t.Fatalf("mounts = %v, want [legacy-no-modes shared-a]", names)
 	}
 }
 

@@ -16,6 +16,7 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
 	stdpath "path"
 	"regexp"
 	"strings"
@@ -47,20 +48,22 @@ var (
 	}
 )
 
-// CompileTrainTaskSpec maps a TrainTaskCreateRequest into core and instanceType
-// TrainTask spec sections while enforcing kp-trainjob-traintask invariants.
+// CompileTrainTaskSpec maps a TrainTaskCreateRequest onto the TrainTask CR spec
+// while enforcing kp-trainjob-traintask invariants.
+//
+// The trainjob operator resolves spec.instanceTypeRef and spec.modelMounts
+// natively (D2=B), so the gateway passes both through instead of expanding a
+// flavor into resources and a ModelCache into its backing claim.
 func CompileTrainTaskSpec(
 	req *domainv1.TrainTaskCreateRequest,
-	it *ParsedInstanceType,
 	pool *ParsedResourcePool,
-	modelMounts []ResolvedModelMount,
 	queueName string,
-) (coreSpec, itSpec map[string]any, err error) {
+) (coreSpec map[string]any, err error) {
 	if req == nil {
-		return nil, nil, fmt.Errorf("traintask request is required")
+		return nil, fmt.Errorf("traintask request is required")
 	}
 	if strings.TrimSpace(req.Image) == "" {
-		return nil, nil, fmt.Errorf("traintask image is required")
+		return nil, fmt.Errorf("traintask image is required")
 	}
 	var cmd []string
 	for _, c := range req.Command {
@@ -69,16 +72,20 @@ func CompileTrainTaskSpec(
 		}
 	}
 	if len(cmd) == 0 {
-		return nil, nil, fmt.Errorf("traintask command must contain at least one non-empty token")
+		return nil, fmt.Errorf("traintask command must contain at least one non-empty token")
 	}
 
 	envItems, err := compileTrainEnv(req.Env)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	sharedStorage, err := compileSharedStorage(req.Volumes, modelMounts)
+	sharedStorage, err := compileSharedStorage(req.Volumes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	modelMountItems, err := compileTrainModelMounts(req.ModelMounts)
+	if err != nil {
+		return nil, err
 	}
 
 	workers := req.Workers
@@ -111,6 +118,9 @@ func CompileTrainTaskSpec(
 	if len(sharedStorage) > 0 {
 		coreSpec["sharedStorage"] = sharedStorage
 	}
+	if len(modelMountItems) > 0 {
+		coreSpec["modelMounts"] = modelMountItems
+	}
 	if ft := compileFaultTolerance(req); len(ft) > 0 {
 		coreSpec["faultTolerance"] = ft
 	}
@@ -118,37 +128,77 @@ func CompileTrainTaskSpec(
 		coreSpec["ttlSecondsAfterFinished"] = int64(*req.TTLSecondsAfterFinished)
 	}
 
-	itSpec = compileTrainResourcesAndScheduling(it, pool, req.Resources)
-	return coreSpec, itSpec, nil
+	maps.Copy(coreSpec, compileTrainUserShape(req, pool))
+	return coreSpec, nil
 }
 
-// CompileTrainTask compiles a TrainTaskCreateRequest into split SSA core and
-// instanceType TrainTask objects.
+// compileTrainUserShape writes the user-owned compute shape: a native flavor
+// reference when one is requested, otherwise the explicit resources, plus the
+// ResourcePool scheduling contribution (which has no native CR reference).
+func compileTrainUserShape(req *domainv1.TrainTaskCreateRequest, pool *ParsedResourcePool) map[string]any {
+	spec := map[string]any{}
+	if itName := strings.TrimSpace(req.InstanceType); itName != "" {
+		// The operator resolves the flavor for resources, gpuType, rdma and
+		// scheduling, so no expanded values are written here.
+		spec["instanceTypeRef"] = itName
+	} else if res := req.Resources; res != nil {
+		resMap := map[string]any{"gpusPerWorker": int64(res.GPUs)}
+		if res.CPU != "" {
+			resMap["cpu"] = res.CPU
+		}
+		if res.Memory != "" {
+			resMap["memory"] = res.Memory
+		}
+		spec["resources"] = resMap
+		if res.GPUModel != "" {
+			spec["gpuType"] = res.GPUModel
+		}
+		if res.RDMA {
+			spec["rdma"] = true
+		}
+	}
+	if nodeSel, tols := MergeInstanceTypeScheduling(nil, pool); len(nodeSel) > 0 || len(tols) > 0 {
+		if len(nodeSel) > 0 {
+			nsAny := make(map[string]any, len(nodeSel))
+			for k, v := range nodeSel {
+				nsAny[k] = v
+			}
+			spec["nodeSelector"] = nsAny
+		}
+		if len(tols) > 0 {
+			tAny := make([]any, 0, len(tols))
+			for _, t := range tols {
+				tAny = append(tAny, t)
+			}
+			spec["tolerations"] = tAny
+		}
+	}
+	return spec
+}
+
+// CompileTrainTask compiles a TrainTaskCreateRequest into one TrainTask object
+// whose spec the trainjob operator resolves natively.
 func CompileTrainTask(
 	ns string,
 	req *domainv1.TrainTaskCreateRequest,
-	it *ParsedInstanceType,
 	pool *ParsedResourcePool,
-	modelMounts []ResolvedModelMount,
 	queueName, actor string,
-) (coreObj, itObj *unstructured.Unstructured, err error) {
+) (*unstructured.Unstructured, error) {
 	if req == nil || strings.TrimSpace(req.Name) == "" {
-		return nil, nil, fmt.Errorf("traintask name is required")
+		return nil, fmt.Errorf("traintask name is required")
 	}
 	if err := wellknown.ValidateExternalLabels(req.ExternalLabels); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	coreSpec, itSpec, err := CompileTrainTaskSpec(req, it, pool, modelMounts, queueName)
+	coreSpec, err := CompileTrainTaskSpec(req, pool, queueName)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	name := strings.TrimSpace(req.Name)
 	labels := map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue}
-	if it != nil && it.Name != "" {
-		labels[wellknown.LabelInstanceType] = it.Name
-	} else if req.InstanceType != "" {
-		labels[wellknown.LabelInstanceType] = req.InstanceType
+	if itName := strings.TrimSpace(req.InstanceType); itName != "" {
+		labels[wellknown.LabelInstanceType] = itName
 	}
 	if pool != nil && pool.Name != "" {
 		labels[wellknown.LabelResourcePool] = pool.Name
@@ -172,23 +222,14 @@ func CompileTrainTask(
 		coreMeta["annotations"] = ann
 	}
 
-	coreObj = &unstructured.Unstructured{
+	return &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "trainjob.scclabs.dev/v1alpha1",
 			"kind":       "TrainTask",
 			"metadata":   coreMeta,
 			"spec":       coreSpec,
 		},
-	}
-	itObj = &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "trainjob.scclabs.dev/v1alpha1",
-			"kind":       "TrainTask",
-			"metadata":   map[string]any{"name": name, "namespace": ns},
-			"spec":       itSpec,
-		},
-	}
-	return coreObj, itObj, nil
+	}, nil
 }
 
 // CompileTrainTaskGroup compiles a TrainTaskGroup sweep or member batch CR.
@@ -336,7 +377,7 @@ func CompileBenchmarkSuite(
 		}
 	}
 
-	sharedStorage, err := compileSharedStorage(req.Volumes, nil)
+	sharedStorage, err := compileSharedStorage(req.Volumes)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +437,10 @@ func ProjectTrainTaskView(obj *unstructured.Unstructured) domainv1.TrainTaskView
 	desc, _, _ := unstructured.NestedString(obj.Object, "spec", "description")
 	image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
 	workers, _, _ := unstructured.NestedInt64(obj.Object, "spec", "workers")
-	itName, _, _ := unstructured.NestedString(obj.Object, "spec", "instanceType")
+	itName, _, _ := unstructured.NestedString(obj.Object, "spec", "instanceTypeRef")
+	if itName == "" {
+		itName, _, _ = unstructured.NestedString(obj.Object, "spec", "instanceType")
+	}
 	if itName == "" {
 		itName = obj.GetLabels()[wellknown.LabelInstanceType]
 	}
@@ -512,12 +556,12 @@ func compileTrainEnv(env []domainv1.EnvVarSpec) ([]any, error) {
 	return out, nil
 }
 
-func compileSharedStorage(vols []domainv1.VolumeMountSpec, models []ResolvedModelMount) ([]any, error) {
-	if len(vols) == 0 && len(models) == 0 {
+func compileSharedStorage(vols []domainv1.VolumeMountSpec) ([]any, error) {
+	if len(vols) == 0 {
 		return nil, nil
 	}
 	seenPaths := map[string]bool{}
-	out := make([]any, 0, len(vols)+len(models))
+	out := make([]any, 0, len(vols))
 	checkPath := func(mp string) (string, error) {
 		p := stdpath.Clean(strings.TrimSpace(mp))
 		if !strings.HasPrefix(p, "/") || p == "/" {
@@ -547,21 +591,39 @@ func compileSharedStorage(vols []domainv1.VolumeMountSpec, models []ResolvedMode
 		}
 		out = append(out, item)
 	}
-	for _, m := range models {
-		mp, err := checkPath(m.MountPath)
-		if err != nil {
-			return nil, err
+	return out, nil
+}
+
+// compileTrainModelMounts passes ModelCache references through to the
+// operator, which resolves each cache to its backing claim and access mode.
+func compileTrainModelMounts(mounts []domainv1.ModelMountSpec) ([]any, error) {
+	if len(mounts) == 0 {
+		return nil, nil
+	}
+	seenPaths := map[string]bool{}
+	out := make([]any, 0, len(mounts))
+	for _, m := range mounts {
+		cache := strings.TrimSpace(m.ModelCache)
+		if cache == "" {
+			return nil, fmt.Errorf("modelMounts[].modelCache is required")
 		}
-		if m.ClaimName == "" {
-			continue
+		item := map[string]any{"modelCache": cache}
+		if mp := strings.TrimSpace(m.MountPath); mp != "" {
+			p := stdpath.Clean(mp)
+			if !strings.HasPrefix(p, "/") || p == "/" {
+				return nil, fmt.Errorf("modelMounts[].mountPath %q must be an absolute non-root path", m.MountPath)
+			}
+			if strings.Contains(mp, "..") {
+				return nil, fmt.Errorf("modelMounts[].mountPath %q must not contain '..'", m.MountPath)
+			}
+			if seenPaths[p] {
+				return nil, fmt.Errorf("duplicate modelMounts mountPath %q", p)
+			}
+			seenPaths[p] = true
+			item["mountPath"] = p
 		}
-		item := map[string]any{
-			"claimName": m.ClaimName,
-			"mountPath": mp,
-			"readOnly":  true,
-		}
-		if m.SubPath != "" {
-			item["subPath"] = m.SubPath
+		if ns := strings.TrimSpace(m.Namespace); ns != "" {
+			item["namespace"] = ns
 		}
 		out = append(out, item)
 	}

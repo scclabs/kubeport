@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // Package reconciler runs lightweight, optional Lease-elected background
-// convergence for gateway-projected companion resources (managed FileServer
-// volumeMounts, DevBox SSHRoutes, and InferenceService MaaS projections).
+// convergence for gateway-projected companion resources (DevBox SSHRoutes and
+// namespace FileServer singletons).
 package reconciler
 
 import (
@@ -243,12 +243,13 @@ func (r *Reconciler) sweepAll(ctx context.Context) {
 }
 
 // ReconcileNamespace executes all declarative projection reconcilers for ns.
+//
+// The namespace FileServer is not swept here: kubeport only ensures the
+// singleton exists and lets the fileserver operator discover the exposed
+// claims itself, so there is nothing periodic to converge.
 func (r *Reconciler) ReconcileNamespace(ctx context.Context, ns string) error {
 	if ns == "" || r.cache == nil || r.ssa == nil {
 		return nil
-	}
-	if err := r.ReconcileManagedFileServer(ctx, ns, false); err != nil {
-		return err
 	}
 	if err := r.ReconcileDevBoxes(ctx, ns); err != nil {
 		return err
@@ -264,50 +265,72 @@ func (r *Reconciler) ReconcileNamespace(ctx context.Context, ns string) error {
 	return nil
 }
 
-// ReconcileManagedFileServer declaratively synchronizes FileServer/default's
-// spec.volumeMounts with all active exposed data PVCs in ns.
-// When ensureExists is false, it only updates FileServer/default if it already
-// exists or if ns contains kubeport-managed active data PVCs.
-func (r *Reconciler) ReconcileManagedFileServer(ctx context.Context, ns string, ensureExists bool) error {
-	if r == nil || r.cache == nil || r.ssa == nil {
+// EnsureManagedFileServer makes sure ns has a managed FileServer/default.
+//
+// The singleton is written without spec.volumeMounts so the fileserver operator
+// auto-discovers the namespace's exposed RWX claims (thin-gateway D2=B). A
+// FileServer/default that predates the handover and still carries the legacy
+// explicit mounts written by kubeport is cleared once; afterwards the operator
+// owns the mount set and this call becomes a read.
+func (r *Reconciler) EnsureManagedFileServer(ctx context.Context, ns string) error {
+	return r.syncManagedFileServer(ctx, ns, true)
+}
+
+// PruneLegacyFileServerMounts clears gateway-written explicit mounts from an
+// existing FileServer/default without creating one. Safe to call on delete
+// paths, where resurrecting the singleton would only spawn an idle pod.
+func (r *Reconciler) PruneLegacyFileServerMounts(ctx context.Context, ns string) error {
+	return r.syncManagedFileServer(ctx, ns, false)
+}
+
+func (r *Reconciler) syncManagedFileServer(ctx context.Context, ns string, create bool) error {
+	if r == nil || ns == "" || r.cache == nil || r.ssa == nil {
 		return nil
 	}
 	if !r.cache.HasKind("fileserver.scclabs.dev", "fileservers") {
 		return nil
 	}
 
-	pvcs, err := r.cache.ListFresh(ctx, cache.GVRPVCs, ns)
+	existing, err := r.cache.GetFresh(ctx, cache.GVRFileServers, ns, wellknown.ManagedFileServerName)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		if !create {
+			return nil
+		}
+		pc := r.cache.PlatformConfig(ctx)
+		_, err = r.ssa.ApplyProjection(ctx, cache.GVRFileServers, ns, compiler.NewManagedFileServer(ns, pc.FileServerAuthMode, pc.FileServerIdle))
+		return err
+	}
+	if existing.GetLabels()[wellknown.LabelManagedBy] != wellknown.ManagedByValue {
+		return nil
+	}
+	mounts, found, _ := unstructured.NestedSlice(existing.Object, "spec", "volumeMounts")
+	if !found || len(mounts) == 0 {
+		return nil
+	}
+
+	// Re-apply the whole spec with an empty mount list: SSA prunes any field
+	// the projection manager owned and the payload omits, so a partial payload
+	// would drop authMode/idleTimeout along with the mounts.
+	spec, _, err := unstructured.NestedMap(existing.Object, "spec")
 	if err != nil {
 		return err
 	}
-
-	existingFS, fsErr := r.cache.GetFresh(ctx, cache.GVRFileServers, ns, wellknown.ManagedFileServerName)
-	fsExists := fsErr == nil && existingFS != nil
-	if fsErr != nil && !apierrors.IsNotFound(fsErr) {
-		return fsErr
-	}
-
-	if !ensureExists && !fsExists && !hasManagedActiveDataPVC(pvcs) {
-		return nil
-	}
-	if fsExists && existingFS.GetLabels()[wellknown.LabelManagedBy] != wellknown.ManagedByValue && !hasManagedActiveDataPVC(pvcs) {
-		return nil
-	}
-
-	pc := r.cache.PlatformConfig(ctx)
-	desired := compiler.DeriveManagedFileServer(ns, pvcs, pc.FileServerAuthMode, pc.FileServerIdle)
+	spec["volumeMounts"] = []any{}
+	desired := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "fileserver.scclabs.dev/v1alpha1",
+		"kind":       "FileServer",
+		"metadata": map[string]any{
+			"name":      wellknown.ManagedFileServerName,
+			"namespace": ns,
+			"labels": map[string]any{
+				wellknown.LabelManagedBy: wellknown.ManagedByValue,
+			},
+		},
+		"spec": spec,
+	}}
 	_, err = r.ssa.ApplyProjection(ctx, cache.GVRFileServers, ns, desired)
 	return err
-}
-
-func hasManagedActiveDataPVC(pvcs []unstructured.Unstructured) bool {
-	for i := range pvcs {
-		p := &pvcs[i]
-		if p.GetLabels()[wellknown.LabelManagedBy] == wellknown.ManagedByValue &&
-			!compiler.IsInternalOrSystemPVC(p) &&
-			!compiler.IsTrashedPVC(p) {
-			return true
-		}
-	}
-	return false
 }

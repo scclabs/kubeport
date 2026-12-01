@@ -31,55 +31,56 @@ import (
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-func TestReconcilerHealsStaleFileServerAndMissingSSHRoute(t *testing.T) {
-	var mu sync.Mutex
-	var appliedFS map[string]any
-	var appliedRoute map[string]any
-	failNextFS := true
+// fakeCluster is a minimal API server double: it serves one namespace's
+// FileServer/default (or 404), records every apply payload, and lists a single
+// DevBox whose SSHRoute is missing.
+type fakeCluster struct {
+	mu        sync.Mutex
+	fileSrv   string // JSON returned by GET; empty means NotFound
+	fsPatches []map[string]any
+	route     map[string]any
+}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/team-a/persistentvolumeclaims":
-			_, _ = w.Write([]byte(`{
-				"apiVersion":"v1","kind":"PersistentVolumeClaimList",
-				"items":[
-					{"metadata":{"name":"vol-active","namespace":"team-a","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver","kubeport.scclabs.dev/volume-state":"Active","kubeport.scclabs.dev/volume-role":"data"}}},
-					{"metadata":{"name":"vol-trashed","namespace":"team-a","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver","kubeport.scclabs.dev/volume-state":"Trashed","fileserver.scclabs.dev/ignore":"true"}}}
-				]
-			}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default":
-			_, _ = w.Write([]byte(`{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver"}},"spec":{"volumeMounts":[{"name":"vol-trashed","claimName":"vol-trashed"}]}}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default":
-			if failNextFS {
-				failNextFS = false
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			raw, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(raw, &appliedFS)
-			_ = json.NewEncoder(w).Encode(appliedFS)
-		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
-			_, _ = w.Write([]byte(`{
-				"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList",
-				"items":[{
-					"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox",
-					"metadata":{"name":"box-1","namespace":"team-a","uid":"u-1","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver"}},
-					"spec":{"access":{"ssh":{"enabled":true,"authorizedKeys":["ssh-ed25519 AAAA test"]}}}
-				}]
-			}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/sshgw.scclabs.dev/v1alpha1/namespaces/team-a/sshroutes/box-1":
-			raw, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(raw, &appliedRoute)
-			_ = json.NewEncoder(w).Encode(appliedRoute)
-		default:
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default":
+		if f.fileSrv == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","code":404,"reason":"NotFound","details":{"name":"default","group":"fileserver.scclabs.dev","kind":"fileservers"},"message":"fileservers \"default\" not found"}`))
+			return
 		}
-	}))
-	defer srv.Close()
+		_, _ = w.Write([]byte(f.fileSrv))
+	case r.Method == http.MethodPatch && r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default":
+		raw, _ := io.ReadAll(r.Body)
+		var applied map[string]any
+		_ = json.Unmarshal(raw, &applied)
+		f.fsPatches = append(f.fsPatches, applied)
+		_ = json.NewEncoder(w).Encode(applied)
+	case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+		_, _ = w.Write([]byte(`{
+			"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList",
+			"items":[{
+				"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox",
+				"metadata":{"name":"box-1","namespace":"team-a","uid":"u-1","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver"}},
+				"spec":{"access":{"ssh":{"enabled":true,"authorizedKeys":["ssh-ed25519 AAAA test"]}}}
+			}]
+		}`))
+	case r.Method == http.MethodPatch && r.URL.Path == "/apis/sshgw.scclabs.dev/v1alpha1/namespaces/team-a/sshroutes/box-1":
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &f.route)
+		_ = json.NewEncoder(w).Encode(f.route)
+	default:
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+	}
+}
 
+func newReconciler(t *testing.T, f *fakeCluster) *Reconciler {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
 	dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -94,28 +95,96 @@ func TestReconcilerHealsStaleFileServerAndMissingSSHRoute(t *testing.T) {
 		Dynamic:          dyn,
 		DevBoxSSHGateway: "kubeport-system/default",
 	})
-	rec := New(&Config{Cache: store, SSA: ssa.NewExecutor(dyn)})
+	return New(&Config{Cache: store, SSA: ssa.NewExecutor(dyn)})
+}
 
-	// First attempt fails transiently on FileServer.
-	if err := rec.ReconcileNamespace(t.Context(), "team-a"); err == nil {
-		t.Fatal("expected injected FileServer error on first pass")
-	}
-
-	// Second pass heals FileServer (unmounting vol-trashed, keeping vol-active) and heals missing SSHRoute.
+// D2=B: the periodic sweep heals DevBox companions only. The namespace
+// FileServer belongs to the fileserver operator, so a sweep must not write it
+// even when a legacy object still carries explicit mounts.
+func TestReconcileNamespaceLeavesFileServerToTheOperator(t *testing.T) {
+	f := &fakeCluster{fileSrv: `{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver"}},"spec":{"authMode":"External","volumeMounts":[{"name":"vol-active","claimName":"vol-active"}]}}`}
+	rec := newReconciler(t, f)
 	if err := rec.ReconcileNamespace(t.Context(), "team-a"); err != nil {
-		t.Fatalf("second ReconcileNamespace failed: %v", err)
+		t.Fatalf("ReconcileNamespace failed: %v", err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if appliedFS == nil {
-		t.Fatal("expected FileServer to be healed on retry")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.fsPatches) != 0 {
+		t.Fatalf("sweep wrote the FileServer: %v", f.fsPatches)
 	}
-	mounts, _, _ := unstructured.NestedSlice(appliedFS, "spec", "volumeMounts")
-	if len(mounts) != 1 || mounts[0].(map[string]any)["claimName"] != "vol-active" {
-		t.Fatalf("expected only vol-active mounted after healing, got %v", mounts)
+	if f.route == nil || f.route["metadata"].(map[string]any)["name"] != "box-1" {
+		t.Fatalf("expected companion SSHRoute box-1 healed, got %v", f.route)
 	}
-	if appliedRoute == nil || appliedRoute["metadata"].(map[string]any)["name"] != "box-1" {
-		t.Fatalf("expected companion SSHRoute box-1 healed, got %v", appliedRoute)
+}
+
+func TestEnsureManagedFileServerCreatesMountlessSingleton(t *testing.T) {
+	f := &fakeCluster{}
+	rec := newReconciler(t, f)
+	if err := rec.EnsureManagedFileServer(t.Context(), "team-a"); err != nil {
+		t.Fatalf("EnsureManagedFileServer failed: %v", err)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.fsPatches) != 1 {
+		t.Fatalf("apply count = %d, want 1", len(f.fsPatches))
+	}
+	spec, _ := f.fsPatches[0]["spec"].(map[string]any)
+	if spec["authMode"] != "External" {
+		t.Fatalf("authMode = %v, want the External default", spec["authMode"])
+	}
+	if _, found := spec["volumeMounts"]; found {
+		t.Fatal("created singleton must omit volumeMounts so auto-discovery activates")
+	}
+}
+
+func TestEnsureManagedFileServerClearsLegacyMountsOnce(t *testing.T) {
+	f := &fakeCluster{fileSrv: `{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a","labels":{"kubeport.scclabs.dev/managed-by":"kp-apiserver"}},"spec":{"authMode":"Token","idleTimeout":"10m","volumeMounts":[{"name":"vol-active","claimName":"vol-active"}]}}`}
+	rec := newReconciler(t, f)
+	if err := rec.EnsureManagedFileServer(t.Context(), "team-a"); err != nil {
+		t.Fatalf("EnsureManagedFileServer failed: %v", err)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.fsPatches) != 1 {
+		t.Fatalf("apply count = %d, want 1", len(f.fsPatches))
+	}
+	spec, _ := f.fsPatches[0]["spec"].(map[string]any)
+	mounts, found, _ := unstructured.NestedSlice(map[string]any{"spec": spec}, "spec", "volumeMounts")
+	if !found || len(mounts) != 0 {
+		t.Fatalf("volumeMounts = %v, want an explicit empty list", mounts)
+	}
+	// The whole spec is re-applied, otherwise SSA would prune the fields the
+	// projection manager owns and the payload omits.
+	if spec["authMode"] != "Token" || spec["idleTimeout"] != "10m" {
+		t.Fatalf("legacy spec lost: %v", spec)
+	}
+}
+
+func TestEnsureManagedFileServerLeavesForeignSingletonAlone(t *testing.T) {
+	f := &fakeCluster{fileSrv: `{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"volumeMounts":[{"name":"manual","claimName":"manual"}]}}`}
+	rec := newReconciler(t, f)
+	if err := rec.EnsureManagedFileServer(t.Context(), "team-a"); err != nil {
+		t.Fatalf("EnsureManagedFileServer failed: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.fsPatches) != 0 {
+		t.Fatalf("must not touch an unmanaged FileServer: %v", f.fsPatches)
+	}
+}
+
+func TestPruneLegacyFileServerMountsDoesNotCreate(t *testing.T) {
+	f := &fakeCluster{}
+	rec := newReconciler(t, f)
+	if err := rec.PruneLegacyFileServerMounts(t.Context(), "team-a"); err != nil {
+		t.Fatalf("PruneLegacyFileServerMounts failed: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.fsPatches) != 0 {
+		t.Fatalf("delete paths must not resurrect the singleton: %v", f.fsPatches)
 	}
 }

@@ -19,11 +19,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/pkg/domain/compiler"
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -79,13 +76,11 @@ func (h *Handler) listInferenceServices(w http.ResponseWriter, r *http.Request, 
 		h.writeErr(w, err)
 		return
 	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, false)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
 
 	views := make([]domainv1.InferenceView, 0, len(items))
 	for i := range items {
-		svc := &items[i]
-		views = append(views, projectInferenceWithCompanions(svc, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+		views = append(views, compiler.ProjectInferenceView(&items[i], pc.IngressDomain, pc.IngressPort))
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"kind": "InferenceService", "items": views, "total": len(views)})
 }
@@ -96,9 +91,8 @@ func (h *Handler) getInferenceService(w http.ResponseWriter, r *http.Request, ns
 		h.writeErr(w, err)
 		return
 	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeJSON(w, http.StatusOK, projectInferenceWithCompanions(svc, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeJSON(w, http.StatusOK, compiler.ProjectInferenceView(svc, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) createInferenceService(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns string) {
@@ -108,7 +102,7 @@ func (h *Handler) createInferenceService(w http.ResponseWriter, r *http.Request,
 		h.writeErr(w, err)
 		return
 	}
-	bundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req, "", 0)
+	bundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req)
 	if err != nil {
 		h.writeErr(w, err)
 		return
@@ -124,9 +118,8 @@ func (h *Handler) createInferenceService(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if replayed {
-		routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 		pc := h.deps.Cache.PlatformConfig(r.Context())
-		h.writeCreatedOrReplay(w, true, projectInferenceWithCompanions(createdCore, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+		h.writeCreatedOrReplay(w, true, compiler.ProjectInferenceView(createdCore, pc.IngressDomain, pc.IngressPort))
 		return
 	}
 
@@ -135,18 +128,8 @@ func (h *Handler) createInferenceService(w http.ResponseWriter, r *http.Request,
 		h.writeErr(w, err)
 		return
 	}
-	fullBundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req, string(applied.GetUID()), applied.GetGeneration())
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	if err := h.applyAndPruneCompanions(r.Context(), ns, req.Name, fullBundle); err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeCreatedOrReplay(w, false, projectInferenceWithCompanions(applied, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeCreatedOrReplay(w, false, compiler.ProjectInferenceView(applied, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) patchInferenceService(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -183,7 +166,7 @@ func (h *Handler) patchInferenceService(w http.ResponseWriter, r *http.Request, 
 		req.LoRAAdapters = nil
 	}
 
-	bundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req, string(existing.GetUID()), existing.GetGeneration())
+	bundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req)
 	if err != nil {
 		h.writeErr(w, err)
 		return
@@ -202,18 +185,8 @@ func (h *Handler) patchInferenceService(w http.ResponseWriter, r *http.Request, 
 		h.writeErr(w, err)
 		return
 	}
-	fullBundle, err := h.prepareInferenceBundle(r.Context(), p, ns, &req, string(applied.GetUID()), applied.GetGeneration())
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	if err := h.applyAndPruneCompanions(r.Context(), ns, name, fullBundle); err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeJSON(w, http.StatusOK, projectInferenceWithCompanions(applied, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeJSON(w, http.StatusOK, compiler.ProjectInferenceView(applied, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) scaleInferenceService(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -240,9 +213,8 @@ func (h *Handler) scaleInferenceService(w http.ResponseWriter, r *http.Request, 
 		h.writeErr(w, err)
 		return
 	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeJSON(w, http.StatusOK, projectInferenceWithCompanions(patched, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeJSON(w, http.StatusOK, compiler.ProjectInferenceView(patched, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) toggleInferenceSuspend(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string, suspend bool) {
@@ -262,9 +234,8 @@ func (h *Handler) toggleInferenceSuspend(w http.ResponseWriter, r *http.Request,
 		h.writeErr(w, err)
 		return
 	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeJSON(w, http.StatusOK, projectInferenceWithCompanions(patched, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeJSON(w, http.StatusOK, compiler.ProjectInferenceView(patched, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) rolloutInferenceService(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -301,9 +272,8 @@ func (h *Handler) rolloutInferenceService(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	routes, limits, loras := h.loadInferenceCompanions(r.Context(), ns, true)
 	pc := h.deps.Cache.PlatformConfig(r.Context())
-	h.writeJSON(w, http.StatusOK, projectInferenceWithCompanions(svc, routes, limits, loras, pc.IngressDomain, pc.IngressPort))
+	h.writeJSON(w, http.StatusOK, compiler.ProjectInferenceView(svc, pc.IngressDomain, pc.IngressPort))
 }
 
 func (h *Handler) prepareInferenceBundle(
@@ -311,8 +281,6 @@ func (h *Handler) prepareInferenceBundle(
 	p *identity.Principal,
 	ns string,
 	req *domainv1.InferenceCreateRequest,
-	parentUID string,
-	parentGen int64,
 ) (*compiler.InferenceBundle, error) {
 	volNames := make([]string, 0, len(req.Volumes))
 	for _, v := range req.Volumes {
@@ -332,150 +300,38 @@ func (h *Handler) prepareInferenceBundle(
 	if err := h.validateActiveVolumes(ctx, ns, volNames, true, "", replicas*workersPerReplica); err != nil {
 		return nil, err
 	}
-	it, pool, err := h.resolveInstanceTypeAndPool(ctx, req.InstanceType, req.ResourcePool)
-	if err != nil {
+	// The flavor is validated here for an early, actionable 404; the infer
+	// operator resolves spec.instanceTypeRef itself.
+	if _, pool, err := h.resolveInstanceTypeAndPool(ctx, req.InstanceType, req.ResourcePool); err != nil {
 		return nil, err
+	} else {
+		models, mErr := h.resolveModelMounts(ctx, ns, req.ModelMounts)
+		if mErr != nil {
+			return nil, mErr
+		}
+		bundle, cErr := compiler.CompileInferenceBundle(
+			ns,
+			req,
+			pool,
+			models,
+			h.resolveDefaultQueue(ctx, ns),
+			api.SanitizeIdentity(p.QualifiedUser()),
+		)
+		if cErr != nil {
+			return nil, api.BadRequest(cErr.Error(), "")
+		}
+		return bundle, nil
 	}
-	models, err := h.resolveModelMounts(ctx, ns, req.ModelMounts)
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := compiler.CompileInferenceBundle(
-		ns,
-		req,
-		it,
-		pool,
-		models,
-		h.resolveDefaultQueue(ctx, ns),
-		api.SanitizeIdentity(p.QualifiedUser()),
-		parentUID,
-		parentGen,
-	)
-	if err != nil {
-		return nil, api.BadRequest(err.Error(), "")
-	}
-	return bundle, nil
 }
 
-func (h *Handler) applyAndPruneCompanions(ctx context.Context, ns, svcName string, bundle *compiler.InferenceBundle) error {
-	return ReconcileInferenceBundle(ctx, h.deps.Cache, h.systemSSA(), ns, svcName, bundle)
-}
-
-// ReconcileInferenceBundle applies desired InferenceService companion CRs and
-// deletes any stale gateway-projected companions no longer requested.
-func ReconcileInferenceBundle(ctx context.Context, store *cache.Store, exec *ssa.Executor, ns, svcName string, bundle *compiler.InferenceBundle) error {
-	if bundle == nil || store == nil || exec == nil {
-		return nil
-	}
-	if bundle.ModelRoute != nil && store.HasKind("infer.scclabs.dev", "modelroutes") {
-		if _, err := exec.ApplyProjection(ctx, cache.GVRModelRoutes, ns, bundle.ModelRoute); err != nil {
-			return err
-		}
-	}
-	if bundle.RateLimit != nil && store.HasKind("infer.scclabs.dev", "tokenratelimitpolicies") {
-		if _, err := exec.ApplyProjection(ctx, cache.GVRTokenRateLimits, ns, bundle.RateLimit); err != nil {
-			return err
-		}
-	}
-	if store.HasKind("infer.scclabs.dev", "lorabindings") {
-		for _, lo := range bundle.LoRAs {
-			if _, err := exec.ApplyProjection(ctx, cache.GVRLoRABindings, ns, lo); err != nil {
-				return err
-			}
-		}
-	}
-
-	var existingRoutes, existingLimits, existingLoRAs []unstructured.Unstructured
-	if store.HasKind("infer.scclabs.dev", "modelroutes") {
-		existingRoutes, _ = store.ListFresh(ctx, cache.GVRModelRoutes, ns)
-	}
-	if store.HasKind("infer.scclabs.dev", "tokenratelimitpolicies") {
-		existingLimits, _ = store.ListFresh(ctx, cache.GVRTokenRateLimits, ns)
-	}
-	if store.HasKind("infer.scclabs.dev", "lorabindings") {
-		existingLoRAs, _ = store.ListFresh(ctx, cache.GVRLoRABindings, ns)
-	}
-	staleRoutes, staleLimits, staleLoRAs := compiler.ComputeStaleInferenceCompanions(svcName, bundle, existingRoutes, existingLimits, existingLoRAs)
-	for _, rName := range staleRoutes {
-		_, _ = exec.DeleteIfExists(ctx, cache.GVRModelRoutes, ns, rName)
-	}
-	for _, lName := range staleLimits {
-		_, _ = exec.DeleteIfExists(ctx, cache.GVRTokenRateLimits, ns, lName)
-	}
-	for _, loName := range staleLoRAs {
-		_, _ = exec.DeleteIfExists(ctx, cache.GVRLoRABindings, ns, loName)
-	}
-	return nil
-}
-
-func (h *Handler) loadInferenceCompanions(ctx context.Context, ns string, fresh bool) (routes, limits, loras []unstructured.Unstructured) {
-	listFn := h.deps.Cache.List
-	if fresh {
-		listFn = h.deps.Cache.ListFresh
-	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "modelroutes") {
-		routes, _ = listFn(ctx, cache.GVRModelRoutes, ns)
-	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "tokenratelimitpolicies") {
-		limits, _ = listFn(ctx, cache.GVRTokenRateLimits, ns)
-	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "lorabindings") {
-		loras, _ = listFn(ctx, cache.GVRLoRABindings, ns)
-	}
-	return routes, limits, loras
-}
-
-func projectInferenceWithCompanions(
-	svc *unstructured.Unstructured,
-	routes, limits, loras []unstructured.Unstructured,
-	ingressDomain string,
-	ingressPort int,
-) domainv1.InferenceView {
-	name := svc.GetName()
-	var matchedRoute, matchedLimit *unstructured.Unstructured
-	for i := range routes {
-		if routes[i].GetName() == name || routes[i].GetLabels()[wellknown.LabelParentName] == name {
-			matchedRoute = &routes[i]
-			break
-		}
-	}
-	for i := range limits {
-		if limits[i].GetName() == name+"-ratelimit" || limits[i].GetLabels()[wellknown.LabelParentName] == name {
-			matchedLimit = &limits[i]
-			break
-		}
-	}
-	var matchedLoRAs []unstructured.Unstructured
-	for i := range loras {
-		if loras[i].GetLabels()[wellknown.LabelParentName] == name {
-			matchedLoRAs = append(matchedLoRAs, loras[i])
-		}
-	}
-	return compiler.ProjectInferenceView(svc, matchedRoute, matchedLimit, matchedLoRAs, ingressDomain, ingressPort)
-}
-
-// ReconcileExtras converges InferenceService companion resources and
-// post-build ImagePrewarm projections inside ns during background sweeps.
+// ReconcileExtras converges post-build ImagePrewarm projections inside ns
+// during background sweeps.
+//
+// Routing, rate limiting and LoRA adapters moved onto the InferenceService
+// spec, so there are no inference companion resources left to sweep.
 func (h *Handler) ReconcileExtras(ctx context.Context, ns string) error {
 	if h.deps.Cache == nil {
 		return nil
-	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "inferenceservices") {
-		svcs, err := h.deps.Cache.List(ctx, cache.GVRInferenceSvcs, ns)
-		if err == nil {
-			exec := h.systemSSA()
-			for i := range svcs {
-				svc := &svcs[i]
-				if svc.GetLabels()[wellknown.LabelManagedBy] != wellknown.ManagedByValue || svc.GetDeletionTimestamp() != nil {
-					continue
-				}
-				if b, bErr := compiler.CompileInferenceCompanionsFromSnapshot(svc); bErr == nil {
-					if rErr := ReconcileInferenceBundle(ctx, h.deps.Cache, exec, ns, svc.GetName(), b); rErr != nil {
-						return rErr
-					}
-				}
-			}
-		}
 	}
 	if h.deps.Cache.HasKind("imgbuild.scclabs.dev", "imagebuilds") {
 		builds, err := h.deps.Cache.List(ctx, cache.GVRImageBuilds, ns)

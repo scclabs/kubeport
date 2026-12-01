@@ -156,8 +156,8 @@ func (h *Handler) createVolume(w http.ResponseWriter, r *http.Request, p *identi
 	}
 	if !replayed && h.deps.Reconciler != nil && caps.Features["fileSession"] &&
 		created.GetLabels()[wellknown.LabelDefaultFileServerExpose] == "true" {
-		if fsErr := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, true); fsErr != nil && h.deps.Log != nil {
-			h.deps.Log.Warn("volumes: FileServer projection sync deferred to reconciler", "namespace", ns, "err", fsErr)
+		if fsErr := h.deps.Reconciler.EnsureManagedFileServer(r.Context(), ns); fsErr != nil && h.deps.Log != nil {
+			h.deps.Log.Warn("volumes: FileServer singleton ensure failed; retried on the next file session", "namespace", ns, "err", fsErr)
 		}
 	}
 	h.writeCreatedOrReplay(w, replayed, compiler.ProjectVolumeView(created, nil))
@@ -204,8 +204,8 @@ func (h *Handler) deleteVolume(w http.ResponseWriter, r *http.Request, p *identi
 			return
 		}
 		if h.deps.Reconciler != nil && caps.Features["fileSession"] {
-			if fsErr := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, false); fsErr != nil && h.deps.Log != nil {
-				h.deps.Log.Warn("volumes: FileServer unmount deferred to reconciler", "namespace", ns, "err", fsErr)
+			if fsErr := h.deps.Reconciler.PruneLegacyFileServerMounts(r.Context(), ns); fsErr != nil && h.deps.Log != nil {
+				h.deps.Log.Warn("volumes: legacy FileServer mount prune failed", "namespace", ns, "err", fsErr)
 			}
 		}
 		h.writeJSON(w, http.StatusOK, map[string]any{
@@ -224,7 +224,7 @@ func (h *Handler) deleteVolume(w http.ResponseWriter, r *http.Request, p *identi
 			},
 		})
 		if h.deps.Reconciler != nil {
-			_ = h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, false)
+			_ = h.deps.Reconciler.PruneLegacyFileServerMounts(r.Context(), ns)
 		}
 	}
 	deleted, err := exec.DeleteIfExists(r.Context(), cache.GVRPVCs, ns, name)
@@ -264,8 +264,8 @@ func (h *Handler) restoreVolume(w http.ResponseWriter, r *http.Request, p *ident
 	}
 	caps := h.deps.Cache.Capabilities(r.Context())
 	if h.deps.Reconciler != nil && caps.Features["fileSession"] && compiler.IsReadWriteManyPVC(patched) {
-		if fsErr := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, true); fsErr != nil && h.deps.Log != nil {
-			h.deps.Log.Warn("volumes: FileServer remount deferred to reconciler", "namespace", ns, "err", fsErr)
+		if fsErr := h.deps.Reconciler.EnsureManagedFileServer(r.Context(), ns); fsErr != nil && h.deps.Log != nil {
+			h.deps.Log.Warn("volumes: FileServer singleton ensure failed; the operator discovers the claim on its next pass", "namespace", ns, "err", fsErr)
 		}
 	}
 	h.writeJSON(w, http.StatusOK, compiler.ProjectVolumeView(patched, nil))
@@ -381,7 +381,7 @@ func (h *Handler) volumeFileSession(w http.ResponseWriter, r *http.Request, p *i
 	}
 
 	if h.deps.Reconciler != nil {
-		if err := h.deps.Reconciler.ReconcileManagedFileServer(r.Context(), ns, true); err != nil {
+		if err := h.deps.Reconciler.EnsureManagedFileServer(r.Context(), ns); err != nil {
 			h.writeErr(w, err)
 			return
 		}

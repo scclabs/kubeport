@@ -21,72 +21,142 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
-	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-func TestCompileInference5In1AndPruneStale(t *testing.T) {
-	it := &ParsedInstanceType{
-		Name:     "gpu-h100-1x",
-		CPU:      16,
-		Memory:   "64Gi",
-		GPUs:     1,
-		GPUModel: "NVIDIA-H100",
-		RDMA:     true,
-	}
+func TestCompileInferenceNativeFields(t *testing.T) {
 	bundle, err := CompileInferenceBundle("team-a", &domainv1.InferenceCreateRequest{
 		Name:         "qwen-svc",
 		Image:        "vllm/vllm-openai:v0.6.0",
-		InstanceType: it.Name,
+		InstanceType: "gpu-h100-1x",
 		ModelMounts:  []domainv1.ModelMountSpec{{ModelCache: "qwen2", MountPath: "/models/qwen2"}},
 		Route:        &domainv1.InferenceRouteSpec{Enabled: true, ModelName: "qwen-2.5", Visibility: "Public"},
 		RateLimit:    &domainv1.InferenceRateLimitSpec{Enabled: true, RequestsPerMinute: 120},
 		LoRAAdapters: []domainv1.InferenceLoRASpec{{ArtifactName: "sql-lora", ExposedModelName: "qwen-sql"}},
-	}, it, nil, []ResolvedModelMount{{
+	}, nil, []ResolvedModelMount{{
 		ModelCache: "qwen2",
 		MountPath:  "/models/qwen2",
 		ClaimName:  "cas-pvc",
 		SubPath:    "blobs/qwen2",
-	}}, "team-a-lq", "alice", "uid-inf-1", 3)
+	}}, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bundle.ModelRoute == nil || bundle.RateLimit == nil || len(bundle.LoRAs) != 1 {
-		t.Fatalf("expected ModelRoute, TokenRateLimitPolicy, and 1 LoRABinding: %+v", bundle)
+
+	spec, ok := bundle.Core.Object["spec"].(map[string]any)
+	if !ok {
+		t.Fatalf("core spec = %T", bundle.Core.Object["spec"])
 	}
 
-	// Snapshot round-trip produces identical companion names.
-	fromSnap, err := CompileInferenceCompanionsFromSnapshot(bundle.Core)
-	if err != nil || fromSnap.RateLimit == nil || len(fromSnap.LoRAs) != 1 {
-		t.Fatalf("snapshot round-trip failed: err=%v bundle=%+v", err, fromSnap)
+	// Routing is native, not a separate ModelRoute.
+	routing, ok := spec["routing"].(map[string]any)
+	if !ok {
+		t.Fatalf("spec.routing missing: %#v", spec)
+	}
+	if routing["enabled"] != true || routing["modelName"] != "qwen-2.5" || routing["visibility"] != "Public" {
+		t.Errorf("routing = %#v", routing)
 	}
 
-	// Simulate PATCH removing rateLimit & LoRAs -> stale companions detected for deletion.
-	bundleNoRL, err := CompileInferenceBundle("team-a", &domainv1.InferenceCreateRequest{
-		Name:         "qwen-svc",
-		Image:        "vllm/vllm-openai:v0.6.0",
-		InstanceType: it.Name,
-		Route:        &domainv1.InferenceRouteSpec{Enabled: true},
-	}, it, nil, nil, "", "alice", "uid-inf-1", 4)
+	rateLimit, ok := spec["rateLimit"].(map[string]any)
+	if !ok {
+		t.Fatalf("spec.rateLimit missing: %#v", spec)
+	}
+	if rateLimit["enabled"] != true || rateLimit["requestsPerMinute"] != int64(120) {
+		t.Errorf("rateLimit = %#v", rateLimit)
+	}
+
+	loras, ok := spec["loras"].([]any)
+	if !ok || len(loras) != 1 {
+		t.Fatalf("spec.loras = %#v", spec["loras"])
+	}
+	lora, ok := loras[0].(map[string]any)
+	if !ok {
+		t.Fatalf("loras[0] = %T", loras[0])
+	}
+	if lora["artifactName"] != "sql-lora" || lora["exposedModelName"] != "qwen-sql" {
+		t.Errorf("loras[0] = %#v", lora)
+	}
+	if multi, ok := spec["multiLoRA"].(map[string]any); !ok || multi["enabled"] != true {
+		t.Errorf("multiLoRA = %#v", spec["multiLoRA"])
+	}
+
+	// D2=B: the flavor is passed through by name and never expanded.
+	itSpec, ok := bundle.InstanceType.Object["spec"].(map[string]any)
+	if !ok {
+		t.Fatalf("instance-type spec = %T", bundle.InstanceType.Object["spec"])
+	}
+	if itSpec["instanceTypeRef"] != "gpu-h100-1x" {
+		t.Errorf("instanceTypeRef = %#v", itSpec["instanceTypeRef"])
+	}
+	topo, ok := itSpec["topology"].(map[string]any)
+	if !ok {
+		t.Fatalf("topology = %#v", itSpec["topology"])
+	}
+	if _, found := topo["resourcesPerWorker"]; found {
+		t.Error("must not expand the flavor into topology.resourcesPerWorker")
+	}
+
+	// The ModelCache still resolves to a claim because modelRef is gateway-resolved.
+	modelRef, ok := spec["modelRef"].(map[string]any)
+	if !ok {
+		t.Fatalf("modelRef = %#v", spec["modelRef"])
+	}
+	if modelRef["name"] != "qwen2" || modelRef["pvcName"] != "cas-pvc" || modelRef["subPath"] != "blobs/qwen2" {
+		t.Errorf("modelRef = %#v", modelRef)
+	}
+}
+
+func TestCompileInferenceExplicitResourcesAndDefaults(t *testing.T) {
+	bundle, err := CompileInferenceBundle("team-a", &domainv1.InferenceCreateRequest{
+		Name:      "explicit",
+		Image:     "vllm/vllm-openai:v0.6.0",
+		Resources: &domainv1.ResourceSpec{CPU: "8", Memory: "32Gi", GPUs: 1, GPUModel: "NVIDIA-H100", RDMA: true},
+		RateLimit: &domainv1.InferenceRateLimitSpec{Enabled: true},
+	}, nil, nil, "", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	staleRoutes, staleLimits, staleLoRAs := ComputeStaleInferenceCompanions(
-		"qwen-svc",
-		bundleNoRL,
-		[]unstructured.Unstructured{*bundle.ModelRoute},
-		[]unstructured.Unstructured{*bundle.RateLimit},
-		[]unstructured.Unstructured{*bundle.LoRAs[0]},
-	)
-	if len(staleRoutes) != 0 || len(staleLimits) != 1 || staleLimits[0] != "qwen-svc-ratelimit" || len(staleLoRAs) != 1 {
-		t.Fatalf("unexpected stale results: routes=%v limits=%v loras=%v", staleRoutes, staleLimits, staleLoRAs)
+	itSpec := bundle.InstanceType.Object["spec"].(map[string]any)
+	if _, found := itSpec["instanceTypeRef"]; found {
+		t.Error("explicit resources must not carry instanceTypeRef")
+	}
+	topo := itSpec["topology"].(map[string]any)
+	rpw, ok := topo["resourcesPerWorker"].(map[string]any)
+	if !ok {
+		t.Fatalf("resourcesPerWorker = %#v", topo["resourcesPerWorker"])
+	}
+	if rpw["cpu"] != "8" || rpw["memory"] != "32Gi" || rpw["gpus"] != int64(1) || rpw["rdmaHCA"] != int64(1) {
+		t.Errorf("resourcesPerWorker = %#v", rpw)
 	}
 
-	// Unmanaged object with different labels must never be pruned.
-	unmanaged := *bundle.RateLimit.DeepCopy()
-	unmanaged.SetLabels(map[string]string{wellknown.LabelManagedBy: "manual"})
-	_, staleUnmanaged, _ := ComputeStaleInferenceCompanions("qwen-svc", bundleNoRL, nil, []unstructured.Unstructured{unmanaged}, nil)
-	if len(staleUnmanaged) != 0 {
-		t.Fatalf("must not prune unmanaged rate limit: %v", staleUnmanaged)
+	spec := bundle.Core.Object["spec"].(map[string]any)
+	rateLimit := spec["rateLimit"].(map[string]any)
+	if rateLimit["requestsPerMinute"] != int64(60) {
+		t.Errorf("enabled limiter without ceilings should default to 60 rpm: %#v", rateLimit)
+	}
+	if _, found := spec["routing"]; found {
+		t.Error("routing must be omitted when the request does not enable it")
+	}
+	if _, found := spec["loras"]; found {
+		t.Error("loras must be omitted when no adapters are requested")
+	}
+}
+
+func TestCompileInferenceLoRAValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lora domainv1.InferenceLoRASpec
+	}{
+		{"missing artifact", domainv1.InferenceLoRASpec{ExposedModelName: "qwen-sql"}},
+		{"missing exposed name", domainv1.InferenceLoRASpec{ArtifactName: "sql-lora"}},
+		{"blank artifact", domainv1.InferenceLoRASpec{ArtifactName: "  ", ExposedModelName: "qwen-sql"}},
+	} {
+		if _, err := CompileInferenceBundle("team-a", &domainv1.InferenceCreateRequest{
+			Name:         "svc",
+			Image:        "vllm/vllm-openai:v0.6.0",
+			LoRAAdapters: []domainv1.InferenceLoRASpec{tc.lora},
+		}, nil, nil, "", "alice"); err == nil {
+			t.Fatalf("%s: expected a validation error", tc.name)
+		}
 	}
 }
 
@@ -127,9 +197,9 @@ func TestHydrateInferenceRequestPreservesCompiledFields(t *testing.T) {
 			"tenant": "team-a",
 		},
 	}
-	bundle, err := CompileInferenceBundle("team-a", original, nil, nil, []ResolvedModelMount{{
+	bundle, err := CompileInferenceBundle("team-a", original, nil, []ResolvedModelMount{{
 		ModelCache: "qwen2", MountPath: "/models/qwen2", ClaimName: "cas-pvc", SubPath: "blobs/qwen2",
-	}}, "team-a-lq", "alice", "uid-inf-1", 3)
+	}}, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +240,7 @@ func TestHydrateInferenceRequestPreservesCompiledFields(t *testing.T) {
 		t.Errorf("resources lost: %+v", hydrated.Resources)
 	}
 	if hydrated.Route == nil || hydrated.RateLimit == nil || len(hydrated.LoRAAdapters) != 1 {
-		t.Errorf("companions lost: route=%+v limit=%+v loras=%+v", hydrated.Route, hydrated.RateLimit, hydrated.LoRAAdapters)
+		t.Errorf("routing/rateLimit/loras lost: route=%+v limit=%+v loras=%+v", hydrated.Route, hydrated.RateLimit, hydrated.LoRAAdapters)
 	}
 	if hydrated.ExternalLabels["tenant"] != "team-a" {
 		t.Errorf("external labels lost: %+v", hydrated.ExternalLabels)
@@ -178,9 +248,9 @@ func TestHydrateInferenceRequestPreservesCompiledFields(t *testing.T) {
 
 	// Recompiling the hydrated request must reproduce the original spec
 	// exactly: a PATCH that changes nothing must be a no-op.
-	recompiled, err := CompileInferenceBundle("team-a", &hydrated, nil, nil, []ResolvedModelMount{{
+	recompiled, err := CompileInferenceBundle("team-a", &hydrated, nil, []ResolvedModelMount{{
 		ModelCache: "qwen2", MountPath: "/models/qwen2", ClaimName: "cas-pvc", SubPath: "blobs/qwen2",
-	}}, "team-a-lq", "alice", "uid-inf-1", 3)
+	}}, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,9 +261,9 @@ func TestHydrateInferenceRequestPreservesCompiledFields(t *testing.T) {
 
 	// A partial caller PATCH overlays only the changed field.
 	hydrated.DisplayName = "Qwen Serving v2"
-	patched, err := CompileInferenceBundle("team-a", &hydrated, nil, nil, []ResolvedModelMount{{
+	patched, err := CompileInferenceBundle("team-a", &hydrated, nil, []ResolvedModelMount{{
 		ModelCache: "qwen2", MountPath: "/models/qwen2", ClaimName: "cas-pvc", SubPath: "blobs/qwen2",
-	}}, "team-a-lq", "alice", "uid-inf-1", 4)
+	}}, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,5 +277,57 @@ func TestHydrateInferenceRequestPreservesCompiledFields(t *testing.T) {
 	}
 	if spec["billingMode"] != "Spot" {
 		t.Errorf("PATCH erased billingMode: %#v", spec["billingMode"])
+	}
+	if _, ok := spec["routing"]; !ok {
+		t.Error("PATCH erased routing")
+	}
+	if _, ok := spec["rateLimit"]; !ok {
+		t.Error("PATCH erased rateLimit")
+	}
+	if _, ok := spec["loras"]; !ok {
+		t.Error("PATCH erased loras")
+	}
+}
+
+func TestProjectInferenceViewReadsNativeSpec(t *testing.T) {
+	svc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infer.scclabs.dev/v1alpha1",
+		"kind":       "InferenceService",
+		"metadata": map[string]any{
+			"name":      "qwen-svc",
+			"namespace": "team-a",
+		},
+		"spec": map[string]any{
+			"instanceTypeRef": "gpu-h100-1x",
+			"engine":          map[string]any{"type": "vllm", "image": "vllm/vllm-openai:v0.6.0"},
+			"topology":        map[string]any{"replicas": int64(2)},
+			"routing":         map[string]any{"enabled": true, "modelName": "qwen-2.5", "visibility": "Public"},
+			"rateLimit":       map[string]any{"enabled": true, "defaultTier": "gold", "tokensPerMinute": int64(9000)},
+			"loras": []any{
+				map[string]any{"name": "sql", "artifactName": "sql-lora", "exposedModelName": "qwen-sql"},
+			},
+		},
+	}}
+	view := ProjectInferenceView(svc, "example.dev", 7443)
+	if view.InstanceType != "gpu-h100-1x" {
+		t.Errorf("InstanceType = %q", view.InstanceType)
+	}
+	if view.Route == nil || !view.Route.Enabled || view.Route.ModelName != "qwen-2.5" {
+		t.Errorf("Route = %+v", view.Route)
+	}
+	if view.URL != "https://qwen-svc-team-a.example.dev:7443/v1" {
+		t.Errorf("URL = %q", view.URL)
+	}
+	if view.RateLimit == nil || !view.RateLimit.Enabled || view.RateLimit.DefaultTier != "gold" || view.RateLimit.TokensPerMinute != 9000 {
+		t.Errorf("RateLimit = %+v", view.RateLimit)
+	}
+	if len(view.LoRAAdapters) != 1 || view.LoRAAdapters[0].ArtifactName != "sql-lora" {
+		t.Errorf("LoRAAdapters = %+v", view.LoRAAdapters)
+	}
+
+	// Disabled routing must not publish an access URL.
+	svc.Object["spec"].(map[string]any)["routing"] = map[string]any{"enabled": false}
+	if got := ProjectInferenceView(svc, "example.dev", 7443); got.URL != "" {
+		t.Errorf("disabled routing published URL %q", got.URL)
 	}
 }

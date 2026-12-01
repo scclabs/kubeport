@@ -6,7 +6,7 @@
 
 - **客户端与 Agent 层**：`kpctl` 领域 CLI、能力自适应 STDIO MCP 服务（`kpctl mcp serve`），以及内嵌于网关 `/` 与 `/docs` 的零构建 OpenAPI 3.1 Inspector。
 - **无状态编排网关层（`kp-apiserver`）**：通过 `apiserver/discovery.go`（30 秒 TTL + 按需刷新）探测已安装算子 CRD 以生成 `GET /v1/capabilities`，对外提供由 `pkg/domain/v1` DTO 静态生成的 OpenAPI 3.1 契约（`/v1/openapi.json`）。
-- **独立执行面**：10 个自治的 `*.scclabs.dev` Operator（见 [生态目录](./ecosystem.md)）围绕各自 CRD 及上游调度/网络/推理原语独立调谐。
+- **独立执行面**：11 个自治的 `*.scclabs.dev` Operator（见 [生态目录](./ecosystem.md)）围绕各自 CRD 及上游调度/网络/推理原语独立调谐。
 
 ```text
 kpctl / MCP / REST client

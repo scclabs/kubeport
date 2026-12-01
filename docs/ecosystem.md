@@ -4,7 +4,7 @@
 
 ## 1. 独立集群 Operator 子项目（`*.scclabs.dev`）
 
-以下 10 个 Operator 在各自仓库自治维护，同时作为 OCI Subchart 聚合于 [`charts/kubeport`](../charts/kubeport/README.md)（写权限与启用开关见 [charts/kubeport/values.yaml](../charts/kubeport/values.yaml)）：
+以下 11 个 Operator 在各自仓库自治维护，同时作为 OCI Subchart 聚合于 [`charts/kubeport`](../charts/kubeport/README.md)（写权限与启用开关见 [charts/kubeport/values.yaml](../charts/kubeport/values.yaml)）：
 
 | 子项目仓库 | API Group / CRD | 用途说明 |
 | --- | --- | --- |
@@ -18,6 +18,7 @@
 | [`scclabs/modelhub`](https://github.com/scclabs/modelhub) | `modelhub.scclabs.dev/v1alpha1`（`ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository`） | 对接 Harbor（OCI v1.1 / ModelPack）的模型资产注册与 CAS 预热中心，提供零拷贝只读 `subPath` 挂载。 |
 | [`scclabs/infersvc`](https://github.com/scclabs/infersvc) | `infer.scclabs.dev/v1alpha1`（`InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy`） | 分布式大模型推理与 MaaS 网关算子，编排 `Deployment`/`LWS`、`llm-d` EPP 路由、Multi-LoRA 热加载与 RPM/TPM 限速。 |
 | [`scclabs/voltrash`](https://github.com/scclabs/voltrash) | `voltrash.scclabs.dev` | 管理已移入回收站 PVC（`fileserver.scclabs.dev/ignore=true`）的保留期与延迟安全清理；若仍有 Pod 挂载则延后删除。 |
+| [`scclabs/datadock`](https://github.com/scclabs/datadock) | `datadock.scclabs.dev/v1alpha1`（`ClusterDatasetPool`、`ClusterDataset`） | 把共享只读存储上的公共数据集按命名空间投影为只读 Shadow PV/PVC，并按 Pod 注解 `datadock.scclabs.dev/mounts` 以数据集版本或整池方式注入只读挂载与环境变量。 |
 
 ## 2. 集群上游云原生生态
 

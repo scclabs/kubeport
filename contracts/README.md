@@ -5,7 +5,7 @@
 下内部平台直接 SSA 写原生 CRD 的**唯一契约基线**。
 
 ```
-charts/kubeport/Chart.yaml        # 锁定 10 个子项目 Chart 版本
+charts/kubeport/Chart.yaml        # 锁定 11 个子项目 Chart 版本
         │
         ▼  make sync-crds
 contracts/crds/<subchart>/*.yaml  # 每个 CRD 的 openAPIV3Schema 快照

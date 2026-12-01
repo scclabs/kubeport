@@ -55,6 +55,10 @@ var rules = []Rule{
 	// mounting, recycle bin) still belongs to /v1/namespaces/{ns}/volumes.
 	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Namespaced: true},
 
+	// datadock.scclabs.dev — public dataset catalog, platform-managed, read-only.
+	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools"},
+	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets"},
+
 	// devbox.scclabs.dev
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespaced: true, Writes: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Namespaced: true, Writes: true},

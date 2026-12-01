@@ -4,7 +4,7 @@
 - [安全与鉴权模型](./security.md) — Fail-Closed 认证、命名空间隔离、User Impersonation 与敏感资源排除
 - [REST API 集成参考（`/v1`）](./api-reference.md) — 幂等性、平台端点与全套产品领域接口
 - [`kpctl` CLI 与 MCP 使用指南](./cli-and-mcp.md) — 配置与 `KP_AGENT=1`、领域工作流、4 维诊断/`:logs`/`:exec` 与 STDIO MCP 工具
-- [子项目与开源生态目录](./ecosystem.md) — 10 个 `*.scclabs.dev` Operator 与上游云原生生态
+- [子项目与开源生态目录](./ecosystem.md) — 11 个 `*.scclabs.dev` Operator 与上游云原生生态
 - [Helm Chart 部署与本地调试](../charts/kubeport/README.md) — 全栈/纯网关安装、参数说明与 `go run` 本地运行
 - [开发与 Agent 规范指南](../AGENTS.md) — 分层边界、日常校验循环与研发红线
 - [子项目 CRD 写契约](../contracts/README.md) — `make sync-crds` 从伞状 Chart 锁定的子 Chart 提取原生 CRD Schema，作为内部平台直写的唯一契约

@@ -2,7 +2,7 @@
 
 `kubeport` 是面向云原生 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排 REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` & `/docs`），以及 CLI/MCP 客户端（`kpctl`）。它在保持**零算子 Go 代码依赖**的同时，通过纯函数领域编译器（`pkg/domain/compiler`）、SharedInformer 缓存、分权 Server-Side Apply、Lease 自愈协调器与 8 跳 Owner 图实现开箱即用编排。对外契约是**唯一、强类型、确定性的 Domain API**：默认不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply；OpenAPI 3.1 文档完全由 `pkg/domain/v1` DTO 生成，与集群中安装了哪些算子无关。仅当内部平台无法直连 `kube-apiserver` 时，可显式开启 `--enable-k8s-proxy` 的**白名单零翻译透传** `/v1/k8s/...`（方案 C 决策 D1=B）。
 
-10 个独立 Operator 子项目（`*.scclabs.dev`）在各自仓库自治维护，完整仓库与生态依赖参阅 [`docs/ecosystem.md`](./docs/ecosystem.md)。
+11 个独立 Operator 子项目（`*.scclabs.dev`）在各自仓库自治维护，完整仓库与生态依赖参阅 [`docs/ecosystem.md`](./docs/ecosystem.md)。
 
 Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 
@@ -14,7 +14,7 @@ Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 - `apiserver/` — 无状态单集群 Domain REST 网关、仅用于能力探测的 CRD Discovery、SharedInformer 缓存、分权 SSA、Lease 自愈协调器、领域编排处理器、可选的白名单 Kubernetes 透传（`k8sproxy/`）、Ed25519 STS、领域工作负载 `:logs`/`:exec`/`:diagnose` 与内嵌 Inspector。**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`。
 - `cli/` — `kpctl` 领域/管理 CLI 与能力自适应 STDIO MCP 服务（`ui`、`apiclient`、`cmd`、`mcp`）。
 - `cmd/` — 薄二进制入口（`kp-apiserver`、`kpctl`），通过链接器注入 `pkg/version.{Version,Commit,BuildDate}`。
-- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及 10 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`api.rbac.writeAPIGroups` 与 `api.rbac.writeResources` 严禁包含 `secrets` 或 `rbac.authorization.k8s.io`。
+- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及 11 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`api.rbac.writeAPIGroups` 与 `api.rbac.writeResources` 严禁包含 `secrets` 或 `rbac.authorization.k8s.io`。
 
 ## 目录结构
 
@@ -42,7 +42,7 @@ cli/
   cmd/                 Cobra 子命令（capabilities、types、volume、devbox、image、model、train、infer、usage、diagnose、logs、exec 等）
   mcp/                 STDIO MCP 服务（11 个按 /v1/capabilities 与权限自适应过滤的领域工具）
 cmd/                   kp-apiserver 与 kpctl 入口
-charts/kubeport/       伞状 Helm Chart（kp-apiserver + tenant-rbac + 10 个 OCI Subchart）
+charts/kubeport/       伞状 Helm Chart（kp-apiserver + tenant-rbac + 11 个 OCI Subchart）
 test/
   boundary/            包边界约束与构建版本注入校验测试
   integration/         Stateful Fake K8s 端到端组合与退化集成测试

@@ -121,6 +121,7 @@ api:
       - rolloutchannels
     readOnlyAPIGroups:
       - workspace.scclabs.dev
+      - datadock.scclabs.dev
       - devbox.scclabs.dev
       - sshgw.scclabs.dev
       - modelhub.scclabs.dev
@@ -223,4 +224,11 @@ trainjob:
 
 # 10. 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
 infersvc:
+  enabled: true
+
+# 11. 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
+# Release 命名空间自动加入排除列表；ClusterDatasetPool 在安装后单独创建，
+# 例如以 namespaceSelector.matchExpressions
+# [{key: workspace.scclabs.dev/name, operator: Exists}] 投影到全部 Workspace 命名空间。
+datadock:
   enabled: true

@@ -36,8 +36,8 @@ const (
 
 	// AnnotationDevBoxSSHIdentityHash records the SHA-256 of the identity key
 	// last merged into authorizedKeys, so a rotated key can be withdrawn without
-	// touching the user's own keys.
-	AnnotationDevBoxSSHIdentityHash = "kubeport.scclabs.dev/ssh-identity-key-hash"
+	// touching the user's own keys. The canonical key lives in wellknown.
+	AnnotationDevBoxSSHIdentityHash = wellknown.AnnotationSSHIdentityHash
 
 	maxDevBoxSSHUsernameLen = 32
 	maxDevBoxDNSLabelLen    = 63

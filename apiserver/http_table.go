@@ -52,6 +52,9 @@ func (s *Server) Routes() server.Routes {
 		InferenceServices: s.handlers.InferenceServicesCollection,
 		Usage:             s.handlers.Usage,
 
+		// Optional native Kubernetes passthrough (D1=B), disabled by default.
+		K8sProxy: s.k8sProxy,
+
 		ConsoleDir:     s.cfg.ConsoleDir,
 		InspectorFile:  s.cfg.InspectorFile,
 		DisableConsole: s.cfg.DisableConsole,

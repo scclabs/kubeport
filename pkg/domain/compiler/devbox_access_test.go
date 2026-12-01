@@ -217,3 +217,48 @@ func TestProjectDevBoxViewSynthesizesGatewayEndpoints(t *testing.T) {
 		t.Fatalf("internal ssh command = %q", internal.SSHCommand)
 	}
 }
+
+func TestProjectDevBoxViewPrefersPublishedStatusEndpoints(t *testing.T) {
+	box := accessTestBox()
+	_ = unstructured.SetNestedMap(box.Object, map[string]any{
+		"ssh": "root@public.example.com:2222",
+		"ports": map[string]any{
+			"tensorboard": "https://tensorboard.example.com/box",
+			// triton is intentionally absent: the gateway keeps synthesizing it.
+		},
+	}, "status", "endpoints")
+
+	route := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "dev", "namespace": "team-a"},
+		"status": map[string]any{"parents": []any{map[string]any{
+			"conditions": []any{
+				map[string]any{"type": "Accepted", "status": "True"},
+				map[string]any{"type": "ResolvedRefs", "status": "True"},
+			},
+		}}},
+	}}
+	gateway := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "default", "namespace": "sshgw-system"},
+		"status":   map[string]any{"addresses": []any{"gw.example.com:2222"}},
+	}}
+	view := ProjectDevBoxViewWithAccess(box, DevBoxViewAccess{
+		SSHRoute:        route,
+		SSHGateway:      gateway,
+		Domain:          "dev.example.com",
+		PublicHTTPSPort: 7443,
+	})
+
+	if got := view.Endpoints["ssh"]; got != "root@public.example.com:2222" {
+		t.Fatalf("ssh endpoint = %v, want the status.endpoints value", got)
+	}
+	if view.SSHCommand != "ssh root@public.example.com -p 2222" {
+		t.Fatalf("ssh command = %q, want it derived from status.endpoints", view.SSHCommand)
+	}
+	ports, _ := view.Endpoints["ports"].(map[string]any)
+	if ports["tensorboard"] != "https://tensorboard.example.com/box" {
+		t.Fatalf("tensorboard = %v, want the published value", ports["tensorboard"])
+	}
+	if ports["triton"] != "grpcs://triton-dev-team-a.dev.example.com:7443/" {
+		t.Fatalf("triton = %v, want the gateway-synthesized fallback", ports["triton"])
+	}
+}

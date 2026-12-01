@@ -77,13 +77,7 @@ func newVolumeCreate(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			req := domainv1.VolumeCreateRequest{
-				Name:               args[0],
-				Size:               size,
-				StorageClass:       storageClass,
-				AccessMode:         accessMode,
-				ExposeInFileServer: &expose,
-			}
+			req := buildVolumeCreateRequest(args[0], size, storageClass, accessMode, expose, cmd.Flags().Changed("expose"))
 			var out domainv1.VolumeView
 			if err := cl.Post(cmd.Context(), cl.NamespacedPath(true, "volumes"), req, &out); err != nil {
 				return err
@@ -96,6 +90,23 @@ func newVolumeCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&accessMode, "access-mode", "", "access mode: ReadWriteMany|ReadWriteOnce|ReadOnlyMany")
 	c.Flags().BoolVar(&expose, "expose", true, "mount automatically inside FileServer/default")
 	return c
+}
+
+// buildVolumeCreateRequest assembles the create payload. exposeInFileServer is
+// only sent when the user set --expose explicitly; otherwise the server derives
+// it from the selected StorageClass access mode, so a default RWO class is not
+// forced into FileServer mounting.
+func buildVolumeCreateRequest(name, size, storageClass, accessMode string, expose, exposeSet bool) domainv1.VolumeCreateRequest {
+	req := domainv1.VolumeCreateRequest{
+		Name:         name,
+		Size:         size,
+		StorageClass: storageClass,
+		AccessMode:   accessMode,
+	}
+	if exposeSet {
+		req.ExposeInFileServer = &expose
+	}
+	return req
 }
 
 func newVolumeList(a *ui.Attributes) *cobra.Command {

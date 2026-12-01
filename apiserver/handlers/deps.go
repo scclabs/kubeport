@@ -18,7 +18,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -142,7 +141,7 @@ func (h *Handler) readJSONBody(r *http.Request, dst any) (idemKey, reqHash strin
 	if err != nil {
 		return "", "", err
 	}
-	if err := json.Unmarshal(body, dst); err != nil {
+	if err := api.UnmarshalBodyStrict(body, dst); err != nil {
 		return "", "", api.BadRequest("invalid JSON body: "+err.Error(), "")
 	}
 	idemKey = api.ReadIdempotencyKey(r)
@@ -158,7 +157,7 @@ func (h *Handler) readOptionalJSONBody(r *http.Request, dst any) error {
 	if strings.TrimSpace(string(body)) == "" {
 		return nil
 	}
-	if err := json.Unmarshal(body, dst); err != nil {
+	if err := api.UnmarshalBodyStrict(body, dst); err != nil {
 		return api.BadRequest("invalid JSON body: "+err.Error(), "")
 	}
 	return nil

@@ -672,106 +672,134 @@ func (s *Store) detectVolTrash(ctx context.Context, sysNS string) bool {
 	return false
 }
 
+// kindRef names one CustomResourceDefinition probe.
+type kindRef struct {
+	group  string
+	plural string
+}
+
+// featureRule is the single declarative definition of a domain feature. Both
+// FeatureEnabled and Capabilities evaluate this table, so the runtime gate and
+// the published capability matrix can never diverge.
+type featureRule struct {
+	name   string
+	always bool
+	config bool // derived from the platform ConfigMap, not from CRD discovery
+	probes []kindRef
+}
+
+var featureRules = []featureRule{
+	{name: "workspaces", probes: []kindRef{{"workspace.scclabs.dev", "workspaces"}}},
+	{name: "instanceTypes", probes: []kindRef{{"workspace.scclabs.dev", "instancetypes"}}},
+	{name: "volumes", always: true},
+	{name: "storageClasses", always: true},
+	{name: "volumeTrash", config: true},
+	{name: "fileSession", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
+	{name: "devboxes", probes: []kindRef{{"devbox.scclabs.dev", "devboxes"}}},
+	{name: "sshRoutes", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
+	{name: "imageBuilds", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
+	{name: "models", probes: []kindRef{
+		{"modelhub.scclabs.dev", "modelcaches"},
+		{"modelhub.scclabs.dev", "modelartifacts"},
+	}},
+	{name: "modelMounts", probes: []kindRef{{"modelhub.scclabs.dev", "modelcaches"}}},
+	{name: "trainTasks", probes: []kindRef{{"trainjob.scclabs.dev", "traintasks"}}},
+	{name: "trainTaskGroups", probes: []kindRef{{"trainjob.scclabs.dev", "traintaskgroups"}}},
+	{name: "benchmarks", probes: []kindRef{{"trainjob.scclabs.dev", "benchmarksuites"}}},
+	{name: "inferences", probes: []kindRef{{"infer.scclabs.dev", "inferenceservices"}}},
+	{name: "usage", probes: []kindRef{
+		{"metering.scclabs.dev", "resourceusages"},
+		{"metering.scclabs.dev", "resourcemeters"},
+	}},
+	{name: "diagnose", always: true},
+}
+
+// moduleRule maps one operator module to its discovery signal.
+type moduleRule struct {
+	name   string
+	group  string // any CRD in this API group enables the module
+	config bool
+	probes []kindRef
+}
+
+var moduleRules = []moduleRule{
+	{name: "workspace", probes: []kindRef{
+		{"workspace.scclabs.dev", "instancetypes"},
+		{"workspace.scclabs.dev", "workspaces"},
+	}},
+	{name: "devbox", probes: []kindRef{{"devbox.scclabs.dev", "devboxes"}}},
+	{name: "sshgw", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
+	{name: "fileserver", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
+	{name: "voltrash", config: true},
+	{name: "imgbuild", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
+	{name: "modelhub", probes: []kindRef{
+		{"modelhub.scclabs.dev", "modelcaches"},
+		{"modelhub.scclabs.dev", "modelartifacts"},
+	}},
+	{name: "metering", probes: []kindRef{
+		{"metering.scclabs.dev", "resourceusages"},
+		{"metering.scclabs.dev", "resourcemeters"},
+	}},
+	{name: "trainjob", probes: []kindRef{{"trainjob.scclabs.dev", "traintasks"}}},
+	{name: "infersvc", probes: []kindRef{{"infer.scclabs.dev", "inferenceservices"}}},
+	{name: "kueue", group: "kueue.x-k8s.io"},
+	{name: "trainer", group: "trainer.kubeflow.org"},
+	{name: "jobset", group: "jobset.x-k8s.io"},
+	{name: "lws", group: "leaderworkerset.x-k8s.io"},
+	{name: "gateway", group: "gateway.networking.k8s.io"},
+}
+
 // FeatureEnabled reports whether a single logical domain feature is active
 // without probing unrelated platform ConfigMaps or StorageClasses.
 func (s *Store) FeatureEnabled(ctx context.Context, feature string) bool {
-	switch feature {
-	case "workspaces":
-		return s.HasKind("workspace.scclabs.dev", "workspaces")
-	case "instanceTypes":
-		return s.HasKind("workspace.scclabs.dev", "instancetypes")
-	case "volumes", "diagnose", "storageClasses":
-		return true
-	case "volumeTrash":
-		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
-	case "fileSession":
-		return s.HasKind("fileserver.scclabs.dev", "fileservers")
-	case "devboxes":
-		return s.HasKind("devbox.scclabs.dev", "devboxes")
-	case "sshRoutes":
-		return s.HasKind("sshgw.scclabs.dev", "sshroutes")
-	case "imageBuilds":
-		return s.HasKind("imgbuild.scclabs.dev", "imagebuilds")
-	case "models":
-		return s.HasKind("modelhub.scclabs.dev", "modelcaches") || s.HasKind("modelhub.scclabs.dev", "modelartifacts")
-	case "modelMounts":
-		return s.HasKind("modelhub.scclabs.dev", "modelcaches")
-	case "trainTasks":
-		return s.HasKind("trainjob.scclabs.dev", "traintasks")
-	case "trainTaskGroups":
-		return s.HasKind("trainjob.scclabs.dev", "traintaskgroups")
-	case "benchmarks":
-		return s.HasKind("trainjob.scclabs.dev", "benchmarksuites")
-	case "inferences":
-		return s.HasKind("infer.scclabs.dev", "inferenceservices")
-	case "usage":
-		return s.HasKind("metering.scclabs.dev", "resourceusages") || s.HasKind("metering.scclabs.dev", "resourcemeters")
-	default:
-		return false
+	for _, rule := range featureRules {
+		if rule.name == feature {
+			return s.featureActive(ctx, rule)
+		}
 	}
+	return false
+}
+
+func (s *Store) featureActive(ctx context.Context, rule featureRule) bool {
+	switch {
+	case rule.always:
+		return true
+	case rule.config:
+		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
+	}
+	for _, probe := range rule.probes {
+		if s.HasKind(probe.group, probe.plural) {
+			return true
+		}
+	}
+	return false
 }
 
 // Capabilities computes the cluster's capability-aware feature matrix from live
 // CRD discovery and platform configuration.
 func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse {
 	pc := s.PlatformConfig(ctx)
-	hasGroup := func(group string) bool {
-		all := s.cfg.Kinds.All()
-		for i := range all {
-			if all[i].Group == group {
-				return true
+
+	modules := make(map[string]bool, len(moduleRules))
+	for _, rule := range moduleRules {
+		switch {
+		case rule.config:
+			modules[rule.name] = s.detectVolTrash(ctx, pc.SystemNamespace)
+		case rule.group != "":
+			modules[rule.name] = s.hasGroup(rule.group)
+		default:
+			for _, probe := range rule.probes {
+				if s.HasKind(probe.group, probe.plural) {
+					modules[rule.name] = true
+					break
+				}
 			}
 		}
-		return false
 	}
 
-	workspaceOn := s.HasKind("workspace.scclabs.dev", "instancetypes") || s.HasKind("workspace.scclabs.dev", "workspaces")
-	devboxOn := s.HasKind("devbox.scclabs.dev", "devboxes")
-	sshgwOn := s.HasKind("sshgw.scclabs.dev", "sshroutes")
-	fileserverOn := s.HasKind("fileserver.scclabs.dev", "fileservers")
-	imgbuildOn := s.HasKind("imgbuild.scclabs.dev", "imagebuilds")
-	modelhubOn := s.HasKind("modelhub.scclabs.dev", "modelcaches") || s.HasKind("modelhub.scclabs.dev", "modelartifacts")
-	meteringOn := s.HasKind("metering.scclabs.dev", "resourceusages") || s.HasKind("metering.scclabs.dev", "resourcemeters")
-	trainjobOn := s.HasKind("trainjob.scclabs.dev", "traintasks")
-	infersvcOn := s.HasKind("infer.scclabs.dev", "inferenceservices")
-	voltrashOn := s.detectVolTrash(ctx, pc.SystemNamespace)
-
-	modules := map[string]bool{
-		"workspace":  workspaceOn,
-		"devbox":     devboxOn,
-		"sshgw":      sshgwOn,
-		"fileserver": fileserverOn,
-		"voltrash":   voltrashOn,
-		"imgbuild":   imgbuildOn,
-		"modelhub":   modelhubOn,
-		"metering":   meteringOn,
-		"trainjob":   trainjobOn,
-		"infersvc":   infersvcOn,
-		"kueue":      hasGroup("kueue.x-k8s.io"),
-		"trainer":    hasGroup("trainer.kubeflow.org"),
-		"jobset":     hasGroup("jobset.x-k8s.io"),
-		"lws":        hasGroup("leaderworkerset.x-k8s.io"),
-		"gateway":    hasGroup("gateway.networking.k8s.io"),
-	}
-
-	features := map[string]bool{
-		"workspaces":      s.HasKind("workspace.scclabs.dev", "workspaces"),
-		"instanceTypes":   s.HasKind("workspace.scclabs.dev", "instancetypes"),
-		"volumes":         true,
-		"storageClasses":  true,
-		"volumeTrash":     voltrashOn,
-		"fileSession":     fileserverOn,
-		"devboxes":        devboxOn,
-		"sshRoutes":       sshgwOn,
-		"imageBuilds":     imgbuildOn,
-		"models":          modelhubOn,
-		"modelMounts":     s.HasKind("modelhub.scclabs.dev", "modelcaches"),
-		"trainTasks":      trainjobOn,
-		"trainTaskGroups": s.HasKind("trainjob.scclabs.dev", "traintaskgroups"),
-		"benchmarks":      s.HasKind("trainjob.scclabs.dev", "benchmarksuites"),
-		"inferences":      infersvcOn,
-		"usage":           meteringOn,
-		"diagnose":        true,
+	features := make(map[string]bool, len(featureRules))
+	for _, rule := range featureRules {
+		features[rule.name] = s.featureActive(ctx, rule)
 	}
 
 	return domainv1.CapabilitiesResponse{
@@ -797,6 +825,20 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 			DevBoxDefaultRootDiskSize:  pc.DevBoxDefaultRootDiskSize,
 		},
 	}
+}
+
+// hasGroup reports whether the discovery catalog contains any CRD in group.
+func (s *Store) hasGroup(group string) bool {
+	if s == nil || s.cfg.Kinds == nil {
+		return false
+	}
+	all := s.cfg.Kinds.All()
+	for i := range all {
+		if all[i].Group == group {
+			return true
+		}
+	}
+	return false
 }
 
 func sortUnstructuredByName(items []unstructured.Unstructured) {

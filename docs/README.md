@@ -7,3 +7,5 @@
 - [子项目与开源生态目录](./ecosystem.md) — 10 个 `*.scclabs.dev` Operator 与上游云原生生态
 - [Helm Chart 部署与本地调试](../charts/kubeport/README.md) — 全栈/纯网关安装、参数说明与 `go run` 本地运行
 - [开发与 Agent 规范指南](../AGENTS.md) — 分层边界、日常校验循环与研发红线
+- [子项目 CRD 写契约](../contracts/README.md) — `make sync-crds` 从伞状 Chart 锁定的子 Chart 提取原生 CRD Schema，作为内部平台直写的唯一契约
+- [方案 C（算子面内聚 + 瘦网关）落地规划](./plan-option-c-thin-gateway.md) — 面向内部平台的原生 CRD 直写、集群内胶水层与瘦网关演进方案

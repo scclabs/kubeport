@@ -469,8 +469,12 @@ func ProjectDevBoxView(box, sshRoute, sshGateway *unstructured.Unstructured) dom
 }
 
 // ProjectDevBoxViewWithAccess aggregates the DevBox read view and synthesizes
-// external endpoints from the current gateway configuration. devbox itself no
-// longer writes status.endpoints; the northbound layer owns public addresses.
+// external endpoints from the current gateway configuration.
+//
+// status.endpoints is the D3 contract: the DevBox operator publishes public
+// access addresses on the CR so a platform can watch one resource. The gateway
+// only fills keys the operator has not published yet, which keeps older
+// operators working while the field rolls out; published values always win.
 func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxViewAccess) domainv1.DevBoxView {
 	if box == nil {
 		return domainv1.DevBoxView{}
@@ -568,6 +572,12 @@ func ProjectDevBoxViewWithAccess(box *unstructured.Unstructured, access DevBoxVi
 			endpoints["ports"] = publicPorts
 		}
 	}
+	if published, ok, _ := unstructured.NestedMap(box.Object, "status", "endpoints"); ok && len(published) > 0 {
+		mergeEndpointMap(endpoints, published)
+	}
+	if ssh, ok := endpoints["ssh"].(string); ok && strings.TrimSpace(ssh) != "" {
+		sshEndpoint = strings.TrimSpace(ssh)
+	}
 	if len(endpoints) == 0 {
 		endpoints = nil
 	}
@@ -634,6 +644,21 @@ func extractConditionViews(u *unstructured.Unstructured) []domainv1.ConditionVie
 		})
 	}
 	return out
+}
+
+// mergeEndpointMap overlays published status.endpoints onto synthesized values.
+// Nested maps (for example "ports") merge key by key so an operator can publish
+// one port without dropping the gateway's remaining entries.
+func mergeEndpointMap(dst, src map[string]any) {
+	for k, v := range src {
+		if sub, ok := v.(map[string]any); ok {
+			if existing, ok := dst[k].(map[string]any); ok {
+				mergeEndpointMap(existing, sub)
+				continue
+			}
+		}
+		dst[k] = v
+	}
 }
 
 func stringSliceToAny(in []string) []any {

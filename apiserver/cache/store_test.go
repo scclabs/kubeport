@@ -153,3 +153,40 @@ func TestSharedStorageClassStaysEmptyWithoutRWX(t *testing.T) {
 		t.Fatalf("SharedStorageClass = %q, want empty when no RWX class exists", pc.SharedStorageClass)
 	}
 }
+
+// TestFeatureRulesAreSingleSourceOfTruth ensures the runtime gate and the
+// published capability matrix evaluate the same declarative table. They used
+// to be maintained as two parallel switches and could drift silently.
+func TestFeatureRulesAreSingleSourceOfTruth(t *testing.T) {
+	seen := map[string]bool{}
+	var catalog []kinds.Kind
+	for _, rule := range featureRules {
+		if seen[rule.name] {
+			t.Fatalf("duplicate feature rule %q", rule.name)
+		}
+		seen[rule.name] = true
+		for _, probe := range rule.probes {
+			catalog = append(catalog, kinds.Kind{
+				Group: probe.group, Version: "v1alpha1", Plural: probe.plural,
+			})
+		}
+	}
+	st := NewStore(&StoreConfig{Kinds: kinds.NewCatalog(catalog...)})
+	caps := st.Capabilities(t.Context())
+	if len(caps.Features) != len(featureRules) {
+		t.Fatalf("Capabilities published %d features, table declares %d: %+v",
+			len(caps.Features), len(featureRules), caps.Features)
+	}
+	for _, rule := range featureRules {
+		got, published := st.FeatureEnabled(t.Context(), rule.name), caps.Features[rule.name]
+		if got != published {
+			t.Errorf("FeatureEnabled(%q)=%v but Capabilities reports %v", rule.name, got, published)
+		}
+	}
+	if !st.FeatureEnabled(t.Context(), "volumes") || !st.FeatureEnabled(t.Context(), "diagnose") {
+		t.Error("core features volumes and diagnose must always be enabled")
+	}
+	if st.FeatureEnabled(t.Context(), "no-such-feature") {
+		t.Error("unknown features must be disabled")
+	}
+}

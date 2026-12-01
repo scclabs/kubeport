@@ -38,6 +38,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/deprecation"
 	"github.com/scclabs/kubeport/apiserver/handlers"
+	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/ssa"
@@ -91,6 +92,9 @@ type Config struct {
 	TrustedJWTIssuer string
 	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
 	EnableImpersonation bool
+	// EnableK8sProxy exposes the whitelisted native Kubernetes resource
+	// passthrough at /v1/k8s/... (decision D1=B). Off by default.
+	EnableK8sProxy bool
 	// SystemNamespace holds cluster-wide platform ConfigMaps and leader-election Leases.
 	SystemNamespace string
 	// LeaderElect enables Lease leader election for background projection self-healing.
@@ -149,6 +153,7 @@ type Server struct {
 	reconciler *reconciler.Reconciler
 	handlers   *handlers.Handler
 	condemned  *deprecation.Registry
+	k8sProxy   http.HandlerFunc
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -335,6 +340,20 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		MapError: FromAPI,
 	})
 	rec.RegisterHook(s.handlers.ReconcileExtras)
+	if cfg.EnableK8sProxy {
+		proxy, pErr := k8sproxy.New(&k8sproxy.Options{
+			BaseConfig:          localCfg,
+			Authenticate:        s.authenticate,
+			EnableImpersonation: cfg.EnableImpersonation,
+			ClusterName:         cfg.ClusterName,
+			DefaultTimeout:      cfg.DefaultTimeout,
+			Log:                 log,
+		})
+		if pErr != nil {
+			return nil, pErr
+		}
+		s.k8sProxy = proxy.ServeHTTP
+	}
 	return s, nil
 }
 

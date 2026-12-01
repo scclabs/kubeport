@@ -67,3 +67,69 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 		t.Fatal("DevBoxView must expose the nested rootDisk view")
 	}
 }
+
+// TestFieldDescriptionsResolve guards the camelCase lookup used by
+// structSchema: descriptions were previously keyed by Go field name and never
+// matched, leaving 120+ fields undocumented.
+func TestFieldDescriptionsResolve(t *testing.T) {
+	schemas := DomainComponentSchemas()
+	cases := []struct{ schema, field, want string }{
+		{"WorkspaceCreateRequest", "sharedVolume", "Default shared volume created with the workspace."},
+		{"VolumeView", "state", "active or trashed."},
+		{"DevBoxView", "sshCommand", "Ready-to-run SSH command for this DevBox."},
+		{"DiagnoseResponse", "pods", "Owned pods and container state."},
+		{"InferenceCreateRequest", "tensorParallelSize", "Tensor-parallel degree."},
+		{"TrainTaskCreateRequest", "maxRetries", "Maximum retries after failure."},
+	}
+	for _, tc := range cases {
+		schema, ok := schemas[tc.schema].(map[string]any)
+		if !ok {
+			t.Fatalf("missing schema %q", tc.schema)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		prop, ok := props[tc.field].(map[string]any)
+		if !ok {
+			t.Fatalf("%s.%s missing", tc.schema, tc.field)
+		}
+		if got, _ := prop["description"].(string); got != tc.want {
+			t.Errorf("%s.%s description = %q, want %q", tc.schema, tc.field, got, tc.want)
+		}
+	}
+
+	// A broad sample must be documented, not just the hand-picked cases.
+	described := 0
+	total := 0
+	for _, raw := range schemas {
+		props, _ := raw.(map[string]any)["properties"].(map[string]any)
+		for _, p := range props {
+			total++
+			if d, _ := p.(map[string]any)["description"].(string); d != "" {
+				described++
+			}
+		}
+	}
+	if described < 80 {
+		t.Errorf("only %d of %d schema properties carry descriptions; describeField lookup is likely broken", described, total)
+	}
+}
+
+// TestRemovedDeadFieldsAbsent keeps the published contract honest: request
+// fields the compiler never wrote into a CRD must not be advertised.
+func TestRemovedDeadFieldsAbsent(t *testing.T) {
+	schemas := DomainComponentSchemas()
+	for _, tc := range []struct{ schema, field string }{
+		{"ModelRegisterRequest", "description"},
+		{"TrainTaskCreateRequest", "preemptible"},
+		{"InferenceCreateRequest", "workersPerReplica"},
+		{"InferenceRouteSpec", "requireAuth"},
+	} {
+		schema, ok := schemas[tc.schema].(map[string]any)
+		if !ok {
+			t.Fatalf("missing schema %q", tc.schema)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		if _, ok := props[tc.field]; ok {
+			t.Errorf("%s must not expose %q: it has no CRD backing field", tc.schema, tc.field)
+		}
+	}
+}

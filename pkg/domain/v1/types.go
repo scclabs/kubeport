@@ -435,6 +435,8 @@ type ModelCacheRequest struct {
 
 // ModelRegisterRequest registers an externally published OCI/ModelPack artifact
 // so it can be cached, mounted, and referenced like an exported artifact.
+// Fields map 1:1 onto ModelArtifact.spec; ModelArtifact has no description
+// field, so neither does the request.
 type ModelRegisterRequest struct {
 	Name           string            `json:"name"`
 	Repository     string            `json:"repository"`
@@ -442,7 +444,6 @@ type ModelRegisterRequest struct {
 	OCIDigest      string            `json:"ociDigest"`
 	ArtifactType   string            `json:"artifactType,omitempty" enum:"FullWeight,LoRAAdapter,DraftModel"`
 	Stage          string            `json:"stage,omitempty" enum:"Staging,Verified,Production"`
-	Description    string            `json:"description,omitempty"`
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 }
 
@@ -490,7 +491,6 @@ type TrainTaskCreateRequest struct {
 	InstanceType            string            `json:"instanceType,omitempty"`
 	ResourcePool            string            `json:"resourcePool,omitempty"`
 	Resources               *ResourceSpec     `json:"resources,omitempty"`
-	Preemptible             bool              `json:"preemptible,omitempty"`
 	QueueName               string            `json:"queueName,omitempty"`
 	Env                     []EnvVarSpec      `json:"env,omitempty"`
 	Volumes                 []VolumeMountSpec `json:"volumes,omitempty"`
@@ -616,14 +616,15 @@ type InferenceAutoscalingSpec struct {
 	StabilizationWindowSeconds     int  `json:"stabilizationWindowSeconds,omitempty"`
 }
 
-// InferenceRouteSpec configures the projected ModelRoute companion CR.
+// InferenceRouteSpec configures the projected ModelRoute companion CR. Access
+// control is expressed through visibility (Public or TenantPrivate); ModelRoute
+// has no separate requireAuth field.
 type InferenceRouteSpec struct {
 	Enabled          bool   `json:"enabled"`
 	ModelName        string `json:"modelName,omitempty"`
 	Visibility       string `json:"visibility,omitempty" enum:"Public,TenantPrivate"`
 	GatewayName      string `json:"gatewayName,omitempty"`
 	GatewayNamespace string `json:"gatewayNamespace,omitempty"`
-	RequireAuth      bool   `json:"requireAuth,omitempty"`
 }
 
 // InferenceRateLimitSpec configures the projected TokenRateLimitPolicy companion CR.
@@ -660,7 +661,6 @@ type InferenceCreateRequest struct {
 	Preemptible          bool                      `json:"preemptible,omitempty"`
 	QueueName            string                    `json:"queueName,omitempty"`
 	Replicas             *int                      `json:"replicas,omitempty"`
-	WorkersPerReplica    int                       `json:"workersPerReplica,omitempty"`
 	TensorParallelSize   int                       `json:"tensorParallelSize,omitempty"`
 	PipelineParallelSize int                       `json:"pipelineParallelSize,omitempty"`
 	TopologyMode         string                    `json:"topologyMode,omitempty" enum:"Auto,SingleNode,MultiNode,Disaggregated"`

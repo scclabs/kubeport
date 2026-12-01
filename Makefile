@@ -144,6 +144,16 @@ $(AIR_TOOLS): | $(LOCALBIN)
 	@mkdir -p $(LOCALBIN)/tools
 	GOBIN=$(LOCALBIN)/tools $(GO) install github.com/air-verse/air@$(AIR_VERSION)
 
+##@ Contracts
+
+.PHONY: sync-crds
+sync-crds: ## Regenerate contracts/crds/ from the subchart versions pinned in charts/kubeport/Chart.yaml.
+	./hack/sync-crds.sh
+
+.PHONY: verify-crds
+verify-crds: ## Fail when contracts/crds/ drifted from charts/kubeport/Chart.yaml.
+	./hack/sync-crds.sh --check
+
 ##@ Packaging
 
 .PHONY: images

@@ -1,0 +1,246 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package boundary
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/scclabs/kubeport/apiserver/k8sproxy"
+)
+
+type chartMetadata struct {
+	Dependencies []struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"dependencies"`
+}
+
+type crdManifest struct {
+	Charts map[string]string   `json:"charts"`
+	CRDs   map[string][]string `json:"crds"`
+}
+
+// crdIdentity is the minimal slice of a CustomResourceDefinition the contract
+// test needs; the gateway intentionally carries no apiextensions Go dependency.
+type crdIdentity struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Spec struct {
+		Group    string `json:"group"`
+		Scope    string `json:"scope"`
+		Versions []struct {
+			Name    string `json:"name"`
+			Served  bool   `json:"served"`
+			Storage bool   `json:"storage"`
+		} `json:"versions"`
+	} `json:"spec"`
+}
+
+// TestCRDContractsArePinned guards the Scheme C write contract: contracts/crds
+// must contain every CRD pinned by charts/kubeport/Chart.yaml, and the snapshot
+// versions recorded in the manifest must never drift from the umbrella chart.
+func TestCRDContractsArePinned(t *testing.T) {
+	root := repoRoot(t)
+
+	chartRaw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "Chart.yaml"))
+	if err != nil {
+		t.Fatalf("read Chart.yaml: %v", err)
+	}
+	var chart chartMetadata
+	if err := yaml.Unmarshal(chartRaw, &chart); err != nil {
+		t.Fatalf("parse Chart.yaml: %v", err)
+	}
+	if len(chart.Dependencies) == 0 {
+		t.Fatal("Chart.yaml declares no subchart dependencies")
+	}
+
+	manifestPath := filepath.Join(root, "contracts", "crds", "manifest.yaml")
+	manifestRaw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read %s (run 'make sync-crds'): %v", manifestPath, err)
+	}
+	var manifest crdManifest
+	if err := yaml.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("parse manifest.yaml: %v", err)
+	}
+
+	declared := map[string]string{}
+	for _, dep := range chart.Dependencies {
+		declared[dep.Name] = dep.Version
+		if got, ok := manifest.Charts[dep.Name]; !ok {
+			t.Errorf("contracts/crds/manifest.yaml is missing subchart %q; run 'make sync-crds'", dep.Name)
+		} else if got != dep.Version {
+			t.Errorf("contracts/crds/manifest.yaml pins %s=%s but Chart.yaml requires %s; run 'make sync-crds'",
+				dep.Name, got, dep.Version)
+		}
+	}
+	for name := range manifest.Charts {
+		if _, ok := declared[name]; !ok {
+			t.Errorf("contracts/crds/manifest.yaml pins unknown subchart %q", name)
+		}
+	}
+
+	listed := map[string]bool{}
+	crdGroups := map[string]bool{}
+	for subchart, names := range manifest.CRDs {
+		dir := filepath.Join(root, "contracts", "crds", subchart)
+		for _, name := range names {
+			path := filepath.Join(dir, name+".yaml")
+			listed[path] = true
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Errorf("manifest lists %s but the snapshot is missing: %v", name, err)
+				continue
+			}
+			var crd crdIdentity
+			if err := yaml.Unmarshal(raw, &crd); err != nil {
+				t.Errorf("parse %s: %v", path, err)
+				continue
+			}
+			if crd.Kind != "CustomResourceDefinition" {
+				t.Errorf("%s kind = %q, want CustomResourceDefinition", path, crd.Kind)
+			}
+			if crd.Metadata.Name != name {
+				t.Errorf("%s metadata.name = %q, want %q", path, crd.Metadata.Name, name)
+			}
+			if !strings.HasSuffix(crd.Spec.Group, ".scclabs.dev") {
+				t.Errorf("%s group = %q, want a *.scclabs.dev API group", path, crd.Spec.Group)
+			}
+			crdGroups[crd.Spec.Group] = true
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal("contracts/crds/manifest.yaml lists no CRDs")
+	}
+
+	// Every snapshot on disk must be accounted for by the manifest so a hand
+	// edit cannot smuggle in an unverified contract.
+	entries, err := os.ReadDir(filepath.Join(root, "contracts", "crds"))
+	if err != nil {
+		t.Fatalf("read contracts/crds: %v", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(root, "contracts", "crds", entry.Name()))
+		if err != nil {
+			t.Fatalf("read contracts/crds/%s: %v", entry.Name(), err)
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".yaml") {
+				continue
+			}
+			path := filepath.Join(root, "contracts", "crds", entry.Name(), f.Name())
+			if !listed[path] {
+				t.Errorf("%s exists but is not listed in manifest.yaml; run 'make sync-crds'", path)
+			}
+		}
+	}
+
+	wantGroups := []string{
+		"workspace.scclabs.dev", "devbox.scclabs.dev", "sshgw.scclabs.dev",
+		"fileserver.scclabs.dev", "imgbuild.scclabs.dev", "modelhub.scclabs.dev",
+		"metering.scclabs.dev", "trainjob.scclabs.dev", "infer.scclabs.dev",
+	}
+	for _, group := range wantGroups {
+		if !crdGroups[group] {
+			t.Errorf("contracts/crds is missing CRDs for API group %s", group)
+		}
+	}
+	got := make([]string, 0, len(crdGroups))
+	for group := range crdGroups {
+		got = append(got, group)
+	}
+	sort.Strings(got)
+	t.Logf("pinned CRD groups: %s", strings.Join(got, ", "))
+}
+
+// TestK8sProxyTableCoversCRDContracts forces an explicit classification for
+// every pinned CRD in the optional native passthrough (D1=B). A new subchart
+// CRD fails this test until k8sproxy.Rules lists it as read-only or writable,
+// and a stale table entry fails once the CRD disappears.
+func TestK8sProxyTableCoversCRDContracts(t *testing.T) {
+	root := repoRoot(t)
+	manifestRaw, err := os.ReadFile(filepath.Join(root, "contracts", "crds", "manifest.yaml"))
+	if err != nil {
+		t.Fatalf("read manifest.yaml: %v", err)
+	}
+	var manifest crdManifest
+	if err := yaml.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("parse manifest.yaml: %v", err)
+	}
+
+	type gvr struct{ group, version, resource string }
+	pinned := map[gvr]bool{}
+	for subchart, names := range manifest.CRDs {
+		for _, name := range names {
+			path := filepath.Join(root, "contracts", "crds", subchart, name+".yaml")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			var crd crdIdentity
+			if err := yaml.Unmarshal(raw, &crd); err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			resource, _, ok := strings.Cut(crd.Metadata.Name, ".")
+			if !ok {
+				t.Fatalf("%s metadata.name %q is not <plural>.<group>", path, crd.Metadata.Name)
+			}
+			version := ""
+			for _, v := range crd.Spec.Versions {
+				if v.Storage || version == "" {
+					version = v.Name
+				}
+				if v.Storage {
+					break
+				}
+			}
+			if version == "" {
+				t.Fatalf("%s declares no served version", path)
+			}
+			rule, exposed := k8sproxy.Lookup(crd.Spec.Group, version, resource)
+			if !exposed {
+				t.Errorf("CRD %s is not classified in apiserver/k8sproxy rules; mark it read-only or writable", crd.Metadata.Name)
+				continue
+			}
+			if wantNamespaced := crd.Spec.Scope == "Namespaced"; rule.Namespaced != wantNamespaced {
+				t.Errorf("k8sproxy rule %s/%s namespaced=%v, CRD scope=%s",
+					crd.Spec.Group, resource, rule.Namespaced, crd.Spec.Scope)
+			}
+			pinned[gvr{crd.Spec.Group, version, resource}] = true
+		}
+	}
+
+	for _, rule := range k8sproxy.Rules() {
+		if rule.Group == "" {
+			// Core resources (PVC reads) have no *.scclabs.dev contract entry.
+			continue
+		}
+		if !pinned[gvr{rule.Group, rule.Version, rule.Resource}] {
+			t.Errorf("k8sproxy rule %s/%s %s has no pinned CRD; remove it or run 'make sync-crds'",
+				rule.Group, rule.Version, rule.Resource)
+		}
+	}
+}

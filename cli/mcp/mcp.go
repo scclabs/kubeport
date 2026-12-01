@@ -647,16 +647,27 @@ func callWorkloadDiagnose(ctx context.Context, cl *apiclient.Client, args map[st
 	if wName == "" {
 		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "name is required for workload diagnose"}
 	}
-	plural := map[string]string{
-		"devbox":           "devboxes",
-		"traintask":        "traintasks",
-		"inferenceservice": "inferenceservices",
-		"imagebuild":       "imagebuilds",
-	}[strings.ToLower(kind)]
-	if plural == "" {
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "diagnose supports DevBox, TrainTask, InferenceService, ImageBuild, or Usage"}
+	plural, ok := diagnosePlural(kind)
+	if !ok {
+		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "diagnose supports DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, ImageBuild, or Usage"}
 	}
 	return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, plural, wName)+":diagnose", nil)
+}
+
+// diagnosePlural resolves every workload kind the :diagnose route supports.
+// It is kept separate from mcpDomainKinds only because diagnose accepts a
+// benchmark's short name in addition to its full kind.
+func diagnosePlural(kind string) (string, bool) {
+	plural, ok := map[string]string{
+		"devbox":           "devboxes",
+		"traintask":        "traintasks",
+		"traintaskgroup":   "traintaskgroups",
+		"benchmark":        "benchmarks",
+		"benchmarksuite":   "benchmarks",
+		"inferenceservice": "inferenceservices",
+		"imagebuild":       "imagebuilds",
+	}[strings.ToLower(strings.TrimSpace(kind))]
+	return plural, ok
 }
 
 func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {

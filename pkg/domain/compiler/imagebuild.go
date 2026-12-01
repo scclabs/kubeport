@@ -25,8 +25,6 @@ import (
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-const annotationPrewarm = "kubeport.scclabs.dev/prewarm"
-
 // CompileImageBuild compiles an ImageBuildCreateRequest into an
 // imgbuild.scclabs.dev/v1alpha1 ImageBuild object.
 func CompileImageBuild(
@@ -90,7 +88,7 @@ func CompileImageBuild(
 
 	var extra map[string]string
 	if req.Prewarm {
-		extra = map[string]string{annotationPrewarm: "true"}
+		extra = map[string]string{wellknown.AnnotationPrewarm: "true"}
 	}
 	ann := buildAnnotationsAny(actor, req.ExternalLabels, extra)
 
@@ -133,7 +131,7 @@ func CompileImagePrewarm(ns, buildName, fullImage string) *unstructured.Unstruct
 					wellknown.LabelParentName: buildName,
 				},
 				"annotations": map[string]any{
-					"kubeport.scclabs.dev/parent-namespace": ns,
+					wellknown.AnnotationParentNamespace: ns,
 				},
 			},
 			"spec": map[string]any{
@@ -146,7 +144,7 @@ func CompileImagePrewarm(ns, buildName, fullImage string) *unstructured.Unstruct
 
 // ShouldPrewarmImageBuild reports whether an ImageBuild requested automatic node prewarming.
 func ShouldPrewarmImageBuild(obj *unstructured.Unstructured) bool {
-	return obj != nil && obj.GetAnnotations()[annotationPrewarm] == "true"
+	return obj != nil && obj.GetAnnotations()[wellknown.AnnotationPrewarm] == "true"
 }
 
 // ProjectImageBuildView formats an ImageBuild CR into an ImageBuildView DTO.

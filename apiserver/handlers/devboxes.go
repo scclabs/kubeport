@@ -239,7 +239,7 @@ func (h *Handler) createDevBox(w http.ResponseWriter, r *http.Request, p *identi
 		if ann == nil {
 			ann = map[string]string{}
 		}
-		ann["kubeport.scclabs.dev/ssh-cidrs"] = strings.Join(sourceCIDRs, ",")
+		ann[wellknown.AnnotationSSHCIDRs] = strings.Join(sourceCIDRs, ",")
 		bundle.Core.SetAnnotations(ann)
 	}
 

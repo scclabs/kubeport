@@ -121,3 +121,28 @@ func TestHandlerSerializes(t *testing.T) {
 		t.Fatalf("unexpected OpenAPI title: %v", info["title"])
 	}
 }
+
+// TestRolloutResponseReferencesInferenceView guards a copy/paste regression:
+// the rollout endpoint documented a VolumeView response instead of the
+// InferenceView it actually returns.
+func TestRolloutResponseReferencesInferenceView(t *testing.T) {
+	doc := Build()
+	paths := doc["paths"].(map[string]any)
+	item, ok := paths["/v1/namespaces/{namespace}/inferenceservices/{name}:rollout"].(map[string]any)
+	if !ok {
+		t.Fatal("rollout path missing")
+	}
+	post, _ := item["post"].(map[string]any)
+	responses, _ := post["responses"].(map[string]any)
+	ok200, _ := responses["200"].(map[string]any)
+	raw, err := json.Marshal(ok200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "#/components/schemas/InferenceView") {
+		t.Fatalf("rollout 200 response must reference InferenceView, got %s", raw)
+	}
+	if strings.Contains(string(raw), "VolumeView") {
+		t.Fatalf("rollout 200 response must not reference VolumeView, got %s", raw)
+	}
+}

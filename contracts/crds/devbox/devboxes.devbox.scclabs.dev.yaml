@@ -368,6 +368,15 @@ spec:
                   x-kubernetes-map-type: atomic
                 type: array
                 x-kubernetes-list-type: atomic
+              instanceTypeRef:
+                description: |-
+                  instanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
+                  InstanceType flavor. When set, the flavor's compute shape (cpu, memory,
+                  gpus, gpuModel, shmRatio) wins over spec.resources, its nodeSelector and
+                  toleration are merged with the spec values (spec entries win on conflict),
+                  and the resolved flavor name is stamped on the pod. rootDisk stays
+                  explicit because the claim shape is immutable in place.
+                type: string
               lifecycle:
                 description: lifecycle configures idle shutdown and runtime limits.
                 properties:
@@ -666,6 +675,28 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              endpoints:
+                description: |-
+                  endpoints publishes the northbound access addresses of this DevBox so a
+                  platform can watch one resource instead of re-deriving routes. A
+                  northbound gateway fills it while the operator has no public address
+                  configuration; setting the operator's --access-* flags makes the
+                  operator the writer instead. Missing keys mean the address is not
+                  published yet.
+                properties:
+                  ports:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      ports maps an access port name to its public URL, for example
+                      "web": "https://web-demo.team-a.dev.example.com:7443/".
+                    type: object
+                  ssh:
+                    description: |-
+                      ssh is the public SSH target in [user@]host[:port] form. It is empty
+                      when SSH is disabled or no public gateway has been assigned.
+                    type: string
+                type: object
               imageCacheState:
                 description: imageCacheState classifies how the node obtains the base
                   image on start.
@@ -681,6 +712,12 @@ spec:
                   the image manifest.
                 format: int64
                 type: integer
+              instanceType:
+                description: |-
+                  instanceType is the flavor whose compute shape and scheduling
+                  constraints were applied from spec.instanceTypeRef. It is empty when no
+                  reference is set.
+                type: string
               interruptedAt:
                 description: interruptedAt records when the devbox last entered Interrupted.
                 format: date-time

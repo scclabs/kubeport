@@ -37,7 +37,7 @@
 | **Model** | `/v1/namespaces/{ns}/models[/{name}]` | `GET` 聚合视图（Artifact + Cache + Export）；`POST /models` 登记 Artifact；`DELETE` 删除 Cache 或 Export；`POST /models/{name}:cache`（触发预热）；`POST /models:export`（禁止引用已回收站卷：`409 VOLUME_TRASHED`） |
 | **TrainTask** | `/v1/namespaces/{ns}/traintasks[/{name}]` | `GET` / `POST`（原生写入 `spec.instanceTypeRef` 与 `spec.modelMounts`，由 trainjob 算子解析规格与零拷贝挂载）/ `DELETE`；`POST :stop`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
 | **TrainTaskGroup / Benchmark** | `/v1/namespaces/{ns}/traintaskgroups[/{name}]`<br>`/v1/namespaces/{ns}/benchmarks[/{name}]` | `GET` / `POST` / `DELETE`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose`；TrainTaskGroup 详情附带 `trials` 列表 |
-| **InferenceService** | `/v1/namespaces/{ns}/inferenceservices[/{name}]` | `GET` / `POST` / `PATCH` / `PUT` / `DELETE`（原生读写主负载 `spec.routing`/`spec.rateLimit`/`spec.loras`/`spec.instanceTypeRef`，不再拆分 `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding`；`PATCH` 将上述字段置 `null` 即清除对应 spec 块）；`POST :scale`/`:suspend`/`:unsuspend`/`:rollout`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
+| **InferenceService** | `/v1/namespaces/{ns}/inferenceservices[/{name}]` | `GET` / `POST` / `PATCH` / `PUT` / `DELETE`（原生读写主负载 `spec.routing`/`spec.rateLimit`/`spec.loras`/`spec.instanceTypeRef`，不再拆分 `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding`；`modelMounts` 以 `spec.modelRef` 的 ModelArtifact 身份写入，缓存绑定交给 `infersvc` 算子；`PATCH` 将上述字段置 `null` 即清除对应 spec 块）；`POST :scale`/`:suspend`/`:unsuspend`/`:rollout`；`GET :logs`、`POST :exec`、`GET\|POST :diagnose` |
 | **Usage** | `/v1/namespaces/{ns}/usage` | `GET` 物理用量汇总（支持 `?from=`、`?to=` RFC3339 与 `?groupBy=workload\|kind\|instanceType`） |
 
 - 工作负载的 `:logs`、`:exec` 与 `:diagnose` 支持 `?pod=`、`?rank=`、`?replica=` 定位底层具体 Pod。

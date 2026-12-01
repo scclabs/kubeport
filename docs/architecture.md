@@ -38,7 +38,7 @@ SharedInformer 缓存（apiserver/cache）
 - **存储与文件服务**：将 `StorageClass` 投影为不含 CSI `parameters` 的安全目录（访问模式、扩容能力、默认块/共享类）；Helm `storageClasses` 为空时自动发现全部类，非空时作为白名单并可覆写展示名与访问模式。据此校验卷请求、生成 PVC 创建/软删/恢复/扩容补丁，并仅确保 `FileServer/default` 单例存在——挂载集合由 fileserver 算子按标签自动发现（D2=B），网关不再派生。
 - **DevBox 与接入路由**：展开规格并校验卷/模型挂载，规范化调用方 `ssh.authorizedKeys`，投影 `SSHRoute` 与 Gateway API `HTTPRoute`/`GRPCRoute`，并在读取时合成外部访问视图（DevBox 不创建 Ingress）。
 - **构建与模型**：转换 `ImageBuild` 配方并补全默认仓库；解析 `ModelCache` 零拷贝 `subPath` 挂载并构造 `ModelExport`。
-- **训练与推理**：编译 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`——`instanceTypeRef` 与 `modelMounts` 原生透传（仅 `BenchmarkSuite` 仍由网关展开规格）；`InferenceService` 的 `routing`/`rateLimit`/`loras` 直接写入原生 `spec`，不再拆分伴生 CR。
+- **训练与推理**：编译 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`——`instanceTypeRef` 与 `modelMounts` 原生透传（仅 `BenchmarkSuite` 仍由网关展开规格）；`InferenceService` 的 `routing`/`rateLimit`/`loras` 直接写入原生 `spec`，`modelRef` 按 `ModelCache.spec.artifactRef` 的 ModelArtifact 身份写入，缓存绑定由 `infersvc` 算子原生完成，不再拆分伴生 CR。
 - **诊断与用量**：聚合工作负载 Conditions、Kueue `Workload`、Pod 状态与 Warning `Event`；汇总多维 `ResourceUsage` 与请求幂等摘要。
 
 ## 3. 分域 Server-Side Apply（`apiserver/ssa`）

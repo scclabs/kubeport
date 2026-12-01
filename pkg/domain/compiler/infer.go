@@ -116,11 +116,24 @@ func CompileInferenceBundle(
 		}
 		extraVols = append(extraVols, item)
 	}
-	for i, m := range modelMounts {
+	for i := range modelMounts {
+		m := &modelMounts[i]
 		if i == 0 {
+			// spec.modelRef is keyed by the ModelArtifact identity: the infer
+			// operator resolves the artifact and binds a Ready ModelCache for it
+			// natively, so the cache's claim/subPath below are only a fallback
+			// snapshot (also used for volume in-use checks). Older callers that
+			// carry no artifact reference keep the cache name.
+			modelName := strings.TrimSpace(m.ArtifactName)
+			if modelName == "" {
+				modelName = m.ModelCache
+			}
 			mRef := map[string]any{
-				"name":      m.ModelCache,
+				"name":      modelName,
 				"mountPath": m.MountPath,
+			}
+			if artNS := strings.TrimSpace(m.ArtifactNamespace); artNS != "" {
+				mRef["namespace"] = artNS
 			}
 			if m.ClaimName != "" {
 				mRef["pvcName"] = m.ClaimName

@@ -33,10 +33,12 @@ func TestCompileInferenceNativeFields(t *testing.T) {
 		RateLimit:    &domainv1.InferenceRateLimitSpec{Enabled: true, RequestsPerMinute: 120},
 		LoRAAdapters: []domainv1.InferenceLoRASpec{{ArtifactName: "sql-lora", ExposedModelName: "qwen-sql"}},
 	}, nil, []ResolvedModelMount{{
-		ModelCache: "qwen2",
-		MountPath:  "/models/qwen2",
-		ClaimName:  "cas-pvc",
-		SubPath:    "blobs/qwen2",
+		ModelCache:        "qwen2",
+		ArtifactName:      "qwen-2.5",
+		ArtifactNamespace: "model-hub",
+		MountPath:         "/models/qwen2",
+		ClaimName:         "cas-pvc",
+		SubPath:           "blobs/qwen2",
 	}}, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -95,13 +97,43 @@ func TestCompileInferenceNativeFields(t *testing.T) {
 		t.Error("must not expand the flavor into topology.resourcesPerWorker")
 	}
 
-	// The ModelCache still resolves to a claim because modelRef is gateway-resolved.
+	// modelRef is keyed by the ModelArtifact identity the infer operator resolves;
+	// the cache's claim/subPath stay as a fallback and in-use guard.
 	modelRef, ok := spec["modelRef"].(map[string]any)
 	if !ok {
 		t.Fatalf("modelRef = %#v", spec["modelRef"])
 	}
-	if modelRef["name"] != "qwen2" || modelRef["pvcName"] != "cas-pvc" || modelRef["subPath"] != "blobs/qwen2" {
-		t.Errorf("modelRef = %#v", modelRef)
+	if modelRef["name"] != "qwen-2.5" || modelRef["namespace"] != "model-hub" {
+		t.Errorf("modelRef identity = %#v", modelRef)
+	}
+	if modelRef["pvcName"] != "cas-pvc" || modelRef["subPath"] != "blobs/qwen2" || modelRef["mountPath"] != "/models/qwen2" {
+		t.Errorf("modelRef mount snapshot = %#v", modelRef)
+	}
+}
+
+func TestCompileInferenceModelRefFallsBackToCacheName(t *testing.T) {
+	bundle, err := CompileInferenceBundle("team-a", &domainv1.InferenceCreateRequest{
+		Name:        "fallback",
+		Image:       "vllm/vllm-openai:v0.6.0",
+		ModelMounts: []domainv1.ModelMountSpec{{ModelCache: "qwen2", MountPath: "/models/qwen2"}},
+	}, nil, []ResolvedModelMount{{
+		ModelCache: "qwen2",
+		MountPath:  "/models/qwen2",
+		ClaimName:  "cas-pvc",
+	}}, "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := bundle.Core.Object["spec"].(map[string]any)
+	modelRef, ok := spec["modelRef"].(map[string]any)
+	if !ok {
+		t.Fatalf("modelRef = %#v", spec["modelRef"])
+	}
+	if modelRef["name"] != "qwen2" {
+		t.Errorf("modelRef.name = %#v, want cache name fallback", modelRef["name"])
+	}
+	if _, found := modelRef["namespace"]; found {
+		t.Errorf("modelRef.namespace must be omitted when the artifact namespace is unknown: %#v", modelRef)
 	}
 }
 

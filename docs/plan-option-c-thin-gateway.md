@@ -286,8 +286,12 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   `DevBox` / `TrainTask` / `InferenceService` 改为原生写入 `spec.instanceTypeRef`；`TrainTask` 透传
   `spec.modelMounts`（不再解析 `ModelCache`→PVC）；推理 `routing`/`rateLimit`/`loras` 直写主 CR，
   `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding` 伴生编排与快照调谐删除；`FileServer/default`
-  只确保单例、挂载交还 `fileserver` 算子自动发现。剩余项：`BenchmarkSuite` 规格展开与推理
-  `modelRef` 的 claim 解析（CRD 尚未提供等价原生字段），随 D4 窗口与算子演进推进。
+  只确保单例、挂载交还 `fileserver` 算子自动发现。推理 `spec.modelRef` 现按 ModelArtifact 身份写入
+  （取自 `ModelCache.spec.artifactRef`），由 `infersvc` 算子原生绑定 Ready 缓存；网关保留的 claim
+  快照仅用于回落与卷占用校验，算子解析结果优先。唯一剩余项是 `BenchmarkSuite` 规格展开：其 CRD
+  只有标签式 `spec.instanceType`（下发给子 `TrainTask`），而 `TrainTask` 仅解析 `spec.instanceTypeRef`，
+  网关必须继续展开 `resources`/`gpuType`；待 `trainjob` 为 `BenchmarkSuite` 增加 `instanceTypeRef`
+  后移除——这是外部 CRD 阻塞，无法在本仓库内完成。
 
 ## 6. 风险登记簿与缓解策略
 

@@ -281,16 +281,18 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
 - **D3 已交付**：devbox 0.6.0 的 `DevBox.status.endpoints` 已固化进契约；网关读取视图优先消费
   CR 字段，缺失键继续由 `spec.access.ports` 与 SSHRoute/Gateway 合成。
 - **D4 观察进行中（审计已上线，窗口自 0.3.2 起计）**：0.3.1 修复了写入审计的路由挂载（此前
-  `/metrics` 与 `/v1/deprecations` 未生效）。bz1-dev1 当前为 `kp` release rev 21 /
-  chart 0.3.2 / `ghcr.io/scclabs/kubeport:0.3.2`（commit `e2dfb95`），两副本，实测：
-  `GET /metrics` 200，导出 `kubeport_deprecation_window_start_timestamp_seconds` 与九个族的
+  `/metrics` 与 `/v1/deprecations` 未生效）。bz1-dev1 当前为 `kp` release rev 23 /
+  chart 0.3.3 / `ghcr.io/scclabs/kubeport:0.3.3`（commit `4f22194`），两副本，实测：
+  `GET /v1/version` 返回 `v0.3.3` / `bz1-dev1`；`GET /metrics` 200，导出
+  `kubeport_deprecation_window_start_timestamp_seconds` 与九个族的
   `kubeport_deprecated_write_requests_total{family=...,method="none"} 0`；
   `GET /v1/deprecations` 200，各族的 `writes` 均为空对象。持久证据来自 VictoriaLogs
   （promtail → `vlc-vlinsert`）：`_time:14d "deprecated_write"` 为 **0 命中**，同期
   `pod:"kp-kp-apiserver" | stats count()` 为 4805 行——这是“测得为零”，不是日志缺失。
   进程内计数随重启归零，因此 14 天连续窗口只认持久日志，且只能从 0.3.2 的 rev 21 上线起计；
-  当前窗口尚未跑满。**退出判据**：以 14 天滚动窗口重复上述查询仍为 0 且日志覆盖存在 →
-  （可选）配置 `--deprecation-sunset` 开始发送 `Sunset` → Phase 3 删除旧写路由。
+  0.3.3 的 rev 23 只是同族升级，不重置持久日志窗口。当前窗口尚未跑满。**退出判据**：以
+  14 天滚动窗口重复上述查询仍为 0 且日志覆盖存在 →（可选）配置 `--deprecation-sunset`
+  开始发送 `Sunset` → Phase 3 删除旧写路由。
 - **D2=B 网关侧已交付**：`cmd/kp-controller`、Webhook 与伴生投影迁移仍不实施，但网关自身已退出翻译层。
   `DevBox` / `TrainTask` / `InferenceService` 改为原生写入 `spec.instanceTypeRef`；`TrainTask` 透传
   `spec.modelMounts`（不再解析 `ModelCache`→PVC）；推理 `routing`/`rateLimit`/`loras` 直写主 CR，

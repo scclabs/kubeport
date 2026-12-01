@@ -15,20 +15,60 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
 
 	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 )
 
 const apiDocVersion = "v1"
 
-// Handler serves the static gateway OpenAPI 3.1 document.
-func Handler() http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, Build())
+var (
+	cachedOpenAPIOnce sync.Once
+	cachedOpenAPIJSON []byte
+	cachedOpenAPIETag string
+)
+
+// CachedOpenAPIJSON returns the pre-serialized full OpenAPI 3.1 JSON document
+// and its strong ETag, computed once per process.
+func CachedOpenAPIJSON() (raw []byte, etag string) {
+	cachedOpenAPIOnce.Do(func() {
+		raw, err := json.Marshal(Build())
+		if err != nil {
+			cachedOpenAPIJSON = []byte("{}")
+			return
+		}
+		sum := sha256.Sum256(raw)
+		cachedOpenAPIJSON = raw
+		cachedOpenAPIETag = `"` + hex.EncodeToString(sum[:8]) + `"`
+	})
+	return cachedOpenAPIJSON, cachedOpenAPIETag
+}
+
+// ServeCachedOpenAPI writes the pre-serialized full OpenAPI 3.1 document with
+// ETag conditional GET support (304 Not Modified).
+func ServeCachedOpenAPI(w http.ResponseWriter, r *http.Request) {
+	raw, etag := CachedOpenAPIJSON()
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if r != nil && strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// Handler serves the cached gateway OpenAPI 3.1 document.
+func Handler() http.HandlerFunc {
+	return ServeCachedOpenAPI
 }
 
 // Build returns the gateway's full OpenAPI 3.1 document covering all

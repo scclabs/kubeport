@@ -31,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/contracts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
@@ -38,103 +39,22 @@ import (
 // resource segment does not match any whitelisted rule.
 var ErrUnknownResource = errors.New("unknown kubernetes resource")
 
-// Rule describes one resource exposed through the passthrough. Writes covers
-// POST/PUT/PATCH/DELETE; reads are GET/HEAD (including watch) and are always
-// allowed for a listed rule. When AdminWriteOnly is true, writes require a
-// cluster-admin Principal even for namespaced resources.
-type Rule struct {
-	Group          string
-	Version        string
-	Resource       string
-	Namespaced     bool
-	Writes         bool
-	AdminWriteOnly bool
-}
-
-// rules is the complete passthrough surface. It is derived from
-// contracts/crds/manifest.yaml and enforced by test/boundary: any new subchart
-// CRD fails the boundary test until explicitly classified here.
-//
-// Deliberate omissions: secrets, pods, nodes, serviceaccounts, namespaces,
-// RBAC, admission and certificate APIs are never listed.
-var rules = []Rule{
-	// Core — namespace-scoped PVCs for volume lifecycle.
-	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Namespaced: true, Writes: true},
-
-	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only).
-	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools", Writes: true, AdminWriteOnly: true},
-	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets", Writes: true, AdminWriteOnly: true},
-
-	// devbox.scclabs.dev
-	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespaced: true, Writes: true},
-	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Namespaced: true, Writes: true},
-	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Writes: true, AdminWriteOnly: true},
-
-	// fileserver.scclabs.dev
-	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Namespaced: true, Writes: true},
-
-	// imgbuild.scclabs.dev
-	{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Namespaced: true, Writes: true},
-
-	// infer.scclabs.dev
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "lorabindings", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "modelroutes", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Namespaced: true, Writes: true},
-
-	// metering.scclabs.dev — billing/usage records are strictly read-only.
-	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Namespaced: true},
-	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Namespaced: true},
-
-	// modelhub.scclabs.dev
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelartifacts", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelcaches", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelexports", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories", Namespaced: true, Writes: true},
-
-	// sshgw.scclabs.dev — gateway infrastructure is admin-writable; routes are namespace-writable.
-	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses", Writes: true, AdminWriteOnly: true},
-	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Namespaced: true, Writes: true, AdminWriteOnly: true},
-	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Namespaced: true, Writes: true},
-
-	// trainjob.scclabs.dev
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites", Namespaced: true, Writes: true},
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups", Namespaced: true, Writes: true},
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Namespaced: true, Writes: true},
-
-	// workspace.scclabs.dev — cluster-scoped (admin-only).
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Writes: true, AdminWriteOnly: true},
-}
+// Rule aliases contracts.ResourcePolicy so k8sproxy, OpenAPI generation,
+// server routing, and boundary checks share one authoritative policy table.
+type Rule = contracts.ResourcePolicy
 
 // Rules returns a copy of the passthrough table for tests and documentation.
-func Rules() []Rule {
-	out := make([]Rule, len(rules))
-	copy(out, rules)
-	return out
-}
+func Rules() []Rule { return contracts.Resources() }
 
 // Lookup returns the rule for an exact group/version/resource triple.
 func Lookup(group, version, resource string) (Rule, bool) {
-	for _, r := range rules {
-		if r.Group == group && r.Version == version && r.Resource == resource {
-			return r, true
-		}
-	}
-	return Rule{}, false
+	return contracts.LookupResource(group, version, resource)
 }
 
 // LookupByResource resolves a plural resource name (unique across the
 // passthrough table) to its Rule.
 func LookupByResource(resource string) (Rule, bool) {
-	for _, r := range rules {
-		if r.Resource == resource {
-			return r, true
-		}
-	}
-	return Rule{}, false
+	return contracts.LookupResourceByPlural(resource)
 }
 
 // PathInfo is a parsed Kubernetes resource path.
@@ -317,13 +237,13 @@ func Validate(info *PathInfo, method string, p *identity.Principal) *api.Error {
 		}
 	}
 
-	if err := checkMethod(info, rule, method, p); err != nil {
+	if err := checkMethod(info, &rule, method, p); err != nil {
 		return err
 	}
 	return nil
 }
 
-func checkMethod(info *PathInfo, rule Rule, method string, p *identity.Principal) *api.Error {
+func checkMethod(info *PathInfo, rule *Rule, method string, p *identity.Principal) *api.Error {
 	switch method {
 	case http.MethodGet, http.MethodHead:
 		return nil

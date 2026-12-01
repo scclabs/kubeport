@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 
@@ -110,15 +111,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest(err.Error(), "use /v1/k8s/apis/{group}/{version}/namespaces/{namespace}/{resource}"))
 		return
 	}
-	h.serveInfo(w, r, &info)
+	h.serveInfo(w, r, &info, false)
 }
 
 // ServeAggregated handles concise REST aggregation paths:
 //   - /v1/namespaces/{namespace}/{resource}[/{name}[/{subresource}]]
 //   - /v1/{resource}[/{name}[/{subresource}]]
 //
-// It resolves the plural resource against the passthrough rule table and
-// forwards the native Kubernetes payload without field translation.
+// It resolves the plural resource against the passthrough rule table,
+// auto-fills omitted apiVersion/kind on POST/PUT, and forwards the native
+// Kubernetes payload without field translation.
 func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
 	info, err := ParseAggregatedPath(r.URL.Path)
 	if err != nil {
@@ -129,10 +131,10 @@ func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest(err.Error(), "use /v1/namespaces/{namespace}/{resource} or /v1/{resource}"))
 		return
 	}
-	h.serveInfo(w, r, &info)
+	h.serveInfo(w, r, &info, true)
 }
 
-func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathInfo) {
+func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathInfo, fillGVK bool) {
 	p, err := h.opts.Authenticate(r)
 	if err != nil {
 		writeErr(w, api.Unauthenticated(err.Error(), "run `kpctl auth login`"))
@@ -158,7 +160,8 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		}
 	}
 
-	body, contentType, apiErr := h.readWriteBody(w, r, info, p)
+	rule, _ := Lookup(info.Group, info.Version, info.Resource)
+	body, contentType, apiErr := h.readWriteBody(w, r, info, &rule, p, fillGVK)
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -166,6 +169,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 
 	query := r.URL.Query()
 	query.Del("cluster")
+	query.Del("raw")
 	watch := query.Get("watch") == "true" || query.Get("watch") == "1"
 	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + info.UpstreamPath()
 	if encoded := query.Encode(); encoded != "" {
@@ -194,6 +198,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	h.setImpersonation(upReq, p, info.Namespace)
 
 	h.opts.Log.Info("k8sproxy request",
+		"requestId", middleware.GetReqID(r.Context()),
 		"method", r.Method,
 		"group", info.Group,
 		"version", info.Version,
@@ -216,6 +221,18 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if !watch && resp.StatusCode >= http.StatusBadRequest {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if mapped, ok := normalizeUpstreamStatus(resp.StatusCode, rawErr); ok {
+			writeErr(w, mapped)
+			return
+		}
+		copyResponseHeaders(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(rawErr)
+		return
+	}
+
 	copyResponseHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	if watch {
@@ -225,7 +242,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	_, _ = io.Copy(w, resp.Body)
 }
 
-func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *PathInfo, p *identity.Principal) (body []byte, contentType string, apiErr *api.Error) {
+func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *PathInfo, rule *Rule, p *identity.Principal, fillGVK bool) (body []byte, contentType string, apiErr *api.Error) {
 	switch r.Method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch:
 	default:
@@ -252,17 +269,18 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 		}
 		return nil, "", api.BadRequest("read request body: "+err.Error(), "")
 	}
-	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p.QualifiedUser(), info)
+	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p.QualifiedUser(), info, rule, fillGVK)
 	if auditErr != nil {
 		return nil, "", auditErr
 	}
 	return stamped, mediaType, nil
 }
 
-// stampAudit validates the body against the path and stamps the creator
-// annotation on POST (create). On PUT/PATCH updates it intentionally leaves
-// created-by untouched so partial patches never overwrite the original creator.
-func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo) ([]byte, *api.Error) {
+// stampAudit validates the body against the path, fills omitted apiVersion/kind
+// on concise aggregated POST/PUT requests, and stamps the creator annotation on
+// POST (create). On PUT/PATCH updates it intentionally leaves created-by
+// untouched so partial patches never overwrite the original creator.
+func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo, rule *Rule, fillGVK bool) ([]byte, *api.Error) {
 	switch mediaType {
 	case "application/json", "application/apply-patch+yaml", "application/merge-patch+json":
 	case "application/strategic-merge-patch+json":
@@ -299,6 +317,24 @@ func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo) ([
 		return nil, api.BadRequest("request body must be a JSON/YAML object", "")
 	}
 
+	if rule != nil && rule.Kind != "" {
+		wantAPIVer := rule.APIVersion()
+		if got, ok := obj["apiVersion"].(string); ok && got != "" && got != wantAPIVer {
+			return nil, api.BadRequest("apiVersion "+got+" does not match route "+wantAPIVer, "")
+		}
+		if got, ok := obj["kind"].(string); ok && got != "" && got != rule.Kind {
+			return nil, api.BadRequest("kind "+got+" does not match route "+rule.Kind, "")
+		}
+		if fillGVK && (method == http.MethodPost || method == http.MethodPut || mediaType == "application/apply-patch+yaml") {
+			if got, _ := obj["apiVersion"].(string); got == "" {
+				obj["apiVersion"] = wantAPIVer
+			}
+			if got, _ := obj["kind"].(string); got == "" {
+				obj["kind"] = rule.Kind
+			}
+		}
+	}
+
 	meta, _ := obj["metadata"].(map[string]any)
 	if meta != nil {
 		if info.Namespace != "" {
@@ -331,6 +367,48 @@ func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo) ([
 		return nil, api.BadRequest("re-encode request body: "+err.Error(), "")
 	}
 	return out, nil
+}
+
+// normalizeUpstreamStatus converts a Kubernetes Status error payload returned
+// by kube-apiserver into kubeport's unified *api.Error envelope while keeping
+// the HTTP status code intact. Non-Status bodies return (nil, false) to pass through.
+func normalizeUpstreamStatus(statusCode int, raw []byte) (*api.Error, bool) {
+	var st struct {
+		Kind    string `json:"kind"`
+		Message string `json:"message"`
+		Reason  string `json:"reason"`
+		Code    int    `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil || st.Kind != "Status" {
+		return nil, false //nolint:nilerr // Non-Status upstream bodies intentionally fall back to raw passthrough.
+	}
+	msg := st.Message
+	if msg == "" {
+		msg = http.StatusText(statusCode)
+	}
+	switch st.Reason {
+	case "NotFound":
+		return &api.Error{Status: statusCode, Code: api.CodeNotFound, Message: msg}, true
+	case "AlreadyExists":
+		return &api.Error{Status: statusCode, Code: api.CodeAlreadyExists, Message: msg}, true
+	case "Conflict":
+		return &api.Error{Status: statusCode, Code: api.CodeConflict, Message: msg, Retryable: true}, true
+	case "Invalid":
+		return &api.Error{Status: statusCode, Code: api.CodeInvalid, Message: msg}, true
+	case "BadRequest":
+		return &api.Error{Status: statusCode, Code: api.CodeBadRequest, Message: msg}, true
+	case "Forbidden":
+		return &api.Error{Status: statusCode, Code: api.CodeForbidden, Message: msg}, true
+	case "Unauthorized":
+		return &api.Error{Status: statusCode, Code: api.CodeUnauthenticated, Message: msg}, true
+	case "Timeout", "ServerTimeout", "TooManyRequests", "ServiceUnavailable":
+		return &api.Error{Status: statusCode, Code: api.CodeClusterBusy, Message: msg, Retryable: true}, true
+	default:
+		if statusCode >= http.StatusInternalServerError {
+			return &api.Error{Status: statusCode, Code: api.CodeClusterError, Message: msg, Retryable: true}, true
+		}
+		return &api.Error{Status: statusCode, Code: api.CodeBadRequest, Message: msg}, true
+	}
 }
 
 func validateJSONPatch(raw []byte) ([]byte, *api.Error) {

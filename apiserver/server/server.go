@@ -183,7 +183,9 @@ func (s *Server) router() http.Handler {
 
 		if rt.InstanceTypes != nil || rt.Aggregated != nil {
 			instanceTypesHandler := func(w http.ResponseWriter, req *http.Request) {
-				if (req.Method == http.MethodGet || req.Method == http.MethodHead) && rt.InstanceTypes != nil {
+				rawParam := req.URL.Query().Get("raw")
+				wantRaw := rawParam == "true" || rawParam == "1"
+				if (req.Method == http.MethodGet || req.Method == http.MethodHead) && !wantRaw && rt.InstanceTypes != nil {
 					rt.InstanceTypes(w, req)
 					return
 				}
@@ -304,6 +306,9 @@ const consoleCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if reqID := middleware.GetReqID(r.Context()); reqID != "" {
+			h.Set("X-Request-Id", reqID)
+		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")

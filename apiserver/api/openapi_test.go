@@ -212,4 +212,18 @@ func TestHandlerSerializes(t *testing.T) {
 	if !strings.Contains(info["title"].(string), "kubeport") {
 		t.Fatalf("unexpected OpenAPI title: %v", info["title"])
 	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("GET /v1/openapi.json missing ETag header")
+	}
+	req304 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/openapi.json", http.NoBody)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	Handler()(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("conditional GET status = %d, want 304", rec304.Code)
+	}
+	if rec304.Body.Len() != 0 {
+		t.Fatalf("304 response must have empty body, got %d bytes", rec304.Body.Len())
+	}
 }

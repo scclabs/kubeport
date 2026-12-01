@@ -21,11 +21,12 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// scoped is a direct handle onto the cluster served by kp-apiserver.
+// scoped is a direct handle onto the single cluster served by kp-apiserver.
 type scoped struct {
 	cluster string
 	dyn     dynamic.Interface
@@ -37,23 +38,33 @@ func (s *Server) scope(ctx context.Context, cluster string) (*scoped, error) {
 	return s.scopeFor(ctx, cluster, nil, "")
 }
 
-// scopeFor resolves the target cluster and applies Kubernetes User Impersonation
-// when EnableImpersonation is active for a namespace-restricted principal.
-func (s *Server) scopeFor(ctx context.Context, cluster string, p *identity.Principal, ns string) (*scoped, error) {
-	rm, err := s.dial(ctx, cluster)
-	if err != nil {
+func (s *Server) checkCluster(cluster string) *api.Error {
+	if cluster != "" && cluster != s.cfg.ClusterName {
+		return api.NotFound(
+			fmt.Sprintf("cluster %q not found", cluster),
+			fmt.Sprintf("this gateway serves cluster %q", s.cfg.ClusterName),
+		)
+	}
+	return nil
+}
+
+// scopeFor validates the requested cluster name and applies Kubernetes User
+// Impersonation when EnableImpersonation is active for a namespace-restricted
+// principal.
+func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Principal, ns string) (*scoped, error) {
+	if err := s.checkCluster(cluster); err != nil {
 		return nil, err
 	}
-	cfg := auth.ForPrincipal(rm.config, p, ns, s.cfg.EnableImpersonation)
+	cfg := auth.ForPrincipal(s.localCfg, p, ns, s.cfg.EnableImpersonation)
 	cfg.UserAgent = "kp-apiserver"
 
 	impersonating := cfg.Impersonate.UserName != ""
 	if !impersonating && s.localDyn != nil {
-		return &scoped{cluster: cluster, dyn: s.localDyn, cfg: cfg}, nil
+		return &scoped{cluster: s.cfg.ClusterName, dyn: s.localDyn, cfg: cfg}, nil
 	}
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("apiserver: build client for %s: %w", cluster, err)
+		return nil, fmt.Errorf("apiserver: build client for %s: %w", s.cfg.ClusterName, err)
 	}
-	return &scoped{cluster: cluster, dyn: dyn, cfg: cfg}, nil
+	return &scoped{cluster: s.cfg.ClusterName, dyn: dyn, cfg: cfg}, nil
 }

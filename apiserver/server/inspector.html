@@ -3637,64 +3637,61 @@ function renderGuide() {
   const origin = location.origin;
   const ns = store.ws || 'default';
   const recipe1 = `curl -s "${origin}/v1/version"\ncurl -s "${origin}/v1/overview" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/capabilities" -H "Authorization: Bearer <TOKEN>"`;
-  const recipe2 = `curl -s -X POST "${origin}/v1/namespaces/${ns}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"nvcr.io/nvidia/pytorch:25.08-py3","instanceType":"gpu-5090-rdma-1x","rootDiskSize":"20Gi"}'`;
+  const recipe2 = `# apiVersion and kind are optional on concise /v1/namespaces/{ns}/{plural} POST/PUT\ncurl -s -X POST "${origin}/v1/namespaces/${ns}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"metadata":{"name":"my-box"},"spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","instanceTypeRef":"gpu-5090-rdma-1x"}}'`;
   const recipe3 = `# follow=true keeps the response open; Ctrl-C (or the Cancel button) stops it\ncurl -N "${origin}/v1/namespaces/${ns}/devboxes/my-box:logs?follow=true&tailLines=200" \\\n  -H "Authorization: Bearer <TOKEN>"`;
-  const recipe4 = `kpctl capabilities\nkpctl types\nkpctl devbox list -n ${ns}\nkpctl devbox logs my-box -n ${ns} -f\nKP_AGENT=1 kpctl devbox get my-box -n ${ns}   # JSON errors: {code,message,hint,retryable}`;
+  const recipe4 = `kpctl capabilities\nkpctl types\nkpctl storageclass\nkpctl diagnose devbox/my-box -n ${ns}\nkpctl logs devbox my-box -n ${ns} -f\nKP_AGENT=1 kpctl mcp serve   # 7 adaptive STDIO MCP tools`;
   const devCmd = `# Full Go + UI hot reload (Go rebuild + inspector.html live reload):\nmake watch-api\n\n# With an API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-anonymous"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
 
   document.getElementById('guide-content').innerHTML = `
     <div class="callout mb-16">
       <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
       ${zh
-        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、MCP Agent、第三方 SaaS）只能通过强类型领域 API 交互；网关不提供动态 CRD 透传、通用集合 CRUD 或多文档 Apply，也不暴露裸 Pod 路由。'
-        : 'Stateless single-cluster REST control plane gateway. Every client (kpctl, Web Console, MCP agents, SaaS) talks only to the strongly typed domain API; dynamic CRD passthrough, generic collection CRUD, multi-document apply and bare-Pod routes are intentionally absent.'}
+        ? '纯无状态、零外部数据库、零业务逻辑的单集群管理、鉴权、排障与白名单 CRD 聚合网关。26 个锁定算子 CRD 与核心 PVC 均自动生成强类型 OpenAPI 3.1 契约，经简洁路径 /v1/[namespaces/{ns}/]{plural}（及 /v1/k8s/... 别名）零翻译转发；永不暴露 secrets、pods、nodes、namespaces 与 RBAC。'
+        : 'Pure stateless, zero-database, zero-business-logic single-cluster management, auth, troubleshooting, and whitelisted CRD aggregation gateway. All 26 pinned operator CRDs plus core PVCs publish strongly-typed OpenAPI 3.1 contracts under concise /v1/[namespaces/{ns}/]{plural} paths (and /v1/k8s/... aliases) with zero field translation; secrets, pods, nodes, namespaces, and RBAC are never exposed.'}
     </div>
 
     <div class="guide-grid mb-16">
       <div class="card">
         <div class="card-title">${zh ? '1. 认证与路由请求头' : '1. Authentication & Routing Headers'}</div>
         <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px" class="soft">
-          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '由 --keys-file 配置，适用于 CI、Agent 与脚本。' : 'configured via --keys-file; ideal for CI, agents and scripts.'}</li>
+          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '由 --keys-file 配置，适用于平台服务、CI、Agent 与脚本。' : 'configured via --keys-file; ideal for internal platforms, CI, agents, and scripts.'}</li>
           <li><b>Trusted JWT / STS JWT</b>: ${zh ? '由 --trusted-jwks-url 校验，或通过 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'verified through --trusted-jwks-url, or minted as short-lived Ed25519 tokens via POST /v1/sts/token.'}</li>
-          <li><code class="inline">X-Kubeport-Namespace</code>: ${zh ? '为 /v1/overview、/v1/auth/verify 等未携带命名空间路径的接口指定目标命名空间。' : 'selects the target namespace for path-less routes such as /v1/overview and /v1/auth/verify.'}</li>
+          <li><code class="inline">X-Kubeport-Namespace</code>: ${zh ? '为 /v1/overview、/v1/auth/verify 等无路径命名空间接口指定目标命名空间。' : 'selects the target namespace for path-less routes such as /v1/overview and /v1/auth/verify.'}</li>
           <li><code class="inline">X-Kubeport-Cluster</code>: ${zh ? '必须与网关所属集群一致，否则返回 404 NOT_FOUND。' : 'must match the gateway cluster; a mismatch returns 404 NOT_FOUND.'}</li>
-          <li><code class="inline">Idempotency-Key</code>: ${zh ? '写入请求携带时，{key, sha256(body), timestamp} 持久化在目标主资源 Annotation 中，多副本无状态一致；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : 'writes persist {key, sha256(body), timestamp} on the target resource annotation, so replay protection is cluster-wide and replica-independent; the same key with a different body returns 409 IDEMPOTENCY_CONFLICT.'}</li>
+          <li><code class="inline">X-Request-Id</code>: ${zh ? '每个响应自动回写请求 ID，并与 k8sproxy 审计日志关联。' : 'returned on every response and correlated with k8sproxy audit logs.'}</li>
         </ul>
       </div>
 
       <div class="card">
-        <div class="card-title">${zh ? '2. 唯一契约：强类型领域路由' : '2. The Only Contract: Typed Domain Routes'}</div>
+        <div class="card-title">${zh ? '2. REST 聚合与管理路由' : '2. REST Aggregation & Management Routes'}</div>
         <table>
           <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>${zh ? '规范路径' : 'Canonical Path'}</th></tr></thead>
           <tbody>
-            <tr><td>${zh ? '领域集合 / 单项' : 'Domain collection / item'}</td><td><code class="inline">/v1/namespaces/{ns}/{domain}</code> · <code class="inline">/{name}</code></td></tr>
-            <tr><td>${zh ? '兼容别名' : 'Compatible alias'}</td><td><code class="inline">/v1/workspaces/{ns}/{domain}</code></td></tr>
-            <tr><td>${zh ? '工作空间 / 命名空间目录' : 'Workspace / namespace catalog'}</td><td><code class="inline">/v1/workspaces</code></td></tr>
-            <tr><td>${zh ? '动作调用' : 'Custom action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
-            <tr><td>${zh ? '日志 / 执行 / 诊断' : 'Logs / exec / diagnose'}</td><td><code class="inline">:logs?follow=</code> · <code class="inline">:exec</code> · <code class="inline">:diagnose</code></td></tr>
-            <tr><td>${zh ? '试运行写入' : 'Write dry-run'}</td><td><code class="inline">?dryRun=true</code> ${zh ? '（Kubernetes dry-run 语义）' : '(Kubernetes dry-run semantics)'}</td></tr>
-            <tr><td>${zh ? '已移除' : 'Removed'}</td><td><code class="inline">/v1/apply</code>, <code class="inline">/v1/raw/...</code>, <code class="inline">/v1/{plural}</code>, ${zh ? '裸 Pod' : 'bare Pod'} → 404</td></tr>
+            <tr><td>${zh ? '命名空间级 CRD / PVC' : 'Namespaced CRD / PVC'}</td><td><code class="inline">/v1/namespaces/{ns}/{plural}[/{name}[/status]]</code></td></tr>
+            <tr><td>${zh ? '集群级 CRD / 管理员跨 NS 列表' : 'Cluster CRD / Admin cross-NS list'}</td><td><code class="inline">/v1/{plural}[/{name}[/status]]</code></td></tr>
+            <tr><td>${zh ? '原生 K8s 路径别名' : 'Raw Kubernetes path alias'}</td><td><code class="inline">/v1/k8s/{api,apis}/...</code></td></tr>
+            <tr><td>${zh ? 'OpenAPI 3.1 契约' : 'OpenAPI 3.1 contract'}</td><td><code class="inline">GET /v1/openapi.json[?installed=true]</code></td></tr>
+            <tr><td>${zh ? '8 跳排障旁路' : '8-hop troubleshooting'}</td><td><code class="inline">:diagnose</code> · <code class="inline">:logs?follow=</code> · <code class="inline">:exec</code></td></tr>
+            <tr><td>${zh ? '实时目录与计量' : 'Catalogs & metering'}</td><td><code class="inline">/v1/[namespaces/{ns}/]instancetypes[?raw=true]</code> · <code class="inline">storageclasses</code> · <code class="inline">usage</code></td></tr>
+            <tr><td>${zh ? '永久阻断' : 'Permanently blocked'}</td><td><code class="inline">secrets</code>, <code class="inline">pods</code>, <code class="inline">nodes</code>, <code class="inline">namespaces</code>, RBAC, <code class="inline">/v1/apply</code>, <code class="inline">/v1/raw</code></td></tr>
           </tbody>
         </table>
       </div>
     </div>
 
     <div class="card mb-16">
-      <div class="card-title">${zh ? '3. 领域动作矩阵 (:{action})' : '3. Domain Action Matrix (:{action})'}</div>
+      <div class="card-title">${zh ? '3. 管理聚合与排障旁路矩阵' : '3. Management Aggregation & Troubleshooting Matrix'}</div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Endpoint</th><th>${zh ? '请求体示例' : 'Payload Example'}</th><th>${zh ? '语义' : 'Behavior'}</th></tr></thead>
+          <thead><tr><th>Endpoint</th><th>${zh ? '方式 / 载荷' : 'Method / Payload'}</th><th>${zh ? '语义' : 'Behavior'}</th></tr></thead>
           <tbody>
-            <tr><td><code class="inline">devboxes/{name}:start|:stop|:restart|:reset-rootdisk</code></td><td><code class="inline">{}</code></td><td class="soft">${zh ? '切换 DevBox 电源状态；reset-rootdisk 重建 OverlayFS 根盘（破坏性，控制台会二次确认）。' : 'Toggles DevBox power state; reset-rootdisk rebuilds the OverlayFS root disk (destructive, confirmed in the console).'}</td></tr>
-            <tr><td><code class="inline">devboxes/{name}:resize</code></td><td><code class="inline">{"instanceType":"gpu-5090-rdma-1x"}</code></td><td class="soft">${zh ? '通过分权 SSA 原子替换算力与 GPU 调度字段。' : 'Atomically replaces compute and GPU scheduling fields via split SSA.'}</td></tr>
-            <tr><td><code class="inline">devboxes/{name}:commit</code></td><td><code class="inline">{"repository":"my-env","tag":"v1"}</code></td><td class="soft">${zh ? '创建 DevBoxCommit 快照，可选联动 ImagePrewarm。' : 'Creates a DevBoxCommit snapshot with optional ImagePrewarm.'}</td></tr>
-            <tr><td><code class="inline">volumes/{name}</code> DELETE</td><td><code class="inline">?purge=true</code></td><td class="soft">${zh ? '默认软删除到 VolTrash；purge=true 立即永久删除（破坏性）。' : 'Soft-deletes into VolTrash by default; purge=true deletes permanently (destructive).'}</td></tr>
-            <tr><td><code class="inline">volumes/{name}:restore</code> / <code class="inline">:expand</code></td><td><code class="inline">{"size":"200Gi"}</code></td><td class="soft">${zh ? '从回收站恢复并重新挂载 FileServer；或扩容 Bound PVC。' : 'Restores from the recycle bin and remounts FileServer, or expands a Bound PVC.'}</td></tr>
-            <tr><td><code class="inline">volumes:file-session</code></td><td><code class="inline">{"scope":"files:rw","ttlSeconds":900}</code></td><td class="soft">${zh ? '确保 FileServer/default 并签发短效 Ed25519 STS JWT。' : 'Ensures FileServer/default and mints a short-lived Ed25519 STS JWT.'}</td></tr>
-            <tr><td><code class="inline">models/{name}:cache</code> / <code class="inline">models:export</code></td><td><code class="inline">{"strategy":"SharedFilesystem"}</code></td><td class="soft">${zh ? '触发 ModelCache 预热，或将 PVC 文件导出为 ModelHub OCI 制品。' : 'Triggers ModelCache warmup, or exports PVC files as ModelHub OCI artifacts.'}</td></tr>
-            <tr><td><code class="inline">traintasks/{name}:stop</code></td><td><code class="inline">{}</code></td><td class="soft">${zh ? '暂停/停止训练任务并保留数据卷。' : 'Suspends the TrainTask while preserving volumes.'}</td></tr>
-            <tr><td><code class="inline">inferenceservices/{name}:scale|:rollout</code></td><td><code class="inline">{"replicas":2} / {"strategy":"Canary","canaryWeight":20}</code></td><td class="soft">${zh ? '调整副本数，或推进 Canary / RL RolloutChannel 发布。' : 'Scales replicas, or advances a Canary / RL RolloutChannel.'}</td></tr>
-            <tr><td><code class="inline">workspaces</code> POST</td><td><code class="inline">{"name":"team-a","namespace":"team-a"}</code></td><td class="soft">${zh ? '集群管理员创建/更新 Workspace；未安装 workspace 算子时自动退化为原生 Namespace（可选 ResourceQuota）。' : 'Cluster-admin creates/updates a Workspace; without the workspace operator it degrades to native Namespace management (optional ResourceQuota).'}</td></tr>
+            <tr><td><code class="inline">/v1/namespaces/{ns}/{plural}</code></td><td><code class="inline">GET / POST / PUT / PATCH / DELETE</code></td><td class="soft">${zh ? '零翻译收发原生 Kubernetes CR；POST/PUT 可省略 apiVersion/kind 自动补全，POST 自动注入 created-by 审计注解。' : 'Zero-translation native Kubernetes CR CRUD; POST/PUT auto-fills omitted apiVersion/kind and stamps created-by on POST.'}</td></tr>
+            <tr><td><code class="inline">PATCH /v1/.../{plural}/{name}</code></td><td><code class="inline">merge-patch | apply-patch | json-patch</code></td><td class="soft">${zh ? '支持 Merge Patch、Server-Side Apply、RFC 6902 JSON Patch 与 Strategic Merge Patch，绝不覆写原创建者。' : 'Supports Merge Patch, Server-Side Apply, RFC 6902 JSON Patch, and Strategic Merge Patch without overwriting created-by.'}</td></tr>
+            <tr><td><code class="inline">{workload}/{name}:diagnose</code></td><td><code class="inline">GET</code></td><td class="soft">${zh ? '4 维根因诊断（Conditions + Kueue + 8 跳 Pod/CrashLog + Warning Events），支持 devboxes/imagebuilds/traintasks/traintaskgroups/benchmarksuites/inferenceservices。' : '4-dimensional diagnosis (Conditions + Kueue + 8-hop Pods/CrashLog + Warning Events) for all workload CRDs.'}</td></tr>
+            <tr><td><code class="inline">{workload}/{name}:logs | :exec</code></td><td><code class="inline">GET ?follow=true / POST {"command":[...]}</code></td><td class="soft">${zh ? '经 8 跳 ownerReferences 定位底层 Pod（支持 ?pod/?rank/?replica），无需暴露裸 Pod 路由。' : 'Resolves owned Pods across up to 8 ownerReferences hops (?pod/?rank/?replica) without exposing bare Pod routes.'}</td></tr>
+            <tr><td><code class="inline">persistentvolumeclaims/{name}:diagnose</code></td><td><code class="inline">GET</code></td><td class="soft">${zh ? '诊断 PVC 绑定/扩容状态、StorageClass 与 RWO 多消费方冲突（兼容 /volumes/{name}:diagnose）。' : 'Diagnoses PVC binding/resize state, StorageClass, and RWO multi-consumer conflicts (also at /volumes/{name}:diagnose).'}</td></tr>
+            <tr><td><code class="inline">volumes:file-session</code></td><td><code class="inline">POST {"scope":"files:rw","ttlSeconds":900}</code></td><td class="soft">${zh ? '唤醒既有 FileServer/default 并签发短效 Ed25519 WebDAV STS JWT。' : 'Wakes existing FileServer/default and mints a short-lived Ed25519 WebDAV STS JWT.'}</td></tr>
+            <tr><td><code class="inline">GET /v1/instancetypes[?raw=true]</code></td><td><code class="inline">GET / POST / PUT / PATCH / DELETE</code></td><td class="soft">${zh ? '默认 GET 返回多卡碎片感知实时 schedulableCount；?raw=true 或写操作直接透传原生 InstanceType CRD（集群管理员）。' : 'GET returns live GPU fragmentation-aware schedulableCount by default; ?raw=true and writes target the native InstanceType CRD (cluster-admin).'}</td></tr>
           </tbody>
         </table>
       </div>
@@ -3702,18 +3699,17 @@ function renderGuide() {
 
     <div class="guide-grid mb-16">
       <div class="card">
-        <div class="card-title">${zh ? '4. 结构化错误码' : '4. Structured Error Vocabulary'}</div>
+        <div class="card-title">${zh ? '4. 统一结构化错误码' : '4. Unified Structured Error Vocabulary'}</div>
         <div style="overflow-x:auto">
           <table>
             <thead><tr><th>Code</th><th>HTTP</th><th>${zh ? '含义' : 'Meaning'}</th></tr></thead>
             <tbody>
               <tr><td><code class="inline">UNAUTHENTICATED</code></td><td>401</td><td class="soft">${zh ? '缺少或无效的 Bearer 凭证。' : 'Missing or invalid Bearer credential.'}</td></tr>
-              <tr><td><code class="inline">FORBIDDEN</code></td><td>403</td><td class="soft">${zh ? '凭证无目标命名空间权限。' : 'Credential is not authorized for the target namespace.'}</td></tr>
-              <tr><td><code class="inline">CAPABILITY_DISABLED</code></td><td>501</td><td class="soft">${zh ? '该领域对应的算子模块未安装；退化模式下部分能力仍可用。' : 'The operator module backing this domain is not installed; some features still degrade gracefully.'}</td></tr>
-              <tr><td><code class="inline">IDEMPOTENCY_CONFLICT</code></td><td>409</td><td class="soft">${zh ? '同一 Idempotency-Key 携带了不同请求体。' : 'Same Idempotency-Key reused with a different body.'}</td></tr>
-              <tr><td><code class="inline">VOLUME_IN_USE</code> / <code class="inline">CONFLICT</code></td><td>409</td><td class="soft">${zh ? '卷仍被挂载，或资源状态冲突。' : 'Volume is still mounted, or the resource is in a conflicting state.'}</td></tr>
-              <tr><td><code class="inline">NOT_FOUND</code> / <code class="inline">ALREADY_EXISTS</code></td><td>404 / 409</td><td class="soft">${zh ? '资源或路由不存在；或同名对象已存在。' : 'Resource or route does not exist; or an object with that name already exists.'}</td></tr>
-              <tr><td><code class="inline">BAD_REQUEST</code> / <code class="inline">INVALID</code></td><td>400</td><td class="soft">${zh ? '请求体或参数校验失败。' : 'Request body or parameter validation failed.'}</td></tr>
+              <tr><td><code class="inline">FORBIDDEN</code></td><td>403</td><td class="soft">${zh ? '凭证无目标命名空间、集群管理员或写权限。' : 'Credential lacks namespace, cluster-admin, or write authorization.'}</td></tr>
+              <tr><td><code class="inline">CAPABILITY_DISABLED</code></td><td>501</td><td class="soft">${zh ? '该功能对应的算子模块尚未安装在集群中。' : 'The operator module backing this feature is not installed in the cluster.'}</td></tr>
+              <tr><td><code class="inline">CONFLICT</code> / <code class="inline">ALREADY_EXISTS</code></td><td>409</td><td class="soft">${zh ? '乐观锁 resourceVersion 冲突或同名资源已存在（上游 K8s Status 已自动归一化）。' : 'Optimistic-concurrency resourceVersion conflict or duplicate name (normalized from upstream K8s Status).'}</td></tr>
+              <tr><td><code class="inline">NOT_FOUND</code></td><td>404</td><td class="soft">${zh ? '资源、命名空间或路由不存在。' : 'Resource, namespace, or route does not exist.'}</td></tr>
+              <tr><td><code class="inline">BAD_REQUEST</code> / <code class="inline">INVALID</code></td><td>400 / 422</td><td class="soft">${zh ? '请求体、路径一致性或 CRD Schema 校验失败。' : 'Request body, path consistency, or CRD schema validation failed.'}</td></tr>
             </tbody>
           </table>
         </div>
@@ -3723,11 +3719,11 @@ function renderGuide() {
         <div class="card-title">${zh ? '5. curl 快速示例' : '5. Quick curl Recipes'}</div>
         <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '版本、概览与能力矩阵' : 'Version, overview & capabilities'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r1').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r1" class="mb-12">${esc(recipe1)}</pre>
-        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '幂等创建 DevBox（扁平 DTO，无 spec 嵌套）' : 'Idempotent DevBox create (flat DTO, no spec nesting)'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r2').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '简洁路径创建原生 DevBox（自动补全 GVK 与审计注解）' : 'Create native DevBox via concise route (auto-fills GVK & audit stamp)'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r2').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r2" class="mb-12">${esc(recipe2)}</pre>
         <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '流式拉取日志' : 'Stream logs'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r3').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r3" class="mb-12">${esc(recipe3)}</pre>
-        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? 'kpctl 与 Agent 机器模式' : 'kpctl & agent machine mode'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r4').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? 'kpctl 运维与 MCP 服务' : 'kpctl operations & MCP server'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r4').textContent, this)">${tr('Copy', '复制')}</button></div>
         <pre id="g-r4">${esc(recipe4)}</pre>
       </div>
     </div>

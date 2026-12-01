@@ -143,16 +143,13 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 				aliases = append(aliases, ar.SingularName)
 			}
 			discoveredKinds = append(discoveredKinds, kinds.Kind{
-				Name:          strings.ToLower(ar.Kind),
-				Kind:          ar.Kind,
-				Group:         gv.Group,
-				Version:       gv.Version,
-				Plural:        ar.Name,
-				Categories:    append([]string(nil), ar.Categories...),
-				Namespaced:    ar.Namespaced,
-				ClusterScoped: !ar.Namespaced,
-				Aliases:       aliases,
-				Verbs:         []string(ar.Verbs),
+				Name:       strings.ToLower(ar.Kind),
+				Kind:       ar.Kind,
+				Group:      gv.Group,
+				Version:    gv.Version,
+				Plural:     ar.Name,
+				Namespaced: ar.Namespaced,
+				Aliases:    aliases,
 			})
 		}
 	}
@@ -183,5 +180,5 @@ func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 		api.WriteJSON(w, http.StatusOK, api.BuildFiltered(installed))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, api.Build())
+	api.ServeCachedOpenAPI(w, r)
 }

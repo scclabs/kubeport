@@ -25,7 +25,7 @@ func TestCatalogCoreAndDynamicLookup(t *testing.T) {
 		}
 	}
 	ns, ok := cat.Lookup("namespace")
-	if !ok || ns.APIVersion() != "v1" || !ns.ClusterScoped || ns.Namespaced {
+	if !ok || ns.APIVersion() != "v1" || ns.Namespaced {
 		t.Fatalf("unexpected Namespace entry: %+v", ns)
 	}
 

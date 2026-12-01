@@ -1,0 +1,132 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package contracts
+
+import "slices"
+
+// ResourcePolicy is the single source of truth for every Kubernetes resource
+// exposed through kubeport's zero-translation REST aggregation, /v1/k8s/...
+// passthrough, auto-generated OpenAPI 3.1 contract, and Helm RBAC checks.
+//
+// Deliberate omissions: secrets, pods, nodes, namespaces, serviceaccounts,
+// RBAC, admission, and certificate APIs are never listed.
+type ResourcePolicy struct {
+	Group          string
+	Version        string
+	Resource       string
+	Kind           string
+	Namespaced     bool
+	Writes         bool
+	AdminWriteOnly bool
+	Actions        []string
+}
+
+// APIVersion returns the Kubernetes apiVersion string ("v1" or "<group>/<version>").
+func (p *ResourcePolicy) APIVersion() string {
+	if p.Group == "" {
+		return p.Version
+	}
+	return p.Group + "/" + p.Version
+}
+
+var workloadActions = []string{"diagnose", "logs", "exec"}
+
+var resourcePolicies = []ResourcePolicy{
+	// Core — namespace-scoped PVCs for volume lifecycle.
+	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Kind: "PersistentVolumeClaim", Namespaced: true, Writes: true, Actions: []string{"diagnose"}},
+
+	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only).
+	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools", Kind: "ClusterDatasetPool", Writes: true, AdminWriteOnly: true},
+	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets", Kind: "ClusterDataset", Writes: true, AdminWriteOnly: true},
+
+	// devbox.scclabs.dev
+	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Kind: "DevBox", Namespaced: true, Writes: true, Actions: workloadActions},
+	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Kind: "DevBoxCommit", Namespaced: true, Writes: true},
+	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Kind: "ImagePrewarm", Writes: true, AdminWriteOnly: true},
+
+	// fileserver.scclabs.dev
+	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Kind: "FileServer", Namespaced: true, Writes: true},
+
+	// imgbuild.scclabs.dev
+	{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Kind: "ImageBuild", Namespaced: true, Writes: true, Actions: workloadActions},
+
+	// infer.scclabs.dev
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Kind: "InferenceService", Namespaced: true, Writes: true, Actions: workloadActions},
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "lorabindings", Kind: "LoRABinding", Namespaced: true, Writes: true},
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "modelroutes", Kind: "ModelRoute", Namespaced: true, Writes: true},
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels", Kind: "RolloutChannel", Namespaced: true, Writes: true},
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Kind: "TokenRateLimitPolicy", Namespaced: true, Writes: true},
+
+	// metering.scclabs.dev — billing/usage records are strictly read-only.
+	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter", Namespaced: true},
+	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Kind: "ResourceUsage", Namespaced: true},
+
+	// modelhub.scclabs.dev
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelartifacts", Kind: "ModelArtifact", Namespaced: true, Writes: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelcaches", Kind: "ModelCache", Namespaced: true, Writes: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelexports", Kind: "ModelExport", Namespaced: true, Writes: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories", Kind: "ModelRepository", Namespaced: true, Writes: true},
+
+	// sshgw.scclabs.dev — gateway infrastructure is admin-writable; routes are namespace-writable.
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses", Kind: "SSHGatewayClass", Writes: true, AdminWriteOnly: true},
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Kind: "SSHGateway", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Kind: "SSHRoute", Namespaced: true, Writes: true},
+
+	// trainjob.scclabs.dev
+	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites", Kind: "BenchmarkSuite", Namespaced: true, Writes: true, Actions: workloadActions},
+	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups", Kind: "TrainTaskGroup", Namespaced: true, Writes: true, Actions: workloadActions},
+	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Kind: "TrainTask", Namespaced: true, Writes: true, Actions: workloadActions},
+
+	// workspace.scclabs.dev — cluster-scoped (admin-only).
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes", Kind: "InstanceType", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Kind: "ResourcePool", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Kind: "Workspace", Writes: true, AdminWriteOnly: true},
+}
+
+// Resources returns a defensive copy of the whitelisted resource policy table.
+func Resources() []ResourcePolicy {
+	out := make([]ResourcePolicy, len(resourcePolicies))
+	for i := range resourcePolicies {
+		out[i] = resourcePolicies[i]
+		out[i].Actions = slices.Clone(resourcePolicies[i].Actions)
+	}
+	return out
+}
+
+// LookupResource returns the ResourcePolicy for an exact group/version/resource triple.
+func LookupResource(group, version, resource string) (ResourcePolicy, bool) {
+	for i := range resourcePolicies {
+		p := &resourcePolicies[i]
+		if p.Group == group && p.Version == version && p.Resource == resource {
+			cp := *p
+			cp.Actions = slices.Clone(p.Actions)
+			return cp, true
+		}
+	}
+	return ResourcePolicy{}, false
+}
+
+// LookupResourceByPlural resolves a globally unique plural resource name to its policy.
+func LookupResourceByPlural(resource string) (ResourcePolicy, bool) {
+	for i := range resourcePolicies {
+		p := &resourcePolicies[i]
+		if p.Resource == resource {
+			cp := *p
+			cp.Actions = slices.Clone(p.Actions)
+			return cp, true
+		}
+	}
+	return ResourcePolicy{}, false
+}

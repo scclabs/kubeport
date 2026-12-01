@@ -14,7 +14,7 @@
 | `GET /healthz` | 公开 | 存活探针，返回 `{"status":"ok","cluster":"..."}` |
 | `GET /readyz` | 公开 | 就绪探针，返回 `{"status":"ready"}` |
 | `GET /v1/version` | 公开 | 服务端版本、Git Commit、构建时间、品牌与集群名 |
-| `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1 契约文档（含 26 个 CRD + PVC 强类型 Schema 与示例；`?installed=true` 仅输出当前集群已安装算子） |
+| `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1 契约文档（内置预序列化缓存与 `ETag`/`304`；含 26 个 CRD + PVC 强类型 Schema 与示例；`?installed=true` 仅输出当前集群已安装算子） |
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS JWT 验证公钥（RFC 8037 OKP JWKS） |
 | `GET /v1/whoami` | Bearer | 返回当前主体（`user`、`principal`、`namespaces`、`isClusterAdmin`） |
 | `GET\|POST /v1/auth/verify` | Bearer / `X-Api-Key` / STS JWT | 边缘网关前向鉴权，校验凭据与 `?namespace=` 权限并回写 `X-Kubeport-*` 头 |
@@ -60,7 +60,7 @@
   - 命名空间级资源：`/v1/namespaces/{namespace}/{plural}[/{name}[/status]]`
   - 集群管理员跨命名空间列表/Watch：`GET /v1/{plural}`（支持 `?watch=true&labelSelector=...&limit=...&continue=...`）
   - 集群级资源（仅 `IsClusterAdmin()`）：`/v1/{plural}[/{name}[/status]]`
-  - 特例：`GET /v1/[namespaces/{namespace}/]instancetypes[/{name}]` 返回实时 GPU 碎片感知 `InstanceTypeView` 目录，`POST/PUT/PATCH/DELETE /v1/instancetypes[/{name}]` 与 `GET /v1/instancetypes/{name}/status` 直接透传原生 `InstanceType` CRD（仅集群管理员）。
+  - 特例：`GET /v1/[namespaces/{namespace}/]instancetypes[/{name}]` 默认返回实时 GPU 碎片感知 `InstanceTypeView` 目录，`GET /v1/instancetypes[/{name}]?raw=true`（集群管理员）与 `POST/PUT/PATCH/DELETE /v1/instancetypes[/{name}]`、`/status` 直接透传原生 `InstanceType` CRD。
 - **原生 Kubernetes 路径别名**：
   - `/v1/k8s/api/v1/namespaces/{namespace}/persistentvolumeclaims[/{name}[/status]]`
   - `/v1/k8s/apis/{group}/{version}/namespaces/{namespace}/{resource}[/{name}[/status]]`
@@ -72,4 +72,4 @@
 - **平台管理员可写（`AdminWriteOnly`）**：集群级 `workspaces`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses`，以及命名空间级 `sshgateways`（租户命名空间内只读、管理员可写）。
 - **严格只读**：`resourcemeters`、`resourceusages`（计费计量记录仅由算子产出）。
 - **永久禁止**：`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及所有 RBAC、准入控制与证书 API。
-- **审计与存在性校验**：命名空间级请求转发前校验目标 Namespace 存在性；仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解；`PUT`/`PATCH` 绝不覆写原创建者。
+- **易用性与统一契约**：简洁路径 `POST`/`PUT` 省略 `apiVersion`/`kind` 时自动按路由补全（传入冲突值返回 `400`）；命名空间存在性优先命中本地 Informer 缓存；上游 Kubernetes `Status` 错误自动归一化为统一 `{"code","message","hint","retryable"}` 信封；所有响应回写 `X-Request-Id`；仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解，`PUT`/`PATCH` 绝不覆写原创建者。

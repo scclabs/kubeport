@@ -21,7 +21,6 @@ package apiserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -32,7 +31,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/handlers"
@@ -327,25 +325,6 @@ func (s *Server) cliBinary() string {
 		return s.cfg.CLIBinary
 	}
 	return "kpctl"
-}
-
-type remote struct {
-	cluster string
-	config  *rest.Config
-}
-
-func (s *Server) dial(_ context.Context, cluster string) (*remote, error) {
-	return s.localRemote(cluster)
-}
-
-func (s *Server) localRemote(cluster string) (*remote, error) {
-	if cluster != "" && cluster != s.cfg.ClusterName {
-		return nil, api.NotFound(
-			fmt.Sprintf("cluster %q not found", cluster),
-			fmt.Sprintf("this gateway serves cluster %q", s.cfg.ClusterName),
-		)
-	}
-	return &remote{cluster: s.cfg.ClusterName, config: s.localCfg}, nil
 }
 
 func (s *Server) localClusterItem(ctx context.Context) ListItem {

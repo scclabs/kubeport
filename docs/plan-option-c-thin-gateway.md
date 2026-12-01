@@ -280,18 +280,52 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   在 Validating Webhook 与 Workspace 编排下沉前保持只读。
 - **D3 已交付**：devbox 0.6.0 的 `DevBox.status.endpoints` 已固化进契约；网关读取视图优先消费
   CR 字段，缺失键继续由 `spec.access.ports` 与 SSHRoute/Gateway 合成。
-- **D4 观察进行中**：0.3.1 修复了写入审计的路由挂载（此前 `/metrics` 与 `/v1/deprecations` 未生效），
-  0.3.2 起在 bz1-dev1 持续验证；上线以来 `event=deprecated_write` 为零。删路由前仍需连续两周零写流量。
+- **D4 观察进行中（审计已上线，窗口自 0.3.2 起计）**：0.3.1 修复了写入审计的路由挂载（此前
+  `/metrics` 与 `/v1/deprecations` 未生效）。bz1-dev1 当前为 `kp` release rev 21 /
+  chart 0.3.2 / `ghcr.io/scclabs/kubeport:0.3.2`（commit `e2dfb95`），两副本，实测：
+  `GET /metrics` 200，导出 `kubeport_deprecation_window_start_timestamp_seconds` 与九个族的
+  `kubeport_deprecated_write_requests_total{family=...,method="none"} 0`；
+  `GET /v1/deprecations` 200，各族的 `writes` 均为空对象。持久证据来自 VictoriaLogs
+  （promtail → `vlc-vlinsert`）：`_time:14d "deprecated_write"` 为 **0 命中**，同期
+  `pod:"kp-kp-apiserver" | stats count()` 为 4805 行——这是“测得为零”，不是日志缺失。
+  进程内计数随重启归零，因此 14 天连续窗口只认持久日志，且只能从 0.3.2 的 rev 21 上线起计；
+  当前窗口尚未跑满。**退出判据**：以 14 天滚动窗口重复上述查询仍为 0 且日志覆盖存在 →
+  （可选）配置 `--deprecation-sunset` 开始发送 `Sunset` → Phase 3 删除旧写路由。
 - **D2=B 网关侧已交付**：`cmd/kp-controller`、Webhook 与伴生投影迁移仍不实施，但网关自身已退出翻译层。
   `DevBox` / `TrainTask` / `InferenceService` 改为原生写入 `spec.instanceTypeRef`；`TrainTask` 透传
   `spec.modelMounts`（不再解析 `ModelCache`→PVC）；推理 `routing`/`rateLimit`/`loras` 直写主 CR，
   `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding` 伴生编排与快照调谐删除；`FileServer/default`
   只确保单例、挂载交还 `fileserver` 算子自动发现。推理 `spec.modelRef` 现按 ModelArtifact 身份写入
   （取自 `ModelCache.spec.artifactRef`），由 `infersvc` 算子原生绑定 Ready 缓存；网关保留的 claim
-  快照仅用于回落与卷占用校验，算子解析结果优先。唯一剩余项是 `BenchmarkSuite` 规格展开：其 CRD
-  只有标签式 `spec.instanceType`（下发给子 `TrainTask`），而 `TrainTask` 仅解析 `spec.instanceTypeRef`，
-  网关必须继续展开 `resources`/`gpuType`；待 `trainjob` 为 `BenchmarkSuite` 增加 `instanceTypeRef`
-  后移除——这是外部 CRD 阻塞，无法在本仓库内完成。
+  快照仅用于回落与卷占用校验，算子解析结果优先。唯一保留的网关展开项是 `BenchmarkSuite`
+  规格展开；它是外部 CRD 阻塞，证据、责任方与退出判据见 §5.2。
+
+### 5.2 范围收口（D2=B 网关侧已完成）
+
+**kubeport 仓库内 D2=B 的交付范围已经完成，不遗留工程项。** 结论与依据：
+
+- **Phase 1 / Phase 2 不是待办，而是被 D2=B 冻结**：`cmd/kp-controller`、Mutating/Validating
+  Webhook 与伴生投影迁移明确不实施（见 7.1 决策记录）；本仓库不再保留相应排期。D1=B 的白名单
+  反代与瘦网关只读面继续服务“已原生支持”的字段。
+- **已移交并验证的算子原生能力**：`DevBox` / `TrainTask` / `InferenceService` 的
+  `spec.instanceTypeRef`；`TrainTask` 的 `spec.modelMounts`；`InferenceService` 的
+  `spec.routing` / `spec.rateLimit` / `spec.loras`；推理 `spec.modelRef` 按 ModelArtifact 身份
+  写入（取自 `ModelCache.spec.artifactRef`），Ready 缓存由 `infersvc` 绑定；`FileServer` 挂载由
+  `fileserver` 自动发现。网关侧不再解析 `ModelCache`→PVC，也不再维护伴生 CR。
+- **唯一保留项：`BenchmarkSuite` 规格展开，外部阻塞已逐条核实**（trainjob 仓库，非本仓库可改）：
+
+  | 证据 | 结论 |
+  | --- | --- |
+  | `api/v1alpha1/benchmarksuite_types.go:76-79` | `spec.instanceType` 只写标签（"sets workspace.scclabs.dev/instance-type on child TrainTasks"），无 `instanceTypeRef`、无 `modelMounts` |
+  | `internal/controller/benchmarksuite_controller.go:492-495` | 控制器把 `Resources` / `GPUType` / 标签式 `InstanceType` 原样复制给子 `TrainTask` |
+  | `internal/controller/instancetype.go:41-58` | `resolveInstanceType` 只读 `spec.instanceTypeRef`，为空直接返回 |
+  | `internal/webhook/v1alpha1/traintask_webhook.go:56` | 唯一 webhook 是 `admission.Validator`（只校验、无 defaulting），不存在 `instanceType` → `instanceTypeRef` 的翻译路径 |
+
+  因此一旦网关停止展开，`BenchmarkSuite` 的子任务将没有任何算力规格——展开必须保留到上游
+  补齐字段为止。**责任方**：trainjob 维护团队。**退出判据**：`BenchmarkSuiteSpec` 增加
+  `instanceTypeRef`（可同时增加 `modelMounts`）→ 重新生成 CRD 并随 Chart 发布 →
+  `make sync-crds` 固化契约 → kubeport 删除 `CompileBenchmarkSuite` 的规格展开并改为透传。
+  在此之前，[`docs/architecture.md`](./architecture.md) 如实标注该差异。
 
 ## 6. 风险登记簿与缓解策略
 

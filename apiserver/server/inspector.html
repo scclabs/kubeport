@@ -1927,14 +1927,12 @@ function renderAuthButton() {
 }
 
 async function loadWhoami() {
-  // /v1/workspaces is the single source for the namespace picker: it returns
-  // composed Workspace CRs when the workspace operator is installed and
-  // degrades to native Namespaces otherwise. There is no /v1/namespaces
-  // collection endpoint in the domain-only gateway.
+  // Resolve visible workspaces from the whitelisted Kubernetes passthrough for
+  // cluster-admin callers, falling back to /v1/whoami allowed namespaces.
   const [ver, who, wsObjList, caps] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/workspaces').catch(() => ({ ok: false, status: 'ERR' })),
+    api('/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces').catch(() => ({ ok: false, status: 'ERR' })),
     api('/v1/capabilities').catch(() => ({ ok: false }))
   ]);
   if (ver.ok && ver.data) {
@@ -1948,8 +1946,25 @@ async function loadWhoami() {
   renderAuthButton();
   renderCapabilities();
 
-  const views = (wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) ? wsObjList.data.items : [];
-  state.wsLoadError = wsObjList.ok ? null : (wsObjList.status || 'ERR');
+  const rawItems = (wsObjList.ok && wsObjList.data && Array.isArray(wsObjList.data.items)) ? wsObjList.data.items : [];
+  const views = rawItems.map(item => {
+    const meta = (item && item.metadata) || {};
+    const spec = (item && item.spec) || {};
+    const status = (item && item.status) || {};
+    const name = meta.name || item.name || '';
+    return {
+      name,
+      namespace: status.namespace || spec.namespace || item.namespace || name,
+      phase: status.phase || item.phase || '',
+      displayName: spec.displayName || item.displayName || ''
+    };
+  });
+  if (!views.length && state.whoami && Array.isArray(state.whoami.namespaces)) {
+    for (const ns of state.whoami.namespaces) {
+      if (ns && ns !== '*') views.push({ name: ns, namespace: ns, phase: 'Active', displayName: '' });
+    }
+  }
+  state.wsLoadError = (wsObjList.ok || views.length > 0) ? null : (wsObjList.status || 'ERR');
 
   const seen = new Set();
   const catRank = { workspace: 0, user: 1, system: 2 };

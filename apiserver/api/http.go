@@ -23,17 +23,10 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-
-	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 // MaxBody bounds request body reads at 16 MiB.
 const MaxBody = 16 << 20
-
-const (
-	headerIdemKey         = "X-Kubeport-Idempotency-Key"
-	headerStandardIdemKey = "Idempotency-Key"
-)
 
 // ResolveRequestedNamespace extracts the target namespace from the chi URL
 // params, request headers, or query parameters, in that order.
@@ -53,23 +46,8 @@ func ResolveRequestedNamespace(r *http.Request) string {
 	return ""
 }
 
-// ReadIdempotencyKey extracts Idempotency-Key or X-Kubeport-Idempotency-Key.
-func ReadIdempotencyKey(r *http.Request) string {
-	if v := strings.TrimSpace(r.Header.Get(headerStandardIdemKey)); v != "" {
-		return v
-	}
-	return strings.TrimSpace(r.Header.Get(headerIdemKey))
-}
-
-// IsDryRun reports whether ?dryRun=true|1|all is set.
-func IsDryRun(r *http.Request) bool {
-	v := strings.TrimSpace(r.URL.Query().Get("dryRun"))
-	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "all")
-}
-
 // UnmarshalBodyStrict decodes a JSON request body into dst and rejects unknown
-// fields. Without this, a client typo or a field removed from the domain
-// contract is silently ignored instead of failing loudly.
+// fields so typos fail loudly instead of being silently ignored.
 func UnmarshalBodyStrict(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -112,32 +90,4 @@ func ReadBodyOptional(r *http.Request) ([]byte, error) {
 		}
 	}
 	return raw, nil
-}
-
-// ValidateExternalLabels enforces bounded key/value limits on externalLabels.
-func ValidateExternalLabels(labels map[string]string) error {
-	if err := wellknown.ValidateExternalLabels(labels); err != nil {
-		return BadRequest(err.Error(), "")
-	}
-	return nil
-}
-
-// SanitizeIdentity formats a principal identifier for Kubernetes annotations
-// and ConfigMap keys.
-func SanitizeIdentity(s string) string {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			out = append(out, r)
-		case r == '-', r == '_', r == '.', r == '@', r == ':':
-			out = append(out, r)
-		default:
-			out = append(out, '-')
-		}
-	}
-	if len(out) == 0 {
-		return "anonymous"
-	}
-	return string(out)
 }

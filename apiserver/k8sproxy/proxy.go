@@ -223,9 +223,9 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 	return stamped, mediaType, nil
 }
 
-// stampAudit validates the body against the path and adds the creator
-// annotation. It is the only place that parses a passthrough write body; the
-// objects themselves are forwarded unchanged.
+// stampAudit validates the body against the path and stamps the creator
+// annotation on POST (create). On PUT/PATCH updates it intentionally leaves
+// created-by untouched so partial patches never overwrite the original creator.
 func stampAudit(raw []byte, mediaType, caller string, create bool, info *PathInfo) ([]byte, *api.Error) {
 	switch mediaType {
 	case "application/json", "application/apply-patch+yaml", "application/merge-patch+json":
@@ -247,27 +247,29 @@ func stampAudit(raw []byte, mediaType, caller string, create bool, info *PathInf
 	}
 
 	meta, _ := obj["metadata"].(map[string]any)
-	if meta == nil {
-		meta = map[string]any{}
-		obj["metadata"] = meta
-	}
-	if info.Namespace != "" {
-		if ns, ok := meta["namespace"].(string); ok && ns != "" && ns != info.Namespace {
-			return nil, api.BadRequest("metadata.namespace "+ns+" does not match path namespace "+info.Namespace, "")
+	if meta != nil {
+		if info.Namespace != "" {
+			if ns, ok := meta["namespace"].(string); ok && ns != "" && ns != info.Namespace {
+				return nil, api.BadRequest("metadata.namespace "+ns+" does not match path namespace "+info.Namespace, "")
+			}
 		}
-	}
-	if info.Name != "" {
-		if name, ok := meta["name"].(string); ok && name != "" && name != info.Name {
-			return nil, api.BadRequest("metadata.name "+name+" does not match path name "+info.Name, "")
+		if info.Name != "" {
+			if name, ok := meta["name"].(string); ok && name != "" && name != info.Name {
+				return nil, api.BadRequest("metadata.name "+name+" does not match path name "+info.Name, "")
+			}
 		}
 	}
 
-	ann, _ := meta["annotations"].(map[string]any)
-	if ann == nil {
-		ann = map[string]any{}
-		meta["annotations"] = ann
-	}
-	if _, exists := ann[wellknown.AnnotationCreatedBy]; create || !exists {
+	if create {
+		if meta == nil {
+			meta = map[string]any{}
+			obj["metadata"] = meta
+		}
+		ann, _ := meta["annotations"].(map[string]any)
+		if ann == nil {
+			ann = map[string]any{}
+			meta["annotations"] = ann
+		}
 		ann[wellknown.AnnotationCreatedBy] = caller
 	}
 

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// kp-apiserver is the stateless single-cluster REST API server and web-console host.
+// kp-apiserver is the stateless single-cluster management, authentication,
+// troubleshooting, and whitelisted Kubernetes CRD aggregation gateway.
 package main
 
 import (
@@ -21,7 +22,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -29,7 +29,6 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/apiserver"
-	"github.com/scclabs/kubeport/apiserver/deprecation"
 	"github.com/scclabs/kubeport/pkg/version"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
@@ -53,22 +52,11 @@ func main() {
 		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
 		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
 		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
-		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", false), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/... (internal platforms only)")
-		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps and leader-election Leases")
-		leaderElect         = flag.Bool("leader-elect", envBoolOr("KP_APISERVER_LEADER_ELECT", false), "enable Lease leader election for background projection self-healing")
-		deprecationSunset   = flag.String("deprecation-sunset", envOr("KP_APISERVER_DEPRECATION_SUNSET", ""), "Sunset date (YYYY-MM-DD or RFC3339) advertised on retiring domain write endpoints; empty omits the Sunset header")
-		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass for DevBoxes and Volumes")
+		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
+		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps")
+		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass reported in catalogs")
 		sharedStorageClass  = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
-		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix for ImageBuilds and DevBoxCommits")
-		devboxSSHGateway    = flag.String("devbox-ssh-gateway", envOr("KP_APISERVER_DEVBOX_SSH_GATEWAY", ""), "publish DevBoxes on this SSH gateway as <namespace>/<name> (empty auto-detects the first installed SSHGateway)")
-		devboxHTTPEnabled   = flag.Bool("devbox-http-enabled", envBoolOr("KP_APISERVER_DEVBOX_HTTP_ENABLED", true), "project Gateway API HTTPRoute/GRPCRoute companions for DevBox custom ports")
-		devboxHTTPParentRef = flag.String("devbox-http-parent-ref", envOr("KP_APISERVER_DEVBOX_HTTP_PARENT_REF", ""), "Gateway API parent gateway for DevBox HTTPRoutes as <namespace>/<name>")
-		devboxHTTPSection   = flag.String("devbox-http-section-name", envOr("KP_APISERVER_DEVBOX_HTTP_SECTION_NAME", ""), "optional Gateway listener sectionName for DevBox routes")
-		devboxDomain        = flag.String("devbox-domain", envOr("KP_APISERVER_DEVBOX_DOMAIN", ""), "public DNS suffix for DevBox HTTP endpoints (empty uses the platform gateway or ingress domain)")
-		devboxScheme        = flag.String("devbox-http-scheme", envOr("KP_APISERVER_DEVBOX_HTTP_SCHEME", "https"), "URL scheme for DevBox HTTP endpoints: https or http")
-		devboxHTTPSPort     = flag.Int("devbox-public-https-port", envIntOr("KP_APISERVER_DEVBOX_PUBLIC_HTTPS_PORT", 0), "external port used in DevBox URLs (0 uses the platform gateway port, then the ingress port, then 443/80)")
-		devboxRootDiskSC    = flag.String("devbox-root-disk-storage-class", envOr("KP_APISERVER_DEVBOX_ROOT_DISK_STORAGE_CLASS", ""), "default StorageClass for DevBox root disks (empty uses the cluster default StorageClass)")
-		devboxRootDiskSize  = flag.String("devbox-default-root-disk-size", envOr("KP_APISERVER_DEVBOX_DEFAULT_ROOT_DISK_SIZE", ""), "default DevBox root disk size when the request omits it (empty uses the InstanceType system disk, then 50Gi)")
+		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix reported by /v1/capabilities")
 		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
@@ -101,46 +89,29 @@ func main() {
 		}
 	}
 
-	deprecationSunsetTime, sunsetErr := deprecation.ParseSunsetDate(*deprecationSunset)
-	if sunsetErr != nil {
-		log.Error("invalid --deprecation-sunset", "value", *deprecationSunset, "err", sunsetErr)
-		os.Exit(1)
-	}
-
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:                *clusterName,
-		ClusterDisplayName:         *clusterDisplayName,
-		ClusterRegion:              *clusterRegion,
-		LocalConfig:                cfg,
-		ListenAddr:                 *listenAddr,
-		ConsoleDir:                 *consoleDir,
-		InspectorFile:              *inspectorFile,
-		DisableConsole:             !*enableConsole,
-		KeysFile:                   *keysFile,
-		ConsoleURL:                 *externalURL,
-		AllowAnonymous:             *anon,
-		STSSigningKey:              stsSigningKey,
-		BrandName:                  *brandName,
-		CLIBinary:                  *cliBinary,
-		TrustedJWKSURL:             *trustedJWKSURL,
-		TrustedJWTIssuer:           *trustedJWTIssuer,
-		EnableImpersonation:        *enableImpersonation,
-		EnableK8sProxy:             *enableK8sProxy,
-		SystemNamespace:            *systemNamespace,
-		LeaderElect:                *leaderElect,
-		DeprecationSunset:          deprecationSunsetTime,
-		DefaultStorageClass:        *defaultStorageClass,
-		SharedStorageClass:         *sharedStorageClass,
-		DefaultRegistry:            *defaultRegistry,
-		DevBoxSSHGateway:           *devboxSSHGateway,
-		DevBoxHTTPEnabled:          devboxHTTPEnabled,
-		DevBoxHTTPParentRef:        *devboxHTTPParentRef,
-		DevBoxHTTPSectionName:      *devboxHTTPSection,
-		DevBoxDomain:               *devboxDomain,
-		DevBoxScheme:               *devboxScheme,
-		DevBoxPublicHTTPSPort:      *devboxHTTPSPort,
-		DevBoxRootDiskStorageClass: *devboxRootDiskSC,
-		DevBoxDefaultRootDiskSize:  *devboxRootDiskSize,
+		ClusterName:         *clusterName,
+		ClusterDisplayName:  *clusterDisplayName,
+		ClusterRegion:       *clusterRegion,
+		LocalConfig:         cfg,
+		ListenAddr:          *listenAddr,
+		ConsoleDir:          *consoleDir,
+		InspectorFile:       *inspectorFile,
+		DisableConsole:      !*enableConsole,
+		KeysFile:            *keysFile,
+		ConsoleURL:          *externalURL,
+		AllowAnonymous:      *anon,
+		STSSigningKey:       stsSigningKey,
+		BrandName:           *brandName,
+		CLIBinary:           *cliBinary,
+		TrustedJWKSURL:      *trustedJWKSURL,
+		TrustedJWTIssuer:    *trustedJWTIssuer,
+		EnableImpersonation: *enableImpersonation,
+		DisableK8sProxy:     !*enableK8sProxy,
+		SystemNamespace:     *systemNamespace,
+		DefaultStorageClass: *defaultStorageClass,
+		SharedStorageClass:  *sharedStorageClass,
+		DefaultRegistry:     *defaultRegistry,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)
@@ -186,18 +157,6 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func envIntOr(key string, fallback int) int {
-	raw, ok := os.LookupEnv(key)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil {
-		return fallback
-	}
-	return value
 }
 
 func envBoolOr(key string, fallback bool) bool {

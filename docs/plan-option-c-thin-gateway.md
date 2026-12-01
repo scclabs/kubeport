@@ -2,7 +2,7 @@
 
 > 本文档面向 **内部平台（Internal Platform）** 作为核心调用方的场景，定义 KubePort 从「全量领域聚合 CRUD 网关」向「**算子面内聚 + 原生 CRD 直写 + 瘦旁路网关**」演进的完整目标架构、模块设计、分阶段实施路线图与验收门禁。
 >
-> **当前状态（2026-12-01）**：Phase 0、D1=B、D3 已交付；D2=B 冻结了 `kp-controller` 与 Webhook，网关侧翻译层已退出（§5.2）；D4 观察窗口最早 2026-12-15 跑满；D5 把 `workspaces`/`volumes` 定为永久写端点。**下一步与各族下线前置条件见 §5.3**。§3、§4.1、§4.3 与 Phase 1/2 中的 `kp-controller`/Webhook 设计因 D2=B 未实施，保留为重启时的设计参考。
+> **当前状态（2026-12-01 — 瘦网关改造已完成）**：已彻底完成去业务逻辑重构，移除全部领域写/读翻译视图、`pkg/domain/compiler` 业务编译器、`apiserver/reconciler`（含 Lease 选主与 `sshgw-identity` Secret 读取）、`apiserver/ssa` 与 `apiserver/deprecation`。`/v1/k8s/...` 白名单零翻译透传默认开启（覆盖全部 11 个子项目 CRD 及 PVC 读写），`kp-apiserver` 收敛为纯无状态管理/鉴权/目录/计量/排障网关，`kpctl` 与 MCP 同步收窄为运维/排障工具箱。下文保留作为演进背景与历史决策记录。
 
 ---
 

@@ -15,7 +15,6 @@
 package compiler
 
 import (
-	"errors"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -85,72 +84,6 @@ func TestBuildStorageClassCatalogAllowlistOverrides(t *testing.T) {
 	}
 }
 
-func TestCompileVolumePVCValidatesStorageClass(t *testing.T) {
-	classes := []domainv1.StorageClassView{
-		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany"},
-		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce"},
-	}
-	defaults := &domainv1.PlatformDefaults{StorageClass: "block-nvme", SharedStorageClass: "ceph-fs"}
-	base := domainv1.VolumeCreateRequest{Name: "v", Size: "100Gi"}
-
-	unknown := base
-	unknown.StorageClass = "nope"
-	_, err := CompileVolumePVC("team-a", &unknown, defaults, classes, "")
-	assertStorageCode(t, err, "STORAGE_CLASS_NOT_FOUND", false)
-
-	badMode := base
-	badMode.StorageClass = "block-nvme"
-	badMode.AccessMode = "ReadWriteMany"
-	_, err = CompileVolumePVC("team-a", &badMode, defaults, classes, "")
-	assertStorageCode(t, err, "STORAGE_ACCESS_MODE_UNSUPPORTED", false)
-
-	exposed := base
-	exposed.StorageClass = "block-nvme"
-	exposed.AccessMode = "ReadWriteOnce"
-	yes := true
-	exposed.ExposeInFileServer = &yes
-	_, err = CompileVolumePVC("team-a", &exposed, defaults, classes, "")
-	assertStorageCode(t, err, "VOLUME_RWO_NOT_SHAREABLE", true)
-
-	noRWX := []domainv1.StorageClassView{classes[1]}
-	rwx := base
-	rwx.AccessMode = "ReadWriteMany"
-	_, err = CompileVolumePVC("team-a", &rwx, defaults, noRWX, "")
-	assertStorageCode(t, err, "STORAGE_CLASS_RWX_UNAVAILABLE", false)
-
-	pvc, err := CompileVolumePVC("team-a", &base, defaults, classes, "alice")
-	if err != nil {
-		t.Fatalf("default volume rejected: %v", err)
-	}
-	sc, _, _ := unstructured.NestedString(pvc.Object, "spec", "storageClassName")
-	if sc != "ceph-fs" {
-		t.Fatalf("storageClassName = %q, want shared default ceph-fs", sc)
-	}
-	modes, _, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes")
-	if len(modes) != 1 || modes[0] != "ReadWriteMany" {
-		t.Fatalf("accessModes = %v, want ReadWriteMany", modes)
-	}
-}
-
-func TestValidateDevBoxRootDisk(t *testing.T) {
-	classes := []domainv1.StorageClassView{
-		{Name: "ceph-fs", SupportedAccessModes: []string{"ReadWriteMany"}, DefaultAccessMode: "ReadWriteMany"},
-		{Name: "block-nvme", SupportedAccessModes: []string{"ReadWriteOnce"}, DefaultAccessMode: "ReadWriteOnce"},
-	}
-	req := domainv1.DevBoxCreateRequest{Name: "box", Image: "img", RootDisk: &domainv1.DevBoxRootDiskSpec{StorageClassName: "block-nvme", Size: "50Gi"}}
-	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
-		t.Fatalf("valid root disk rejected: %v", err)
-	}
-	req.RootDisk.StorageClassName = "ceph-fs"
-	assertStorageCode(t, ValidateDevBoxRootDisk(&req, nil, classes), "STORAGE_CLASS_UNUSABLE", false)
-	req.RootDisk.StorageClassName = "missing"
-	assertStorageCode(t, ValidateDevBoxRootDisk(&req, nil, classes), "STORAGE_CLASS_NOT_FOUND", false)
-	req.RootDisk.StorageClassName = ""
-	if err := ValidateDevBoxRootDisk(&req, &domainv1.PlatformDefaults{DevBoxRootDiskStorageClass: "block-nvme"}, classes); err != nil {
-		t.Fatalf("default root disk rejected: %v", err)
-	}
-}
-
 func TestFilterStorageClassesForNamespace(t *testing.T) {
 	classes := []domainv1.StorageClassView{{Name: "ceph-fs"}, {Name: "block-nvme"}}
 	workspaces := []unstructured.Unstructured{{Object: map[string]any{
@@ -164,19 +97,5 @@ func TestFilterStorageClassesForNamespace(t *testing.T) {
 	all := FilterStorageClassesForNamespace("team-b", workspaces, classes)
 	if len(all) != 2 {
 		t.Fatalf("unrelated namespace should see all classes, got %+v", all)
-	}
-}
-
-func assertStorageCode(t *testing.T, err error, code string, conflict bool) {
-	t.Helper()
-	var sve *StorageValidationError
-	if !errors.As(err, &sve) {
-		t.Fatalf("expected StorageValidationError %s, got %v", code, err)
-	}
-	if sve.Code != code {
-		t.Fatalf("error code = %q, want %q (%v)", sve.Code, code, err)
-	}
-	if sve.Conflict != conflict {
-		t.Fatalf("conflict = %v, want %v", sve.Conflict, conflict)
 	}
 }

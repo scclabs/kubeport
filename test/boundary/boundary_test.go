@@ -30,15 +30,24 @@ const modulePath = "github.com/scclabs/kubeport"
 
 // TestStatelessDecoupledBoundaries enforces the architecture of pure stateless
 // kp-apiserver + kpctl:
-//   - No embedded controller-runtime operators, modules/, or apis/ sub-module.
+//   - No embedded controller-runtime operators, modules/, apis/, reconciler/,
+//     ssa/, or deprecation/ packages.
 //   - pkg/ never depends on apiserver/ or cli/.
 //   - apiserver/ never depends on cli/.
 func TestStatelessDecoupledBoundaries(t *testing.T) {
 	root := repoRoot(t)
 
-	for _, forbiddenDir := range []string{"modules", "apis"} {
+	for _, forbiddenDir := range []string{
+		"modules",
+		"apis",
+		filepath.Join("apiserver", "reconciler"),
+		filepath.Join("apiserver", "ssa"),
+		filepath.Join("apiserver", "deprecation"),
+		filepath.Join("apiserver", "raw"),
+		filepath.Join("pkg", "schema"),
+	} {
 		if _, err := os.Stat(filepath.Join(root, forbiddenDir)); !os.IsNotExist(err) {
-			t.Errorf("%s directory must not exist in pure stateless kp-apiserver/kpctl repo", forbiddenDir)
+			t.Errorf("%s directory must not exist in pure stateless management gateway", forbiddenDir)
 		}
 	}
 
@@ -93,20 +102,9 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
-// TestDomainOnlySurface ensures the gateway cannot regress into a generic
-// Kubernetes proxy: neither the deleted raw/schema packages nor primitive
-// routes may reappear in the statically generated contract.
-func TestDomainOnlySurface(t *testing.T) {
-	root := repoRoot(t)
-	for _, removed := range []string{
-		filepath.Join("apiserver", "raw"),
-		filepath.Join("pkg", "schema"),
-	} {
-		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
-			t.Errorf("%s must remain deleted; the gateway exposes only the domain API", removed)
-		}
-	}
-
+// TestManagementOnlySurface ensures the gateway stays free of business-domain
+// CRUD translation and legacy primitive routes.
+func TestManagementOnlySurface(t *testing.T) {
 	doc := api.Build()
 	paths, ok := doc["paths"].(map[string]any)
 	if !ok {
@@ -114,17 +112,28 @@ func TestDomainOnlySurface(t *testing.T) {
 	}
 	for p := range paths {
 		if strings.HasPrefix(p, "/v1/raw") || p == "/v1/apply" || strings.HasPrefix(p, "/v1/apply/") ||
-			p == "/v1/kinds" || p == "/v1/schema" {
-			t.Errorf("primitive route %q must not be documented", p)
+			p == "/v1/kinds" || p == "/v1/schema" ||
+			p == "/v1/workspaces" || p == "/v1/namespaces/{namespace}/devboxes" ||
+			p == "/v1/namespaces/{namespace}/volumes" || p == "/v1/namespaces/{namespace}/models" {
+			t.Errorf("retired route %q must not be documented", p)
 		}
 	}
-	if _, ok := paths["/v1/namespaces/{namespace}/devboxes"]; !ok {
-		t.Error("domain contract must document /v1/namespaces/{namespace}/devboxes")
+	for _, want := range []string{
+		"/v1/capabilities",
+		"/v1/namespaces/{namespace}/instancetypes",
+		"/v1/namespaces/{namespace}/storageclasses",
+		"/v1/namespaces/{namespace}/usage",
+		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
+		"/v1/k8s/{path}",
+	} {
+		if _, ok := paths[want]; !ok {
+			t.Errorf("management gateway contract must document %q", want)
+		}
 	}
 }
 
 // TestChartLeastPrivilegeClusterRole ensures charts/kubeport never grants
-// Secrets or RBAC privilege-escalation permissions to kp-apiserver.
+// Secrets, RBAC privilege-escalation, or reconciler Lease permissions to kp-apiserver.
 func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "apiserver.yaml"))
@@ -132,6 +141,11 @@ func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 		t.Fatalf("read apiserver.yaml: %v", err)
 	}
 	content := string(raw)
+	for _, removed := range []string{"sshgw-identity", "coordination.k8s.io", "leader-elect"} {
+		if strings.Contains(content, removed) {
+			t.Errorf("apiserver.yaml must not contain retired reconciler/secret artifact %q", removed)
+		}
+	}
 	if strings.Contains(content, "rules:") {
 		parts := strings.SplitN(content, "rules:", 2)
 		if len(parts) == 2 {
@@ -145,9 +159,6 @@ func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 					t.Errorf("apiserver ClusterRole rules must not reference %q", forbidden)
 				}
 			}
-			// Read-only wildcard resources are allowed only because the
-			// apiGroups list is an explicit non-sensitive operator allowlist;
-			// write verbs must always name concrete resources.
 			if strings.Contains(rulesBody, "verbs: [\"*\"]") {
 				t.Error("apiserver ClusterRole must not grant wildcard verbs")
 			}

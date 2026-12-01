@@ -82,6 +82,10 @@ Example:
 			if targetCtx == "" {
 				targetCtx = cfg.CurrentContext
 			}
+			ns := a.Namespace
+			if ns == "" {
+				ns = a.Workspace
+			}
 			if targetCtx != "" {
 				if cfg.Contexts == nil {
 					cfg.Contexts = map[string]*ui.Context{}
@@ -92,11 +96,17 @@ Example:
 					cfg.Contexts[targetCtx] = entry
 				}
 				entry.ServerURL, entry.APIKey = server, key
+				if ns != "" {
+					entry.Namespace = ns
+				}
 				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
 					cfg.CurrentContext = targetCtx
 				}
 			} else {
 				cfg.ServerURL, cfg.APIKey = server, key
+				if ns != "" {
+					cfg.Namespace = ns
+				}
 			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
@@ -104,6 +114,9 @@ Example:
 			out := map[string]any{"serverURL": server, "loggedIn": true}
 			if targetCtx != "" {
 				out["context"] = targetCtx
+			}
+			if ns != "" {
+				out["namespace"] = ns
 			}
 			return emit(a, out)
 		}),

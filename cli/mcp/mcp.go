@@ -13,7 +13,9 @@
 // limitations under the License.
 
 // Package mcp implements kpctl's capability-adaptive Model Context Protocol
-// server (`kpctl mcp serve`).
+// server (`kpctl mcp serve`) exposing read-only management catalogs, metering
+// aggregation, troubleshooting (:diagnose/:logs/:exec), and FileServer STS
+// data-plane tools.
 package mcp
 
 import (
@@ -121,585 +123,296 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 	switch req.Method {
 	case "initialize":
 		return reply(map[string]any{
-			"protocolVersion": "2025-06-18",
-			"serverInfo":      map[string]string{"name": "kpctl", "version": version.Version},
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "kpctl-mcp", "version": version.Version},
 		}, nil)
-
-	case "notifications/initialized", "initialized":
-		return reply(nil, nil)
-
-	case "ping":
+	case "notifications/initialized", "ping":
 		return reply(map[string]any{}, nil)
-
 	case "tools/list":
 		return reply(map[string]any{"tools": ResolveMCPTools(ctx, a)}, nil)
-
 	case "tools/call":
 		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return reply(nil, &rpcError{Code: rpcInvalidParams, Message: err.Error()})
 		}
-		result, err := callTool(ctx, a, params.Name, params.Arguments)
-		if err != nil {
-			var apiErr *ui.Error
-			if ui.AsError(err, &apiErr) {
-				if apiErr.Code == "INVALID_PARAMS" || apiErr.Code == "UNKNOWN_TOOL" {
-					return reply(nil, &rpcError{Code: rpcInvalidParams, Message: apiErr.Message, Data: apiErr})
-				}
-				payload := map[string]any{
-					"code":      apiErr.Code,
-					"message":   apiErr.Message,
-					"hint":      apiErr.Hint,
-					"retryable": apiErr.Retryable,
-				}
-				return reply(map[string]any{
-					"content": []map[string]string{{"type": "text", "text": mustJSON(payload)}},
-					"isError": true,
-				}, nil)
-			}
-			return reply(map[string]any{
-				"content": []map[string]string{{"type": "text", "text": mustJSON(map[string]any{"code": "ERROR", "message": err.Error(), "retryable": false})}},
-				"isError": true,
-			}, nil)
-		}
+		res, isErr := callTool(ctx, a, params.Name, params.Arguments)
+		raw, _ := json.Marshal(res)
 		return reply(map[string]any{
-			"content": []map[string]string{{"type": "text", "text": mustJSON(result)}},
-			"isError": false,
+			"content": []map[string]any{{"type": "text", "text": string(raw)}},
+			"isError": isErr,
 		}, nil)
-
 	default:
-		return reply(nil, &rpcError{Code: rpcMethodNotFound, Message: "unknown method " + req.Method})
+		return reply(nil, &rpcError{Code: rpcMethodNotFound, Message: "unknown method: " + req.Method})
 	}
 }
 
-// MCPTools returns the complete catalog of 11 cohesive KubePort domain MCP tools.
+type toolSpec struct {
+	tool    Tool
+	feature string
+}
+
+func allToolSpecs() []toolSpec {
+	return []toolSpec{
+		{
+			tool: Tool{
+				Name:        "kp_capabilities",
+				Description: "Inspect installed operator modules, gateway capabilities, and discovered cluster defaults.",
+				InputSchema: objectSchema(nil, nil),
+			},
+		},
+		{
+			feature: "instanceTypes",
+			tool: Tool{
+				Name:        "kp_instancetypes_list",
+				Description: "List available GPU/CPU InstanceTypes with real-time fragmentation-aware schedulable slot counts.",
+				InputSchema: objectSchema(map[string]any{
+					"namespace": stringProp("Target namespace (omit for cluster-admin full list)."),
+				}, nil),
+			},
+		},
+		{
+			feature: "storageClasses",
+			tool: Tool{
+				Name:        "kp_storageclasses_list",
+				Description: "List sanitized StorageClasses available to the cluster or namespace (without CSI parameters).",
+				InputSchema: objectSchema(map[string]any{
+					"namespace": stringProp("Target namespace (omit for cluster-admin catalog)."),
+				}, nil),
+			},
+		},
+		{
+			feature: "usage",
+			tool: Tool{
+				Name:        "kp_usage_query",
+				Description: "Aggregate namespace ResourceUsage metering records over a time window.",
+				InputSchema: objectSchema(map[string]any{
+					"namespace": stringProp("Target namespace."),
+					"from":      stringProp("RFC3339 inclusive start timestamp."),
+					"to":        stringProp("RFC3339 inclusive end timestamp."),
+					"groupBy":   enumProp("Grouping dimension.", "workload", "kind", "instanceType"),
+				}, nil),
+			},
+		},
+		{
+			feature: "diagnose",
+			tool: Tool{
+				Name:        "kp_workload_diagnose",
+				Description: "Aggregate 4-dimensional troubleshooting diagnostics (Conditions + Kueue + Pods/CrashLogs + Warning Events) for a workload or volume.",
+				InputSchema: objectSchema(map[string]any{
+					"namespace": stringProp("Target namespace."),
+					"kind":      enumProp("Resource kind.", "DevBox", "ImageBuild", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService", "Volume"),
+					"name":      stringProp("Resource name."),
+				}, []string{"kind", "name"}),
+			},
+		},
+		{
+			feature: "diagnose",
+			tool: Tool{
+				Name:        "kp_workload_logs_exec",
+				Description: "Fetch container logs or run a non-interactive command inside a workload's owned pod via 8-hop owner traversal.",
+				InputSchema: objectSchema(map[string]any{
+					"action":    enumProp("Operation.", "logs", "exec"),
+					"namespace": stringProp("Target namespace."),
+					"kind":      enumProp("Workload kind.", "DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService", "ImageBuild"),
+					"name":      stringProp("Workload name."),
+					"pod":       stringProp("Explicit pod name override."),
+					"container": stringProp("Container name override."),
+					"tailLines": intProp("Trailing log lines for logs."),
+					"previous":  boolProp("Fetch previous terminated container logs."),
+					"rank":      intProp("Distributed worker rank."),
+					"replica":   intProp("Replica index."),
+					"command":   stringArrayProp("Command array for exec."),
+				}, []string{"action", "kind", "name"}),
+			},
+		},
+		{
+			feature: "fileSession",
+			tool: Tool{
+				Name:        "kp_volume_transfer",
+				Description: "Mint a short-lived FileServer STS WebDAV session or list files inside the namespace FileServer.",
+				InputSchema: objectSchema(map[string]any{
+					"action":    enumProp("Action.", "session", "ls"),
+					"namespace": stringProp("Target namespace."),
+					"scope":     enumProp("STS token scope.", "files:rw", "files:ro"),
+					"path":      stringProp("Remote WebDAV path for ls (default /)."),
+				}, []string{"action"}),
+			},
+		},
+	}
+}
+
+// MCPTools returns the full static tool catalog (used for docs and tests).
 func MCPTools() []Tool {
-	return []Tool{
-		{
-			Name:        "kp_capabilities",
-			Description: "Inspect cluster operator modules, enabled features, platform defaults, and caller/namespace overview.",
-			InputSchema: objSchema(map[string]any{
-				"namespace": strProp("optional namespace to include overview summary"),
-			}),
-		},
-		{
-			Name:        "kp_instancetypes_list",
-			Description: "List available InstanceType compute flavors along with live node schedulable slot counts.",
-			InputSchema: objSchema(map[string]any{
-				"namespace": strProp("target namespace (defaults to session namespace)"),
-				"name":      strProp("optional specific InstanceType name"),
-			}),
-		},
-		{
-			Name:        "kp_volume_manage",
-			Description: "List StorageClasses, create/list/get/soft-trash/purge/restore/expand/diagnose namespace volumes (syncing FileServer/default automatically).",
-			InputSchema: objSchema(map[string]any{
-				"action":             enumProp("classes", "create", "list", "get", "trash", "restore", "expand", "diagnose"),
-				"namespace":          strProp("target namespace"),
-				"name":               strProp("volume name, or StorageClass name for action=classes"),
-				"size":               strProp("storage size for create/expand (e.g. 50Gi)"),
-				"storageClass":       strProp("optional StorageClass"),
-				"accessMode":         enumProp("ReadWriteMany", "ReadWriteOnce", "ReadOnlyMany"),
-				"exposeInFileServer": map[string]any{"type": "boolean"},
-				"state":              enumProp("active", "trashed", "all"),
-				"purge":              map[string]any{"type": "boolean", "description": "for trash action: hard delete immediately"},
-			}, "action"),
-		},
-		{
-			Name:        "kp_volume_transfer",
-			Description: "Mint a short-lived Ed25519 STS FileServer session to list, upload, or download files inside namespace volumes.",
-			InputSchema: objSchema(map[string]any{
-				"action":     enumProp("session", "list", "upload", "download"),
-				"namespace":  strProp("target namespace"),
-				"remotePath": strProp("path inside FileServer (e.g. /datasets/train.py)"),
-				"content":    strProp("UTF-8 content to upload when action=upload"),
-			}, "action"),
-		},
-		{
-			Name:        "kp_devbox_manage",
-			Description: "Create, inspect (including SSH command), resize (with clean GPU->CPU field removal), power-cycle, commit, or delete DevBoxes.",
-			InputSchema: objSchema(map[string]any{
-				"action":       enumProp("create", "list", "get", "delete", "resize", "stop", "start", "restart", "reset-rootdisk", "commit"),
-				"namespace":    strProp("target namespace"),
-				"name":         strProp("DevBox name"),
-				"spec":         map[string]any{"type": "object", "description": "DevBoxCreateRequest, DevBoxResizeRequest, or DevBoxCommitRequest fields"},
-				"instanceType": strProp("shorthand InstanceType for create/resize"),
-				"image":        strProp("container image for create"),
-			}, "action"),
-		},
-		{
-			Name:        "kp_imagebuild_manage",
-			Description: "Submit rootless BuildKit image builds (Dockerfile, Git, or baseImage+script), inspect status, or delete builds.",
-			InputSchema: objSchema(map[string]any{
-				"action":    enumProp("create", "list", "get", "delete"),
-				"namespace": strProp("target namespace"),
-				"name":      strProp("ImageBuild name"),
-				"spec":      map[string]any{"type": "object", "description": "ImageBuildCreateRequest fields"},
-			}, "action"),
-		},
-		{
-			Name:        "kp_model_manage",
-			Description: "List models, register an external OCI artifact, prewarm a ModelCache, export PVC weights to ModelHub, or delete caches/exports.",
-			InputSchema: objSchema(map[string]any{
-				"action":    enumProp("list", "get", "register", "cache", "export", "delete"),
-				"namespace": strProp("target namespace"),
-				"name":      strProp("model artifact, cache, or export name"),
-				"spec":      map[string]any{"type": "object", "description": "ModelRegisterRequest, ModelCacheRequest, or ModelExportRequest fields"},
-			}, "action"),
-		},
-		{
-			Name:        "kp_traintask_manage",
-			Description: "Submit distributed TrainTasks, sweeps (TrainTaskGroups), or NCCL/storage Benchmarks, list/get status, stop, or delete.",
-			InputSchema: objSchema(map[string]any{
-				"action":    enumProp("create", "list", "get", "stop", "delete", "group_create", "group_list", "benchmark"),
-				"namespace": strProp("target namespace"),
-				"name":      strProp("resource name"),
-				"spec":      map[string]any{"type": "object", "description": "TrainTaskCreateRequest, TrainTaskGroupCreateRequest, or BenchmarkCreateRequest payload"},
-			}, "action"),
-		},
-		{
-			Name:        "kp_infer_manage",
-			Description: "Deploy or update 5-in-1 InferenceService + ModelRoute + TokenRateLimitPolicy + LoRABindings, scale, suspend/unsuspend, rollout, or delete.",
-			InputSchema: objSchema(map[string]any{
-				"action":    enumProp("create", "patch", "list", "get", "delete", "scale", "suspend", "unsuspend", "rollout"),
-				"namespace": strProp("target namespace"),
-				"name":      strProp("InferenceService name"),
-				"replicas":  map[string]any{"type": "integer"},
-				"spec":      map[string]any{"type": "object", "description": "InferenceCreateRequest or InferenceRolloutRequest payload"},
-			}, "action"),
-		},
-		{
-			Name:        "kp_workload_diagnose",
-			Description: "Aggregate 4-dimensional troubleshooting context (conditions, Kueue admission, pods/crash logs, Warning Events) or metering usage summary.",
-			InputSchema: objSchema(map[string]any{
-				"kind":      enumProp("DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService", "ImageBuild", "Usage"),
-				"namespace": strProp("target namespace"),
-				"name":      strProp("workload name (required except kind=Usage)"),
-				"groupBy":   enumProp("workload", "kind", "instanceType"),
-			}, "kind"),
-		},
-		{
-			Name:        "kp_workload_logs_exec",
-			Description: "Read pod logs or run a non-interactive diagnostic command inside a Pod or higher-level workload (resolved across multi-hop TrainJob/JobSet/Job).",
-			InputSchema: objSchema(map[string]any{
-				"mode":           enumProp("logs", "exec"),
-				"kind":           strProp("workload kind (DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, ImageBuild)"),
-				"name":           strProp("workload name"),
-				"namespace":      strProp("target namespace"),
-				"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"container":      strProp("optional container name"),
-				"tailLines":      map[string]any{"type": "integer"},
-				"previous":       map[string]any{"type": "boolean"},
-				"rank":           map[string]any{"type": "integer"},
-				"replica":        map[string]any{"type": "integer"},
-				"timeoutSeconds": map[string]any{"type": "integer"},
-			}, "mode", "name"),
-		},
-	}
-}
-
-// ResolveMCPTools queries /v1/capabilities and /v1/whoami to expose only
-// tools backed by installed operators and permitted for the caller's privilege level.
-func ResolveMCPTools(ctx context.Context, a *ui.Attributes) []Tool {
-	all := MCPTools()
-	cl, err := apiclient.NewClient(a)
-	if err != nil {
-		return all
-	}
-	var caps domainv1.CapabilitiesResponse
-	if cErr := cl.Get(ctx, "/v1/capabilities", &caps); cErr != nil || len(caps.Features) == 0 {
-		return all
-	}
-	featureMap := map[string]string{
-		"kp_instancetypes_list": "instanceTypes",
-		"kp_volume_transfer":    "fileSession",
-		"kp_devbox_manage":      "devboxes",
-		"kp_imagebuild_manage":  "imageBuilds",
-		"kp_model_manage":       "models",
-		"kp_traintask_manage":   "trainTasks",
-		"kp_infer_manage":       "inferences",
-	}
-
-	out := make([]Tool, 0, len(all))
-	for _, t := range all {
-		if feat, gated := featureMap[t.Name]; gated && !caps.Features[feat] {
-			continue
-		}
-		out = append(out, t)
+	specs := allToolSpecs()
+	out := make([]Tool, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.tool)
 	}
 	return out
 }
 
-func callTool(ctx context.Context, a *ui.Attributes, name string, raw json.RawMessage) (any, error) {
-	var args map[string]any
-	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &args); err != nil {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: err.Error()}
-		}
-	}
-	if args == nil {
-		args = map[string]any{}
-	}
-
-	scoped := *a
-	if ns := strArg(args, "namespace"); ns != "" {
-		scoped.Namespace = ns
-	}
-	if ik := strArg(args, "idempotencyKey"); ik != "" {
-		scoped.IdempotencyKey = ik
-	}
-
-	cl, err := apiclient.NewClient(&scoped)
+// ResolveMCPTools filters tools dynamically against GET /v1/capabilities.
+func ResolveMCPTools(ctx context.Context, a *ui.Attributes) []Tool {
+	specs := allToolSpecs()
+	cl, err := apiclient.NewClient(a)
 	if err != nil {
-		return nil, err
+		return MCPTools()
+	}
+	var caps domainv1.CapabilitiesResponse
+	if err := cl.Get(ctx, "/v1/capabilities", &caps); err != nil {
+		return MCPTools()
 	}
 
-	switch name {
-	case "kp_capabilities":
-		var caps domainv1.CapabilitiesResponse
-		if err := cl.Get(ctx, "/v1/capabilities", &caps); err != nil {
-			return nil, err
+	out := make([]Tool, 0, len(specs))
+	for _, sp := range specs {
+		if sp.feature != "" && !caps.Features[sp.feature] {
+			continue
 		}
-		res := map[string]any{"capabilities": caps}
-		if cl.TargetNamespace() != "" {
-			var ov any
-			if oErr := cl.Get(ctx, cl.NamespacedPath(true, "overview"), &ov); oErr == nil {
-				res["overview"] = ov
-			}
-		}
-		return res, nil
-
-	case "kp_instancetypes_list":
-		segs := []string{"instancetypes"}
-		if n := strArg(args, "name"); n != "" {
-			segs = append(segs, n)
-		}
-		var out any
-		err = cl.Get(ctx, cl.NamespacedPath(cl.TargetNamespace() != "", segs...), &out)
-		return out, err
-
-	case "kp_volume_manage":
-		return callVolumeManage(ctx, cl, args)
-
-	case "kp_volume_transfer":
-		return callVolumeTransfer(ctx, cl, args)
-
-	case "kp_devbox_manage":
-		return callDevBoxManage(ctx, cl, args)
-
-	case "kp_imagebuild_manage":
-		return callSimpleDomainCRUD(ctx, cl, "imagebuilds", args)
-
-	case "kp_model_manage":
-		return callModelManage(ctx, cl, args)
-
-	case "kp_traintask_manage":
-		return callTrainManage(ctx, cl, args)
-
-	case "kp_infer_manage":
-		return callInferManage(ctx, cl, args)
-
-	case "kp_workload_diagnose":
-		return callWorkloadDiagnose(ctx, cl, args)
-
-	case "kp_workload_logs_exec":
-		return callLogsOrExec(ctx, cl, args)
-
-	default:
-		return nil, &ui.Error{Code: "UNKNOWN_TOOL", Message: "unknown tool " + name}
+		out = append(out, sp.tool)
 	}
+	return out
 }
 
-func doJSON(ctx context.Context, cl *apiclient.Client, method, path string, body any) (any, error) {
+func callTool(ctx context.Context, base *ui.Attributes, name string, args map[string]any) (res any, isErr bool) {
+	attrs := *base
+	if ns := strArg(args, "namespace"); ns != "" {
+		attrs.Namespace = ns
+	}
+	cl, err := apiclient.NewClient(&attrs)
+	if err != nil {
+		return errObj(err), true
+	}
+
 	var out any
-	err := cl.Do(ctx, method, path, body, &out)
+	switch name {
+	case "kp_capabilities":
+		err = cl.Get(ctx, "/v1/capabilities", &out)
+	case "kp_instancetypes_list":
+		if cl.TargetNamespace() != "" {
+			err = cl.Get(ctx, cl.NamespacedPath(true, "instancetypes"), &out)
+		} else {
+			err = cl.Get(ctx, "/v1/instancetypes", &out)
+		}
+	case "kp_storageclasses_list":
+		if cl.TargetNamespace() != "" {
+			err = cl.Get(ctx, cl.NamespacedPath(true, "storageclasses"), &out)
+		} else {
+			err = cl.Get(ctx, "/v1/storageclasses", &out)
+		}
+	case "kp_usage_query":
+		out, err = callUsageQuery(ctx, cl, args)
+	case "kp_workload_diagnose":
+		out, err = callWorkloadDiagnose(ctx, cl, args)
+	case "kp_workload_logs_exec":
+		out, err = callWorkloadLogsExec(ctx, cl, args)
+	case "kp_volume_transfer":
+		out, err = callVolumeTransfer(ctx, cl, args)
+	default:
+		return map[string]any{"code": "UNKNOWN_TOOL", "message": "unknown MCP tool: " + name}, true
+	}
+
+	if err != nil {
+		return errObj(err), true
+	}
+	return out, false
+}
+
+func callUsageQuery(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
+	if err := ensureNS(cl); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	if from := strArg(args, "from"); from != "" {
+		q.Set("from", from)
+	}
+	if to := strArg(args, "to"); to != "" {
+		q.Set("to", to)
+	}
+	if gb := strArg(args, "groupBy"); gb != "" {
+		q.Set("groupBy", gb)
+	}
+	p := cl.NamespacedPath(true, "usage")
+	if enc := q.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	var out any
+	err := cl.Get(ctx, p, &out)
 	return out, err
 }
 
-func callVolumeManage(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	vName := strArg(args, "name")
-	switch act {
-	case "classes":
-		segs := []string{"storageclasses"}
-		if sc := strArg(args, "name"); sc != "" {
-			segs = append(segs, sc)
-		}
-		if cl.TargetNamespace() != "" {
-			return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, segs...), nil)
-		}
-		return doJSON(ctx, cl, http.MethodGet, "/v1/"+strings.Join(segs, "/"), nil)
-	case "list":
-		p := cl.NamespacedPath(true, "volumes")
-		if st := strArg(args, "state"); st != "" {
-			p += "?state=" + url.QueryEscape(st)
-		}
-		return doJSON(ctx, cl, http.MethodGet, p, nil)
-	case "get":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "volumes", vName), nil)
-	case "diagnose":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "volumes", vName)+":diagnose", nil)
-	case "create":
-		body := map[string]any{"name": vName, "size": strArg(args, "size")}
-		if sc := strArg(args, "storageClass"); sc != "" {
-			body["storageClass"] = sc
-		}
-		if am := strArg(args, "accessMode"); am != "" {
-			body["accessMode"] = am
-		}
-		if exp, ok := args["exposeInFileServer"].(bool); ok {
-			body["exposeInFileServer"] = exp
-		}
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "volumes"), body)
-	case "trash":
-		p := cl.NamespacedPath(true, "volumes", vName)
-		if purge, _ := args["purge"].(bool); purge {
-			p += "?purge=true"
-		}
-		return doJSON(ctx, cl, http.MethodDelete, p, nil)
-	case "restore":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "volumes", vName)+":restore", map[string]any{})
-	case "expand":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "volumes", vName)+":expand", map[string]any{"size": strArg(args, "size")})
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown volume action: " + act}
-	}
-}
-
-func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	scope := "files:ro"
-	if act == "upload" || act == "session" {
-		scope = "files:rw"
-	}
-	sess, err := cl.FileSession(ctx, scope, 900)
-	if err != nil {
+func callWorkloadDiagnose(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
+	if err := ensureNS(cl); err != nil {
 		return nil, err
 	}
-	if act == "session" {
-		return sess, nil
-	}
-	if sess.URL == "" {
-		return nil, &ui.Error{Code: "FILESERVER_NOT_READY", Message: "FileServer URL not ready (phase: " + sess.FileServerPhase + ")"}
-	}
-	rp := strArg(args, "remotePath")
-	switch act {
-	case "list":
-		entries, err := cl.WebDAVList(ctx, sess.URL, sess.AccessToken, rp)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"url": sess.URL, "path": rp, "entries": entries}, nil
-	case "upload":
-		content := strArg(args, "content")
-		if err := cl.WebDAVUpload(ctx, sess.URL, sess.AccessToken, rp, strings.NewReader(content)); err != nil {
-			return nil, err
-		}
-		return map[string]any{"uploaded": rp, "bytes": len(content)}, nil
-	case "download":
-		var buf bytes.Buffer
-		if err := cl.WebDAVDownload(ctx, sess.URL, sess.AccessToken, rp, &buf); err != nil {
-			return nil, err
-		}
-		return map[string]any{"path": rp, "content": buf.String()}, nil
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown transfer action: " + act}
-	}
-}
-
-func callDevBoxManage(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	dName := strArg(args, "name")
-	spec := specMap(args)
-	if dName != "" && spec["name"] == nil {
-		spec["name"] = dName
-	}
-	if it := strArg(args, "instanceType"); it != "" && spec["instanceType"] == nil {
-		spec["instanceType"] = it
-	}
-	if img := strArg(args, "image"); img != "" && spec["image"] == nil {
-		spec["image"] = img
-	}
-
-	switch act {
-	case "list":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "devboxes"), nil)
-	case "get":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "devboxes", dName), nil)
-	case "create":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "devboxes"), spec)
-	case "delete":
-		return doJSON(ctx, cl, http.MethodDelete, cl.NamespacedPath(true, "devboxes", dName), nil)
-	case "resize", "stop", "start", "restart", "reset-rootdisk", "commit":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "devboxes", dName)+":"+act, spec)
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown devbox action: " + act}
-	}
-}
-
-func callSimpleDomainCRUD(ctx context.Context, cl *apiclient.Client, plural string, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	rName := strArg(args, "name")
-	spec := specMap(args)
-	if rName != "" && spec["name"] == nil {
-		spec["name"] = rName
-	}
-	switch act {
-	case "list":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, plural), nil)
-	case "get":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, plural, rName), nil)
-	case "create":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, plural), spec)
-	case "delete":
-		return doJSON(ctx, cl, http.MethodDelete, cl.NamespacedPath(true, plural, rName), nil)
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: fmt.Sprintf("unknown %s action: %s", plural, act)}
-	}
-}
-
-func callModelManage(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	mName := strArg(args, "name")
-	spec := specMap(args)
-	switch act {
-	case "list":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "models"), nil)
-	case "get":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "models", mName), nil)
-	case "register":
-		if mName != "" && spec["name"] == nil {
-			spec["name"] = mName
-		}
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "models"), spec)
-	case "cache":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "models", mName)+":cache", spec)
-	case "export":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "models:export"), spec)
-	case "delete":
-		return doJSON(ctx, cl, http.MethodDelete, cl.NamespacedPath(true, "models", mName), nil)
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown model action: " + act}
-	}
-}
-
-func callTrainManage(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	tName := strArg(args, "name")
-	spec := specMap(args)
-	if tName != "" && spec["name"] == nil {
-		spec["name"] = tName
-	}
-	switch act {
-	case "list", "get", "create", "delete":
-		return callSimpleDomainCRUD(ctx, cl, "traintasks", args)
-	case "stop":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "traintasks", tName)+":stop", spec)
-	case "group_list":
-		return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, "traintaskgroups"), nil)
-	case "group_create":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "traintaskgroups"), spec)
-	case "benchmark":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "benchmarks"), spec)
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown train action: " + act}
-	}
-}
-
-func callInferManage(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	act := strArg(args, "action")
-	iName := strArg(args, "name")
-	spec := specMap(args)
-	if iName != "" && spec["name"] == nil {
-		spec["name"] = iName
-	}
-	switch act {
-	case "list", "get", "create", "delete":
-		return callSimpleDomainCRUD(ctx, cl, "inferenceservices", args)
-	case "patch":
-		return doJSON(ctx, cl, http.MethodPatch, cl.NamespacedPath(true, "inferenceservices", iName), spec)
-	case "scale":
-		if r, ok := intArg(args, "replicas"); ok {
-			spec["replicas"] = r
-		}
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "inferenceservices", iName)+":scale", spec)
-	case "suspend", "unsuspend", "rollout":
-		return doJSON(ctx, cl, http.MethodPost, cl.NamespacedPath(true, "inferenceservices", iName)+":"+act, spec)
-	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "unknown inference action: " + act}
-	}
-}
-
-func callWorkloadDiagnose(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
 	kind := strArg(args, "kind")
-	if strings.EqualFold(kind, "Usage") {
-		p := cl.NamespacedPath(true, "usage")
-		if gb := strArg(args, "groupBy"); gb != "" {
-			p += "?groupBy=" + url.QueryEscape(gb)
-		}
-		return doJSON(ctx, cl, http.MethodGet, p, nil)
-	}
-	wName := strArg(args, "name")
-	if wName == "" {
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "name is required for workload diagnose"}
-	}
+	name := strArg(args, "name")
 	plural, ok := diagnosePlural(kind)
 	if !ok {
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "diagnose supports DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, ImageBuild, or Usage"}
+		return nil, fmt.Errorf("unsupported diagnose kind %q", kind)
 	}
-	return doJSON(ctx, cl, http.MethodGet, cl.NamespacedPath(true, plural, wName)+":diagnose", nil)
+	var out any
+	err := cl.Get(ctx, cl.NamespacedPath(true, plural, name)+":diagnose", &out)
+	return out, err
 }
 
-// diagnosePlural resolves every workload kind the :diagnose route supports.
-// It is kept separate from mcpDomainKinds only because diagnose accepts a
-// benchmark's short name in addition to its full kind.
 func diagnosePlural(kind string) (string, bool) {
-	plural, ok := map[string]string{
-		"devbox":           "devboxes",
-		"traintask":        "traintasks",
-		"traintaskgroup":   "traintaskgroups",
-		"benchmark":        "benchmarks",
-		"benchmarksuite":   "benchmarks",
-		"inferenceservice": "inferenceservices",
-		"imagebuild":       "imagebuilds",
-	}[strings.ToLower(strings.TrimSpace(kind))]
-	return plural, ok
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "devbox", "devboxes":
+		return "devboxes", true
+	case "imagebuild", "imagebuilds":
+		return "imagebuilds", true
+	case "traintask", "traintasks":
+		return "traintasks", true
+	case "traintaskgroup", "traintaskgroups":
+		return "traintaskgroups", true
+	case "benchmark", "benchmarks", "benchmarksuite", "benchmarksuites":
+		return "benchmarks", true
+	case "inferenceservice", "inferenceservices":
+		return "inferenceservices", true
+	case "volume", "volumes", "pvc":
+		return "volumes", true
+	default:
+		return "", false
+	}
 }
 
-func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
-	mode := strArg(args, "mode")
-	wName := strArg(args, "name")
-	kindArg := strArg(args, "kind")
-	if kindArg == "" {
-		kindArg = "Pod"
-	}
-	kindName, plural, err := resolveMCPKind(kindArg)
-	if err != nil {
+func callWorkloadLogsExec(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
+	if err := ensureNS(cl); err != nil {
 		return nil, err
 	}
-	switch mode {
+	action := strArg(args, "action")
+	kind := strArg(args, "kind")
+	name := strArg(args, "name")
+	plural, ok := diagnosePlural(kind)
+	if !ok || plural == "volumes" {
+		return nil, fmt.Errorf("unsupported workload kind %q", kind)
+	}
+	switch action {
 	case "logs":
 		q := url.Values{}
+		if pod := strArg(args, "pod"); pod != "" {
+			q.Set("pod", pod)
+		}
 		if c := strArg(args, "container"); c != "" {
 			q.Set("container", c)
 		}
-		if tl, ok := intArg(args, "tailLines"); ok {
+		if tl, ok := intArg(args, "tailLines"); ok && tl > 0 {
 			q.Set("tailLines", strconv.Itoa(tl))
 		}
-		if prev, ok := args["previous"].(bool); ok && prev {
+		if boolArg(args, "previous") {
 			q.Set("previous", "true")
 		}
-		if rk, ok := intArg(args, "rank"); ok {
-			q.Set("rank", strconv.Itoa(rk))
+		if rank, ok := intArg(args, "rank"); ok {
+			q.Set("rank", strconv.Itoa(rank))
 		}
-		if rp, ok := intArg(args, "replica"); ok {
-			q.Set("replica", strconv.Itoa(rp))
+		if replica, ok := intArg(args, "replica"); ok {
+			q.Set("replica", strconv.Itoa(replica))
 		}
-		p := cl.NamespacedPath(true, plural, wName) + ":logs"
+		p := cl.NamespacedPath(true, plural, name) + ":logs"
 		if enc := q.Encode(); enc != "" {
 			p += "?" + enc
 		}
@@ -708,87 +421,119 @@ func callLogsOrExec(ctx context.Context, cl *apiclient.Client, args map[string]a
 			return nil, err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		if err != nil {
-			return nil, &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
+			return nil, err
 		}
-		return map[string]any{"kind": kindName, "name": wName, "logs": string(raw)}, nil
-
+		return map[string]any{"logs": string(raw)}, nil
 	case "exec":
-		cmds, err := parseStringSlice(args["command"])
-		if err != nil || len(cmds) == 0 {
-			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "command must be a non-empty string array"}
+		body := map[string]any{"command": strSliceArg(args, "command")}
+		if pod := strArg(args, "pod"); pod != "" {
+			body["pod"] = pod
 		}
-		body := map[string]any{"command": cmds}
-		for _, opt := range []string{"container"} {
-			if v := strArg(args, opt); v != "" {
-				body[opt] = v
-			}
+		if c := strArg(args, "container"); c != "" {
+			body["container"] = c
 		}
-		for _, opt := range []string{"timeoutSeconds", "rank", "replica"} {
-			if v, ok := intArg(args, opt); ok {
-				body[opt] = v
-			}
+		if rank, ok := intArg(args, "rank"); ok {
+			body["rank"] = rank
+		}
+		if replica, ok := intArg(args, "replica"); ok {
+			body["replica"] = replica
 		}
 		var out any
-		err = cl.Post(ctx, cl.NamespacedPath(true, plural, wName)+":exec", body, &out)
+		err := cl.Post(ctx, cl.NamespacedPath(true, plural, name)+":exec", body, &out)
 		return out, err
-
 	default:
-		return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "mode must be logs or exec"}
+		return nil, fmt.Errorf("unsupported action %q", action)
 	}
 }
 
-// mcpDomainKinds is the closed workload-kind registry for logs/exec.
-var mcpDomainKinds = map[string]struct {
-	kind   string
-	plural string
-}{
-	"devbox":           {"DevBox", "devboxes"},
-	"traintask":        {"TrainTask", "traintasks"},
-	"traintaskgroup":   {"TrainTaskGroup", "traintaskgroups"},
-	"benchmark":        {"BenchmarkSuite", "benchmarks"},
-	"benchmarksuite":   {"BenchmarkSuite", "benchmarks"},
-	"benchmarks":       {"BenchmarkSuite", "benchmarks"},
-	"inferenceservice": {"InferenceService", "inferenceservices"},
-	"imagebuild":       {"ImageBuild", "imagebuilds"},
+func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[string]any) (any, error) {
+	if err := ensureNS(cl); err != nil {
+		return nil, err
+	}
+	action := strArg(args, "action")
+	scope := strArg(args, "scope")
+	if scope == "" {
+		scope = "files:rw"
+	}
+	switch action {
+	case "session":
+		return cl.FileSession(ctx, scope, 900)
+	case "ls":
+		sess, err := cl.FileSession(ctx, "files:ro", 300)
+		if err != nil {
+			return nil, err
+		}
+		remotePath := strArg(args, "path")
+		if remotePath == "" {
+			remotePath = "/"
+		}
+		entries, err := cl.WebDAVList(ctx, sess.URL, sess.AccessToken, remotePath)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"url": sess.URL, "path": remotePath, "entries": entries}, nil
+	default:
+		return nil, fmt.Errorf("unsupported volume transfer action %q", action)
+	}
 }
 
-func resolveMCPKind(resourceArg string) (kind, plural string, err error) {
-	if k, ok := mcpDomainKinds[strings.ToLower(strings.TrimSpace(resourceArg))]; ok {
-		return k.kind, k.plural, nil
+func ensureNS(cl *apiclient.Client) error {
+	if cl.TargetNamespace() == "" {
+		return fmt.Errorf("namespace is required")
 	}
-	return "", "", &ui.Error{
-		Code:    "UNKNOWN_RESOURCE",
-		Message: "unknown workload kind " + resourceArg,
-		Hint:    "logs/exec support DevBox, TrainTask, TrainTaskGroup, BenchmarkSuite, InferenceService, and ImageBuild",
-	}
+	return nil
 }
 
-func objSchema(props map[string]any, required ...string) map[string]any {
-	s := map[string]any{"type": "object", "properties": props}
+func errObj(err error) map[string]any {
+	return map[string]any{"code": "ERROR", "message": err.Error()}
+}
+
+func objectSchema(props map[string]any, required []string) map[string]any {
+	if props == nil {
+		props = map[string]any{}
+	}
+	m := map[string]any{"type": "object", "properties": props}
 	if len(required) > 0 {
-		s["required"] = required
+		m["required"] = required
 	}
-	return s
+	return m
 }
 
-func strProp(desc string) map[string]any {
+func stringProp(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
 }
 
-func enumProp(vals ...string) map[string]any {
-	return map[string]any{"type": "string", "enum": vals}
+func enumProp(desc string, values ...string) map[string]any {
+	return map[string]any{"type": "string", "description": desc, "enum": values}
+}
+
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func boolProp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+func stringArrayProp(desc string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
 }
 
 func strArg(args map[string]any, key string) string {
-	s, _ := args[key].(string)
-	return strings.TrimSpace(s)
+	v, _ := args[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func boolArg(args map[string]any, key string) bool {
+	v, _ := args[key].(bool)
+	return v
 }
 
 func intArg(args map[string]any, key string) (int, bool) {
-	v, exists := args[key]
-	if !exists || v == nil {
+	v, ok := args[key]
+	if !ok || v == nil {
 		return 0, false
 	}
 	switch n := v.(type) {
@@ -796,43 +541,21 @@ func intArg(args map[string]any, key string) (int, bool) {
 		return int(n), true
 	case int:
 		return n, true
-	case int64:
-		return int(n), true
 	default:
 		return 0, false
 	}
 }
 
-func specMap(args map[string]any) map[string]any {
-	out := map[string]any{}
-	if m, ok := args["spec"].(map[string]any); ok {
-		for k, v := range m {
-			out[k] = v
+func strSliceArg(args map[string]any, key string) []string {
+	raw, ok := args[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
 		}
 	}
 	return out
-}
-
-func parseStringSlice(v any) ([]string, error) {
-	raw, ok := v.([]any)
-	if !ok {
-		return nil, fmt.Errorf("expected array")
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		s, ok := item.(string)
-		if !ok {
-			return nil, fmt.Errorf("expected string element")
-		}
-		out = append(out, s)
-	}
-	return out, nil
-}
-
-func mustJSON(v any) string {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return `{"error":"marshal failed"}`
-	}
-	return string(raw)
 }

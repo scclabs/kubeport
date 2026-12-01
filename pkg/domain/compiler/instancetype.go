@@ -16,7 +16,6 @@ package compiler
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -463,47 +462,4 @@ func ProjectInstanceTypeView(
 		SchedulableCount: ComputeSchedulableCount(it, pools, nodes, pods),
 		Phase:            it.Phase,
 	}
-}
-
-// MergeInstanceTypeScheduling merges InstanceType and optional ResourcePool
-// nodeSelector and tolerations into clean Kubernetes scheduling maps.
-func MergeInstanceTypeScheduling(it *ParsedInstanceType, pool *ParsedResourcePool) (nodeSelector map[string]string, tolerations []map[string]any) {
-	if pool != nil && len(pool.NodeSelector) > 0 {
-		if nodeSelector == nil {
-			nodeSelector = map[string]string{}
-		}
-		maps.Copy(nodeSelector, pool.NodeSelector)
-	}
-	if it != nil && len(it.NodeSelector) > 0 {
-		if nodeSelector == nil {
-			nodeSelector = map[string]string{}
-		}
-		maps.Copy(nodeSelector, it.NodeSelector)
-	}
-	if it != nil && len(it.Toleration) > 0 {
-		tol := maps.Clone(it.Toleration)
-		tolerations = append(tolerations, tol)
-	}
-	if pool != nil {
-		for _, t := range pool.Taints {
-			key, _ := t["key"].(string)
-			if key == "" {
-				continue
-			}
-			entry := map[string]any{
-				"key":      key,
-				"operator": "Equal",
-			}
-			if val, ok := t["value"].(string); ok && val != "" {
-				entry["value"] = val
-			} else {
-				entry["operator"] = "Exists"
-			}
-			if eff, ok := t["effect"].(string); ok && eff != "" {
-				entry["effect"] = eff
-			}
-			tolerations = append(tolerations, entry)
-		}
-	}
-	return nodeSelector, tolerations
 }

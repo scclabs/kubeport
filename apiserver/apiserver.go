@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package apiserver implements KubePort's stateless single-cluster REST API
-// gateway, dynamic CRD/OpenAPI discovery, Ed25519 STS token issuer, and embedded
-// Cluster & OpenAPI 3.1 Inspector.
+// Package apiserver implements KubePort's stateless single-cluster management,
+// authentication, catalog, troubleshooting, and whitelisted Kubernetes CRD
+// aggregation REST gateway, Ed25519 STS token issuer, and embedded OpenAPI 3.1
+// Inspector.
 package apiserver
 
 import (
@@ -23,11 +24,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -36,12 +35,9 @@ import (
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/deprecation"
 	"github.com/scclabs/kubeport/apiserver/handlers"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
-	"github.com/scclabs/kubeport/apiserver/reconciler"
 	"github.com/scclabs/kubeport/apiserver/server"
-	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -92,48 +88,17 @@ type Config struct {
 	TrustedJWTIssuer string
 	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
 	EnableImpersonation bool
-	// EnableK8sProxy exposes the whitelisted native Kubernetes resource
-	// passthrough at /v1/k8s/... (decision D1=B). Off by default.
-	EnableK8sProxy bool
-	// SystemNamespace holds cluster-wide platform ConfigMaps and leader-election Leases.
+	// DisableK8sProxy disables the whitelisted native Kubernetes resource
+	// passthrough at /v1/k8s/... (enabled by default).
+	DisableK8sProxy bool
+	// SystemNamespace holds cluster-wide platform ConfigMaps.
 	SystemNamespace string
-	// LeaderElect enables Lease leader election for background projection self-healing.
-	LeaderElect bool
-	// DeprecationSunset is advertised in the Sunset header on the domain write
-	// endpoints being retired (plan D4). Zero omits the header, which is the
-	// right setting until the zero-write window has been observed.
-	DeprecationSunset time.Time
-	// DefaultStorageClass overrides the default block StorageClass for DevBoxes/Volumes.
+	// DefaultStorageClass overrides the default block StorageClass reported in catalogs.
 	DefaultStorageClass string
-	// SharedStorageClass overrides the shared ReadWriteMany StorageClass.
+	// SharedStorageClass overrides the shared ReadWriteMany StorageClass reported in catalogs.
 	SharedStorageClass string
-	// DefaultRegistry overrides the default OCI registry prefix for ImageBuilds/DevBoxCommits.
+	// DefaultRegistry overrides the default OCI registry prefix reported by /v1/capabilities.
 	DefaultRegistry string
-	// DevBoxSSHGateway publishes DevBoxes on "<namespace>/<name>" (empty
-	// auto-detects the first installed SSHGateway).
-	DevBoxSSHGateway string
-	// DevBoxHTTPEnabled projects Gateway API HTTPRoute/GRPCRoute companions for
-	// DevBox custom ports (nil means enabled).
-	DevBoxHTTPEnabled *bool
-	// DevBoxHTTPParentRef is the Gateway API parent gateway "<namespace>/<name>".
-	DevBoxHTTPParentRef string
-	// DevBoxHTTPSectionName restricts the parent Gateway listener.
-	DevBoxHTTPSectionName string
-	// DevBoxDomain is the public DNS suffix for DevBox HTTP endpoints (empty
-	// uses the platform gateway or ingress domain).
-	DevBoxDomain string
-	// DevBoxScheme is the URL scheme used in synthesized DevBox endpoints
-	// (http or https; empty means https).
-	DevBoxScheme string
-	// DevBoxPublicHTTPSPort is the external port used in synthesized URLs
-	// (0 uses the platform gateway port, then the ingress port, then 443/80).
-	DevBoxPublicHTTPSPort int
-	// DevBoxRootDiskStorageClass is the default StorageClass for DevBox root
-	// disks (empty falls back to the cluster default StorageClass).
-	DevBoxRootDiskStorageClass string
-	// DevBoxDefaultRootDiskSize is the default root disk size when the request
-	// omits it and the InstanceType has no system disk (empty uses 50Gi).
-	DevBoxDefaultRootDiskSize string
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -144,16 +109,14 @@ type Config struct {
 
 // Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
-	cfg        Config
-	log        *slog.Logger
-	keys       *auth.Store
-	sts        *sts.Issuer
-	kinds      *kinds.Catalog
-	cache      *cache.Store
-	reconciler *reconciler.Reconciler
-	handlers   *handlers.Handler
-	condemned  *deprecation.Registry
-	k8sProxy   http.HandlerFunc
+	cfg      Config
+	log      *slog.Logger
+	keys     *auth.Store
+	sts      *sts.Issuer
+	kinds    *kinds.Catalog
+	cache    *cache.Store
+	handlers *handlers.Handler
+	k8sProxy http.HandlerFunc
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -220,87 +183,39 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if cfg.SystemNamespace == "" {
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
-	switch strings.ToLower(strings.TrimSpace(cfg.DevBoxScheme)) {
-	case "", "https", "http":
-	default:
-		return nil, fmt.Errorf("apiserver: DevBoxScheme must be http or https, got %q", cfg.DevBoxScheme)
-	}
-	if size := strings.TrimSpace(cfg.DevBoxDefaultRootDiskSize); size != "" {
-		if _, err := resource.ParseQuantity(size); err != nil {
-			return nil, fmt.Errorf("apiserver: DevBoxDefaultRootDiskSize %q is not a valid quantity: %w", size, err)
-		}
-	}
-	for _, ref := range []struct {
-		flag  string
-		value string
-	}{
-		{"--devbox-ssh-gateway", cfg.DevBoxSSHGateway},
-		{"--devbox-http-parent-ref", cfg.DevBoxHTTPParentRef},
-	} {
-		if strings.TrimSpace(ref.value) != "" && !validNamespacedRef(ref.value) {
-			return nil, fmt.Errorf("apiserver: %s must be <namespace>/<name>, got %q", ref.flag, ref.value)
-		}
-	}
-	if cfg.DevBoxPublicHTTPSPort < 0 || cfg.DevBoxPublicHTTPSPort > 65535 {
-		return nil, fmt.Errorf("apiserver: DevBoxPublicHTTPSPort %d is out of range", cfg.DevBoxPublicHTTPSPort)
-	}
 
 	dynClient, _ := dynamic.NewForConfig(localCfg)
 	csClient, _ := kubernetes.NewForConfig(localCfg)
 
 	cacheStore := cache.NewStore(&cache.StoreConfig{
-		ClusterName:                cfg.ClusterName,
-		SystemNamespace:            cfg.SystemNamespace,
-		DefaultStorageCls:          cfg.DefaultStorageClass,
-		SharedStorageCls:           cfg.SharedStorageClass,
-		DefaultRegistry:            cfg.DefaultRegistry,
-		DevBoxSSHGateway:           cfg.DevBoxSSHGateway,
-		DevBoxHTTPEnabled:          cfg.DevBoxHTTPEnabled,
-		DevBoxHTTPParentRef:        cfg.DevBoxHTTPParentRef,
-		DevBoxHTTPSectionName:      cfg.DevBoxHTTPSectionName,
-		DevBoxDomain:               cfg.DevBoxDomain,
-		DevBoxScheme:               cfg.DevBoxScheme,
-		DevBoxPublicHTTPSPort:      cfg.DevBoxPublicHTTPSPort,
-		DevBoxRootDiskStorageClass: cfg.DevBoxRootDiskStorageClass,
-		DevBoxDefaultRootDiskSize:  cfg.DevBoxDefaultRootDiskSize,
-		EnableVolTrash:             cfg.EnableVolTrash,
-		Kinds:                      kindCat,
-		Dynamic:                    dynClient,
-		Clientset:                  csClient,
-		Log:                        log,
-	})
-
-	rec := reconciler.New(&reconciler.Config{
-		Cache:           cacheStore,
-		SSA:             ssa.NewExecutor(dynClient),
-		Clientset:       csClient,
-		SystemNamespace: cfg.SystemNamespace,
-		LeaderElect:     cfg.LeaderElect,
-		Log:             log,
+		ClusterName:       cfg.ClusterName,
+		SystemNamespace:   cfg.SystemNamespace,
+		DefaultStorageCls: cfg.DefaultStorageClass,
+		SharedStorageCls:  cfg.SharedStorageClass,
+		DefaultRegistry:   cfg.DefaultRegistry,
+		EnableVolTrash:    cfg.EnableVolTrash,
+		Kinds:             kindCat,
+		Dynamic:           dynClient,
+		Clientset:         csClient,
+		Log:               log,
 	})
 
 	s := &Server{
-		cfg: cfg,
-		log: log,
-		condemned: deprecation.New(deprecation.Options{
-			Sunset: cfg.DeprecationSunset,
-			Logger: log,
-		}),
-		keys:       keys,
-		sts:        stsIssuer,
-		kinds:      kindCat,
-		cache:      cacheStore,
-		reconciler: rec,
-		localCfg:   localCfg,
-		localDyn:   dynClient,
-		disc:       cfg.Discovery,
+		cfg:      cfg,
+		log:      log,
+		keys:     keys,
+		sts:      stsIssuer,
+		kinds:    kindCat,
+		cache:    cacheStore,
+		localCfg: localCfg,
+		localDyn: dynClient,
+		disc:     cfg.Discovery,
 	}
 	s.handlers = handlers.New(&handlers.Deps{
 		ClusterName:  cfg.ClusterName,
 		CLIBinary:    cfg.CLIBinary,
 		Cache:        cacheStore,
 		STS:          stsIssuer,
-		Reconciler:   rec,
 		Log:          log,
 		Authenticate: s.authenticate,
 		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
@@ -339,8 +254,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		},
 		MapError: FromAPI,
 	})
-	rec.RegisterHook(s.handlers.ReconcileExtras)
-	if cfg.EnableK8sProxy {
+	if !cfg.DisableK8sProxy {
 		proxy, pErr := k8sproxy.New(&k8sproxy.Options{
 			BaseConfig:          localCfg,
 			Authenticate:        s.authenticate,
@@ -369,9 +283,6 @@ func (s *Server) Start(ctx context.Context) error {
 		s.refreshLocalVersion(ctx)
 		s.syncDiscovery(ctx, false)
 		s.cache.Start(ctx)
-		if s.reconciler != nil {
-			s.reconciler.Run(ctx)
-		}
 	}()
 
 	go func() {
@@ -383,7 +294,12 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}()
 
-	s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole)
+	s.log.Info("apiserver: listening",
+		"cluster", s.cfg.ClusterName,
+		"addr", s.cfg.ListenAddr,
+		"console", !s.cfg.DisableConsole,
+		"k8sProxy", !s.cfg.DisableK8sProxy,
+	)
 	return gateway.Serve(s.cfg.ListenAddr)
 }
 
@@ -395,14 +311,6 @@ func (s *Server) STS() *sts.Issuer { return s.sts }
 
 // Log exposes the structured logger.
 func (s *Server) Log() *slog.Logger { return s.log }
-
-// ReconcileNamespaceOnce runs one synchronous background projection pass for ns.
-func (s *Server) ReconcileNamespaceOnce(ctx context.Context, ns string) error {
-	if s.reconciler == nil {
-		return nil
-	}
-	return s.reconciler.ReconcileNamespace(ctx, ns)
-}
 
 func (s *Server) brandName() string {
 	if s.cfg.BrandName != "" {
@@ -494,9 +402,4 @@ func (s *Server) refreshLocalVersion(ctx context.Context) {
 	}
 	s.localVerProbed = true
 	s.localVerMu.Unlock()
-}
-
-func validNamespacedRef(ref string) bool {
-	ns, name, ok := strings.Cut(strings.TrimSpace(ref), "/")
-	return ok && strings.TrimSpace(ns) != "" && strings.TrimSpace(name) != ""
 }

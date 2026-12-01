@@ -24,7 +24,7 @@ import (
 
 const apiDocVersion = "v1"
 
-// Handler serves the static domain OpenAPI 3.1 document.
+// Handler serves the static gateway OpenAPI 3.1 document.
 func Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, Build())
@@ -33,10 +33,9 @@ func Handler() http.HandlerFunc {
 
 // Build returns the gateway's static, strongly typed OpenAPI 3.1 document.
 //
-// The document is deterministic and derived only from pkg/domain/v1 DTOs: it
-// never reflects live Kubernetes discovery, so a client can generate a typed
-// SDK from it and rely on the same contract regardless of which operator
-// subcharts happen to be installed.
+// The document covers the management, authentication, catalog, troubleshooting,
+// and whitelisted native Kubernetes passthrough endpoints without depending on
+// live cluster CRD discovery.
 func Build() map[string]any {
 	paths := map[string]any{
 		"/healthz": publicOperation(operation("System", "Liveness probe", nil,
@@ -73,12 +72,12 @@ func Build() map[string]any {
 				jsonRequestBody("#/components/schemas/STSTokenRequest", map[string]any{"namespace": "default", "audience": "fileserver", "scope": "files:rw", "ttl_seconds": 900}),
 				map[string]any{"200": jsonResponse("Signed EdDSA JWT.", schemaRef("STSTokenResponse"))}),
 		},
-		"/v1/openapi.json": publicOperation(operation("System", "Static domain OpenAPI 3.1 document", nil,
+		"/v1/openapi.json": publicOperation(operation("System", "Static gateway OpenAPI 3.1 document", nil,
 			map[string]any{"200": jsonResponse("OpenAPI 3.1 JSON document.", map[string]any{"type": "object"})})),
-		"/v1/overview": operation("Overview", "Cluster overview & domain resource counts",
+		"/v1/overview": operation("Overview", "Cluster overview & resource counts",
 			[]any{queryParam("namespace", "optional namespace filter")},
 			map[string]any{"200": jsonResponse("Cluster overview.", schemaRef("OverviewResponse"))}),
-		"/v1/namespaces/{namespace}/overview": operation("Overview", "Namespace domain resource summary",
+		"/v1/namespaces/{namespace}/overview": operation("Overview", "Namespace resource summary",
 			[]any{namespacePathParam()},
 			map[string]any{"200": jsonResponse("Namespace overview.", schemaRef("NamespaceOverviewResponse"))}),
 	}
@@ -188,7 +187,7 @@ func Build() map[string]any {
 			"properties": map[string]any{
 				"cluster":    schemaRef("ClusterInfo"),
 				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces visible to the caller."},
-				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-domain workload counts: devboxes, imagebuilds, models, traintasks, traintaskgroups, benchmarks, inferenceservices."},
+				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, traintaskgroups, benchmarks, inferenceservices."},
 				"volumes":    map[string]any{"type": "integer", "description": "Active (non-trashed, non-system) data volumes."},
 				"pods":       schemaRef("PodCounts"),
 			},
@@ -197,7 +196,7 @@ func Build() map[string]any {
 			"type": "object",
 			"properties": map[string]any{
 				"namespace": map[string]any{"type": "string", "description": "Target namespace."},
-				"workloads": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-domain workload counts in this namespace."},
+				"workloads": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts in this namespace."},
 				"volumes":   map[string]any{"type": "integer", "description": "Active data volumes in this namespace."},
 				"pods":      schemaRef("PodCounts"),
 			},
@@ -226,14 +225,6 @@ func Build() map[string]any {
 			},
 			"required": []string{"stdout", "stderr", "exitCode"},
 		},
-		"DeletionResponse": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"deleted": map[string]any{"type": "boolean", "description": "Whether an object was removed or trashed."},
-				"kind":    map[string]any{"type": "string", "description": "Deleted resource kind."},
-				"name":    map[string]any{"type": "string", "description": "Deleted resource name."},
-			},
-		},
 		"STSTokenRequest": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -249,7 +240,7 @@ func Build() map[string]any {
 	maps.Copy(schemas, domainv1.DomainComponentSchemas())
 
 	tags := []map[string]any{
-		{"name": "Overview", "description": "Single-cluster & namespace domain summaries", "x-scope": "Cluster-scoped", "x-cli": "kpctl cluster status"},
+		{"name": "Overview", "description": "Single-cluster & namespace summaries", "x-scope": "Cluster-scoped", "x-cli": "kpctl cluster status"},
 		{"name": "Auth", "description": "Identity, STS token minting, JWKS, and edge auth verification", "x-scope": "Cluster-scoped", "x-cli": "kpctl auth"},
 		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped", "x-cli": "kpctl version"},
 	}
@@ -262,13 +253,12 @@ func Build() map[string]any {
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
-			"title":   "kubeport Domain API (kp-apiserver)",
+			"title":   "kubeport Management & Aggregation Gateway (kp-apiserver)",
 			"version": apiDocVersion,
-			"description": "Stateless single-cluster domain orchestration gateway. " +
-				"Every path is a strongly typed product-domain endpoint under /v1/namespaces/{namespace}/... " +
-				"(with compatible /v1/workspaces/{namespace}/... aliases). Dynamic CRD passthrough, " +
-				"generic collection CRUD, and multi-document apply are intentionally not exposed. " +
-				"Write endpoints accept ?dryRun=true for Kubernetes dry-run validation; log streams accept ?follow=true, ?previous=true and ?role=.",
+			"description": "Stateless single-cluster Kubernetes management, authentication, catalog, troubleshooting, " +
+				"and whitelisted native CRD aggregation gateway. Business workload CRUD uses native Kubernetes CRDs " +
+				"through /v1/k8s/... (or directly against kube-apiserver); kp-apiserver does not translate or reconcile " +
+				"business specifications.",
 		},
 		"servers": []map[string]any{{"url": "/"}},
 		"security": []map[string]any{
@@ -290,9 +280,7 @@ func Build() map[string]any {
 	}
 }
 
-// publicOperation marks an operation as requiring no credential. The global
-// document applies bearerAuth, so every unauthenticated path must opt out
-// explicitly for generated SDKs and MCP clients to agree with the gateway.
+// publicOperation marks an operation as requiring no credential.
 func publicOperation(op map[string]any) map[string]any {
 	op["security"] = []any{}
 	return op
@@ -300,22 +288,23 @@ func publicOperation(op map[string]any) map[string]any {
 
 // platformTags lists the tags whose endpoints are served by the gateway itself
 // rather than by an optional operator module.
-var platformTags = map[string]bool{"Overview": true, "Auth": true, "System": true, "Capabilities": true}
+var platformTags = map[string]bool{
+	"Overview":        true,
+	"Auth":            true,
+	"System":          true,
+	"Capabilities":    true,
+	"KubernetesProxy": true,
+}
 
-var writeMethods = map[string]bool{http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true}
-
-// decorateOperations completes every operation with the gateway's shared
-// response vocabulary (401/403 and, for operator-backed domain APIs, 501) and
-// the ?dryRun query parameter on write methods. Doing it here keeps each path
-// declaration focused on its own contract while guaranteeing no endpoint is
-// silently undocumented.
+// decorateOperations completes every operation with shared 401/403 (and 501 for
+// operator-backed endpoints) response contracts.
 func decorateOperations(paths map[string]any) {
 	for _, rawItem := range paths {
 		item, ok := rawItem.(map[string]any)
 		if !ok {
 			continue
 		}
-		for method, rawOp := range item {
+		for _, rawOp := range item {
 			op, ok := rawOp.(map[string]any)
 			if !ok {
 				continue
@@ -335,10 +324,7 @@ func decorateOperations(paths map[string]any) {
 			}
 			if !platformTags[operationTag(op)] {
 				if _, exists := responses["501"]; !exists {
-					responses["501"] = errorResponse("The operator module backing this domain API is not installed (CAPABILITY_DISABLED).")
-				}
-				if writeMethods[strings.ToUpper(method)] {
-					appendParam(op, dryRunParam())
+					responses["501"] = errorResponse("The operator module backing this endpoint is not installed (CAPABILITY_DISABLED).")
 				}
 			}
 		}
@@ -350,16 +336,6 @@ func operationTag(op map[string]any) string {
 		return tags[0]
 	}
 	return ""
-}
-
-func appendParam(op, param map[string]any) {
-	params, _ := op["parameters"].([]any)
-	for _, existing := range params {
-		if m, ok := existing.(map[string]any); ok && m["name"] == param["name"] && m["in"] == param["in"] {
-			return
-		}
-	}
-	op["parameters"] = append(params, param)
 }
 
 func operation(tag, summary string, params []any, responses map[string]any) map[string]any {
@@ -436,10 +412,6 @@ func boolQueryParam(name, description string) map[string]any {
 	}
 }
 
-func dryRunParam() map[string]any {
-	return boolQueryParam("dryRun", "Validate the write with Kubernetes dry-run semantics without persisting (true|1|all).")
-}
-
 func nameParam() map[string]any {
 	return map[string]any{
 		"name":     "name",
@@ -459,32 +431,12 @@ func namespacePathParam() map[string]any {
 	}
 }
 
-func idempotencyKeyParam() map[string]any {
-	return map[string]any{
-		"name":        "Idempotency-Key",
-		"in":          "header",
-		"required":    false,
-		"description": "client-generated idempotency token (24h replay/conflict window)",
-		"schema":      map[string]any{"type": "string"},
-	}
-}
-
 func listSchemaRef(viewSchema string) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"kind":  map[string]any{"type": "string"},
 			"items": map[string]any{"type": "array", "items": schemaRef(viewSchema)},
 			"total": map[string]any{"type": "integer"},
 		},
 	}
-}
-
-func ensurePathMap(paths map[string]any, p string) map[string]any {
-	if cur, ok := paths[p].(map[string]any); ok {
-		return cur
-	}
-	m := map[string]any{}
-	paths[p] = m
-	return m
 }

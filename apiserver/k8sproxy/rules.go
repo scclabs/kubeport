@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package k8sproxy implements the optional zero-translation Kubernetes API
-// passthrough used by internal platforms that cannot reach kube-apiserver
-// directly (decision D1=B in docs/plan-option-c-thin-gateway.md).
+// Package k8sproxy implements the zero-translation whitelisted Kubernetes API
+// passthrough mounted at /v1/k8s/...
 //
-// This is deliberately not a generic reverse proxy. Every request is
-// authenticated by kubeport, constrained to the explicit GVR/verb table below,
-// namespace-isolated with the same Principal checks as the Domain API, and
-// stamped with an audit annotation on writes. Unknown groups/resources are
-// rejected; secrets, pods, nodes, RBAC and namespaces are never exposed.
+// Every request is authenticated by kubeport, constrained to the explicit
+// GVR/verb table below, namespace-isolated via Principal.AllowsNamespace, and
+// stamped with an audit annotation on creation. Business logic and field
+// translation stay in the downstream operators; secrets, pods, nodes,
+// namespaces, RBAC, admission and certificate APIs are never exposed.
 package k8sproxy
 
 import (
@@ -43,19 +42,17 @@ type Rule struct {
 	Writes     bool
 }
 
-// rules is the complete passthrough surface. It is intentionally derived from
-// contracts/crds/manifest.yaml and reviewed by test/boundary: a new CRD that is
-// missing from this table fails the boundary test until it is classified.
+// rules is the complete passthrough surface. It is derived from
+// contracts/crds/manifest.yaml and enforced by test/boundary: any new subchart
+// CRD fails the boundary test until explicitly classified here.
 //
 // Deliberate omissions: secrets, pods, nodes, serviceaccounts, namespaces,
-// RBAC, admission and certificate APIs are never listed, and neither are
-// platform-internal companions (FileServer, SSHGateway, metering) for writes.
+// RBAC, admission and certificate APIs are never listed.
 var rules = []Rule{
-	// Core. Volumes stay read-only here: PVC creation orchestration (FileServer
-	// mounting, recycle bin) still belongs to /v1/namespaces/{ns}/volumes.
-	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Namespaced: true},
+	// Core — namespace-scoped PVCs for volume lifecycle.
+	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Namespaced: true, Writes: true},
 
-	// datadock.scclabs.dev — public dataset catalog, platform-managed, read-only.
+	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only).
 	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools"},
 	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets"},
 
@@ -64,8 +61,8 @@ var rules = []Rule{
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Namespaced: true, Writes: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Writes: true},
 
-	// fileserver.scclabs.dev — operator-managed, read-only through the proxy.
-	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Namespaced: true},
+	// fileserver.scclabs.dev
+	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Namespaced: true, Writes: true},
 
 	// imgbuild.scclabs.dev
 	{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Namespaced: true, Writes: true},
@@ -77,7 +74,7 @@ var rules = []Rule{
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels", Namespaced: true, Writes: true},
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Namespaced: true, Writes: true},
 
-	// metering.scclabs.dev — usage data is read-only.
+	// metering.scclabs.dev — billing/usage records are strictly read-only.
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Namespaced: true},
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Namespaced: true},
 
@@ -87,21 +84,20 @@ var rules = []Rule{
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelexports", Namespaced: true, Writes: true},
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories", Namespaced: true, Writes: true},
 
-	// sshgw.scclabs.dev — gateway configuration is platform-managed, read-only.
+	// sshgw.scclabs.dev — gateway infrastructure is read-only; routes are namespace-writable.
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses"},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Namespaced: true},
-	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Namespaced: true},
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Namespaced: true, Writes: true},
 
 	// trainjob.scclabs.dev
 	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites", Namespaced: true, Writes: true},
 	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups", Namespaced: true, Writes: true},
 	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Namespaced: true, Writes: true},
 
-	// workspace.scclabs.dev — cluster-scoped catalog; Workspace lifecycle stays
-	// on the Domain API because it also provisions Namespace and ResourceQuota.
+	// workspace.scclabs.dev — cluster-scoped (admin-only); Workspaces are writable by cluster admins.
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Writes: true},
 }
 
 // Rules returns a copy of the passthrough table for tests and documentation.
@@ -183,7 +179,7 @@ func Validate(info *PathInfo, method string, p *identity.Principal) *api.Error {
 	if !ok {
 		return api.Forbidden(
 			fmt.Sprintf("%s/%s %q is not exposed by the Kubernetes passthrough", info.Group, info.Version, info.Resource),
-			"use the typed Domain API under /v1/namespaces/{namespace}/... instead",
+			"check GET /v1/openapi.json for supported resources",
 		)
 	}
 
@@ -225,7 +221,7 @@ func checkMethod(info *PathInfo, rule Rule, method string) *api.Error {
 		return nil
 	}
 	if !rule.Writes {
-		return api.Forbidden(info.Resource+" is read-only through the Kubernetes passthrough", "writes must use the Domain API")
+		return api.Forbidden(info.Resource+" is read-only through the Kubernetes passthrough", "")
 	}
 	if info.Subresource != "" {
 		return api.Forbidden("writes to subresources are not exposed", "write the resource's spec instead")

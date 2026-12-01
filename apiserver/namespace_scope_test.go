@@ -161,14 +161,17 @@ func TestFailClosedNamespaceAuthorizationAndPrimitiveSurfaces(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Scoped token can read team-a.
-	if st, _ := getStatus(t, srv, "/v1/namespaces/team-a/devboxes", westSecret); st != http.StatusOK {
-		t.Fatalf("permitted namespace GET = %d, want 200", st)
+	// Scoped token can read team-a via overview and /v1/k8s/... passthrough.
+	if st, body := getStatus(t, srv, "/v1/namespaces/team-a/overview", westSecret); st != http.StatusOK {
+		t.Fatalf("permitted namespace overview GET = %d (%s), want 200", st, body)
 	}
-	// Scoped token is rejected with 403 on team-b (path, alias, header, cluster-wide list, STS, auth/verify).
+	if st, body := getStatus(t, srv, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes", westSecret); st != http.StatusOK {
+		t.Fatalf("permitted namespace k8sproxy GET = %d (%s), want 200", st, body)
+	}
+	// Scoped token is rejected with 403 on team-b (k8sproxy, overview, storageclasses, auth/verify, STS).
 	for _, p := range []string{
-		"/v1/namespaces/team-b/devboxes",
-		"/v1/workspaces/team-b/devboxes",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-b/devboxes",
+		"/v1/namespaces/team-b/storageclasses",
 		"/v1/namespaces/team-b/overview",
 		"/v1/auth/verify?namespace=team-b",
 	} {

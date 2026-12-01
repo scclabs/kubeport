@@ -22,26 +22,20 @@ import (
 )
 
 func TestUnmarshalBodyStrictRejectsUnknownFields(t *testing.T) {
-	var req domainv1.VolumeCreateRequest
-	if err := UnmarshalBodyStrict([]byte(`{"name":"data","size":"10Gi"}`), &req); err != nil {
+	var req domainv1.FileSessionRequest
+	if err := UnmarshalBodyStrict([]byte(`{"scope":"files:rw","ttlSeconds":600}`), &req); err != nil {
 		t.Fatalf("valid body rejected: %v", err)
 	}
-	err := UnmarshalBodyStrict([]byte(`{"name":"data","size":"10Gi","exposeInS3":true}`), &req)
+	err := UnmarshalBodyStrict([]byte(`{"scope":"files:rw","unknownField":true}`), &req)
 	if err == nil {
 		t.Fatal("unknown field must be rejected instead of silently dropped")
 	}
-	if !strings.Contains(err.Error(), "exposeInS3") {
+	if !strings.Contains(err.Error(), "unknownField") {
 		t.Errorf("error should name the unknown field, got %v", err)
 	}
 
-	// Removed dead fields must now fail loudly rather than being ignored.
-	var train domainv1.TrainTaskCreateRequest
-	if err := UnmarshalBodyStrict([]byte(`{"name":"t","image":"img","command":["run"],"preemptible":true}`), &train); err == nil {
-		t.Fatal("removed preemptible field must be rejected")
-	}
-
 	// Multiple JSON documents in one body are rejected.
-	if err := UnmarshalBodyStrict([]byte(`{"name":"a","size":"1Gi"} {"name":"b","size":"1Gi"}`), &req); err == nil {
+	if err := UnmarshalBodyStrict([]byte(`{"scope":"files:rw"} {"scope":"files:ro"}`), &req); err == nil {
 		t.Fatal("trailing JSON document must be rejected")
 	}
 }

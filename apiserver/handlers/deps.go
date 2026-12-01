@@ -12,42 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package handlers implements the product-domain REST endpoints for KubePort's
-// capability-aware composition gateway.
+// Package handlers implements the stateless management, catalog, metering,
+// troubleshooting, and data-plane session REST endpoints for kp-apiserver.
 package handlers
 
 import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/reconciler"
-	"github.com/scclabs/kubeport/apiserver/ssa"
 	"github.com/scclabs/kubeport/apiserver/sts"
-	"github.com/scclabs/kubeport/pkg/domain/compiler"
-	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// Deps provides gateway infrastructure required by domain handlers.
+// Deps provides gateway infrastructure required by management handlers.
 type Deps struct {
 	ClusterName            string
 	CLIBinary              string
 	Cache                  *cache.Store
 	STS                    *sts.Issuer
-	Reconciler             *reconciler.Reconciler
 	Log                    *slog.Logger
 	Authenticate           func(r *http.Request) (*identity.Principal, error)
 	RequireNamespaceExists func(ctx context.Context, cluster, ns string) error
@@ -59,12 +51,12 @@ type Deps struct {
 	MapError               func(err error) *api.Error
 }
 
-// Handler bundles shared helpers across all domain handler groups.
+// Handler bundles shared helpers across all gateway handler groups.
 type Handler struct {
 	deps Deps
 }
 
-// New constructs a domain Handler.
+// New constructs a gateway Handler.
 func New(deps *Deps) *Handler {
 	if deps == nil {
 		return &Handler{}
@@ -124,31 +116,6 @@ func (h *Handler) requireFeature(w http.ResponseWriter, r *http.Request, feature
 	return true
 }
 
-func (h *Handler) ssaFor(ctx context.Context, p *identity.Principal, ns string) (*ssa.Executor, error) {
-	dyn, err := h.deps.DynamicFor(ctx, p, h.deps.ClusterName, ns)
-	if err != nil {
-		return nil, err
-	}
-	return ssa.NewExecutor(dyn), nil
-}
-
-func (h *Handler) systemSSA() *ssa.Executor {
-	return ssa.NewExecutor(h.deps.Cache.Dynamic())
-}
-
-func (h *Handler) readJSONBody(r *http.Request, dst any) (idemKey, reqHash string, err error) {
-	body, err := api.ReadBody(r)
-	if err != nil {
-		return "", "", err
-	}
-	if err := api.UnmarshalBodyStrict(body, dst); err != nil {
-		return "", "", api.BadRequest("invalid JSON body: "+err.Error(), "")
-	}
-	idemKey = api.ReadIdempotencyKey(r)
-	reqHash = compiler.CanonicalJSONHash(body)
-	return idemKey, reqHash, nil
-}
-
 func (h *Handler) readOptionalJSONBody(r *http.Request, dst any) error {
 	body, err := api.ReadBodyOptional(r)
 	if err != nil {
@@ -167,17 +134,8 @@ func (h *Handler) writeErr(w http.ResponseWriter, err error) {
 	api.WriteErr(w, err, h.deps.MapError)
 }
 
-func (h *Handler) writeJSON(w http.ResponseWriter, status int, v any) {
-	api.WriteJSON(w, status, v)
-}
-
-func (h *Handler) writeCreatedOrReplay(w http.ResponseWriter, replayed bool, v any) {
-	if replayed {
-		w.Header().Set("X-Idempotency-Replayed", "true")
-		api.WriteJSON(w, http.StatusOK, v)
-		return
-	}
-	api.WriteJSON(w, http.StatusCreated, v)
+func (h *Handler) writeJSON(w http.ResponseWriter, _ int, v any) {
+	api.WriteJSON(w, http.StatusOK, v)
 }
 
 func nameAndAction(r *http.Request) (name, action string) {
@@ -192,188 +150,6 @@ func nameAndAction(r *http.Request) (name, action string) {
 		return tail[:i], tail[i+1:]
 	}
 	return tail, ""
-}
-
-func (h *Handler) resolveInstanceTypeAndPool(ctx context.Context, itName, poolName string) (*compiler.ParsedInstanceType, *compiler.ParsedResourcePool, error) {
-	if strings.TrimSpace(itName) == "" {
-		return nil, nil, nil
-	}
-	if !h.deps.Cache.HasKind("workspace.scclabs.dev", "instancetypes") {
-		return nil, nil, &api.Error{
-			Status:  http.StatusBadRequest,
-			Code:    api.CodeCapabilityDisabled,
-			Message: "instanceType requires workspace.scclabs.dev/InstanceType which is not installed",
-			Hint:    "pass explicit resources: {cpu, memory, gpus} instead",
-		}
-	}
-	itObj, err := h.deps.Cache.Get(ctx, cache.GVRInstanceTypes, "", itName)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil, api.NotFound("InstanceType "+itName+" not found", "list flavors via GET /v1/instancetypes")
-		}
-		return nil, nil, err
-	}
-	parsed, err := compiler.ParseInstanceType(itObj)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var parsedPool *compiler.ParsedResourcePool
-	poolsRaw, _ := h.deps.Cache.List(ctx, cache.GVRResourcePools, "")
-	if poolName != "" {
-		for i := range poolsRaw {
-			if poolsRaw[i].GetName() == poolName {
-				p := compiler.ParseResourcePool(&poolsRaw[i])
-				parsedPool = &p
-				break
-			}
-		}
-		if parsedPool == nil {
-			return nil, nil, api.NotFound("ResourcePool "+poolName+" not found", "")
-		}
-	} else {
-		var parsedPools []compiler.ParsedResourcePool
-		for i := range poolsRaw {
-			parsedPools = append(parsedPools, compiler.ParseResourcePool(&poolsRaw[i]))
-		}
-		if matching, ok := compiler.PoolsForInstanceType(itName, parsedPools); ok {
-			p := matching[0]
-			parsedPool = &p
-		}
-	}
-	return &parsed, parsedPool, nil
-}
-
-func (h *Handler) resolveModelMounts(ctx context.Context, defaultNS string, mounts []domainv1.ModelMountSpec) ([]compiler.ResolvedModelMount, error) {
-	if len(mounts) == 0 {
-		return nil, nil
-	}
-	if !h.deps.Cache.HasKind("modelhub.scclabs.dev", "modelcaches") {
-		return nil, &api.Error{
-			Status:  http.StatusBadRequest,
-			Code:    api.CodeCapabilityDisabled,
-			Message: "modelMounts require modelhub.scclabs.dev/ModelCache which is not installed",
-			Hint:    "mount existing PVC volumes explicitly via volumes[]",
-		}
-	}
-	resolved := make([]compiler.ResolvedModelMount, 0, len(mounts))
-	for _, m := range mounts {
-		ns := m.Namespace
-		if ns == "" {
-			ns = defaultNS
-		}
-		mc, err := h.deps.Cache.Get(ctx, cache.GVRModelCaches, ns, m.ModelCache)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				// The DTO names a ModelCache, but callers (and the persisted
-				// spec snapshot fallback) may name the ModelArtifact instead.
-				// Match a cache warming that artifact before giving up.
-				if caches, lerr := h.deps.Cache.ListFresh(ctx, cache.GVRModelCaches, ns); lerr == nil {
-					mc = compiler.SelectModelCache(caches, m.ModelCache)
-				}
-				if mc == nil {
-					return nil, api.NotFound("ModelCache "+m.ModelCache+" not found in namespace "+ns, "list models via GET /v1/namespaces/"+ns+"/models")
-				}
-			} else {
-				return nil, err
-			}
-		}
-		mode, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "mode")
-		claimName, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "claimName")
-		subPath, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "subPath")
-		hostPath, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "hostPath")
-		if claimName == "" {
-			claimName, _, _ = unstructured.NestedString(mc.Object, "spec", "sharedFilesystem", "pvcName")
-		}
-		if claimName == "" && hostPath == "" {
-			phase, _, _ := unstructured.NestedString(mc.Object, "status", "phase")
-			return nil, &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "MODEL_CACHE_NOT_READY",
-				Message: "ModelCache " + m.ModelCache + " has no resolved mountSpec (phase: " + phase + ")",
-				Hint:    "warm the model cache with POST /v1/namespaces/" + ns + "/models/" + m.ModelCache + ":cache and wait until Ready",
-			}
-		}
-		artifactName, artifactNS := compiler.ModelCacheArtifact(mc)
-		resolved = append(resolved, compiler.ResolvedModelMount{
-			ModelCache:        m.ModelCache,
-			ArtifactName:      artifactName,
-			ArtifactNamespace: artifactNS,
-			MountPath:         m.MountPath,
-			ClaimName:         claimName,
-			SubPath:           subPath,
-			Mode:              mode,
-			HostPath:          hostPath,
-		})
-	}
-	return resolved, nil
-}
-
-func (h *Handler) validateActiveVolumes(ctx context.Context, ns string, volNames []string, checkRWOConflict bool, excludeDevBox string, replicas int) error {
-	if len(volNames) == 0 {
-		return nil
-	}
-	pvcs, err := h.deps.Cache.ListFresh(ctx, cache.GVRPVCs, ns)
-	if err != nil {
-		return err
-	}
-	rawByName := map[string]int{}
-	for i := range pvcs {
-		rawByName[pvcs[i].GetName()] = i
-	}
-
-	allDBs, _ := h.deps.Cache.List(ctx, cache.GVRDevBoxes, ns)
-	var allTrain, allInfer []unstructured.Unstructured
-	if h.deps.Cache.HasKind("trainjob.scclabs.dev", "traintasks") {
-		allTrain, _ = h.deps.Cache.List(ctx, cache.GVRTrainTasks, ns)
-	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "inferenceservices") {
-		allInfer, _ = h.deps.Cache.List(ctx, cache.GVRInferenceSvcs, ns)
-	}
-	allPods, _ := h.deps.Cache.List(ctx, cache.GVRPods, ns)
-
-	for _, vn := range volNames {
-		idx, ok := rawByName[vn]
-		if !ok {
-			return api.NotFound("volume "+vn+" not found in namespace "+ns, "create it with POST /v1/namespaces/"+ns+"/volumes")
-		}
-		pvc := &pvcs[idx]
-		if compiler.IsTrashedPVC(pvc) {
-			return &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "VOLUME_TRASHED",
-				Message: "volume " + vn + " is in the trash and cannot be mounted",
-				Hint:    "restore it first with POST /v1/namespaces/" + ns + "/volumes/" + vn + ":restore",
-			}
-		}
-		if checkRWOConflict {
-			modes, _, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes")
-			isRWO := len(modes) == 1 && modes[0] == "ReadWriteOnce"
-			if isRWO {
-				if replicas > 1 {
-					return &api.Error{
-						Status:  http.StatusConflict,
-						Code:    "VOLUME_RWO_MULTI_REPLICA",
-						Message: "volume " + vn + " is not ReadWriteMany but the workload requests " + strconv.Itoa(replicas) + " pods",
-						Hint:    "use a ReadWriteMany volume or reduce the workload to a single pod",
-					}
-				}
-				consumers := compiler.FindVolumeConsumers(vn, allDBs, allTrain, allInfer, allPods)
-				for _, c := range consumers {
-					if excludeDevBox != "" && c == "devbox/"+excludeDevBox {
-						continue
-					}
-					return &api.Error{
-						Status:  http.StatusConflict,
-						Code:    api.CodeVolumeInUse,
-						Message: "ReadWriteOnce volume " + vn + " is already mounted by " + c,
-						Hint:    "stop " + c + " or use a ReadWriteMany volume",
-					}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func (h *Handler) kindFor(ctx context.Context, name string, fallback schema.GroupVersionResource, kindName string) *kinds.Kind {
@@ -399,27 +175,6 @@ func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
-func (h *Handler) resolveDefaultQueue(ctx context.Context, ns string) string {
-	if !h.deps.Cache.HasKind("workspace.scclabs.dev", "workspaces") {
-		return ""
-	}
-	list, err := h.deps.Cache.List(ctx, cache.GVRWorkspaces, "")
-	if err != nil {
-		return ""
-	}
-	for i := range list {
-		ws := &list[i]
-		sNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace")
-		spNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace")
-		if sNS == ns || spNS == ns || ws.GetName() == ns {
-			if lq, _, _ := unstructured.NestedString(ws.Object, "status", "localQueue"); lq != "" {
-				return lq
-			}
 		}
 	}
 	return ""

@@ -159,7 +159,7 @@ func TestCRDContractsArePinned(t *testing.T) {
 	}
 
 	wantGroups := []string{
-		"workspace.scclabs.dev", "devbox.scclabs.dev", "sshgw.scclabs.dev",
+		"workspace.scclabs.dev", "datadock.scclabs.dev", "devbox.scclabs.dev", "sshgw.scclabs.dev",
 		"fileserver.scclabs.dev", "imgbuild.scclabs.dev", "modelhub.scclabs.dev",
 		"metering.scclabs.dev", "trainjob.scclabs.dev", "infer.scclabs.dev",
 	}

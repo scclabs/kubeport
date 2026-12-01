@@ -32,27 +32,23 @@ func (s *Server) Routes() server.Routes {
 		OpenAPI:      http.HandlerFunc(s.serveOpenAPI),
 		Whoami:       s.whoami,
 		AuthVerify:   s.authVerify,
-		// Without this the write audit is inert: no Deprecation/Warning headers,
-		// no event=deprecated_write logs, and no /metrics or /v1/deprecations.
-		Deprecation: s.condemned,
 
 		Overview:          s.overview,
 		NamespaceOverview: s.namespaceOverview,
 
-		Workspaces:        s.handlers.Workspaces,
-		InstanceTypes:     s.handlers.InstanceTypes,
-		StorageClasses:    s.handlers.StorageClasses,
-		Volumes:           s.handlers.VolumesCollection,
-		DevBoxes:          s.handlers.DevBoxesCollection,
-		ImageBuilds:       s.handlers.ImageBuildsCollection,
-		Models:            s.handlers.ModelsCollection,
-		TrainTasks:        s.handlers.TrainTasksCollection,
-		TrainTaskGroups:   s.handlers.TrainTaskGroupsCollection,
-		Benchmarks:        s.handlers.BenchmarksCollection,
-		InferenceServices: s.handlers.InferenceServicesCollection,
-		Usage:             s.handlers.Usage,
+		InstanceTypes:  s.handlers.InstanceTypes,
+		StorageClasses: s.handlers.StorageClasses,
+		Usage:          s.handlers.Usage,
+		Volumes:        s.handlers.VolumeOps,
 
-		// Optional native Kubernetes passthrough (D1=B), disabled by default.
+		DevBoxes:          s.handlers.WorkloadOps("devboxes"),
+		ImageBuilds:       s.handlers.WorkloadOps("imagebuilds"),
+		TrainTasks:        s.handlers.WorkloadOps("traintasks"),
+		TrainTaskGroups:   s.handlers.WorkloadOps("traintaskgroups"),
+		Benchmarks:        s.handlers.WorkloadOps("benchmarks"),
+		InferenceServices: s.handlers.WorkloadOps("inferenceservices"),
+
+		// Whitelisted native Kubernetes passthrough, enabled by default.
 		K8sProxy: s.k8sProxy,
 
 		ConsoleDir:     s.cfg.ConsoleDir,

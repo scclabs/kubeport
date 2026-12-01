@@ -17,10 +17,10 @@ image:
   tag: ""          # 为空时默认跟随 .Chart.AppVersion
   pullPolicy: IfNotPresent
 
-# 无状态单集群 REST API 网关与内嵌 OpenAPI 3.1 Inspector（kp-apiserver）。
-# 对外只提供由 pkg/domain/v1 DTO 静态生成的强类型 Domain API；CRD Discovery
-# 仅用于能力探测。零外部数据库依赖地提供 /v1/* REST 接口、Ed25519 STS + JWKS、
-# kpctl 服务端以及 Web Inspector。
+# 无状态单集群管理、鉴权、排障与白名单原生 CRD 聚合网关（kp-apiserver）。
+# 不参与业务逻辑翻译或后台协调：所有业务资源 CRUD 均由下游算子以原生 CRD 承接，
+# 网关仅提供身份鉴权、命名空间隔离、Ed25519 STS/JWKS、能力探测、脱敏目录、
+# 用量聚合、8 跳 Owner 图 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
 api:
   enabled: true
   # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
@@ -35,22 +35,16 @@ api:
   region: ""
   # 设为 false 可关闭内嵌 / 与 /docs Web Inspector，仅保留纯 API 网关模式。
   enableConsole: true
-  # 多副本运行时启用 Lease 选主协调器。
-  leaderElect: true
   # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
   impersonation:
     enabled: false
-  # 可选：内部平台无法直连 kube-apiserver 时，开放 /v1/k8s/... 白名单原生透传
-  # （方案 C 决策 D1=B）。仅暴露 kubeport 显式登记的资源与动词；
-  # secrets/pods/nodes/RBAC 永不暴露，命名空间隔离与审计注解始终生效。
+  # 默认开启：/v1/k8s/... 白名单原生 Kubernetes 资源透传。仅暴露 kubeport 显式登记的
+  # GVR 与动词；secrets/pods/nodes/namespaces/RBAC 永不暴露，命名空间隔离与创建审计注解始终生效。
+  # 若上游平台直连 kube-apiserver 且不需要经网关透传，可设为 false（同时自动收紧写 RBAC）。
   k8sProxy:
-    enabled: false
-  # 可选：覆盖默认块存储类与默认镜像仓库前缀。
+    enabled: true
+  # 可选：覆盖 /v1/capabilities 与目录接口上报的默认存储类与默认镜像仓库前缀。
   defaultStorageClass: ""
-  # 弃用写端点（迁移到原生 CRD）的 Sunset 日期，YYYY-MM-DD 或 RFC3339；留空不发送
-  # Sunset 头。仅在结构化日志 event=deprecated_write 连续两周为零后再填写。
-  deprecationSunset: ""
-  # 共享（ReadWriteMany）存储类；留空时自动选择第一个支持 RWX 的 StorageClass。
   sharedStorageClass: ""
   defaultRegistry: ""
   # 存储类目录（GET /v1/[namespaces/{ns}/]storageclasses）。为空时自动发现
@@ -63,32 +57,9 @@ api:
   #     displayName: NVMe 块存储
   #     accessModes: [ReadWriteOnce]
   storageClasses: []
-  # DevBox 北向组装：kp-apiserver 按集群能力投射 SSHRoute 与 Gateway API
-  # HTTPRoute/GRPCRoute，并在读取时实时合成外部访问地址。
-  devbox:
-    # SSH 网关 <namespace>/<name>；留空时自动发现集群中的第一个 SSHGateway。
-    sshGateway: ""
-    # rootDisk 默认 StorageClass；留空时使用集群默认 StorageClass。
-    rootDiskStorageClass: ""
-    # rootDisk 默认容量；留空时使用 InstanceType 系统盘，最后按 50Gi。
-    defaultRootDiskSize: ""
-    http:
-      # 为 DevBox 的 access.ports 投射 Gateway API HTTPRoute/GRPCRoute。
-      enabled: true
-      # 父 Gateway <namespace>/<name>；留空时复用 api.gateway 的父网关。
-      parentRef: ""
-      # 可选：父 Gateway 监听器 sectionName。
-      sectionName: ""
-      # 公共访问域名后缀；留空时使用平台 gateway.domain 或 ingress.domain。
-      domain: ""
-      # 合成 URL 的协议：https（TLS 监听器）或 http（明文监听器）。
-      scheme: https
-      # 外部端口；0 表示使用平台 gateway.port、ingress.port，最后按 443（http 为 80）。
-      publicHttpsPort: 0
-  # RBAC 采用"领域写 + 只读下游"的最小权限模型，严禁包含 secrets 或
-  # rbac.authorization.k8s.io。writeResources 与 writeAPIGroups 共同决定
-  # kp-apiserver 通过分权 SSA 实际写入的领域资源；readOnlyAPIGroups 仅授予
-  # get/list/watch，用于状态投影、槽位计算与诊断。
+  # RBAC 采用最小权限模型，严禁包含 secrets 或 rbac.authorization.k8s.io。
+  # writeAPIGroups 与 writeResources 仅在 api.k8sProxy.enabled=true 时授予透传写权限；
+  # 关闭透传时 kp-apiserver 降至只读（仅保留 fileservers 唤醒心跳 patch 与 pods/exec）。
   rbac:
     writeAPIGroups:
       - workspace.scclabs.dev
@@ -124,14 +95,18 @@ api:
       - datadock.scclabs.dev
       - devbox.scclabs.dev
       - sshgw.scclabs.dev
+      - fileserver.scclabs.dev
+      - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
+      - trainjob.scclabs.dev
+      - infer.scclabs.dev
+      - metering.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io
       - leaderworkerset.x-k8s.io
       - inference.networking.k8s.io
       - gateway.networking.k8s.io
-      - metering.scclabs.dev
       - apps
       - batch
   # 静态 API Key Secret 引用配置。
@@ -181,14 +156,6 @@ tolerations:
 # 1. 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
-  # 可通过 platform.config 在 Release 命名空间渲染 workspace-platform ConfigMap：
-  # platform:
-  #   config:
-  #     ingress:
-  #       className: nginx
-  #       domain: dev.example.com
-  #       port: 443
-  #     trashRetention: 24h
 
 # 2. 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
 devbox:
@@ -227,8 +194,5 @@ infersvc:
   enabled: true
 
 # 11. 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
-# Release 命名空间自动加入排除列表；ClusterDatasetPool 在安装后单独创建，
-# 例如以 namespaceSelector.matchExpressions
-# [{key: workspace.scclabs.dev/name, operator: Exists}] 投影到全部 Workspace 命名空间。
 datadock:
   enabled: true

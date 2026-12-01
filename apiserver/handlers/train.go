@@ -16,10 +16,8 @@ package handlers
 
 import (
 	"context"
-	"maps"
 	"net/http"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/api"
@@ -109,26 +107,12 @@ func (h *Handler) createTrainTask(w http.ResponseWriter, r *http.Request, p *ide
 		h.writeErr(w, err)
 		return
 	}
-	models, err := h.resolveModelMounts(r.Context(), ns, req.ModelMounts)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
+	_ = it // validated for early rejection; the operator resolves the flavor natively
 	defaultQueue := h.resolveDefaultQueue(r.Context(), ns)
-	coreObj, itObj, err := compiler.CompileTrainTask(ns, &req, it, pool, models, defaultQueue, api.SanitizeIdentity(p.QualifiedUser()))
+	coreObj, err := compiler.CompileTrainTask(ns, &req, pool, defaultQueue, api.SanitizeIdentity(p.QualifiedUser()))
 	if err != nil {
 		h.writeErr(w, api.BadRequest(err.Error(), ""))
 		return
-	}
-
-	// TrainTask compute fields are immutable within a runID, so include itSpec in
-	// the initial CreateOrReplay payload before claiming itSpec ownership via SSA.
-	initialObj := coreObj.DeepCopy()
-	if cSpec, ok, _ := unstructured.NestedMap(initialObj.Object, "spec"); ok {
-		if itSpec, ok, _ := unstructured.NestedMap(itObj.Object, "spec"); ok {
-			maps.Copy(cSpec, itSpec)
-			_ = unstructured.SetNestedMap(initialObj.Object, cSpec, "spec")
-		}
 	}
 
 	exec, err := h.ssaFor(r.Context(), p, ns)
@@ -136,21 +120,12 @@ func (h *Handler) createTrainTask(w http.ResponseWriter, r *http.Request, p *ide
 		h.writeErr(w, err)
 		return
 	}
-	createdCore, replayed, err := exec.CreateOrReplay(r.Context(), cache.GVRTrainTasks, ns, initialObj, wellknown.FieldManagerCore, idemKey, reqHash)
+	created, replayed, err := exec.CreateOrReplay(r.Context(), cache.GVRTrainTasks, ns, coreObj, wellknown.FieldManagerCore, idemKey, reqHash)
 	if err != nil {
 		h.writeErr(w, err)
 		return
 	}
-	if replayed {
-		h.writeCreatedOrReplay(w, true, compiler.ProjectTrainTaskView(createdCore))
-		return
-	}
-	applied, err := exec.ApplyInstanceType(r.Context(), cache.GVRTrainTasks, ns, itObj)
-	if err != nil {
-		h.writeErr(w, err)
-		return
-	}
-	h.writeCreatedOrReplay(w, false, compiler.ProjectTrainTaskView(applied))
+	h.writeCreatedOrReplay(w, replayed, compiler.ProjectTrainTaskView(created))
 }
 
 func (h *Handler) stopTrainTask(w http.ResponseWriter, r *http.Request, p *identity.Principal, ns, name string) {
@@ -244,22 +219,15 @@ func (h *Handler) createTrainTaskGroup(w http.ResponseWriter, r *http.Request, p
 		if vErr := h.validateActiveVolumes(r.Context(), ns, volNames, true, "", replicas); vErr != nil {
 			return nil, vErr
 		}
-		it, pool, iErr := h.resolveInstanceTypeAndPool(r.Context(), tr.InstanceType, tr.ResourcePool)
+		_, pool, iErr := h.resolveInstanceTypeAndPool(r.Context(), tr.InstanceType, tr.ResourcePool)
 		if iErr != nil {
 			return nil, iErr
 		}
-		models, mErr := h.resolveModelMounts(r.Context(), ns, tr.ModelMounts)
-		if mErr != nil {
-			return nil, mErr
-		}
-		coreSpec, itSpec, cErr := compiler.CompileTrainTaskSpec(tr, it, pool, models, defaultQueue)
+		coreSpec, cErr := compiler.CompileTrainTaskSpec(tr, pool, defaultQueue)
 		if cErr != nil {
 			return nil, cErr
 		}
-		merged := make(map[string]any, len(coreSpec)+len(itSpec))
-		maps.Copy(merged, coreSpec)
-		maps.Copy(merged, itSpec)
-		return merged, nil
+		return coreSpec, nil
 	}
 
 	grpObj, err := compiler.CompileTrainTaskGroup(ns, &req, resolveSpec, api.SanitizeIdentity(p.QualifiedUser()))

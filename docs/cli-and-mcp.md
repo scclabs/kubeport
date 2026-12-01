@@ -14,7 +14,7 @@ kpctl version
 kpctl capabilities
 kpctl types
 
-# 2. 选择存储类型并管理数据卷（自动同步 FileServer/default、STS WebDAV 传输与回收站）
+# 2. 选择存储类型并管理数据卷（按需确保 FileServer/default、STS WebDAV 传输与回收站）
 kpctl storageclass                                              # 可用存储类型、访问模式与默认类
 kpctl storageclass ceph-fs -n team-a                            # 单类详情（按 Workspace storagePools 过滤）
 kpctl volume create datasets --size 50Gi --storage-class ceph-fs
@@ -26,7 +26,7 @@ kpctl volume expand datasets --size 100Gi  # 需 StorageClass allowVolumeExpansi
 kpctl volume trash datasets          # 软删进入回收站
 kpctl volume restore datasets        # 从回收站恢复并重新挂载
 
-# 说明：RWO（ReadWriteOnce）卷默认不挂载 FileServer，仅 RWX 卷可 --expose true。
+# 说明：RWO（ReadWriteOnce）卷不会挂载到 FileServer，仅 RWX 卷可 --expose true；挂载集合由 fileserver 算子自动发现。
 
 # 3. 交互式 DevBox 开发机（支持 GPU->CPU 无残留降配与 SSH）
 #    默认读取本机 ~/.ssh/id_{ed25519,ecdsa,rsa}.pub，也可通过 --ssh-key 指定

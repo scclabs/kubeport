@@ -284,47 +284,20 @@ func IsTrashedPVC(pvc *unstructured.Unstructured) bool {
 	return labels[wellknown.LabelFileServerIgnore] == "true" && (ann[wellknown.AnnotationTrashedAt] != "" || ann[wellknown.AnnotationExpireAt] != "")
 }
 
-// DeriveManagedFileServer derives the declarative singleton FileServer/default
-// object for namespace ns from all active, exposed data PVCs.
-func DeriveManagedFileServer(ns string, pvcs []unstructured.Unstructured, authMode, idleTimeout string) *unstructured.Unstructured {
+// NewManagedFileServer builds the declarative singleton FileServer/default for
+// namespace ns.
+//
+// The object deliberately carries no spec.volumeMounts: the fileserver operator
+// auto-discovers exposed RWX claims from the namespace whenever both
+// spec.volumes and spec.volumeMounts are empty (thin-gateway D2=B). The gateway
+// no longer computes the mount set, so a namespace only needs the singleton to
+// exist for file sessions to be served.
+func NewManagedFileServer(ns, authMode, idleTimeout string) *unstructured.Unstructured {
 	if strings.TrimSpace(authMode) == "" {
 		authMode = "External"
 	}
-	mounts := make([]any, 0)
-	var mountedNames []string
-	for i := range pvcs {
-		pvc := &pvcs[i]
-		if pvc.GetDeletionTimestamp() != nil {
-			continue
-		}
-		if IsInternalOrSystemPVC(pvc) || IsTrashedPVC(pvc) {
-			continue
-		}
-		labels := pvc.GetLabels()
-		if labels[wellknown.LabelFileServerIgnore] == "true" || labels[wellknown.LabelDefaultFileServerExpose] == "false" {
-			continue
-		}
-		// ReadWriteOnce block devices cannot be shared by the namespace
-		// FileServer without pinning the volume to one node and deadlocking
-		// every other consumer with Multi-Attach errors. Skip them even when
-		// legacy labels still say expose=true.
-		if modes, ok, _ := unstructured.NestedStringSlice(pvc.Object, "spec", "accessModes"); ok && len(modes) > 0 && !slices.Contains(modes, "ReadWriteMany") {
-			continue
-		}
-		mountedNames = append(mountedNames, pvc.GetName())
-	}
-	sort.Strings(mountedNames)
-	for _, claim := range mountedNames {
-		mounts = append(mounts, map[string]any{
-			"name":      claim,
-			"claimName": claim,
-			"readOnly":  false,
-		})
-	}
-
 	spec := map[string]any{
-		"authMode":     authMode,
-		"volumeMounts": mounts,
+		"authMode": authMode,
 	}
 	if strings.TrimSpace(idleTimeout) != "" {
 		spec["idleTimeout"] = strings.TrimSpace(idleTimeout)

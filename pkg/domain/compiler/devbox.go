@@ -224,56 +224,50 @@ func CompileDevBox(
 }
 
 // CompileDevBoxResourcePatchObj creates the minimal SSA object owned by
-// kp-apiserver-instancetype so resizing cleanly prunes obsolete GPU/scheduler fields.
+// kp-apiserver-instancetype so a resize writes either a native flavor reference
+// or explicit resources, and the two shapes cleanly prune each other.
+//
+// The devbox operator resolves spec.instanceTypeRef natively (D2=B): the
+// flavor's cpu/memory/gpus/gpuModel/shmRatio win over spec.resources, and its
+// nodeSelector/tolerations merge with the spec values. Only the ResourcePool
+// contribution has no native CR reference, so it stays gateway-written.
 func CompileDevBoxResourcePatchObj(ns, name string, it *ParsedInstanceType, pool *ParsedResourcePool, rawRes *domainv1.ResourceSpec) *unstructured.Unstructured {
-	resMap := map[string]any{}
-	var nodeSelector map[string]string
-	var tolerations []map[string]any
+	spec := map[string]any{}
 
 	if it != nil {
-		resMap["cpu"] = fmt.Sprintf("%d", it.CPU)
-		resMap["memory"] = it.Memory
-		resMap["gpus"] = it.GPUs
-		if it.GPUs > 0 && it.GPUModel != "" {
-			resMap["gpuModel"] = it.GPUModel
-		}
-		if it.SharedMemory != "" {
-			// DevBox uses shmRatio; leave default if unspecified unless sharedMemory is numeric ratio.
-			resMap["shmRatio"] = "0.5"
-		}
-		nodeSelector, tolerations = MergeInstanceTypeScheduling(it, pool)
+		spec["instanceTypeRef"] = it.Name
 	} else if rawRes != nil {
+		resMap := map[string]any{"gpus": int64(rawRes.GPUs)}
 		if rawRes.CPU != "" {
 			resMap["cpu"] = rawRes.CPU
 		}
 		if rawRes.Memory != "" {
 			resMap["memory"] = rawRes.Memory
 		}
-		resMap["gpus"] = int64(rawRes.GPUs)
 		if rawRes.GPUs > 0 && rawRes.GPUModel != "" {
 			resMap["gpuModel"] = rawRes.GPUModel
 		}
 		if rawRes.ShmRatio != "" {
 			resMap["shmRatio"] = rawRes.ShmRatio
 		}
+		spec["resources"] = resMap
 	}
 
-	spec := map[string]any{
-		"resources": resMap,
-	}
-	if len(nodeSelector) > 0 {
-		nsAny := map[string]any{}
-		for k, v := range nodeSelector {
-			nsAny[k] = v
+	if nodeSel, tols := MergeInstanceTypeScheduling(nil, pool); len(nodeSel) > 0 || len(tols) > 0 {
+		if len(nodeSel) > 0 {
+			nsAny := make(map[string]any, len(nodeSel))
+			for k, v := range nodeSel {
+				nsAny[k] = v
+			}
+			spec["nodeSelector"] = nsAny
 		}
-		spec["nodeSelector"] = nsAny
-	}
-	if len(tolerations) > 0 {
-		tolAny := make([]any, 0, len(tolerations))
-		for _, t := range tolerations {
-			tolAny = append(tolAny, t)
+		if len(tols) > 0 {
+			tolAny := make([]any, 0, len(tols))
+			for _, t := range tols {
+				tolAny = append(tolAny, t)
+			}
+			spec["tolerations"] = tolAny
 		}
-		spec["tolerations"] = tolAny
 	}
 
 	labels := map[string]any{}

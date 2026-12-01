@@ -26,32 +26,28 @@ import (
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
-// InferenceBundle holds split-fieldManager primary InferenceService SSA objects
-// plus desired companion MaaS CRs projected from a single request.
+// InferenceBundle holds the split-fieldManager SSA objects for one
+// InferenceService.
+//
+// Routing, rate limiting and LoRA adapters are native InferenceService spec
+// fields, so the bundle carries no companion CRs.
 type InferenceBundle struct {
 	Core         *unstructured.Unstructured
 	InstanceType *unstructured.Unstructured
-	ModelRoute   *unstructured.Unstructured
-	RateLimit    *unstructured.Unstructured
-	LoRAs        []*unstructured.Unstructured
 }
 
-type inferenceCompanionSnapshot struct {
-	Route        *domainv1.InferenceRouteSpec     `json:"route,omitempty"`
-	RateLimit    *domainv1.InferenceRateLimitSpec `json:"rateLimit,omitempty"`
-	LoRAAdapters []domainv1.InferenceLoRASpec     `json:"loraAdapters,omitempty"`
-}
-
-// CompileInferenceBundle compiles a 5-in-1 InferenceService + ModelRoute +
-// TokenRateLimitPolicy + LoRABindings bundle.
+// CompileInferenceBundle compiles an InferenceCreateRequest into the core
+// InferenceService object plus the minimal instance-type object.
+//
+// The infer operator resolves spec.instanceTypeRef natively (D2=B): the flavor
+// seeds topology.resourcesPerWorker and contributes scheduling, so the gateway
+// passes the reference name instead of expanding it.
 func CompileInferenceBundle(
 	ns string,
 	req *domainv1.InferenceCreateRequest,
-	it *ParsedInstanceType,
 	pool *ParsedResourcePool,
 	modelMounts []ResolvedModelMount,
-	queueName, actor, parentUID string,
-	parentGen int64,
+	queueName, actor string,
 ) (*InferenceBundle, error) {
 	if req == nil || strings.TrimSpace(req.Name) == "" {
 		return nil, fmt.Errorf("inference service name is required")
@@ -171,10 +167,77 @@ func CompileInferenceBundle(
 		coreSpec["autoscaling"] = as
 	}
 	if len(req.LoRAAdapters) > 0 {
+		loras := make([]any, 0, len(req.LoRAAdapters))
+		for _, la := range req.LoRAAdapters {
+			artifact := strings.TrimSpace(la.ArtifactName)
+			exposed := strings.TrimSpace(la.ExposedModelName)
+			if artifact == "" {
+				return nil, fmt.Errorf("loraAdapters[].artifactName is required")
+			}
+			if exposed == "" {
+				return nil, fmt.Errorf("loraAdapters[].exposedModelName is required")
+			}
+			item := map[string]any{
+				"artifactName":     artifact,
+				"exposedModelName": exposed,
+			}
+			if v := strings.TrimSpace(la.Name); v != "" {
+				item["name"] = v
+			}
+			if v := strings.TrimSpace(la.ArtifactNamespace); v != "" {
+				item["artifactNamespace"] = v
+			}
+			loras = append(loras, item)
+		}
+		coreSpec["loras"] = loras
 		coreSpec["multiLoRA"] = map[string]any{"enabled": true}
 	}
 
-	// Build InstanceType / Topology section (split fieldManager).
+	// Routing and rate limiting are native spec fields; the infer operator
+	// projects the ModelRoute and TokenRateLimitPolicy itself.
+	if r := req.Route; r != nil {
+		routing := map[string]any{"enabled": r.Enabled}
+		if v := strings.TrimSpace(r.ModelName); v != "" {
+			routing["modelName"] = v
+		}
+		if v := strings.TrimSpace(r.Visibility); v != "" {
+			routing["visibility"] = v
+		}
+		if v := strings.TrimSpace(r.GatewayName); v != "" {
+			gwRef := map[string]any{"name": v}
+			if gwNS := strings.TrimSpace(r.GatewayNamespace); gwNS != "" {
+				gwRef["namespace"] = gwNS
+			}
+			routing["gatewayRef"] = gwRef
+		}
+		coreSpec["routing"] = routing
+	}
+	if rl := req.RateLimit; rl != nil {
+		limit := map[string]any{"enabled": rl.Enabled}
+		if v := strings.TrimSpace(rl.DefaultTier); v != "" {
+			limit["defaultTier"] = v
+		}
+		if rl.RequestsPerMinute > 0 {
+			limit["requestsPerMinute"] = int64(rl.RequestsPerMinute)
+		}
+		if rl.TokensPerMinute > 0 {
+			limit["tokensPerMinute"] = int64(rl.TokensPerMinute)
+		}
+		if rl.MaxConcurrentStreams > 0 {
+			limit["maxConcurrentStreams"] = int64(rl.MaxConcurrentStreams)
+		}
+		if rl.MaxOutputTokensPerRequest > 0 {
+			limit["maxOutputTokensPerRequest"] = int64(rl.MaxOutputTokensPerRequest)
+		}
+		if rl.Enabled && len(limit) == 1 {
+			// An enabled limiter with no explicit ceilings keeps the historical
+			// 60 requests/minute default rather than leaving it unbounded.
+			limit["requestsPerMinute"] = int64(60)
+		}
+		coreSpec["rateLimit"] = limit
+	}
+
+	// Build the InstanceType / Topology section (split fieldManager).
 	replicas := int64(1)
 	if req.Replicas != nil {
 		replicas = int64(*req.Replicas)
@@ -198,28 +261,17 @@ func CompileInferenceBundle(
 		"tensorParallelSize":   int64(tp),
 		"pipelineParallelSize": int64(pp),
 	}
-	rpw := map[string]any{}
-	if it != nil {
-		rpw["cpu"] = fmt.Sprintf("%d", it.CPU)
-		rpw["memory"] = it.Memory
-		rpw["gpus"] = it.GPUs
-		if it.GPUModel != "" {
-			rpw["gpuModel"] = it.GPUModel
-		}
-		if it.RDMA {
-			rpw["rdmaHCA"] = int64(1)
-		}
-		if it.SharedMemory != "" {
-			rpw["shmRatio"] = it.SharedMemory
-		}
+	itSpec := map[string]any{"topology": topo}
+	if itName := strings.TrimSpace(req.InstanceType); itName != "" {
+		itSpec["instanceTypeRef"] = itName
 	} else if req.Resources != nil {
+		rpw := map[string]any{"gpus": int64(req.Resources.GPUs)}
 		if req.Resources.CPU != "" {
 			rpw["cpu"] = req.Resources.CPU
 		}
 		if req.Resources.Memory != "" {
 			rpw["memory"] = req.Resources.Memory
 		}
-		rpw["gpus"] = int64(req.Resources.GPUs)
 		if req.Resources.GPUModel != "" {
 			rpw["gpuModel"] = req.Resources.GPUModel
 		}
@@ -229,23 +281,12 @@ func CompileInferenceBundle(
 		if req.Resources.ShmRatio != "" {
 			rpw["shmRatio"] = req.Resources.ShmRatio
 		}
-	}
-	if len(rpw) > 0 {
 		topo["resourcesPerWorker"] = rpw
 	}
 
-	itSpec := map[string]any{"topology": topo}
-	if it != nil && it.Name != "" {
-		itSpec["instanceType"] = it.Name
-	} else if req.InstanceType != "" {
-		itSpec["instanceType"] = req.InstanceType
-	}
-
 	labels := map[string]any{wellknown.LabelManagedBy: wellknown.ManagedByValue}
-	if it != nil && it.Name != "" {
-		labels[wellknown.LabelInstanceType] = it.Name
-	} else if req.InstanceType != "" {
-		labels[wellknown.LabelInstanceType] = req.InstanceType
+	if itName := strings.TrimSpace(req.InstanceType); itName != "" {
+		labels[wellknown.LabelInstanceType] = itName
 	}
 	if pool != nil && pool.Name != "" {
 		labels[wellknown.LabelResourcePool] = pool.Name
@@ -289,234 +330,7 @@ func CompileInferenceBundle(
 		Core:         coreObj,
 		InstanceType: itObj,
 	}
-	populateInferenceCompanions(bundle, ns, name, parentUID, parentGen, req.Route, req.RateLimit, req.LoRAAdapters)
 	return bundle, nil
-}
-
-// CompileInferenceCompanionsFromSnapshot reconstructs companion resources from
-// the persisted AnnotationSpecSnapshot on an existing InferenceService.
-func CompileInferenceCompanionsFromSnapshot(svc *unstructured.Unstructured) (*InferenceBundle, error) {
-	if svc == nil {
-		return &InferenceBundle{}, nil
-	}
-	raw := svc.GetAnnotations()[wellknown.AnnotationSpecSnapshot]
-	if strings.TrimSpace(raw) == "" {
-		return &InferenceBundle{}, nil
-	}
-	var snap inferenceCompanionSnapshot
-	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return nil, fmt.Errorf("invalid inference companion snapshot: %w", err)
-	}
-	bundle := &InferenceBundle{}
-	populateInferenceCompanions(bundle, svc.GetNamespace(), svc.GetName(), string(svc.GetUID()), svc.GetGeneration(), snap.Route, snap.RateLimit, snap.LoRAAdapters)
-	return bundle, nil
-}
-
-func populateInferenceCompanions(
-	bundle *InferenceBundle,
-	ns, svcName, parentUID string,
-	parentGen int64,
-	routeSpec *domainv1.InferenceRouteSpec,
-	rateSpec *domainv1.InferenceRateLimitSpec,
-	loras []domainv1.InferenceLoRASpec,
-) {
-	companionMeta := func(name string) map[string]any {
-		return map[string]any{
-			"name":      name,
-			"namespace": ns,
-			"labels": map[string]any{
-				wellknown.LabelManagedBy:  wellknown.ManagedByValue,
-				wellknown.LabelParentKind: "InferenceService",
-				wellknown.LabelParentName: svcName,
-			},
-			"annotations": map[string]any{
-				wellknown.AnnotationParentGen: fmt.Sprintf("%d", parentGen),
-			},
-		}
-	}
-	applyOwnerRef := func(obj *unstructured.Unstructured) {
-		if parentUID == "" {
-			return
-		}
-		var refs []any
-		refs = append(refs, map[string]any{
-			"apiVersion":         "infer.scclabs.dev/v1alpha1",
-			"kind":               "InferenceService",
-			"name":               svcName,
-			"uid":                parentUID,
-			"controller":         false,
-			"blockOwnerDeletion": false,
-		})
-		_ = unstructured.SetNestedSlice(obj.Object, refs, "metadata", "ownerReferences")
-	}
-
-	if routeSpec != nil && routeSpec.Enabled {
-		modelName := strings.TrimSpace(routeSpec.ModelName)
-		if modelName == "" {
-			modelName = svcName
-		}
-		spec := map[string]any{
-			"modelName": modelName,
-			"backends": []any{
-				map[string]any{
-					"serviceRef": map[string]any{"name": svcName, "namespace": ns},
-					"weight":     int64(100),
-				},
-			},
-		}
-		if routeSpec.Visibility != "" {
-			spec["visibility"] = routeSpec.Visibility
-		}
-		if routeSpec.GatewayName != "" {
-			gwRef := map[string]any{"name": routeSpec.GatewayName}
-			if routeSpec.GatewayNamespace != "" {
-				gwRef["namespace"] = routeSpec.GatewayNamespace
-			}
-			spec["gatewayRef"] = gwRef
-		}
-		routeObj := &unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "infer.scclabs.dev/v1alpha1",
-				"kind":       "ModelRoute",
-				"metadata":   companionMeta(svcName),
-				"spec":       spec,
-			},
-		}
-		applyOwnerRef(routeObj)
-		bundle.ModelRoute = routeObj
-	}
-
-	if rateSpec != nil && rateSpec.Enabled {
-		tierName := strings.TrimSpace(rateSpec.DefaultTier)
-		if tierName == "" {
-			tierName = "default"
-		}
-		limits := map[string]any{}
-		if rateSpec.RequestsPerMinute > 0 {
-			limits["requestsPerMinute"] = int64(rateSpec.RequestsPerMinute)
-		}
-		if rateSpec.TokensPerMinute > 0 {
-			limits["tokensPerMinute"] = int64(rateSpec.TokensPerMinute)
-		}
-		if rateSpec.MaxConcurrentStreams > 0 {
-			limits["maxConcurrentStreams"] = int64(rateSpec.MaxConcurrentStreams)
-		}
-		if rateSpec.MaxOutputTokensPerRequest > 0 {
-			limits["maxOutputTokensPerRequest"] = int64(rateSpec.MaxOutputTokensPerRequest)
-		}
-		if len(limits) == 0 {
-			limits["requestsPerMinute"] = int64(60)
-		}
-		gwName := "default"
-		gwNS := ns
-		if routeSpec != nil && routeSpec.GatewayName != "" {
-			gwName = routeSpec.GatewayName
-			if routeSpec.GatewayNamespace != "" {
-				gwNS = routeSpec.GatewayNamespace
-			}
-		}
-		limitObj := &unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "infer.scclabs.dev/v1alpha1",
-				"kind":       "TokenRateLimitPolicy",
-				"metadata":   companionMeta(svcName + "-ratelimit"),
-				"spec": map[string]any{
-					"defaultTier":      tierName,
-					"targetGatewayRef": map[string]any{"name": gwName, "namespace": gwNS},
-					"tiers": []any{
-						map[string]any{
-							"name":          tierName,
-							"limitsPerUser": limits,
-						},
-					},
-				},
-			},
-		}
-		applyOwnerRef(limitObj)
-		bundle.RateLimit = limitObj
-	}
-
-	for _, la := range loras {
-		key := strings.TrimSpace(la.Name)
-		if key == "" {
-			key = strings.TrimSpace(la.ExposedModelName)
-		}
-		if key == "" {
-			key = la.ArtifactName
-		}
-		loraName := wellknown.SanitizeName(svcName + "-lora-" + key)
-		artRef := map[string]any{"name": la.ArtifactName}
-		if la.ArtifactNamespace != "" {
-			artRef["namespace"] = la.ArtifactNamespace
-		} else {
-			artRef["namespace"] = ns
-		}
-		loraObj := &unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "infer.scclabs.dev/v1alpha1",
-				"kind":       "LoRABinding",
-				"metadata":   companionMeta(loraName),
-				"spec": map[string]any{
-					"exposedModelName":     la.ExposedModelName,
-					"adapterArtifactRef":   artRef,
-					"targetBaseServiceRef": map[string]any{"name": svcName, "namespace": ns},
-				},
-			},
-		}
-		applyOwnerRef(loraObj)
-		bundle.LoRAs = append(bundle.LoRAs, loraObj)
-	}
-}
-
-// ComputeStaleInferenceCompanions returns the names of gateway-projected
-// ModelRoute, TokenRateLimitPolicy, and LoRABinding companions owned by svcName
-// that are no longer desired after an update.
-func ComputeStaleInferenceCompanions(
-	svcName string,
-	desired *InferenceBundle,
-	existingRoutes, existingLimits, existingLoRAs []unstructured.Unstructured,
-) (staleRoutes, staleLimits, staleLoRAs []string) {
-	isCompanion := func(u *unstructured.Unstructured) bool {
-		lbl := u.GetLabels()
-		return lbl[wellknown.LabelManagedBy] == wellknown.ManagedByValue &&
-			lbl[wellknown.LabelParentKind] == "InferenceService" &&
-			lbl[wellknown.LabelParentName] == svcName
-	}
-	wantRoute := ""
-	if desired != nil && desired.ModelRoute != nil {
-		wantRoute = desired.ModelRoute.GetName()
-	}
-	for i := range existingRoutes {
-		r := &existingRoutes[i]
-		if isCompanion(r) && r.GetName() != wantRoute {
-			staleRoutes = append(staleRoutes, r.GetName())
-		}
-	}
-
-	wantLimit := ""
-	if desired != nil && desired.RateLimit != nil {
-		wantLimit = desired.RateLimit.GetName()
-	}
-	for i := range existingLimits {
-		l := &existingLimits[i]
-		if isCompanion(l) && l.GetName() != wantLimit {
-			staleLimits = append(staleLimits, l.GetName())
-		}
-	}
-
-	wantLoRAs := map[string]bool{}
-	if desired != nil {
-		for _, lo := range desired.LoRAs {
-			wantLoRAs[lo.GetName()] = true
-		}
-	}
-	for i := range existingLoRAs {
-		lo := &existingLoRAs[i]
-		if isCompanion(lo) && !wantLoRAs[lo.GetName()] {
-			staleLoRAs = append(staleLoRAs, lo.GetName())
-		}
-	}
-	return staleRoutes, staleLimits, staleLoRAs
 }
 
 // CompileInferenceRollout builds an InferenceService rollout patch and optional
@@ -641,7 +455,9 @@ func HydrateInferenceRequest(existing *unstructured.Unstructured) domainv1.Infer
 	if v, ok, _ := unstructured.NestedString(obj, "spec", "queueName"); ok {
 		req.QueueName = v
 	}
-	if v, ok, _ := unstructured.NestedString(obj, "spec", "instanceType"); ok {
+	if v, ok, _ := unstructured.NestedString(obj, "spec", "instanceTypeRef"); ok && v != "" {
+		req.InstanceType = v
+	} else if v, ok, _ := unstructured.NestedString(obj, "spec", "instanceType"); ok {
 		req.InstanceType = v
 	} else if v := existing.GetLabels()[wellknown.LabelInstanceType]; v != "" {
 		req.InstanceType = v
@@ -741,6 +557,43 @@ func HydrateInferenceRequest(existing *unstructured.Unstructured) domainv1.Infer
 	if external := wellknown.ExtractExternalLabels(existing.GetAnnotations()); len(external) > 0 {
 		req.ExternalLabels = external
 	}
+
+	// Routing, rate limiting and LoRA adapters live on the service's own spec
+	// now, so a direct edit (kubectl apply) is authoritative over the snapshot.
+	if routing, ok, _ := unstructured.NestedMap(obj, "spec", "routing"); ok {
+		route := &domainv1.InferenceRouteSpec{}
+		route.Enabled, _, _ = unstructured.NestedBool(routing, "enabled")
+		route.ModelName, _, _ = unstructured.NestedString(routing, "modelName")
+		route.Visibility, _, _ = unstructured.NestedString(routing, "visibility")
+		route.GatewayName, _, _ = unstructured.NestedString(routing, "gatewayRef", "name")
+		route.GatewayNamespace, _, _ = unstructured.NestedString(routing, "gatewayRef", "namespace")
+		req.Route = route
+	}
+	if limitMap, ok, _ := unstructured.NestedMap(obj, "spec", "rateLimit"); ok {
+		limit := &domainv1.InferenceRateLimitSpec{}
+		limit.Enabled, _, _ = unstructured.NestedBool(limitMap, "enabled")
+		limit.DefaultTier, _, _ = unstructured.NestedString(limitMap, "defaultTier")
+		limit.RequestsPerMinute = inferenceNumeric(limitMap["requestsPerMinute"])
+		limit.TokensPerMinute = inferenceNumeric(limitMap["tokensPerMinute"])
+		limit.MaxConcurrentStreams = inferenceNumeric(limitMap["maxConcurrentStreams"])
+		limit.MaxOutputTokensPerRequest = inferenceNumeric(limitMap["maxOutputTokensPerRequest"])
+		req.RateLimit = limit
+	}
+	if rawLoRAs, ok, _ := unstructured.NestedSlice(obj, "spec", "loras"); ok {
+		req.LoRAAdapters = nil
+		for _, raw := range rawLoRAs {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			la := domainv1.InferenceLoRASpec{}
+			la.Name, _, _ = unstructured.NestedString(item, "name")
+			la.ArtifactName, _, _ = unstructured.NestedString(item, "artifactName")
+			la.ArtifactNamespace, _, _ = unstructured.NestedString(item, "artifactNamespace")
+			la.ExposedModelName, _, _ = unstructured.NestedString(item, "exposedModelName")
+			req.LoRAAdapters = append(req.LoRAAdapters, la)
+		}
+	}
 	return req
 }
 
@@ -759,18 +612,20 @@ func inferenceNumeric(v any) int {
 	}
 }
 
-// ProjectInferenceView aggregates InferenceService status and companion route,
-// rate-limit, and LoRA resources into a single InferenceView DTO.
+// ProjectInferenceView aggregates InferenceService status with the native
+// routing, rate-limit and LoRA spec fields into a single InferenceView DTO.
 func ProjectInferenceView(
-	svc, route, limit *unstructured.Unstructured,
-	loras []unstructured.Unstructured,
+	svc *unstructured.Unstructured,
 	ingressDomain string,
 	ingressPort int,
 ) domainv1.InferenceView {
 	displayName, _, _ := unstructured.NestedString(svc.Object, "spec", "displayName")
 	engineType, _, _ := unstructured.NestedString(svc.Object, "spec", "engine", "type")
 	image, _, _ := unstructured.NestedString(svc.Object, "spec", "engine", "image")
-	itName, _, _ := unstructured.NestedString(svc.Object, "spec", "instanceType")
+	itName, _, _ := unstructured.NestedString(svc.Object, "spec", "instanceTypeRef")
+	if itName == "" {
+		itName, _, _ = unstructured.NestedString(svc.Object, "spec", "instanceType")
+	}
 	if itName == "" {
 		itName = svc.GetLabels()[wellknown.LabelInstanceType]
 	}
@@ -787,19 +642,20 @@ func ProjectInferenceView(
 
 	var routeView *domainv1.InferenceRouteSpec
 	accessURL := ""
-	if route != nil {
-		mName, _, _ := unstructured.NestedString(route.Object, "spec", "modelName")
-		vis, _, _ := unstructured.NestedString(route.Object, "spec", "visibility")
-		gwName, _, _ := unstructured.NestedString(route.Object, "spec", "gatewayRef", "name")
-		gwNS, _, _ := unstructured.NestedString(route.Object, "spec", "gatewayRef", "namespace")
+	if routing, ok, _ := unstructured.NestedMap(svc.Object, "spec", "routing"); ok {
+		enabled, _, _ := unstructured.NestedBool(routing, "enabled")
+		mName, _, _ := unstructured.NestedString(routing, "modelName")
+		vis, _, _ := unstructured.NestedString(routing, "visibility")
+		gwName, _, _ := unstructured.NestedString(routing, "gatewayRef", "name")
+		gwNS, _, _ := unstructured.NestedString(routing, "gatewayRef", "namespace")
 		routeView = &domainv1.InferenceRouteSpec{
-			Enabled:          true,
+			Enabled:          enabled,
 			ModelName:        mName,
 			Visibility:       vis,
 			GatewayName:      gwName,
 			GatewayNamespace: gwNS,
 		}
-		if ingressDomain != "" {
+		if enabled && ingressDomain != "" {
 			host := fmt.Sprintf("%s-%s.%s", svc.GetName(), svc.GetNamespace(), ingressDomain)
 			if ingressPort > 0 && ingressPort != 443 {
 				accessURL = fmt.Sprintf("https://%s:%d/v1", host, ingressPort)
@@ -810,39 +666,33 @@ func ProjectInferenceView(
 	}
 
 	var limitView *domainv1.InferenceRateLimitSpec
-	if limit != nil {
-		tier, _, _ := unstructured.NestedString(limit.Object, "spec", "defaultTier")
-		tiers, _, _ := unstructured.NestedSlice(limit.Object, "spec", "tiers")
-		limitView = &domainv1.InferenceRateLimitSpec{Enabled: true, DefaultTier: tier}
-		for _, rt := range tiers {
-			tm, ok := rt.(map[string]any)
-			if !ok {
-				continue
-			}
-			rpm, _, _ := unstructured.NestedInt64(tm, "limitsPerUser", "requestsPerMinute")
-			tpm, _, _ := unstructured.NestedInt64(tm, "limitsPerUser", "tokensPerMinute")
-			streams, _, _ := unstructured.NestedInt64(tm, "limitsPerUser", "maxConcurrentStreams")
-			maxOut, _, _ := unstructured.NestedInt64(tm, "limitsPerUser", "maxOutputTokensPerRequest")
-			limitView.RequestsPerMinute = int(rpm)
-			limitView.TokensPerMinute = int(tpm)
-			limitView.MaxConcurrentStreams = int(streams)
-			limitView.MaxOutputTokensPerRequest = int(maxOut)
-			break
+	if limitMap, ok, _ := unstructured.NestedMap(svc.Object, "spec", "rateLimit"); ok {
+		enabled, _, _ := unstructured.NestedBool(limitMap, "enabled")
+		tier, _, _ := unstructured.NestedString(limitMap, "defaultTier")
+		limitView = &domainv1.InferenceRateLimitSpec{
+			Enabled:                   enabled,
+			DefaultTier:               tier,
+			RequestsPerMinute:         inferenceNumeric(limitMap["requestsPerMinute"]),
+			TokensPerMinute:           inferenceNumeric(limitMap["tokensPerMinute"]),
+			MaxConcurrentStreams:      inferenceNumeric(limitMap["maxConcurrentStreams"]),
+			MaxOutputTokensPerRequest: inferenceNumeric(limitMap["maxOutputTokensPerRequest"]),
 		}
 	}
 
 	var loraViews []domainv1.InferenceLoRASpec
-	for i := range loras {
-		lo := &loras[i]
-		artName, _, _ := unstructured.NestedString(lo.Object, "spec", "adapterArtifactRef", "name")
-		artNS, _, _ := unstructured.NestedString(lo.Object, "spec", "adapterArtifactRef", "namespace")
-		expName, _, _ := unstructured.NestedString(lo.Object, "spec", "exposedModelName")
-		loraViews = append(loraViews, domainv1.InferenceLoRASpec{
-			Name:              lo.GetName(),
-			ArtifactName:      artName,
-			ArtifactNamespace: artNS,
-			ExposedModelName:  expName,
-		})
+	if rawLoRAs, ok, _ := unstructured.NestedSlice(svc.Object, "spec", "loras"); ok {
+		for _, raw := range rawLoRAs {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			la := domainv1.InferenceLoRASpec{}
+			la.Name, _, _ = unstructured.NestedString(item, "name")
+			la.ArtifactName, _, _ = unstructured.NestedString(item, "artifactName")
+			la.ArtifactNamespace, _, _ = unstructured.NestedString(item, "artifactNamespace")
+			la.ExposedModelName, _, _ = unstructured.NestedString(item, "exposedModelName")
+			loraViews = append(loraViews, la)
+		}
 	}
 
 	var createdAt string

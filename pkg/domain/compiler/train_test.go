@@ -32,7 +32,7 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 		RDMA:     true,
 	}
 
-	coreObj, itObj, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
+	coreObj, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
 		Name:         "sft-1",
 		Runtime:      "torch-distributed",
 		Image:        "pytorch:25.08",
@@ -42,30 +42,81 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 		Volumes:      []domainv1.VolumeMountSpec{{Name: "datasets", MountPath: "/data"}},
 		ModelMounts:  []domainv1.ModelMountSpec{{ModelCache: "qwen", MountPath: "/models/qwen"}},
 		Env:          []domainv1.EnvVarSpec{{Name: "LR", Value: "1e-4"}},
-	}, it, nil, []ResolvedModelMount{{
-		ModelCache: "qwen",
-		MountPath:  "/models/qwen",
-		ClaimName:  "cas-pvc",
-		SubPath:    "qwen/v1",
-	}}, "team-a-lq", "alice")
+	}, nil, "team-a-lq", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, hasRuntimeSpec, _ := unstructured.NestedString(coreObj.Object, "spec", "runtime"); hasRuntimeSpec {
 		t.Fatal("must not write unknown spec.runtime on TrainTask")
 	}
-	if gpus, _, _ := unstructured.NestedInt64(itObj.Object, "spec", "resources", "gpusPerWorker"); gpus != 1 {
-		t.Fatalf("gpusPerWorker = %d, want 1", gpus)
+
+	// D2=B: the flavor is passed through by name and never expanded.
+	ref, _, _ := unstructured.NestedString(coreObj.Object, "spec", "instanceTypeRef")
+	if ref != it.Name {
+		t.Fatalf("spec.instanceTypeRef = %q, want %q", ref, it.Name)
+	}
+	if _, found, _ := unstructured.NestedMap(coreObj.Object, "spec", "resources"); found {
+		t.Fatal("must not expand the flavor into spec.resources")
+	}
+	if _, found, _ := unstructured.NestedString(coreObj.Object, "spec", "instanceType"); found {
+		t.Fatal("must not write the legacy spec.instanceType")
 	}
 
-	// Webhook parity: reserved env and duplicate mountPath rejected.
-	if _, _, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
+	// D2=B: modelMounts pass through as ModelCache references, not claims.
+	mm, _, _ := unstructured.NestedSlice(coreObj.Object, "spec", "modelMounts")
+	if len(mm) != 1 {
+		t.Fatalf("modelMounts = %v, want one entry", mm)
+	}
+	entry, ok := mm[0].(map[string]any)
+	if !ok {
+		t.Fatalf("modelMounts[0] = %T, want map", mm[0])
+	}
+	if entry["modelCache"] != "qwen" || entry["mountPath"] != "/models/qwen" {
+		t.Fatalf("modelMounts[0] = %v", entry)
+	}
+	if _, found := entry["claimName"]; found {
+		t.Fatal("must not resolve ModelCache to a claim")
+	}
+
+	// Webhook parity: reserved env rejected.
+	if _, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
 		Name:    "bad-env",
 		Image:   "pytorch:25.08",
 		Command: []string{"echo"},
 		Env:     []domainv1.EnvVarSpec{{Name: "MASTER_ADDR", Value: "1.2.3.4"}},
-	}, nil, nil, nil, "", "alice"); err == nil {
+	}, nil, "", "alice"); err == nil {
 		t.Fatal("expected error for reserved MASTER_ADDR")
+	}
+
+	// modelMounts validation surfaces as a 400-worthy compiler error.
+	for _, tc := range []struct {
+		name  string
+		mount domainv1.ModelMountSpec
+	}{
+		{"missing cache", domainv1.ModelMountSpec{MountPath: "/models/x"}},
+		{"relative path", domainv1.ModelMountSpec{ModelCache: "qwen", MountPath: "models/x"}},
+		{"root path", domainv1.ModelMountSpec{ModelCache: "qwen", MountPath: "/"}},
+		{"dotdot path", domainv1.ModelMountSpec{ModelCache: "qwen", MountPath: "/models/../x"}},
+	} {
+		if _, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
+			Name:        tc.name,
+			Image:       "pytorch:25.08",
+			Command:     []string{"echo"},
+			ModelMounts: []domainv1.ModelMountSpec{tc.mount},
+		}, nil, "", "alice"); err == nil {
+			t.Fatalf("%s: expected validation error", tc.name)
+		}
+	}
+	if _, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
+		Name:    "dup-path",
+		Image:   "pytorch:25.08",
+		Command: []string{"echo"},
+		ModelMounts: []domainv1.ModelMountSpec{
+			{ModelCache: "a", MountPath: "/models/x"},
+			{ModelCache: "b", MountPath: "/models/x"},
+		},
+	}, nil, "", "alice"); err == nil {
+		t.Fatal("expected duplicate modelMounts mountPath rejection")
 	}
 
 	bench, err := CompileBenchmarkSuite("team-a", &domainv1.BenchmarkCreateRequest{
@@ -80,6 +131,10 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 	if len(wc) != 1 || wc[0] != int64(2) {
 		t.Fatalf("unexpected workerCounts: %v", wc)
 	}
+	// BenchmarkSuite has no native instanceTypeRef and keeps gateway expansion.
+	if expanded, _, _ := unstructured.NestedString(bench.Object, "spec", "instanceType"); expanded != it.Name {
+		t.Fatalf("benchmark spec.instanceType = %q, want %q", expanded, it.Name)
+	}
 
 	grp, err := CompileTrainTaskGroup("team-a", &domainv1.TrainTaskGroupCreateRequest{
 		Name: "sweep-lr",
@@ -93,13 +148,65 @@ func TestCompileTrainTaskGroupAndBenchmark(t *testing.T) {
 			Values:   map[string][]string{"LR": {"1e-4", "3e-4"}},
 		},
 	}, func(r *domainv1.TrainTaskCreateRequest) (map[string]any, error) {
-		cs, _, cErr := CompileTrainTaskSpec(r, it, nil, nil, "team-a-lq")
-		return cs, cErr
+		return CompileTrainTaskSpec(r, nil, "team-a-lq")
 	}, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if grp.GetKind() != "TrainTaskGroup" {
 		t.Fatalf("kind = %q", grp.GetKind())
+	}
+}
+
+func TestProjectTrainTaskViewInstanceTypePrecedence(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "trainjob.scclabs.dev/v1alpha1",
+		"kind":       "TrainTask",
+		"metadata": map[string]any{
+			"name":      "sft-1",
+			"namespace": "team-a",
+			"labels":    map[string]any{"kubeport.scclabs.dev/instance-type": "label-flavor"},
+		},
+		"spec": map[string]any{
+			"instanceTypeRef": "ref-flavor",
+			"instanceType":    "legacy-flavor",
+		},
+	}}
+	if got := ProjectTrainTaskView(obj).InstanceType; got != "ref-flavor" {
+		t.Fatalf("InstanceType = %q, want ref-flavor", got)
+	}
+	delete(obj.Object["spec"].(map[string]any), "instanceTypeRef")
+	if got := ProjectTrainTaskView(obj).InstanceType; got != "legacy-flavor" {
+		t.Fatalf("InstanceType = %q, want legacy-flavor", got)
+	}
+}
+
+func TestCompileTrainTaskExplicitResources(t *testing.T) {
+	obj, err := CompileTrainTask("team-a", &domainv1.TrainTaskCreateRequest{
+		Name:    "explicit",
+		Image:   "pytorch:25.08",
+		Command: []string{"python", "train.py"},
+		Workers: 2,
+		Resources: &domainv1.ResourceSpec{
+			CPU:    "8",
+			Memory: "32Gi",
+			RDMA:   true,
+		},
+	}, nil, "", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedString(obj.Object, "spec", "instanceTypeRef"); found {
+		t.Fatal("explicit resources must not carry instanceTypeRef")
+	}
+	res, _, _ := unstructured.NestedMap(obj.Object, "spec", "resources")
+	if res["cpu"] != "8" || res["memory"] != "32Gi" {
+		t.Fatalf("resources = %v", res)
+	}
+	if gpus, _, _ := unstructured.NestedInt64(obj.Object, "spec", "resources", "gpusPerWorker"); gpus != 0 {
+		t.Fatalf("gpusPerWorker = %d, want 0", gpus)
+	}
+	if rdma, _, _ := unstructured.NestedBool(obj.Object, "spec", "rdma"); !rdma {
+		t.Fatal("rdma = false, want true")
 	}
 }

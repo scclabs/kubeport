@@ -25,10 +25,13 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	}
 
 	paths["/v1/instancetypes"] = map[string]any{
-		"get": operation("InstanceTypes", "List all InstanceTypes", nil, map[string]any{"200": jsonResponse("InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
+		"get": operation("InstanceTypes", "List all InstanceTypes",
+			[]any{boolQueryParam("raw", "when true (cluster-admin only), return native InstanceTypeList CR instead of InstanceTypeView")},
+			map[string]any{"200": jsonResponse("InstanceTypes.", listSchemaRef("InstanceTypeView"))}),
 	}
 	paths["/v1/instancetypes/{name}"] = map[string]any{
-		"get": operation("InstanceTypes", "Get one InstanceType with real-time slot count", []any{nameParam()},
+		"get": operation("InstanceTypes", "Get one InstanceType with real-time slot count",
+			[]any{nameParam(), boolQueryParam("raw", "when true (cluster-admin only), return native InstanceType CR instead of InstanceTypeView")},
 			map[string]any{"200": jsonResponse("InstanceType.", schemaRef("InstanceTypeView"))}),
 	}
 	paths["/v1/namespaces/{namespace}/instancetypes"] = map[string]any{

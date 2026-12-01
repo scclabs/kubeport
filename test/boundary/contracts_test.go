@@ -304,3 +304,49 @@ func TestOpenAPICoversAllPinnedCRDsAndMatchesProxyRules(t *testing.T) {
 		}
 	}
 }
+
+// TestHelmValuesRBACMatchesResourcePolicy ensures charts/kubeport/values.yaml
+// writeAPIGroups and writeResources stay in lockstep with contracts.Resources()
+// so no writable CRD is missing RBAC and no read-only metering CRD gets write RBAC.
+func TestHelmValuesRBACMatchesResourcePolicy(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "values.yaml"))
+	if err != nil {
+		t.Fatalf("read values.yaml: %v", err)
+	}
+	var values struct {
+		API struct {
+			RBAC struct {
+				WriteAPIGroups []string `json:"writeAPIGroups"`
+				WriteResources []string `json:"writeResources"`
+			} `json:"rbac"`
+		} `json:"api"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatalf("parse values.yaml: %v", err)
+	}
+	groups := map[string]bool{}
+	for _, g := range values.API.RBAC.WriteAPIGroups {
+		groups[g] = true
+	}
+	resources := map[string]bool{}
+	for _, r := range values.API.RBAC.WriteResources {
+		resources[r] = true
+	}
+
+	for _, p := range contracts.Resources() {
+		if p.Group == "" {
+			continue // Core PVCs are granted in their own explicit RBAC rule.
+		}
+		if p.Writes {
+			if !groups[p.Group] {
+				t.Errorf("charts/kubeport/values.yaml api.rbac.writeAPIGroups missing writable group %q", p.Group)
+			}
+			if !resources[p.Resource] {
+				t.Errorf("charts/kubeport/values.yaml api.rbac.writeResources missing writable resource %q", p.Resource)
+			}
+		} else if resources[p.Resource] {
+			t.Errorf("charts/kubeport/values.yaml api.rbac.writeResources must not include read-only resource %q", p.Resource)
+		}
+	}
+}

@@ -269,3 +269,66 @@ func TestProxyServeAggregatedAndJSONPatch(t *testing.T) {
 		t.Fatalf("json-patch on POST = %d, want 415", rec.Code)
 	}
 }
+
+func TestProxyAutoFillsGVKAndNormalizesUpstreamStatus(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	var upstreamStatus int
+	var upstreamBody string
+	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(upstreamStatus)
+		_, _ = w.Write([]byte(upstreamBody))
+	})
+
+	// 1. Omitted apiVersion/kind on concise aggregated POST is auto-filled.
+	upstreamStatus = http.StatusCreated
+	upstreamBody = `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box2"}}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/namespaces/team-a/devboxes", strings.NewReader(`{"metadata":{"name":"box2"},"spec":{"image":"img"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("auto-fill POST status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var forwarded map[string]any
+	_ = json.Unmarshal(captured.body, &forwarded)
+	if forwarded["apiVersion"] != "devbox.scclabs.dev/v1alpha1" || forwarded["kind"] != "DevBox" {
+		t.Fatalf("forwarded GVK = (%v, %v), want (devbox.scclabs.dev/v1alpha1, DevBox)", forwarded["apiVersion"], forwarded["kind"])
+	}
+
+	// 2. Mismatched kind is rejected with 400 before calling upstream.
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/namespaces/team-a/devboxes", strings.NewReader(`{"kind":"TrainTask","metadata":{"name":"box2"},"spec":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched kind status = %d, want 400", rec.Code)
+	}
+
+	// 3. Upstream K8s Status errors are normalized into kubeport's structured error envelope.
+	for _, tc := range []struct {
+		status   int
+		reason   string
+		wantCode string
+	}{
+		{http.StatusConflict, "AlreadyExists", "ALREADY_EXISTS"},
+		{http.StatusUnprocessableEntity, "Invalid", "INVALID"},
+		{http.StatusNotFound, "NotFound", "NOT_FOUND"},
+	} {
+		upstreamStatus = tc.status
+		upstreamBody = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"` + tc.reason + `","message":"upstream detail"}`
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/namespaces/team-a/devboxes/box2", http.NoBody)
+		rec = httptest.NewRecorder()
+		h.ServeAggregated(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("reason %s: status = %d, want %d", tc.reason, rec.Code, tc.status)
+		}
+		var errEnv map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &errEnv); err != nil {
+			t.Fatalf("reason %s: decode error envelope: %v", tc.reason, err)
+		}
+		if errEnv["code"] != tc.wantCode || errEnv["message"] != "upstream detail" {
+			t.Fatalf("reason %s: envelope = %+v, want code=%s", tc.reason, errEnv, tc.wantCode)
+		}
+	}
+}

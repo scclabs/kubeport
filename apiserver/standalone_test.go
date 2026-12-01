@@ -112,7 +112,7 @@ func registerTestCRDs(s *Server) {
 	}
 	wsKind := kinds.Kind{
 		Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1",
-		Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"},
+		Plural: "workspaces", Aliases: []string{"ws"},
 	}
 	trainKind := kinds.Kind{
 		Name: "trainjob", Kind: "TrainJob", Group: "trainjob.scclabs.dev", Version: "v1alpha1",

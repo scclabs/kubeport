@@ -23,12 +23,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/cache"
 )
-
-var namespaceGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
 
 // resolveRequestedNamespace resolves the target namespace from path parameters,
 // headers, or query parameters, giving URL path params precedence and
@@ -52,24 +50,30 @@ func resolveRequestedNamespace(r *http.Request) string {
 
 // requireNamespaceExists verifies that ns exists in the cluster so LIST calls
 // against a misspelled namespace fail explicitly with 404 rather than returning
-// an empty 200 page. Permission errors or transient cluster unavailability
-// fall through cleanly so real auth/connectivity errors surface naturally.
+// an empty 200 page. It hits the local Namespace informer cache first to avoid
+// an extra kube-apiserver round-trip on every request, falling back to a live
+// Get on cache miss so newly created namespaces are never falsely rejected.
 func (s *Server) requireNamespaceExists(ctx context.Context, cluster, ns string) error {
 	if ns == "" {
 		return nil
 	}
-	sc, err := s.scope(ctx, cluster)
-	if err != nil {
-		return nil //nolint:nilerr // Propagate client/connectivity errors naturally; callers distinguish real errors.
+	var getErr error
+	if s.cache != nil {
+		_, getErr = s.cache.Get(ctx, cache.GVRNamespaces, "", ns)
+	} else {
+		sc, err := s.scope(ctx, cluster)
+		if err != nil {
+			return nil //nolint:nilerr // Propagate client/connectivity errors naturally; callers distinguish real errors.
+		}
+		_, getErr = sc.dyn.Resource(cache.GVRNamespaces).Get(ctx, ns, metav1.GetOptions{})
 	}
-	_, getErr := sc.dyn.Resource(namespaceGVR).Get(ctx, ns, metav1.GetOptions{})
 	switch {
 	case getErr == nil:
 		return nil
 	case apierrors.IsNotFound(getErr):
 		return api.NotFound(
 			fmt.Sprintf("namespace %q not found", ns),
-			fmt.Sprintf("list cluster namespaces with `%s get namespaces`", s.cliBinary()),
+			"check existing namespaces or cluster Workspace definitions",
 		)
 	case apierrors.IsForbidden(getErr):
 		s.log.Warn("apiserver: namespace existence check forbidden; continuing without check",

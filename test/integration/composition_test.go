@@ -471,7 +471,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("storageclasses leaked CSI parameter: %s", body)
 	}
 
-	// 3. InstanceTypes computes live GPU slot availability.
+	// 3. InstanceTypes computes live GPU slot availability; ?raw=true returns native CR for admin.
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/instancetypes/gpu-5090-rdma-1x", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET instancetype = %d (%s)", code, body)
@@ -481,16 +481,27 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if it.SchedulableCount != 4 {
 		t.Fatalf("schedulableCount = %d, want 4", it.SchedulableCount)
 	}
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/instancetypes/gpu-5090-rdma-1x?raw=true", intAdminSecret, nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"kind":"InstanceType"`) {
+		t.Fatalf("GET instancetype ?raw=true = %d (%s)", code, body)
+	}
+	code, _ = doJSON(t, gw, http.MethodGet, "/v1/instancetypes/gpu-5090-rdma-1x?raw=true", intTenantSecret, nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("tenant GET instancetype ?raw=true = %d, want 403", code)
+	}
 
-	// 4. Concise zero-translation CRD CRUD on /v1/namespaces/{ns}/devboxes + audit annotation.
+	// 4. Concise zero-translation CRD CRUD on /v1/namespaces/{ns}/devboxes (omitting apiVersion/kind auto-fills GVK).
 	code, body = doJSON(t, gw, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, map[string]any{
-		"apiVersion": "devbox.scclabs.dev/v1alpha1",
-		"kind":       "DevBox",
-		"metadata":   map[string]any{"name": "pt-dev"},
-		"spec":       map[string]any{"image": "ubuntu:24.04", "instanceTypeRef": "gpu-5090-rdma-1x"},
+		"metadata": map[string]any{"name": "pt-dev"},
+		"spec":     map[string]any{"image": "ubuntu:24.04", "instanceTypeRef": "gpu-5090-rdma-1x"},
 	}, nil)
-	if code != http.StatusCreated {
+	if code != http.StatusCreated || !strings.Contains(string(body), `"kind":"DevBox"`) {
 		t.Fatalf("POST /v1/namespaces/team-a/devboxes = %d (%s)", code, body)
+	}
+	// Missing item returns unified kubeport NOT_FOUND error envelope (not raw K8s Status).
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/devboxes/no-such-box", intTenantSecret, nil, nil)
+	if code != http.StatusNotFound || !strings.Contains(string(body), `"code":"NOT_FOUND"`) {
+		t.Fatalf("GET missing devbox = %d (%s), want 404 NOT_FOUND envelope", code, body)
 	}
 	// Partial PATCH via admin on concise route preserves alice's created-by annotation.
 	code, body = doJSON(t, gw, http.MethodPatch, "/v1/namespaces/team-a/devboxes/pt-dev", intAdminSecret, map[string]any{

@@ -16,33 +16,11 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/scclabs/kubeport/contracts"
 )
-
-// readOnlyGroups lists API groups whose CRDs are strictly read-only through
-// the gateway (billing/metering records are produced by operators only).
-var readOnlyGroups = map[string]bool{
-	"metering.scclabs.dev": true,
-}
-
-// adminWriteOnlyPlurals lists namespaced CRDs whose writes require
-// cluster-admin scope (cluster-scoped CRDs always require cluster-admin).
-var adminWriteOnlyPlurals = map[string]bool{
-	"sshgateways": true,
-}
-
-// workloadActionPlurals lists CRD plurals that also expose 8-hop owner-graph
-// :diagnose, :logs, and :exec troubleshooting actions.
-var workloadActionPlurals = map[string]bool{
-	"devboxes":          true,
-	"imagebuilds":       true,
-	"traintasks":        true,
-	"traintaskgroups":   true,
-	"benchmarksuites":   true,
-	"inferenceservices": true,
-}
 
 // crdFeatureBySubchart maps a subchart name to its /v1/capabilities feature flag.
 var crdFeatureBySubchart = map[string]string{
@@ -69,7 +47,7 @@ var crdTagGroups = []crdTagGroupDef{
 	{name: "Workspace & Storage", kinds: []string{"Workspace", "ResourcePool", "ClusterDataset", "ClusterDatasetPool", "PersistentVolumeClaim", "FileServer"}},
 	{name: "DevBox & Images", kinds: []string{"DevBox", "DevBoxCommit", "ImagePrewarm", "ImageBuild"}},
 	{name: "Training & Benchmarks", kinds: []string{"TrainTask", "TrainTaskGroup", "BenchmarkSuite"}},
-	{name: "Inference & Models", kinds: []string{"InferenceService", "ModelRoute", "RolloutChannel", "LoraBinding", "TokenRateLimitPolicy", "ModelRepository", "ModelArtifact", "ModelCache", "ModelExport"}},
+	{name: "Inference & Models", kinds: []string{"InferenceService", "ModelRoute", "RolloutChannel", "LoRABinding", "TokenRateLimitPolicy", "ModelRepository", "ModelArtifact", "ModelCache", "ModelExport"}},
 	{name: "Networking & Metering", kinds: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "ResourceMeter", "ResourceUsage"}},
 }
 
@@ -140,8 +118,9 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 	schemas[crd.Kind] = crd.Schema
 	schemas[crd.ListKind] = k8sListSchema(crd.Kind, crd.ListKind)
 
-	readOnly := readOnlyGroups[crd.Group]
-	adminWriteOnly := !crd.Namespaced || adminWriteOnlyPlurals[crd.Plural]
+	policy, hasPolicy := contracts.LookupResource(crd.Group, crd.Version, crd.Plural)
+	readOnly := !hasPolicy || !policy.Writes
+	adminWriteOnly := !crd.Namespaced || (hasPolicy && policy.AdminWriteOnly)
 	example := contracts.ExampleObject(crd)
 	gvrDesc := fmt.Sprintf("Native Kubernetes `%s/%s` `%s` resource (zero field translation).", crd.Group, crd.Version, crd.Kind)
 
@@ -197,9 +176,9 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 			"get": crdAllNamespacesListOp(tag, crd.Kind, crd.ListKind, crd.Plural, gvrDesc),
 		}
 
-		if workloadActionPlurals[crd.Plural] {
+		if slices.Contains(policy.Actions, "logs") {
 			addWorkloadActionPaths(paths, collectionPath, tag, crd.Kind)
-			actions = []string{"diagnose", "logs", "exec"}
+			actions = policy.Actions
 		}
 	} else {
 		collectionPath = "/v1/" + crd.Plural

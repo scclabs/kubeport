@@ -83,7 +83,7 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	if ns == "" {
 		ns = resolveRequestedNamespace(r)
 	}
-	if _, err := s.localRemote(body.Cluster); err != nil {
+	if err := s.checkCluster(body.Cluster); err != nil {
 		writeErr(w, err)
 		return
 	}

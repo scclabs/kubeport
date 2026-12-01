@@ -53,3 +53,34 @@ func TestLoadCRDsAndOpenAPI31Sanitization(t *testing.T) {
 		t.Fatalf("unexpected example: %+v", ex)
 	}
 }
+
+func TestResourcePolicyMatchesEmbeddedCRDs(t *testing.T) {
+	crds, err := LoadCRDs()
+	if err != nil {
+		t.Fatalf("LoadCRDs: %v", err)
+	}
+	seenPlural := map[string]bool{}
+	for _, p := range Resources() {
+		if seenPlural[p.Resource] {
+			t.Errorf("duplicate plural resource %q in policy table", p.Resource)
+		}
+		seenPlural[p.Resource] = true
+		if p.Kind == "" || p.Version == "" {
+			t.Errorf("policy %+v missing Kind or Version", p)
+		}
+	}
+	for i := range crds {
+		crd := &crds[i]
+		p, ok := LookupResource(crd.Group, crd.Version, crd.Plural)
+		if !ok {
+			t.Errorf("embedded CRD %s/%s %s missing from contracts.Resources()", crd.Group, crd.Version, crd.Plural)
+			continue
+		}
+		if p.Kind != crd.Kind {
+			t.Errorf("policy %s/%s Kind = %q, CRD Kind = %q", crd.Group, crd.Plural, p.Kind, crd.Kind)
+		}
+		if p.Namespaced != crd.Namespaced {
+			t.Errorf("policy %s/%s Namespaced = %v, CRD Namespaced = %v", crd.Group, crd.Plural, p.Namespaced, crd.Namespaced)
+		}
+	}
+}

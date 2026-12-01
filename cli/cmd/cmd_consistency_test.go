@@ -87,7 +87,7 @@ func TestLogsAndExecRoutingAndPayloads(t *testing.T) {
 	}
 }
 
-func TestClusterCommandsOmitCapacityAndAuthConfigRespectNamespace(t *testing.T) {
+func TestClusterCommandsAndAuthLoginPersistNamespace(t *testing.T) {
 	t.Setenv(ui.EnvConfig, filepath.Join(t.TempDir(), "config.yaml"))
 
 	var paths []string
@@ -116,13 +116,27 @@ func TestClusterCommandsOmitCapacityAndAuthConfigRespectNamespace(t *testing.T) 
 		t.Fatalf("cluster status paths = %+v, want [GET /v1/namespaces/acme/overview]", paths)
 	}
 
+	// Verify auth login -n persists Namespace cleanly.
+	loginCmd := NewAuthCommand(&ui.Attributes{Namespace: "login-ns", Output: "json"})
+	loginCmd.SetArgs([]string{"login", "--server", srv.URL, "--api-key", "kp_test"})
+	if err := loginCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("auth login: %v", err)
+	}
+	cfg, err := ui.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Namespace != "login-ns" {
+		t.Fatalf("saved config Namespace = %q, want login-ns", cfg.Namespace)
+	}
+
 	// Verify config set-context -n persists Namespace cleanly.
 	cfgCmd := NewConfigCommand(&ui.Attributes{Output: "json"})
 	cfgCmd.SetArgs([]string{"set-context", "dev", "--server", srv.URL, "--api-key", "kp_test", "-n", "team-ns", "--use"})
 	if err := cfgCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("config set-context: %v", err)
 	}
-	cfg, err := ui.LoadConfig()
+	cfg, err = ui.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +155,7 @@ func TestClusterCommandsOmitCapacityAndAuthConfigRespectNamespace(t *testing.T) 
 	}
 }
 
-func TestDomainSubcommandsAndVersionPath(t *testing.T) {
+func TestManagementSubcommandsAndVersionPath(t *testing.T) {
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.RequestURI())
@@ -153,12 +167,12 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 			_, _ = io.WriteString(w, `{"cluster":"local","modules":{},"features":{},"defaults":{}}`)
 		case "/v1/namespaces/acme/instancetypes":
 			_, _ = io.WriteString(w, `{"items":[],"total":0}`)
-		case "/v1/namespaces/acme/volumes":
-			_, _ = io.WriteString(w, `{"name":"vol-1","namespace":"acme","state":"Active"}`)
-		case "/v1/namespaces/acme/devboxes":
-			_, _ = io.WriteString(w, `{"name":"box-1","namespace":"acme","instanceType":"cpu-2c7g"}`)
-		case "/v1/namespaces/acme/inferenceservices/qwen-svc":
-			_, _ = io.WriteString(w, `{"name":"qwen-svc","namespace":"acme","desiredReplicas":1}`)
+		case "/v1/namespaces/acme/storageclasses":
+			_, _ = io.WriteString(w, `{"items":[],"total":0}`)
+		case "/v1/namespaces/acme/volumes:file-session":
+			_, _ = io.WriteString(w, `{"namespace":"acme","accessToken":"tok","tokenType":"Bearer"}`)
+		case "/v1/namespaces/acme/volumes/data:diagnose":
+			_, _ = io.WriteString(w, `{"kind":"Volume","name":"data","namespace":"acme","phase":"Bound"}`)
 		case "/v1/namespaces/acme/devboxes/box-1:diagnose":
 			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
 		default:
@@ -174,27 +188,19 @@ func TestDomainSubcommandsAndVersionPath(t *testing.T) {
 		desc string
 	}{
 		{func() error { c := NewVersionCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "version"},
-		{func() error {
-			c := NewCapabilitiesCommand(a)
-			c.SetArgs(nil)
-			return c.ExecuteContext(t.Context())
-		}, "capabilities"},
+		{func() error { c := NewCapabilitiesCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "capabilities"},
 		{func() error { c := NewTypesCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "types"},
+		{func() error { c := NewStorageClassCommand(a); c.SetArgs(nil); return c.ExecuteContext(t.Context()) }, "storageclass"},
 		{func() error {
 			c := NewVolumeCommand(a)
-			c.SetArgs([]string{"create", "vol-1", "--size", "10Gi"})
+			c.SetArgs([]string{"session"})
 			return c.ExecuteContext(t.Context())
-		}, "volume create"},
+		}, "volume session"},
 		{func() error {
-			c := NewDevBoxCommand(a)
-			c.SetArgs([]string{"create", "box-1", "--image", "ubuntu:24.04", "--instance-type", "cpu-2c7g", "--no-default-ssh-keys"})
+			c := NewVolumeCommand(a)
+			c.SetArgs([]string{"diagnose", "data"})
 			return c.ExecuteContext(t.Context())
-		}, "devbox create"},
-		{func() error {
-			c := NewInferCommand(a)
-			c.SetArgs([]string{"get", "qwen-svc"})
-			return c.ExecuteContext(t.Context())
-		}, "infer get"},
+		}, "volume diagnose"},
 		{func() error {
 			c := NewDiagnoseCommand(a)
 			c.SetArgs([]string{"devbox/box-1"})

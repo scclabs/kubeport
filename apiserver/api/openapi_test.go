@@ -22,50 +22,56 @@ import (
 	"testing"
 )
 
-func TestStaticDomainOpenAPIContract(t *testing.T) {
+func TestStaticGatewayOpenAPIContract(t *testing.T) {
 	doc := Build()
 	paths := doc["paths"].(map[string]any)
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
 
-	// The documented surface is exactly the typed domain API plus the small
-	// platform metadata surface.
+	// Management, auth, catalog, metering, troubleshooting, and whitelisted k8s proxy.
 	for _, p := range []string{
 		"/v1/version",
+		"/v1/capabilities",
 		"/v1/whoami",
 		"/v1/auth/verify",
 		"/v1/sts/token",
 		"/v1/openapi.json",
 		"/v1/overview",
 		"/v1/namespaces/{namespace}/overview",
-		"/v1/workspaces",
-		"/v1/namespaces/{namespace}/devboxes",
-		"/v1/namespaces/{namespace}/devboxes/{name}",
-		"/v1/namespaces/{namespace}/devboxes/{name}/commits",
-		"/v1/namespaces/{namespace}/devboxes/{name}/commits/{commit}",
-		"/v1/namespaces/{namespace}/models",
+		"/v1/instancetypes",
+		"/v1/instancetypes/{name}",
+		"/v1/namespaces/{namespace}/instancetypes",
+		"/v1/namespaces/{namespace}/instancetypes/{name}",
+		"/v1/storageclasses",
+		"/v1/storageclasses/{name}",
+		"/v1/namespaces/{namespace}/storageclasses",
+		"/v1/namespaces/{namespace}/storageclasses/{name}",
+		"/v1/namespaces/{namespace}/usage",
+		"/v1/namespaces/{namespace}/volumes:file-session",
+		"/v1/namespaces/{namespace}/volumes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/traintaskgroups/{name}:diagnose",
 		"/v1/namespaces/{namespace}/benchmarks/{name}:logs",
+		"/v1/namespaces/{namespace}/inferenceservices/{name}:exec",
+		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[p]; !ok {
-			t.Fatalf("missing domain path %q", p)
+			t.Fatalf("missing gateway path %q", p)
 		}
 	}
 
-	// No raw passthrough, dynamic catalog, generic collection, or apply route
-	// may ever appear in the contract.
-	for _, p := range []string{"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw"} {
-		if _, ok := paths[p]; ok {
-			t.Fatalf("primitive path %q must not be documented", p)
-		}
-	}
-	for p := range paths {
-		if strings.HasPrefix(p, "/v1/raw/") || strings.Contains(p, "/apply") {
-			t.Fatalf("primitive path %q must not be documented", p)
-		}
-	}
-	for _, generic := range []string{"/v1/devboxes", "/v1/namespaces/{namespace}/devboxes/{name}/suspend"} {
-		if _, ok := paths[generic]; ok {
-			t.Fatalf("generic primitive path %q must not be documented", generic)
+	// Retired domain CRUD and legacy primitive routes must never appear.
+	for _, removed := range []string{
+		"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw",
+		"/v1/workspaces", "/v1/workspaces/{name}",
+		"/v1/namespaces/{namespace}/volumes",
+		"/v1/namespaces/{namespace}/devboxes",
+		"/v1/namespaces/{namespace}/imagebuilds",
+		"/v1/namespaces/{namespace}/models",
+		"/v1/namespaces/{namespace}/traintasks",
+		"/v1/namespaces/{namespace}/inferenceservices",
+	} {
+		if _, ok := paths[removed]; ok {
+			t.Fatalf("removed path %q must not be documented", removed)
 		}
 	}
 
@@ -73,17 +79,16 @@ func TestStaticDomainOpenAPIContract(t *testing.T) {
 		"Error",
 		"ExecRequest",
 		"STSTokenRequest",
-		"DevBoxCreateRequest",
-		"ModelRegisterRequest",
-		"TrainTaskTrialView",
+		"CapabilitiesResponse",
+		"InstanceTypeView",
+		"StorageClassView",
+		"FileSessionResponse",
+		"UsageQueryResponse",
 		"DiagnoseResponse",
 	} {
 		if _, ok := schemas[name]; !ok {
 			t.Fatalf("missing schema %q", name)
 		}
-	}
-	if _, ok := schemas["RawAdmin"]; ok {
-		t.Fatal("RawAdmin schema must not be documented")
 	}
 
 	tags := doc["tags"].([]map[string]any)
@@ -92,9 +97,9 @@ func TestStaticDomainOpenAPIContract(t *testing.T) {
 		tagNames = append(tagNames, tg["name"].(string))
 	}
 	joined := strings.Join(tagNames, ",")
-	for _, want := range []string{"DevBoxes", "Models", "TrainTaskGroups", "Benchmarks", "InferenceServices"} {
+	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "KubernetesProxy"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("missing domain tag %q in %v", want, tagNames)
+			t.Fatalf("missing gateway tag %q in %v", want, tagNames)
 		}
 	}
 	groups := doc["x-tagGroups"].([]map[string]any)
@@ -117,32 +122,7 @@ func TestHandlerSerializes(t *testing.T) {
 		t.Fatalf("openapi version = %v", doc["openapi"])
 	}
 	info := doc["info"].(map[string]any)
-	if !strings.Contains(info["title"].(string), "Domain API") {
+	if !strings.Contains(info["title"].(string), "kubeport") {
 		t.Fatalf("unexpected OpenAPI title: %v", info["title"])
-	}
-}
-
-// TestRolloutResponseReferencesInferenceView guards a copy/paste regression:
-// the rollout endpoint documented a VolumeView response instead of the
-// InferenceView it actually returns.
-func TestRolloutResponseReferencesInferenceView(t *testing.T) {
-	doc := Build()
-	paths := doc["paths"].(map[string]any)
-	item, ok := paths["/v1/namespaces/{namespace}/inferenceservices/{name}:rollout"].(map[string]any)
-	if !ok {
-		t.Fatal("rollout path missing")
-	}
-	post, _ := item["post"].(map[string]any)
-	responses, _ := post["responses"].(map[string]any)
-	ok200, _ := responses["200"].(map[string]any)
-	raw, err := json.Marshal(ok200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "#/components/schemas/InferenceView") {
-		t.Fatalf("rollout 200 response must reference InferenceView, got %s", raw)
-	}
-	if strings.Contains(string(raw), "VolumeView") {
-		t.Fatalf("rollout 200 response must not reference VolumeView, got %s", raw)
 	}
 }

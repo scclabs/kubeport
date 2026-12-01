@@ -281,22 +281,15 @@ func TestSingleClusterEndpoints(t *testing.T) {
 		t.Fatalf("unexpected overview = %+v", overview)
 	}
 
-	// /v1/workspaces is the typed Workspace domain collection (native fallback
-	// when the workspace operator is absent), not a generic resource route.
-	var wsList struct {
-		Kind  string `json:"kind"`
-		Total int    `json:"total"`
-	}
-	getJSON(t, srv, "/v1/workspaces", testSecret, &wsList)
-	if wsList.Kind != "Workspace" {
-		t.Fatalf("/v1/workspaces = %+v", wsList)
-	}
-
-	// Legacy /api/v1/* and generic primitive surfaces return JSON 404.
-	for _, p := range []string{"/api/v1/overview", "/v1/devboxes", "/v1/kinds", "/v1/apply"} {
+	// Retired domain CRUD routes return structured JSON 404; native CRDs are
+	// served via /v1/k8s/... by default.
+	for _, p := range []string{"/v1/workspaces", "/v1/namespaces/team-a/devboxes", "/api/v1/overview", "/v1/devboxes", "/v1/kinds", "/v1/apply"} {
 		if st, _ := getStatus(t, srv, p, testSecret); st != http.StatusNotFound {
 			t.Fatalf("GET %s status = %d, want 404", p, st)
 		}
+	}
+	if st, body := getStatus(t, srv, "/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces", testSecret); st != http.StatusOK {
+		t.Fatalf("GET /v1/k8s/.../workspaces status = %d (%s), want 200", st, body)
 	}
 
 	// Wrong cluster fails 404.

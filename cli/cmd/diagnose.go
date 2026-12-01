@@ -70,6 +70,8 @@ func resolveDiagnosePlural(kindArg string) string {
 		return "traintaskgroups"
 	case "bench", "benchmark", "benchmarks", "benchmarksuite", "benchmarksuites":
 		return "benchmarks"
+	case "vol", "volume", "volumes", "pvc", "persistentvolumeclaim":
+		return "volumes"
 	default:
 		k := strings.ToLower(strings.TrimSpace(kindArg))
 		if !strings.HasSuffix(k, "s") {

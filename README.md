@@ -1,15 +1,16 @@
 # KubePort (`kp-apiserver` & `kpctl`)
 
-**KubePort** 是一套面向 Kubernetes 与 AI 算力集群的**无状态、零外部数据库**单集群编排 REST API 网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` 与 `/docs`），以及面向开发者与 AI Agent 的 CLI / MCP 客户端（`kpctl`）。
+**KubePort** 是一套面向 Kubernetes 与 AI 算力集群的**纯无状态、零外部数据库、零业务逻辑**单集群管理、鉴权、排障与白名单 CRD 聚合网关（`kp-apiserver`）、内嵌零构建 OpenAPI 3.1 Inspector（`/` 与 `/docs`），以及面向开发者与 AI Agent 的运维/排障 CLI & MCP 客户端（`kpctl`）。
 
-`kp-apiserver` 在**零编译期算子代码耦合**的前提下，通过 SharedInformer 缓存与纯函数领域编译器（`pkg/domain/compiler`），向上提供**能力自适应、开箱即用**的强类型 Domain API。
+所有业务逻辑与控制器收敛均由 11 个独立自治的 `*.scclabs.dev` Operator 子项目负责；`kp-apiserver` 专注管理面聚合、统一鉴权与命名空间隔离、白名单原生 CRD 透传、数据面 STS、脱敏目录、计量聚合与 8 跳排障。
 
 ## 核心特性
 
-- **纯函数编排、分域 SSA 与自愈**：按集群已安装算子自动生成 `/v1/capabilities` 并按契约优雅降级；通过 `kp-apiserver-core` / `-instancetype` / `-projection` 分域 Server-Side Apply 隔离字段所有权（如 GPU→CPU 降配自动清除残留字段），并由 `Lease` 选主的协调器收敛 `FileServer`、DevBox 路由与推理伴生资源。
-- **Fail-Closed 认证与命名空间隔离**：支持静态 API Key、JWKS JWT、可选 K8s User Impersonation（`--enable-impersonation`）与 Ed25519 STS（`/v1/sts/token` + `/.well-known/jwks.json`）；基于注解实现多副本 `Idempotency-Key` 幂等，并沿最多 8 跳 `ownerReferences` 图提供 `:logs`、`:exec` 与 4 维 `:diagnose`。
-- **`kpctl` CLI 与自适应 MCP 服务**：提供覆盖 `capabilities`、`types`、`volume`、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose`、`logs`、`exec` 的领域子命令与 `KP_AGENT=1` 结构化输出；`kpctl mcp serve` 按集群能力与权限动态暴露最多 **11** 个 STDIO 工具。
-- **全栈伞状交付与自治生态**：[`charts/kubeport`](./charts/kubeport/README.md) 默认聚合 `kp-apiserver`、可选 `tenant-rbac` 与全部 11 个独立自治的 `*.scclabs.dev` Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`、`datadock`），支持 `<subchart>.enabled=false` 按需裁剪；完整仓库与生态说明见 [生态目录](./docs/ecosystem.md)。
+- **零业务逻辑与白名单原生 CRD 聚合（`/v1/k8s/...`，默认开启）**：按 `contracts/crds/` 显式登记的 GVR/动词白名单透传原生 CRD 与 PVC 请求，不做字段翻译、不维护后台 Reconciler 或 Lease；`POST` 自动注入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 保留原创建者；`secrets`/`pods`/`nodes`/`namespaces`/RBAC 永不暴露。
+- **Fail-Closed 认证、命名空间隔离与 Ed25519 STS**：支持静态 API Key、可信 JWKS JWT、可选 K8s User Impersonation（`--enable-impersonation`）、`/v1/auth/verify` 前向鉴权与 `/v1/sts/token` + `/.well-known/jwks.json` 数据面短期令牌。
+- **高价值管理旁路与 8 跳排障**：实时 CRD 能力探测（`/v1/capabilities`，覆盖全部 11 个子项目）、集群/命名空间概览（`/v1/overview`）、脱敏 `StorageClass` 目录（永不暴露 CSI `parameters`）、多卡碎片感知实时 `InstanceType` 槽位、时间窗 `ResourceUsage` 用量聚合、8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`，以及 `volumes:file-session` WebDAV STS 会话。
+- **`kpctl` 运维 CLI 与自适应 MCP 服务**：提供 `auth`、`config`、`cluster`、`capabilities`、`types`、`storageclass`、`usage`、`diagnose`、`logs`、`exec`、`volume session|ls|cp|diagnose` 与 `KP_AGENT=1` 结构化输出；`kpctl mcp serve` 按 `/v1/capabilities` 动态暴露最多 **7** 个 STDIO 运维/排障工具。
+- **全栈伞状交付与自治生态**：[`charts/kubeport`](./charts/kubeport/README.md) 聚合 `kp-apiserver`、可选 `tenant-rbac` 与全部 11 个独立自治的 `*.scclabs.dev` Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`、`datadock`），支持 `<subchart>.enabled=false` 按需裁剪；完整生态目录见 [`docs/ecosystem.md`](./docs/ecosystem.md)。
 
 ## 快速开始
 
@@ -21,23 +22,26 @@ make fmt && make verify && make build && make test && make lint
 helm dependency build charts/kubeport && helm lint charts/kubeport && helm template kp charts/kubeport -n kubeport-system >/dev/null
 ```
 
-使用 `kpctl` 开箱即用编排集群算力：
+使用 `kpctl` 进行认证、目录查询、数据面传输与排障：
 
 ```bash
 kpctl auth login --server https://api.example.com --api-key kp_sk_... -n team-a
 kpctl capabilities
 kpctl types
-kpctl volume create datasets --size 50Gi
-kpctl devbox create pt-dev --image pytorch:25.08 --instance-type gpu-5090-rdma-1x --volume datasets:/data
-kpctl infer deploy qwen --image vllm/vllm-openai:v0.6.0 --instance-type gpu-5090-rdma-1x --route --model-name qwen-2.5 --rate-limit-rpm 60
+kpctl storageclass
+kpctl usage --group-by workload
+kpctl volume session
+kpctl volume cp ./train.py datasets:/train.py
 kpctl diagnose devbox/pt-dev
+kpctl logs traintask run-1 --rank 0 --follow
+kpctl exec devbox pt-dev -- nvidia-smi
 KP_AGENT=1 kpctl mcp serve
 ```
 
 ## 文档导航
 
 - [文档总索引](./docs/README.md)
-- [架构与领域编排引擎](./docs/architecture.md)
+- [架构与边界设计](./docs/architecture.md)
 - [安全与鉴权模型](./docs/security.md)
 - [REST API 集成参考（`/v1`）](./docs/api-reference.md)
 - [`kpctl` CLI 与 MCP 使用指南](./docs/cli-and-mcp.md)

@@ -8,28 +8,34 @@ metadata:
     app.kubernetes.io/component: apiserver
 rules:
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "pods/log"]
+    resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["pods", "services", "events", "resourcequotas"]
+    resources: ["pods", "pods/log", "services", "events", "resourcequotas"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
-  # Tenant-writable domain resources only. Billing/metering, workspace
-  # inventory, and downstream operator control planes are strictly read-only.
+  # Tenant-writable namespaced operator CRDs exposed via /v1/k8s/...
+  # Billing/metering, workspace inventory, and cluster catalogs stay read-only.
   - apiGroups:
       - devbox.scclabs.dev
-      - sshgw.scclabs.dev
+      - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
       - trainjob.scclabs.dev
       - infer.scclabs.dev
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshroutes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshgateways"]
+    verbs: ["get", "list", "watch"]
   - apiGroups:
       - workspace.scclabs.dev
-      - fileserver.scclabs.dev
+      - datadock.scclabs.dev
       - metering.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org

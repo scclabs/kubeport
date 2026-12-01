@@ -22,19 +22,15 @@ import (
 	"testing"
 )
 
-// TestMetadataKeysLiveInWellknown keeps the annotation/label contract in one
-// place. These keys are read by independent operators and by the future
-// kp-controller, so a stray literal in a handler or compiler is how the two
-// sides silently drift apart.
+// TestMetadataKeysLiveInWellknown keeps the gateway metadata contract in one
+// place so handlers, caches, and k8sproxy cannot drift on annotation/label keys.
 func TestMetadataKeysLiveInWellknown(t *testing.T) {
 	root := repoRoot(t)
 	forbidden := []string{
-		"kubeport.scclabs.dev/ssh-cidrs",
-		"kubeport.scclabs.dev/parent-namespace",
-		"kubeport.scclabs.dev/prewarm",
-		"kubeport.scclabs.dev/runtime",
-		"kubeport.scclabs.dev/ssh-identity-key-hash",
-		"kubeport.scclabs.dev/display-name",
+		"kubeport.scclabs.dev/created-by",
+		"fileserver.scclabs.dev/last-active",
+		"kubeport.scclabs.dev/volume-state",
+		"kubeport.scclabs.dev/volume-role",
 	}
 	wellknownDir := filepath.Join(root, "pkg", "wellknown")
 

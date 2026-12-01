@@ -30,17 +30,6 @@ const (
 	accessModeROX = "ReadOnlyMany"
 )
 
-// StorageValidationError is a deterministic request-validation failure that
-// handlers map onto 400 (Conflict=false) or 409 (Conflict=true).
-type StorageValidationError struct {
-	Code     string
-	Message  string
-	Hint     string
-	Conflict bool
-}
-
-func (e *StorageValidationError) Error() string { return e.Message }
-
 // ParsedStorageClass is the safe, typed projection of one storage.k8s.io/v1
 // StorageClass. CSI parameters are deliberately not carried.
 type ParsedStorageClass struct {
@@ -236,49 +225,13 @@ func StorageClassSupportsMode(class *domainv1.StorageClassView, mode string) boo
 	return slices.Contains(class.SupportedAccessModes, mode)
 }
 
-// FirstStorageClassSupporting returns the first catalog entry that can
-// provision mode.
-func FirstStorageClassSupporting(classes []domainv1.StorageClassView, mode string) (domainv1.StorageClassView, bool) {
-	for i := range classes {
-		if StorageClassSupportsMode(&classes[i], mode) {
-			return classes[i], true
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
 	}
-	return domainv1.StorageClassView{}, false
-}
-
-// ValidateDevBoxRootDisk verifies that the selected root disk class exists and
-// can provision a ReadWriteOnce block device.
-func ValidateDevBoxRootDisk(req *domainv1.DevBoxCreateRequest, defaults *domainv1.PlatformDefaults, classes []domainv1.StorageClassView) error {
-	if req == nil || len(classes) == 0 {
-		return nil
-	}
-	sc := ""
-	if req.RootDisk != nil {
-		sc = strings.TrimSpace(req.RootDisk.StorageClassName)
-	}
-	if sc == "" && defaults != nil {
-		sc = firstNonEmptyString(defaults.DevBoxRootDiskStorageClass, defaults.StorageClass)
-	}
-	if sc == "" {
-		return nil
-	}
-	class, ok := FindStorageClass(classes, sc)
-	if !ok {
-		return &StorageValidationError{
-			Code:    "STORAGE_CLASS_NOT_FOUND",
-			Message: "root disk storageClass " + sc + " is not available in this cluster",
-			Hint:    "list available classes with GET /v1/storageclasses or kpctl storageclass",
-		}
-	}
-	if !StorageClassSupportsMode(&class, accessModeRWO) {
-		return &StorageValidationError{
-			Code:    "STORAGE_CLASS_UNUSABLE",
-			Message: "StorageClass " + class.Name + " does not support ReadWriteOnce root disks",
-			Hint:    "choose a block StorageClass that supports ReadWriteOnce",
-		}
-	}
-	return nil
+	return ""
 }
 
 func dedupe(in []string) []string {

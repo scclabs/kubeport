@@ -111,7 +111,7 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 		t.Fatalf("GET /v1/kinds = %d (%s), want 404", st, body)
 	}
 
-	// /v1/openapi.json is the deterministic, strongly typed domain contract.
+	// /v1/openapi.json is the deterministic, strongly typed gateway contract.
 	_, oaRaw := getStatus(t, srv, "/v1/openapi.json", "")
 	var parsed map[string]any
 	if err := json.Unmarshal(oaRaw, &parsed); err != nil {
@@ -119,28 +119,32 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 	}
 	paths := parsed["paths"].(map[string]any)
 	for _, p := range []string{
-		"/v1/namespaces/{namespace}/devboxes",
-		"/v1/namespaces/{namespace}/devboxes/{name}/commits",
-		"/v1/namespaces/{namespace}/models",
+		"/v1/capabilities",
+		"/v1/namespaces/{namespace}/instancetypes",
+		"/v1/namespaces/{namespace}/storageclasses",
+		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/traintaskgroups/{name}:diagnose",
+		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[p]; !ok {
-			t.Fatalf("missing domain path %q in OpenAPI document", p)
+			t.Fatalf("missing gateway path %q in OpenAPI document", p)
 		}
 	}
 	for _, p := range []string{
 		"/v1/raw/namespaces/{namespace}/devboxes",
+		"/v1/namespaces/{namespace}/devboxes",
+		"/v1/namespaces/{namespace}/models",
 		"/v1/namespaces/{namespace}/fileservers",
 		"/v1/kinds",
 		"/v1/apply",
 	} {
 		if _, ok := paths[p]; ok {
-			t.Fatalf("unexpected primitive path %q in OpenAPI document", p)
+			t.Fatalf("unexpected removed path %q in OpenAPI document", p)
 		}
 	}
 	schemas := parsed["components"].(map[string]any)["schemas"].(map[string]any)
-	if _, ok := schemas["DevBoxCreateRequest"]; !ok {
-		t.Fatal("missing strongly typed DevBoxCreateRequest schema")
+	if _, ok := schemas["DiagnoseResponse"]; !ok {
+		t.Fatal("missing strongly typed DiagnoseResponse schema")
 	}
 	if _, ok := schemas["dev.scclabs.devbox.v1alpha1.DevBox"]; ok {
 		t.Fatal("discovered OpenAPI v3 schema leaked into the static document")

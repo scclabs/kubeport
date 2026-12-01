@@ -56,7 +56,7 @@ func BuildDiagnosis(
 		resp.Phase, _, _ = unstructured.NestedString(obj.Object, "status", "phase")
 		resp.Reason, _, _ = unstructured.NestedString(obj.Object, "status", "reason")
 		resp.Message, _, _ = unstructured.NestedString(obj.Object, "status", "message")
-		resp.Conditions = extractConditionViews(obj)
+		resp.Conditions = ProjectConditions(obj)
 		if resp.Kind == "" {
 			resp.Kind = obj.GetKind()
 		}

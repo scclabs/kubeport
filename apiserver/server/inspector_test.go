@@ -55,18 +55,17 @@ func baseTestRoutes() Routes {
 		AuthVerify:        okHandler,
 		Overview:          okHandler,
 		NamespaceOverview: okHandler,
-		Workspaces:        okHandler,
 		InstanceTypes:     okHandler,
 		StorageClasses:    okHandler,
 		Volumes:           okHandler,
 		DevBoxes:          okHandler,
 		ImageBuilds:       okHandler,
-		Models:            okHandler,
 		TrainTasks:        okHandler,
 		TrainTaskGroups:   okHandler,
 		Benchmarks:        okHandler,
 		InferenceServices: okHandler,
 		Usage:             okHandler,
+		K8sProxy:          okHandler,
 	}
 }
 
@@ -126,10 +125,10 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "onNamespaceParamInput") || !strings.Contains(body, "syncNamespaceParamInputs") {
 			t.Fatalf("GET %s missing top-bar namespace binding for OpenAPI parameters", p)
 		}
-		// The console resolves namespaces from /v1/workspaces (the only catalog
-		// route) instead of the removed /v1/namespaces collection.
-		if !strings.Contains(body, "api('/v1/workspaces')") || strings.Contains(body, "/v1/namespaces?") {
-			t.Fatalf("GET %s must resolve namespaces from /v1/workspaces only", p)
+		// The console resolves namespaces from the whitelisted k8s proxy
+		// instead of any retired domain /v1/workspaces or /v1/namespaces route.
+		if !strings.Contains(body, "api('/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces')") || strings.Contains(body, "/v1/namespaces?") {
+			t.Fatalf("GET %s must resolve workspaces via /v1/k8s/...", p)
 		}
 		// The resource browser is driven by OpenAPI tag extensions rather than a
 		// hardcoded kind list.
@@ -338,6 +337,12 @@ func TestInspectorAPICallsExistInOpenAPI(t *testing.T) {
 		p := m[1]
 		if i := strings.IndexByte(p, '?'); i >= 0 {
 			p = p[:i]
+		}
+		if strings.HasPrefix(p, "/v1/k8s/") {
+			if _, ok := paths["/v1/k8s/{path}"]; !ok {
+				t.Errorf("inspector.html calls %s, which requires /v1/k8s/{path} in OpenAPI", p)
+			}
+			continue
 		}
 		if _, ok := paths[p]; !ok {
 			t.Errorf("inspector.html calls %s, which is absent from the static OpenAPI document", p)

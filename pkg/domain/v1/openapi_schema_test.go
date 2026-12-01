@@ -20,18 +20,13 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 	schemas := DomainComponentSchemas()
 	for _, want := range []string{
 		"CapabilitiesResponse",
-		"WorkspaceCreateRequest",
-		"WorkspaceView",
+		"PlatformDefaults",
+		"ConditionView",
 		"InstanceTypeView",
-		"VolumeCreateRequest",
-		"VolumeView",
+		"StorageClassView",
+		"StorageClassListResponse",
+		"FileSessionRequest",
 		"FileSessionResponse",
-		"DevBoxCreateRequest",
-		"DevBoxView",
-		"ImageBuildCreateRequest",
-		"ModelView",
-		"TrainTaskCreateRequest",
-		"InferenceCreateRequest",
 		"UsageQueryResponse",
 		"DiagnoseResponse",
 	} {
@@ -45,41 +40,34 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 		}
 	}
 
-	devboxReq := schemas["DevBoxCreateRequest"].(map[string]any)
-	reqFields, _ := devboxReq["required"].([]string)
-	if len(reqFields) < 2 || reqFields[0] != "name" || reqFields[1] != "image" {
-		t.Fatalf("unexpected required fields on DevBoxCreateRequest: %v", reqFields)
-	}
-	devboxProps, _ := devboxReq["properties"].(map[string]any)
-	for _, removed := range []string{"rootDiskSize", "rootDiskStorageClass", "persistWorkspace", "preemptible", "modelMounts"} {
-		if _, ok := devboxProps[removed]; ok {
-			t.Fatalf("DevBoxCreateRequest must not expose removed field %q", removed)
+	// Business workload CRUD DTOs are intentionally removed; native CRDs via
+	// /v1/k8s/... are the sole contract.
+	for _, removed := range []string{
+		"WorkspaceCreateRequest",
+		"WorkspaceView",
+		"VolumeCreateRequest",
+		"VolumeView",
+		"DevBoxCreateRequest",
+		"DevBoxView",
+		"ImageBuildCreateRequest",
+		"ModelRegisterRequest",
+		"TrainTaskCreateRequest",
+		"InferenceCreateRequest",
+	} {
+		if _, ok := schemas[removed]; ok {
+			t.Errorf("removed business DTO schema %q must not be exported", removed)
 		}
-	}
-	if _, ok := devboxProps["rootDisk"]; !ok {
-		t.Fatal("DevBoxCreateRequest must expose the nested rootDisk spec")
-	}
-	viewProps, _ := schemas["DevBoxView"].(map[string]any)["properties"].(map[string]any)
-	if _, ok := viewProps["rootDiskPVC"]; ok {
-		t.Fatal("DevBoxView must not flatten rootDiskPVC")
-	}
-	if _, ok := viewProps["rootDisk"]; !ok {
-		t.Fatal("DevBoxView must expose the nested rootDisk view")
 	}
 }
 
-// TestFieldDescriptionsResolve guards the camelCase lookup used by
-// structSchema: descriptions were previously keyed by Go field name and never
-// matched, leaving 120+ fields undocumented.
 func TestFieldDescriptionsResolve(t *testing.T) {
 	schemas := DomainComponentSchemas()
 	cases := []struct{ schema, field, want string }{
-		{"WorkspaceCreateRequest", "sharedVolume", "Default shared volume created with the workspace."},
-		{"VolumeView", "state", "active or trashed."},
-		{"DevBoxView", "sshCommand", "Ready-to-run SSH command for this DevBox."},
+		{"InstanceTypeView", "schedulableCount", "Real-time number of slots that can start now."},
+		{"StorageClassView", "allowVolumeExpansion", "Whether online volume expansion is supported by the backing CSI driver."},
+		{"FileSessionResponse", "accessToken", "Short-lived Ed25519 STS JWT for WebDAV."},
+		{"UsageQueryResponse", "groupBy", "Bucket dimension: workload, kind, or instanceType."},
 		{"DiagnoseResponse", "pods", "Owned pods and container state."},
-		{"InferenceCreateRequest", "tensorParallelSize", "Tensor-parallel degree."},
-		{"TrainTaskCreateRequest", "maxRetries", "Maximum retries after failure."},
 	}
 	for _, tc := range cases {
 		schema, ok := schemas[tc.schema].(map[string]any)
@@ -93,43 +81,6 @@ func TestFieldDescriptionsResolve(t *testing.T) {
 		}
 		if got, _ := prop["description"].(string); got != tc.want {
 			t.Errorf("%s.%s description = %q, want %q", tc.schema, tc.field, got, tc.want)
-		}
-	}
-
-	// A broad sample must be documented, not just the hand-picked cases.
-	described := 0
-	total := 0
-	for _, raw := range schemas {
-		props, _ := raw.(map[string]any)["properties"].(map[string]any)
-		for _, p := range props {
-			total++
-			if d, _ := p.(map[string]any)["description"].(string); d != "" {
-				described++
-			}
-		}
-	}
-	if described < 80 {
-		t.Errorf("only %d of %d schema properties carry descriptions; describeField lookup is likely broken", described, total)
-	}
-}
-
-// TestRemovedDeadFieldsAbsent keeps the published contract honest: request
-// fields the compiler never wrote into a CRD must not be advertised.
-func TestRemovedDeadFieldsAbsent(t *testing.T) {
-	schemas := DomainComponentSchemas()
-	for _, tc := range []struct{ schema, field string }{
-		{"ModelRegisterRequest", "description"},
-		{"TrainTaskCreateRequest", "preemptible"},
-		{"InferenceCreateRequest", "workersPerReplica"},
-		{"InferenceRouteSpec", "requireAuth"},
-	} {
-		schema, ok := schemas[tc.schema].(map[string]any)
-		if !ok {
-			t.Fatalf("missing schema %q", tc.schema)
-		}
-		props, _ := schema["properties"].(map[string]any)
-		if _, ok := props[tc.field]; ok {
-			t.Errorf("%s must not expose %q: it has no CRD backing field", tc.schema, tc.field)
 		}
 	}
 }

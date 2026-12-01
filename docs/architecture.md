@@ -1,106 +1,45 @@
-# KubePort 架构与领域编排引擎
+# 架构与边界设计
 
-`kp-apiserver` 在零外部数据库、零编译期算子依赖的前提下，把 `kpctl` / MCP / REST 调用方的高层意图编译为多份 Kubernetes 对象的声明式写入，并把底层算子状态反向投影为强类型视图。
+`kubeport` 定位为面向单集群 Kubernetes 与 11 个自治 AI 算力 Operator（`*.scclabs.dev`）的**纯无状态、零外部数据库、零业务逻辑**管理与聚合 REST 网关（`kp-apiserver`）及运维客户端（`kpctl`）。
 
-## 1. 三层拓扑与数据流
+## 1. 职责划分：管理聚合 vs 业务下沉
 
-- **客户端与 Agent 层**：`kpctl` 领域 CLI、能力自适应 STDIO MCP 服务（`kpctl mcp serve`），以及内嵌于网关 `/` 与 `/docs` 的零构建 OpenAPI 3.1 Inspector。
-- **无状态编排网关层（`kp-apiserver`）**：通过 `apiserver/discovery.go`（30 秒 TTL + 按需刷新）探测已安装算子 CRD 以生成 `GET /v1/capabilities`，对外提供由 `pkg/domain/v1` DTO 静态生成的 OpenAPI 3.1 契约（`/v1/openapi.json`）。
-- **独立执行面**：11 个自治的 `*.scclabs.dev` Operator（见 [生态目录](./ecosystem.md)）围绕各自 CRD 及上游调度/网络/推理原语独立调谐。
-
-```text
-kpctl / MCP / REST client
-        │  强类型领域 DTO（pkg/domain/v1）
-        ▼
-请求校验与能力门控（/v1/capabilities）
-        │
-        ▼
-纯函数编译器（pkg/domain/compiler）
-  请求 DTO + 只读依赖快照 → 确定性对象集合
-        │
-        ▼
-分域 Server-Side Apply（apiserver/ssa）──► kube-apiserver
-        │
-        ▼
-SharedInformer 缓存（apiserver/cache）
-        ├─► 反向视图投影 → 响应 DTO
-        └─► Lease 自愈协调器（apiserver/reconciler）收敛派生资源
-```
-
-- **写入路径**：校验请求后，编译器读取缓存中的 `InstanceType`、`PVC`、`ModelCache`、`Workspace` 与 `workspace-platform` 默认配置，产出确定性对象集合；算力规格尽量以 `instanceTypeRef` 引用交给算子解析，SSA 执行器按字段所有权写入主资源与必要的伴生资源。
-- **读取路径**：列表与详情视图由缓存对象经投影函数聚合，需要越过 Watch 延迟强一致读取时使用 `ListFresh` / `GetFresh` 穿透读。
-
-## 2. 纯函数编译器（`pkg/domain/compiler`）
-
-编译器包零 IO、零网络、零 `client-go` 依赖，输入请求 DTO 与只读依赖快照，输出待 Apply 对象集合与 `*View` 投影结果，支持毫秒级表驱动单测：
-
-- **算力与槽位**：解析 `InstanceType` 物理规格并按节点可分配资源计算实时可调度槽位。
-- **存储与文件服务**：将 `StorageClass` 投影为不含 CSI `parameters` 的安全目录（访问模式、扩容能力、默认块/共享类）；Helm `storageClasses` 为空时自动发现全部类，非空时作为白名单并可覆写展示名与访问模式。据此校验卷请求、生成 PVC 创建/软删/恢复/扩容补丁，并仅确保 `FileServer/default` 单例存在——挂载集合由 fileserver 算子按标签自动发现（D2=B），网关不再派生。
-- **DevBox 与接入路由**：展开规格并校验卷/模型挂载，规范化调用方 `ssh.authorizedKeys`，投影 `SSHRoute` 与 Gateway API `HTTPRoute`/`GRPCRoute`，并在读取时合成外部访问视图（DevBox 不创建 Ingress）。
-- **构建与模型**：转换 `ImageBuild` 配方并补全默认仓库；解析 `ModelCache` 零拷贝 `subPath` 挂载并构造 `ModelExport`。
-- **训练与推理**：编译 `TrainTask` / `TrainTaskGroup` / `BenchmarkSuite`——`instanceTypeRef` 与 `modelMounts` 原生透传（算力规格全部由算子从 flavor 解析，网关不做展开）；`InferenceService` 的 `routing`/`rateLimit`/`loras` 直接写入原生 `spec`，`modelRef` 按 `ModelCache.spec.artifactRef` 的 ModelArtifact 身份写入，缓存绑定由 `infersvc` 算子原生完成，不再拆分 `ModelRoute`/`TokenRateLimitPolicy`/`LoRABinding`；仅 `:rollout` 的 RL 权重同步仍创建伴生 `RolloutChannel`。
-- **诊断与用量**：聚合工作负载 Conditions、Kueue `Workload`、Pod 状态与 Warning `Event`；汇总多维 `ResourceUsage` 与请求幂等摘要。
-
-## 3. 分域 Server-Side Apply（`apiserver/ssa`）
-
-网关使用三个独立 `fieldManager` 划分字段所有权，确保改配时清理旧规格残留且不覆盖用户或算子字段：
-
-| `fieldManager` | 管理的字段 | 作用 |
+| 维度 | `kubeport` 网关（本仓库） | 下游 11 个 Operator 子项目 / 上游平台 |
 | --- | --- | --- |
-| `kp-apiserver-core` | 镜像、命令、环境变量、自定义挂载、网关标签与注解 | 锁定用户意图，不触碰算子控制器维护的运行时字段 |
-| `kp-apiserver-instancetype` | `spec.instanceTypeRef` 或显式 `resources`（二选一）、ResourcePool 的 `nodeSelector`/`tolerations`、推理 `topology` | 算力规格由算子从 flavor 解析；`:resize` 只重新 Apply 本 manager 的字段，ref 与显式 resources 互相清除，不留降配残留 |
-| `kp-apiserver-projection` | `FileServer/default` 单例与一次性遗留挂载清理、`SSHRoute`、`HTTPRoute`/`GRPCRoute`、`DevBoxCommit`、`ImagePrewarm`、`RolloutChannel` | 按主资源最新状态全量重算，幂等覆盖伴生资源 |
+| **认证与鉴权** | 静态 API Key、JWKS JWT、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / ExtAuthz 头 |
+| **原生 CRD 聚合入口** | `/v1/k8s/...` 白名单零翻译透传（校验身份、命名空间、路径一致性、`POST` 创建审计注解） | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
+| **业务编排与默认值** | **不参与**（无业务编译器、无 SSA 编排、无后台 Reconciler、无 Lease） | 各算子原生实现 `instanceTypeRef`、模型挂载、路由/访问投影、预热、FileServer 单例、卷护栏与 Workspace 生命周期 |
+| **只读聚合与脱敏目录** | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass` 目录、多卡碎片感知实时 `InstanceType` 槽位、时间窗 `ResourceUsage` 汇总 | 提供底层 CR / Node / Pod / StorageClass 状态 |
+| **跨多级拓扑排障** | 8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`（Conditions + Kueue + Pods/CrashLog + Warning Events） | 维护标准 `ownerReferences` / 标签与状态条件 |
+| **数据面 STS 会话** | `POST /v1/namespaces/{ns}/volumes:file-session`（唤醒既有 `FileServer/default` 并签发短期 JWT） | `fileserver` 算子维护 `FileServer/default` 生命周期与 RWX PVC 自动发现 |
 
-伴生资源通过 `ownerReferences` 指向主资源，且 `controller: false`、`blockOwnerDeletion: false`：主资源删除由 Kubernetes GC 级联回收，同时不与算子控制器争夺 owner 语义；规格不再需要某个伴生对象时由协调器删除。
+## 2. 请求处理链路
 
-## 4. 缓存与 8 跳 Pod 拓扑（`apiserver/cache`）
+1. **认证与作用域校验（`apiserver/auth` + `apiserver/namespace_scope.go`）**：
+   - 解析 Bearer API Key 或可信 JWKS JWT 得到 `identity.Principal`。
+   - 校验 `?cluster=` / `X-Kubeport-Cluster` 与本网关 `--cluster-name` 一致。
+   - 命名空间路由强制校验 `Principal.AllowsNamespace(ns)` 及目标 `Namespace` 存在性；集群级管理/透传路由仅 `Principal.IsClusterAdmin()` 可访问。
+   - 开启 `--enable-impersonation` 时为受限租户注入 `Impersonate-User`/`Impersonate-Group`。
+2. **白名单零翻译透传（`apiserver/k8sproxy`）**：
+   - 匹配 `/v1/k8s/api/v1/...` 与 `/v1/k8s/apis/{group}/{version}/...`。
+   - 严格查表校验 GVR、命名空间/集群作用域、读写动词与 `status` 只读约束。
+   - 校验写请求体中 `metadata.name`/`metadata.namespace` 与 URL 路径一致；仅 `POST` 注入 `kubeport.scclabs.dev/created-by`，`PUT`/`PATCH` 保持原创建者不变，随后将请求流原样转发给 `kube-apiserver`（支持 `watch=true` 流式响应）。
+3. **只读 Informer 缓存与纯函数计算核（`apiserver/cache` + `pkg/domain/compiler`）**：
+   - `Store` 通过 `DynamicSharedInformerFactory` 只读订阅非敏感核心资源（`Namespace`、`Pod`、`Service`、`PVC`、`Event`、`Node`、`ConfigMap`、`StorageClass`、`apps`/`batch`）以及已发现的 `*.scclabs.dev`、`kueue.x-k8s.io`、`trainer.kubeflow.org`、`jobset.x-k8s.io`、`leaderworkerset.x-k8s.io` 资源。
+   - `pkg/domain/compiler` 为零 IO 纯函数计算库，仅承担 5 项只读计算：
+     - `instancetype.go`：基于 `Node.status.allocatable` 减去活跃 `Pod` 申请量计算多卡碎片感知 `schedulableCount`。
+     - `storageclass.go`：脱敏裁剪 `StorageClass.parameters`，按 `kp-storage-config` 与 `Workspace.spec.storagePools` 过滤目录。
+     - `usage.go`：按 `[from, to]` 时间窗与 `workload`/`kind`/`instanceType` 维度聚合 `ResourceUsage`。
+     - `diagnose.go`：4 维诊断模型拼装与根因提示推导。
+     - `volume.go`：PVC 只读分类（Trashed / System / RWX）与活跃挂载消费方识别（供概览与 `volumes/{name}:diagnose` 使用）。
+4. **8 跳 OwnerReference 拓扑图（`apiserver/cache/ownergraph.go`）**：
+   - 从任意工作负载 CR 沿 `ownerReferences` 最多展开 8 跳（覆盖 `TrainTask -> TrainJob -> JobSet -> Job -> Pod`、`InferenceService -> LeaderWorkerSet/Deployment -> StatefulSet/ReplicaSet -> Pod`、`DevBox -> Pod`、`ImageBuild -> Job -> Pod`），结合 `kubeport.scclabs.dev/{job,service,role,rank,replica}` 标签精准定位 Pod 执行 `:logs`、`:exec` 与 `:diagnose`。
 
-缓存层基于 `client-go/dynamic/dynamicinformer` 建立本地索引，覆盖核心资源（`Namespace`、`Pod`、`Service`、`PersistentVolumeClaim`、`Event`、`Node`、`ConfigMap`）、只读 `storage.k8s.io/v1` `StorageClass`，工作负载中间层（`ReplicaSet`、`StatefulSet`、`Deployment`、`Job`），以及发现到的 `*.scclabs.dev`、`apps`、`batch`、`kueue.x-k8s.io`、`trainer.kubeflow.org`、`jobset.x-k8s.io`、`leaderworkerset.x-k8s.io`、`gateway.networking.k8s.io`、`networking.k8s.io`。
+## 3. CRD 契约与边界门禁
 
-缓存额外维护 `UID -> []ChildObject` 归属邻接表，沿 `ownerReferences` 最多遍历 **8 跳**，直接在内存中解析分布式工作负载（如 `TrainTask -> TrainJob -> JobSet -> Job -> Pod`、`InferenceService -> LeaderWorkerSet / Deployment -> StatefulSet / ReplicaSet -> Pod`、`TrainTaskGroup`、`BenchmarkSuite`），结合 `?pod=`/`?rank=`/`?replica=` 与 `rank`/`replica`/`role` 标签选定目标 Pod 驱动 `:logs`、`:exec` 与 `:diagnose`。
-
-## 5. Lease 自愈协调器（`apiserver/reconciler`）
-
-网关内嵌轻量协调循环，通过 `coordination.k8s.io/v1` 的 `Lease/kp-apiserver-reconciler` 选主（Informer 事件 250ms 去抖 + 60s 周期巡检兜底），多副本下仅 Leader 执行补齐收敛：
-
-1. **托管文件服务**：仅在需要时确保 `FileServer/default` 单例存在，且不写 `spec.volumeMounts`——挂载集合由 fileserver 算子自动发现。历史上由网关写入的显式挂载在下一次卷写操作时清空一次；周期巡检不再写 `FileServer`。
-2. **DevBox 访问面**：按集群能力与 `api.devbox.*` 配置补齐或清理 `SSHRoute`、`HTTPRoute`/`GRPCRoute`，并维护 `sshgw-identity` 公钥合并。
-3. **镜像预热**：带 `kubeport.scclabs.dev/prewarm=true` 的 `ImageBuild` 进入 `Succeeded` 后幂等创建集群级 `ImagePrewarm`。只在协调器 Leader 上执行，读接口不触发任何写入。
-4. **推理**：不再有伴生资源需要收敛；`routing`/`rateLimit`/`loras` 与 `instanceTypeRef` 由编译器直接写入 `InferenceService.spec`。
-
-## 6. 能力矩阵（`GET /v1/capabilities`）
-
-接口返回 `modules`（算子可用性）、`features`（端点可用性，含 `storageClasses`）与 `defaults`（默认存储类、共享存储类、回收站保留期、镜像仓库、Gateway API 域名/端口、SSH 网关、DevBox rootDisk 默认值、HTTP 开关与父网关），`kpctl` 与 MCP 据此裁剪命令与工具。共享存储类只会自动选中真实支持 `ReadWriteMany` 的类；不存在时保持为空，新建卷按块存储（RWO）处理并默认不暴露到 FileServer。
-
-| 模块 | 探测依据 | 启用时的编排行为 | 缺失时的降级 |
-| --- | --- | --- | --- |
-| `workspace` | `Workspace` / `InstanceType` | 按名展开 `InstanceType`，计算可调度槽位，注入 Kueue 队列 | 需显式传入 `resources: {cpu, memory, gpus}`，基于原生 `Namespace` 运行 |
-| `devbox` | `DevBox` | 开发机编排、`:resize`/启停/提交，联动 `sshgw` 与 Gateway API 访问面 | `devboxes` 不可用（`501 CAPABILITY_DISABLED`） |
-| `fileserver` | `FileServer` | 卷写操作时确保 `FileServer/default` 单例存在（不写挂载），开放 `:file-session` WebDAV | 仍管理 PVC 生命周期；`:file-session` 返回 `CAPABILITY_DISABLED` |
-| `voltrash` | `workspace-platform` 中 `trashRetention` | `DELETE /volumes/{name}` 默认软删进入回收站，支持 `:restore` | 先从 `FileServer` 卸载，再直接物理删除 PVC |
-| `sshgw` | `SSHRoute` | 含公钥的 `DevBox` 自动派生 `SSHRoute` 并合成 SSH 命令 | 不生成路由，保留 `:exec`、`:logs` 与集群内 Service 访问 |
-| `modelhub` | `ModelCache` / `ModelArtifact` | `TrainTask`、`InferenceService` 支持 `modelMounts` 只读挂载；`DevBox` 统一通过 `volumes` 挂载 PVC | 禁用 `modelMounts`，改用 `volumes` 挂载已有 PVC |
-| `imgbuild` | `ImageBuild` | 集群内无根 BuildKit 构建，可联动 `ImagePrewarm` | `imagebuilds` 领域不可用（`501 CAPABILITY_DISABLED`） |
-| `trainjob` | `TrainTask` | 分布式训练、超参扫描与基准压测 | `traintasks` / `traintaskgroups` / `benchmarks` 不可用 |
-| `infersvc` | `InferenceService` | 主负载与 `routing`/`rateLimit`/`loras`/`instanceTypeRef` 原生字段编排 | `inferenceservices` 不可用 |
-| `metering` | `ResourceUsage` / `ResourceMeter` | `/usage` 用量汇总 | 用量接口返回 `CAPABILITY_DISABLED` |
-| `kueue` / `trainer` / `jobset` / `lws` / `gateway` | 对应上游 API Group | 诊断读取排队状态；训练/推理/路由按上游原语编排 | 相关诊断与投影能力自动省略 |
-
-## 7. 元数据契约（`pkg/wellknown`）
-
-网关全部编排与幂等状态仅持久化于 Kubernetes 标签与注解：
-
-| 常量 | 键 | 用途 |
-| --- | --- | --- |
-| `LabelManagedBy` | `kubeport.scclabs.dev/managed-by` | 标识网关托管的领域资源 |
-| `LabelInstanceType` / `LabelResourcePool` | `kubeport.scclabs.dev/instance-type` / `resource-pool` | 记录展开前的算力规格与关联资源池 |
-| `LabelVolumeState` / `LabelVolumeRole` | `kubeport.scclabs.dev/volume-state` / `volume-role` | 卷状态（`Active`/`Trashed`）与角色（`data`/`rootdisk`/`modelcache`） |
-| `LabelParentKind` / `LabelParentName` | `kubeport.scclabs.dev/parent-*` | 伴生资源归属主资源 |
-| `LabelFileServerIgnore` | `fileserver.scclabs.dev/ignore` | 阻止已软删卷继续挂载 |
-| `LabelDefaultFileServerExpose` | `kubeport.scclabs.dev/expose-fileserver` | 卷是否暴露到托管 `FileServer`（RWO 卷默认 `false`） |
-| `AnnotationIdempotencyKey` / `Hash` | `kubeport.scclabs.dev/idempotency-*` | 跨副本 `Idempotency-Key` 与请求 SHA-256 摘要 |
-| `AnnotationParentGen` | `kubeport.scclabs.dev/parent-generation` | 伴生资源代际对齐 |
-| `AnnotationTrashedAt` / `TrashRetention` | `voltrash.scclabs.dev/*` | 回收站软删时间戳与保留期 |
-| `AnnotationExternalLabels` | `kubeport.scclabs.dev/external-labels` | 上游业务标签透传 |
-
-安全边界与接口端点详见 [安全与鉴权模型](./security.md) 与 [REST API 集成参考](./api-reference.md)。
+- **零算子 Go 依赖**：`go.mod` 不导入 11 个算子仓库的 Go API 模块，也不引入 `sigs.k8s.io/controller-runtime`。
+- **静态契约锁止**：`make sync-crds` 从 `charts/kubeport/Chart.yaml` 锁定的 11 个子 Chart 提取全部 CRD YAML 至 `contracts/crds/`；`test/boundary` 强制校验：
+  1. `contracts/crds/manifest.yaml` 与 `Chart.yaml` 版本零漂移；
+  2. 每个已锁定的 CRD 都必须在 `apiserver/k8sproxy/rules.go` 中显式归类（可写或只读），否则测试失败；
+  3. `apiserver/reconciler`、`apiserver/ssa`、`apiserver/deprecation`、`apiserver/raw`、`pkg/schema` 永久保持删除；
+  4. Helm `ClusterRole` 严禁包含 `secrets`、`rbac.authorization.k8s.io`、`leases` 或 `sshgw-identity`。

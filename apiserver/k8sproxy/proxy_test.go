@@ -125,6 +125,24 @@ func TestProxyPreservesExistingCreatorOnUpdate(t *testing.T) {
 	if ann[wellknown.AnnotationCreatedBy] != "alice" {
 		t.Fatalf("created-by = %v, want original alice", ann[wellknown.AnnotationCreatedBy])
 	}
+
+	// Partial PATCH without created-by must NOT inject caller and overwrite the
+	// existing resource's creator annotation.
+	partial := `{"spec":{"desiredState":"Stopped"}}`
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1", strings.NewReader(partial))
+	req.Header.Set("Content-Type", "application/merge-patch+json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partial patch status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	obj = nil
+	_ = json.Unmarshal(captured.body, &obj)
+	if m, _ := obj["metadata"].(map[string]any); m != nil {
+		if a, _ := m["annotations"].(map[string]any); a != nil && a[wellknown.AnnotationCreatedBy] != nil {
+			t.Fatalf("partial PATCH must not stamp created-by, got %v", a)
+		}
+	}
 }
 
 func TestProxyRejectsUnlistedResourcesWithoutUpstreamCall(t *testing.T) {
@@ -170,13 +188,13 @@ func TestProxyEnforcesNamespaceIsolationAndReadOnly(t *testing.T) {
 		t.Fatal("upstream was called for a cross-namespace read")
 	}
 
-	body := `{"metadata":{"namespace":"team-a","name":"data"},"spec":{}}`
-	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/k8s/api/v1/namespaces/team-a/persistentvolumeclaims", strings.NewReader(body))
+	body := `{"metadata":{"namespace":"team-a","name":"u1"},"spec":{}}`
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/k8s/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/resourceusages", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("PVC write = %d, want 403 (volume lifecycle stays on the Domain API)", rec.Code)
+		t.Fatalf("ResourceUsage write = %d, want 403 (metering is read-only)", rec.Code)
 	}
 }
 

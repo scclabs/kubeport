@@ -38,23 +38,18 @@ func TestMCPToolsCatalog(t *testing.T) {
 	want := []string{
 		"kp_capabilities",
 		"kp_instancetypes_list",
-		"kp_volume_manage",
-		"kp_volume_transfer",
-		"kp_devbox_manage",
-		"kp_imagebuild_manage",
-		"kp_model_manage",
-		"kp_traintask_manage",
-		"kp_infer_manage",
+		"kp_storageclasses_list",
+		"kp_usage_query",
 		"kp_workload_diagnose",
 		"kp_workload_logs_exec",
+		"kp_volume_transfer",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("MCPTools() = %v, want %v", got, want)
 	}
 }
 
-func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
-	isAdmin := false
+func TestCapabilityAdaptiveFilteringAndOpsCalls(t *testing.T) {
 	var seen []string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,17 +57,9 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/capabilities":
-			_, _ = io.WriteString(w, `{"cluster":"local","features":{"instanceTypes":true,"volumes":true,"fileSession":false,"devboxes":true,"imageBuilds":false,"models":false,"trainTasks":false,"inferences":true,"diagnose":true}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/whoami":
-			if isAdmin {
-				_, _ = io.WriteString(w, `{"user":"admin","isClusterAdmin":true}`)
-			} else {
-				_, _ = io.WriteString(w, `{"user":"dev","namespaces":["acme"],"isClusterAdmin":false}`)
-			}
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/devboxes":
-			_, _ = io.WriteString(w, `{"name":"box-1","namespace":"acme","instanceType":"cpu-2c7g"}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/namespaces/acme/inferenceservices/qwen:scale":
-			_, _ = io.WriteString(w, `{"name":"qwen","desiredReplicas":3}`)
+			_, _ = io.WriteString(w, `{"cluster":"local","features":{"instanceTypes":true,"storageClasses":true,"usage":true,"fileSession":false,"diagnose":true}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/usage":
+			_, _ = io.WriteString(w, `{"namespace":"acme","groupBy":"workload","recordCount":1}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/namespaces/acme/devboxes/box-1:diagnose":
 			_, _ = io.WriteString(w, `{"kind":"DevBox","name":"box-1","namespace":"acme","phase":"Running"}`)
 		default:
@@ -83,30 +70,27 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Namespace: "acme", Agent: true}
 
-	// Tenant key omits disabled features (fileSession/imageBuilds/models/trainTasks).
-	tenantTools := ResolveMCPTools(t.Context(), a)
+	// Disabled features (fileSession) are omitted from the resolved tool list.
+	tools := ResolveMCPTools(t.Context(), a)
 	var names []string
-	for _, tl := range tenantTools {
+	for _, tl := range tools {
 		names = append(names, tl.Name)
 	}
-	for _, forbidden := range []string{"kp_volume_transfer", "kp_imagebuild_manage", "kp_model_manage", "kp_traintask_manage"} {
-		if slices.Contains(names, forbidden) {
-			t.Fatalf("tenant tools should omit %s, got %v", forbidden, names)
+	if slices.Contains(names, "kp_volume_transfer") {
+		t.Fatalf("tools should omit kp_volume_transfer when fileSession=false, got %v", names)
+	}
+	for _, want := range []string{"kp_capabilities", "kp_instancetypes_list", "kp_storageclasses_list", "kp_usage_query", "kp_workload_diagnose"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("expected enabled tool %s, got %v", want, names)
 		}
 	}
-	if !slices.Contains(names, "kp_devbox_manage") || !slices.Contains(names, "kp_infer_manage") {
-		t.Fatalf("expected enabled domain tools, got %v", names)
-	}
 
-	// Admin key keeps the same closed domain tool set — there is no raw tool.
-	isAdmin = true
 	requests := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_devbox_manage","arguments":{"action":"create","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c7g"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_infer_manage","arguments":{"action":"scale","name":"qwen","replicas":3}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_workload_diagnose","arguments":{"kind":"DevBox","name":"box-1"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_usage_query","arguments":{"groupBy":"workload"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_workload_diagnose","arguments":{"kind":"DevBox","name":"box-1"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -114,8 +98,8 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		t.Fatalf("Serve: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("got %d responses, want 5:\n%s", len(lines), out.String())
+	if len(lines) != 4 {
+		t.Fatalf("got %d responses, want 4:\n%s", len(lines), out.String())
 	}
 	var listResp struct {
 		Result struct {
@@ -126,41 +110,26 @@ func TestCapabilityAdaptiveFilteringAndDomainCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tl := range listResp.Result.Tools {
-		if tl.Name == "kp_raw_admin" {
-			t.Fatalf("kp_raw_admin must never be exposed")
+		if tl.Name == "kp_raw_admin" || tl.Name == "kp_devbox_manage" {
+			t.Fatalf("retired tool %s must not be exposed", tl.Name)
 		}
 	}
-	if !slices.Contains(seen, "POST /v1/namespaces/acme/inferenceservices/qwen:scale") {
-		t.Fatalf("missing inference scale call in %v", seen)
+	if !slices.Contains(seen, "GET /v1/namespaces/acme/usage?groupBy=workload") {
+		t.Fatalf("missing usage call in %v", seen)
 	}
-	if !strings.Contains(lines[2], `\"instanceType\":\"cpu-2c7g\"`) || !strings.Contains(lines[3], `\"desiredReplicas\":3`) {
-		t.Fatalf("unexpected tool responses (evalOrder check): %v", lines[2:])
+	if !strings.Contains(lines[2], `\"recordCount\":1`) || !strings.Contains(lines[3], `\"phase\":\"Running\"`) {
+		t.Fatalf("unexpected tool responses: %v", lines[2:])
 	}
 }
 
-// TestDiagnosePluralCoversEveryAdvertisedKind guards the tool schema and its
-// routing table from drifting: every kind kp_workload_diagnose advertises must
-// resolve to a diagnose route.
 func TestDiagnosePluralCoversEveryAdvertisedKind(t *testing.T) {
 	for _, kind := range []string{
 		"DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite",
-		"InferenceService", "ImageBuild", "devbox", "traintaskgroup", "benchmark",
+		"InferenceService", "ImageBuild", "Volume", "devbox", "traintaskgroup", "benchmark", "pvc",
 	} {
 		if _, ok := diagnosePlural(kind); !ok {
 			t.Errorf("diagnosePlural(%q) is not routed; the tool schema advertises it", kind)
 		}
-	}
-	for kind, want := range map[string]string{
-		"TrainTaskGroup": "traintaskgroups",
-		"BenchmarkSuite": "benchmarks",
-		"benchmark":      "benchmarks",
-	} {
-		if got, ok := diagnosePlural(kind); !ok || got != want {
-			t.Errorf("diagnosePlural(%q) = (%q, %v), want %q", kind, got, ok, want)
-		}
-	}
-	if _, ok := diagnosePlural("Usage"); ok {
-		t.Error("Usage is handled by the metering branch and must not resolve to a diagnose route")
 	}
 	if _, ok := diagnosePlural("Widget"); ok {
 		t.Error("unknown kinds must not resolve")

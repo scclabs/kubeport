@@ -46,7 +46,7 @@ func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 		seen = append(seen, ws)
 		paths = append(paths, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"kind":"DevBox","items":[{"name":"%s-box","namespace":%q}],"total":1}`, ws, ns)
+		fmt.Fprintf(w, `{"items":[{"name":"%s-gpu","cpu":"8","memory":"32Gi","gpus":1}],"total":1}`, ws)
 	}))
 	defer srv.Close()
 
@@ -64,7 +64,7 @@ func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 		seen = nil
 		paths = nil
 		out := runKPCTL(t, srv.URL,
-			"devbox", "list", tc.flag, tc.ns, "-o", "json")
+			"types", tc.flag, tc.ns, "-o", "json")
 		if len(seen) == 0 {
 			t.Fatalf("%s %s: server saw no requests", tc.flag, tc.ns)
 		}
@@ -73,11 +73,11 @@ func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 				t.Fatalf("%s %s: request %d saw namespace %q, want %q", tc.flag, tc.ns, i, got, tc.ns)
 			}
 		}
-		wantPath := "/v1/namespaces/" + tc.ns + "/devboxes"
+		wantPath := "/v1/namespaces/" + tc.ns + "/instancetypes"
 		if paths[len(paths)-1] != wantPath {
 			t.Fatalf("%s %s: path = %q, want %q", tc.flag, tc.ns, paths[len(paths)-1], wantPath)
 		}
-		if !strings.Contains(out, tc.ns+"-box") {
+		if !strings.Contains(out, tc.ns+"-gpu") {
 			t.Fatalf("%s %s: output %q does not come from that namespace", tc.flag, tc.ns, out)
 		}
 	}

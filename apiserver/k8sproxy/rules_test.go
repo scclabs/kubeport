@@ -119,13 +119,22 @@ func TestValidateScopesAndVerbs(t *testing.T) {
 		t.Fatal("all-namespace list: want bad request")
 	}
 
-	// Read-only resources reject writes but allow reads.
+	// Namespaced PVC writes are allowed within the caller's namespace.
 	pvc := PathInfo{Version: "v1", Resource: "persistentvolumeclaims", Namespace: "team-a", Name: "data"}
 	if e := Validate(&pvc, http.MethodGet, scoped); e != nil {
 		t.Fatalf("read PVC: %v", e)
 	}
-	if e := Validate(&pvc, http.MethodDelete, scoped); e == nil {
-		t.Fatal("delete PVC: want forbidden")
+	if e := Validate(&pvc, http.MethodDelete, scoped); e != nil {
+		t.Fatalf("delete PVC in allowed namespace: %v", e)
+	}
+
+	// Read-only resources (metering) reject writes but allow reads.
+	usage := PathInfo{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Namespace: "team-a", Name: "u1"}
+	if e := Validate(&usage, http.MethodGet, scoped); e != nil {
+		t.Fatalf("read ResourceUsage: %v", e)
+	}
+	if e := Validate(&usage, http.MethodDelete, scoped); e == nil {
+		t.Fatal("delete ResourceUsage: want forbidden")
 	}
 
 	// Cluster-scoped resources require cluster-admin and no namespace segment.
@@ -135,6 +144,9 @@ func TestValidateScopesAndVerbs(t *testing.T) {
 	}
 	if e := Validate(&workspace, http.MethodGet, admin); e != nil {
 		t.Fatalf("admin read Workspace: %v", e)
+	}
+	if e := Validate(&workspace, http.MethodPut, admin); e != nil {
+		t.Fatalf("admin write Workspace: %v", e)
 	}
 
 	// Unknown resources are rejected even for cluster admins.

@@ -29,6 +29,7 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -39,6 +40,7 @@ type Deps struct {
 	ClusterName            string
 	CLIBinary              string
 	Cache                  *cache.Store
+	Harbor                 *harbor.Client
 	STS                    *sts.Issuer
 	Log                    *slog.Logger
 	Authenticate           func(r *http.Request) (*identity.Principal, error)

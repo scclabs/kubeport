@@ -36,6 +36,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/handlers"
+	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
@@ -99,6 +100,13 @@ type Config struct {
 	SharedStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix reported by /v1/capabilities.
 	DefaultRegistry string
+	// HarborURL enables Harbor v2 image catalog and workspace repository endpoints when non-empty.
+	HarborURL           string
+	HarborUsername      string
+	HarborPassword      string
+	HarborInsecure      bool
+	HarborPublicProject string
+	HarborProjectPrefix string
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -212,10 +220,27 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		localDyn: dynClient,
 		disc:     cfg.Discovery,
 	}
+	var harborClient *harbor.Client
+	if cfg.HarborURL != "" {
+		var hErr error
+		harborClient, hErr = harbor.NewClient(&harbor.Config{
+			URL:           cfg.HarborURL,
+			Username:      cfg.HarborUsername,
+			Password:      cfg.HarborPassword,
+			Insecure:      cfg.HarborInsecure,
+			PublicProject: cfg.HarborPublicProject,
+			ProjectPrefix: cfg.HarborProjectPrefix,
+		})
+		if hErr != nil {
+			return nil, fmt.Errorf("apiserver: harbor client: %w", hErr)
+		}
+	}
+
 	s.handlers = handlers.New(&handlers.Deps{
 		ClusterName:  cfg.ClusterName,
 		CLIBinary:    cfg.CLIBinary,
 		Cache:        cacheStore,
+		Harbor:       harborClient,
 		STS:          stsIssuer,
 		Log:          log,
 		Authenticate: s.authenticate,

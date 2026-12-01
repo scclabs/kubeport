@@ -1,11 +1,11 @@
 # REST API 集成参考（`/v1`）
 
-`kp-apiserver` 提供确定性的静态 OpenAPI 3.1 契约（`GET /v1/openapi.json`）与内嵌交互式浏览器（`/` 与 `/docs`）。所有管理、目录、计量、排障与白名单原生 CRD 透传请求均通过统一认证、命名空间隔离与结构化错误信封 `{"code","message","hint","retryable"}` 暴露。
+`kp-apiserver` 自动基于编译期嵌入的 `contracts/crds/` 全部 26 个 CRD 与核心 `PersistentVolumeClaim` 生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按集群已装算子裁剪）与内嵌交互式浏览器（`/` 与 `/docs`）。所有管理、目录、计量、排障与零翻译 CRD 聚合请求均通过统一认证、命名空间隔离与结构化错误信封 `{"code","message","hint","retryable"}` 暴露。
 
 > **命名空间与集群路由约定**：
 > - 命名空间级路径统一使用 `/v1/namespaces/{namespace}/...`；
 > - 可选通过 `X-Kubeport-Cluster` 请求头或 `?cluster=` 校验目标集群名称（不匹配网关 `--cluster-name` 时返回 `404`）；
-> - 业务工作负载、Workspace 与 PVC 的声明式 CRUD 统一通过 `/v1/k8s/...` 操作原生 Kubernetes CRD/PVC，网关不再暴露业务字段翻译或域级 CRUD 端点（旧路径统一返回结构化 `404 NOT_FOUND`）。
+> - 业务工作负载、Workspace、Dataset 与 PVC 通过简洁 REST 路径 `/v1/[namespaces/{namespace}/]{plural}[/{name}[/status]]`（或原生路径别名 `/v1/k8s/...`）直接收发原生 Kubernetes CR JSON/YAML，零字段翻译，可直接供内部平台基于 `/v1/openapi.json` 自动生成 Go/TS/Python SDK。
 
 ## 1. 系统探针、身份认证与数据面 STS
 
@@ -14,7 +14,7 @@
 | `GET /healthz` | 公开 | 存活探针，返回 `{"status":"ok","cluster":"..."}` |
 | `GET /readyz` | 公开 | 就绪探针，返回 `{"status":"ready"}` |
 | `GET /v1/version` | 公开 | 服务端版本、Git Commit、构建时间、品牌与集群名 |
-| `GET /v1/openapi.json` | 公开 | 静态生成的 OpenAPI 3.1 契约文档 |
+| `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1 契约文档（含 26 个 CRD + PVC 强类型 Schema 与示例；`?installed=true` 仅输出当前集群已安装算子） |
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS JWT 验证公钥（RFC 8037 OKP JWKS） |
 | `GET /v1/whoami` | Bearer | 返回当前主体（`user`、`principal`、`namespaces`、`isClusterAdmin`） |
 | `GET\|POST /v1/auth/verify` | Bearer / `X-Api-Key` / STS JWT | 边缘网关前向鉴权，校验凭据与 `?namespace=` 权限并回写 `X-Kubeport-*` 头 |
@@ -52,17 +52,24 @@
 | `GET /v1/namespaces/{namespace}/volumes/{name}:diagnose` | PVC 诊断（Pending/StorageClass/扩容状态、RWO 多消费方告警、Warning Events） |
 | `POST /v1/namespaces/{namespace}/volumes:file-session` | 唤醒既有 `FileServer/default`（写入 `fileserver.scclabs.dev/last-active` 心跳）并签发 WebDAV Ed25519 STS JWT；若 `FileServer/default` 不存在则返回 `404` |
 
-## 5. 白名单零翻译原生 Kubernetes 透传（`/v1/k8s/...`，默认开启）
+## 5. 零翻译简洁 REST 聚合与原生透传（默认开启）
 
-通过 `--enable-k8s-proxy` 控制（默认 `true`），转发路径为：
+通过 `--enable-k8s-proxy` 控制（默认 `true`），所有 26 个白名单 CRD 与核心 `PersistentVolumeClaim` 同时提供：
 
-- `/v1/k8s/api/v1/namespaces/{namespace}/persistentvolumeclaims[/{name}[/status]]`
-- `/v1/k8s/apis/{group}/{version}/namespaces/{namespace}/{resource}[/{name}[/status]]`（命名空间级 CRD）
-- `/v1/k8s/apis/{group}/{version}/{resource}[/{name}[/status]]`（集群级 CRD，仅 `IsClusterAdmin()`）
+- **简洁 REST 聚合路径（推荐，已自动注册完整 OpenAPI 3.1 Schema 与示例）**：
+  - 命名空间级资源：`/v1/namespaces/{namespace}/{plural}[/{name}[/status]]`
+  - 集群管理员跨命名空间列表/Watch：`GET /v1/{plural}`（支持 `?watch=true&labelSelector=...&limit=...&continue=...`）
+  - 集群级资源（仅 `IsClusterAdmin()`）：`/v1/{plural}[/{name}[/status]]`
+  - 特例：`GET /v1/[namespaces/{namespace}/]instancetypes[/{name}]` 返回实时 GPU 碎片感知 `InstanceTypeView` 目录，`POST/PUT/PATCH/DELETE /v1/instancetypes[/{name}]` 与 `GET /v1/instancetypes/{name}/status` 直接透传原生 `InstanceType` CRD（仅集群管理员）。
+- **原生 Kubernetes 路径别名**：
+  - `/v1/k8s/api/v1/namespaces/{namespace}/persistentvolumeclaims[/{name}[/status]]`
+  - `/v1/k8s/apis/{group}/{version}/namespaces/{namespace}/{resource}[/{name}[/status]]`
+  - `/v1/k8s/apis/{group}/{version}/{resource}[/{name}[/status]]`（集群级 CRD 或管理员跨命名空间列表/Watch）
 
-支持 `GET`（含 `?watch=true`）、`HEAD`、`POST`、`PUT`、`PATCH`（`application/apply-patch+yaml` 与 `application/merge-patch+json`）、`DELETE`：
+支持 `GET`（含 `?watch=true`）、`HEAD`、`POST`、`PUT`、`PATCH`（`application/merge-patch+json`、`application/apply-patch+yaml`、`application/json-patch+json` 与 `application/strategic-merge-patch+json`）、`DELETE`：
 
-- **可读写白名单**：`persistentvolumeclaims`、`workspaces`（集群管理员）、`devboxes`、`devboxcommits`、`imageprewarms`（集群管理员）、`fileservers`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`tokenratelimitpolicies`、`modelartifacts`、`modelcaches`、`modelexports`、`modelrepositories`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks`。
-- **严格只读白名单**：`resourcemeters`、`resourceusages`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`sshgatewayclasses`、`sshgateways`。
+- **命名空间可读写（租户与管理员）**：`persistentvolumeclaims`、`devboxes`、`devboxcommits`、`fileservers`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`tokenratelimitpolicies`、`modelartifacts`、`modelcaches`、`modelexports`、`modelrepositories`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks`。
+- **平台管理员可写（`AdminWriteOnly`）**：集群级 `workspaces`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses`，以及命名空间级 `sshgateways`（租户命名空间内只读、管理员可写）。
+- **严格只读**：`resourcemeters`、`resourceusages`（计费计量记录仅由算子产出）。
 - **永久禁止**：`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及所有 RBAC、准入控制与证书 API。
-- **审计行为**：仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解；`PUT`/`PATCH` 绝不覆写原创建者。
+- **审计与存在性校验**：命名空间级请求转发前校验目标 Namespace 存在性；仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解；`PUT`/`PATCH` 绝不覆写原创建者。

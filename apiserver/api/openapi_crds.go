@@ -1,0 +1,662 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package api
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/scclabs/kubeport/contracts"
+)
+
+// readOnlyGroups lists API groups whose CRDs are strictly read-only through
+// the gateway (billing/metering records are produced by operators only).
+var readOnlyGroups = map[string]bool{
+	"metering.scclabs.dev": true,
+}
+
+// adminWriteOnlyPlurals lists namespaced CRDs whose writes require
+// cluster-admin scope (cluster-scoped CRDs always require cluster-admin).
+var adminWriteOnlyPlurals = map[string]bool{
+	"sshgateways": true,
+}
+
+// workloadActionPlurals lists CRD plurals that also expose 8-hop owner-graph
+// :diagnose, :logs, and :exec troubleshooting actions.
+var workloadActionPlurals = map[string]bool{
+	"devboxes":          true,
+	"imagebuilds":       true,
+	"traintasks":        true,
+	"traintaskgroups":   true,
+	"benchmarksuites":   true,
+	"inferenceservices": true,
+}
+
+// crdFeatureBySubchart maps a subchart name to its /v1/capabilities feature flag.
+var crdFeatureBySubchart = map[string]string{
+	"datadock":   "datasets",
+	"devbox":     "devboxes",
+	"fileserver": "fileSession",
+	"imgbuild":   "imageBuilds",
+	"infer":      "inferences",
+	"metering":   "usage",
+	"modelhub":   "models",
+	"sshgw":      "sshGateways",
+	"trainjob":   "trainTasks",
+	"workspace":  "workspaces",
+}
+
+// crdTagGroupDef defines how auto-generated CRD tags are grouped in the
+// OpenAPI sidebar (x-tagGroups).
+type crdTagGroupDef struct {
+	name  string
+	kinds []string
+}
+
+var crdTagGroups = []crdTagGroupDef{
+	{name: "Workspace & Storage", kinds: []string{"Workspace", "ResourcePool", "ClusterDataset", "ClusterDatasetPool", "PersistentVolumeClaim", "FileServer"}},
+	{name: "DevBox & Images", kinds: []string{"DevBox", "DevBoxCommit", "ImagePrewarm", "ImageBuild"}},
+	{name: "Training & Benchmarks", kinds: []string{"TrainTask", "TrainTaskGroup", "BenchmarkSuite"}},
+	{name: "Inference & Models", kinds: []string{"InferenceService", "ModelRoute", "RolloutChannel", "LoraBinding", "TokenRateLimitPolicy", "ModelRepository", "ModelArtifact", "ModelCache", "ModelExport"}},
+	{name: "Networking & Metering", kinds: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "ResourceMeter", "ResourceUsage"}},
+}
+
+// registerCRDOpenAPI loads every pinned CRD from contracts/crds/ (plus core
+// PersistentVolumeClaim) and registers strongly-typed OpenAPI 3.1 schemas,
+// concise zero-translation REST paths, and Inspector tag metadata.
+//
+// When installed is non-nil, only CRDs whose "group/plural" key is present in
+// installed are included (core PersistentVolumeClaim is always included).
+func registerCRDOpenAPI(paths, schemas map[string]any, tags, xTagGroups *[]map[string]any, installed map[string]bool) {
+	registerSharedK8sSchemas(schemas)
+
+	includedKinds := map[string]bool{}
+
+	// Core PersistentVolumeClaim (always available in Kubernetes).
+	registerPVCOpenAPI(paths, schemas, tags)
+	includedKinds["PersistentVolumeClaim"] = true
+
+	crds, err := contracts.LoadCRDs()
+	if err != nil {
+		return
+	}
+
+	for i := range crds {
+		crd := &crds[i]
+		if installed != nil && !installed[crd.Group+"/"+crd.Plural] {
+			continue
+		}
+		registerOneCRD(crd, paths, schemas, tags)
+		if crd.Plural != "instancetypes" {
+			includedKinds[crd.Kind] = true
+		}
+	}
+
+	// Build x-tagGroups for every included CRD kind.
+	placed := map[string]bool{}
+	for _, grp := range crdTagGroups {
+		var present []string
+		for _, k := range grp.kinds {
+			if includedKinds[k] {
+				present = append(present, k)
+				placed[k] = true
+			}
+		}
+		if len(present) > 0 {
+			*xTagGroups = append(*xTagGroups, map[string]any{
+				"name": grp.name,
+				"tags": present,
+			})
+		}
+	}
+	var extra []string
+	for i := range crds {
+		if includedKinds[crds[i].Kind] && !placed[crds[i].Kind] {
+			extra = append(extra, crds[i].Kind)
+			placed[crds[i].Kind] = true
+		}
+	}
+	if len(extra) > 0 {
+		*xTagGroups = append(*xTagGroups, map[string]any{
+			"name": "Other CRDs",
+			"tags": extra,
+		})
+	}
+}
+
+func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, tags *[]map[string]any) {
+	schemas[crd.Kind] = crd.Schema
+	schemas[crd.ListKind] = k8sListSchema(crd.Kind, crd.ListKind)
+
+	readOnly := readOnlyGroups[crd.Group]
+	adminWriteOnly := !crd.Namespaced || adminWriteOnlyPlurals[crd.Plural]
+	example := contracts.ExampleObject(crd)
+	gvrDesc := fmt.Sprintf("Native Kubernetes `%s/%s` `%s` resource (zero field translation).", crd.Group, crd.Version, crd.Kind)
+
+	// InstanceTypes is special: GET returns the enriched InstanceTypeView
+	// catalog with real-time GPU slot counts (registered in registerDomainOpenAPI),
+	// while cluster-admin writes and /status forward directly to the native CRD.
+	if crd.Plural == "instancetypes" {
+		if item, ok := paths["/v1/instancetypes"].(map[string]any); ok {
+			item["post"] = crdCreateOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc, example)
+		}
+		if item, ok := paths["/v1/instancetypes/{name}"].(map[string]any); ok {
+			item["put"] = crdReplaceOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc, example)
+			item["patch"] = crdPatchOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc)
+			item["delete"] = crdDeleteOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc)
+		}
+		paths["/v1/instancetypes/{name}/status"] = map[string]any{
+			"get": crdStatusOp("InstanceTypes", crd.Kind, crd.Plural, false, gvrDesc),
+		}
+		return
+	}
+
+	tag := crd.Kind
+	var collectionPath string
+	var actions []string
+
+	if crd.Namespaced {
+		collectionPath = "/v1/namespaces/{namespace}/" + crd.Plural
+		colOps := map[string]any{
+			"get": crdListOp(tag, crd.Kind, crd.ListKind, crd.Plural, true, gvrDesc),
+		}
+		if !readOnly {
+			colOps["post"] = crdCreateOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc, example)
+		}
+		paths[collectionPath] = colOps
+
+		itemPath := collectionPath + "/{name}"
+		itemOps := map[string]any{
+			"get": crdGetOp(tag, crd.Kind, crd.Plural, true, gvrDesc),
+		}
+		if !readOnly {
+			itemOps["put"] = crdReplaceOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc, example)
+			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc)
+			itemOps["delete"] = crdDeleteOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc)
+		}
+		paths[itemPath] = itemOps
+
+		paths[itemPath+"/status"] = map[string]any{
+			"get": crdStatusOp(tag, crd.Kind, crd.Plural, true, gvrDesc),
+		}
+
+		// Cluster-admin cross-namespace list & watch endpoint.
+		paths["/v1/"+crd.Plural] = map[string]any{
+			"get": crdAllNamespacesListOp(tag, crd.Kind, crd.ListKind, crd.Plural, gvrDesc),
+		}
+
+		if workloadActionPlurals[crd.Plural] {
+			addWorkloadActionPaths(paths, collectionPath, tag, crd.Kind)
+			actions = []string{"diagnose", "logs", "exec"}
+		}
+	} else {
+		collectionPath = "/v1/" + crd.Plural
+		colOps := map[string]any{
+			"get": crdListOp(tag, crd.Kind, crd.ListKind, crd.Plural, false, gvrDesc),
+		}
+		if !readOnly {
+			colOps["post"] = crdCreateOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc, example)
+		}
+		paths[collectionPath] = colOps
+
+		itemPath := collectionPath + "/{name}"
+		itemOps := map[string]any{
+			"get": crdGetOp(tag, crd.Kind, crd.Plural, false, gvrDesc),
+		}
+		if !readOnly {
+			itemOps["put"] = crdReplaceOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc, example)
+			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc)
+			itemOps["delete"] = crdDeleteOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc)
+		}
+		paths[itemPath] = itemOps
+
+		paths[itemPath+"/status"] = map[string]any{
+			"get": crdStatusOp(tag, crd.Kind, crd.Plural, false, gvrDesc),
+		}
+	}
+
+	desc := crd.Description
+	if desc == "" {
+		desc = fmt.Sprintf("%s (%s/%s)", crd.Kind, crd.Group, crd.Version)
+	}
+	scopeLabel := "Namespaced"
+	if !crd.Namespaced {
+		scopeLabel = "Cluster-scoped"
+	}
+	tagEntry := map[string]any{
+		"name":             tag,
+		"description":      desc,
+		"x-kind":           crd.Kind,
+		"x-plural":         crd.Plural,
+		"x-group":          crd.Group,
+		"x-version":        crd.Version,
+		"x-subchart":       crd.Subchart,
+		"x-scope":          scopeLabel,
+		"x-collectionPath": collectionPath,
+		"x-viewSchema":     crd.Kind,
+	}
+	if !readOnly {
+		tagEntry["x-createSchema"] = crd.Kind
+	}
+	if feat := crdFeatureBySubchart[crd.Subchart]; feat != "" {
+		tagEntry["x-feature"] = feat
+	}
+	if len(actions) > 0 {
+		tagEntry["x-actions"] = actions
+	}
+	*tags = append(*tags, tagEntry)
+}
+
+func registerPVCOpenAPI(paths, schemas map[string]any, tags *[]map[string]any) {
+	const (
+		kind     = "PersistentVolumeClaim"
+		listKind = "PersistentVolumeClaimList"
+		plural   = "persistentvolumeclaims"
+	)
+	gvrDesc := "Native Kubernetes core `v1` `PersistentVolumeClaim` resource (zero field translation)."
+	example := map[string]any{
+		"apiVersion": "v1",
+		"kind":       kind,
+		"metadata":   map[string]any{"name": "workspace-data"},
+		"spec": map[string]any{
+			"accessModes": []string{"ReadWriteOnce"},
+			"resources": map[string]any{
+				"requests": map[string]any{"storage": "50Gi"},
+			},
+		},
+	}
+
+	schemas[kind] = pvcSchema()
+	schemas[listKind] = k8sListSchema(kind, listKind)
+
+	collectionPath := "/v1/namespaces/{namespace}/" + plural
+	paths[collectionPath] = map[string]any{
+		"get":  crdListOp(kind, kind, listKind, plural, true, gvrDesc),
+		"post": crdCreateOp(kind, kind, plural, true, false, gvrDesc, example),
+	}
+	itemPath := collectionPath + "/{name}"
+	paths[itemPath] = map[string]any{
+		"get":    crdGetOp(kind, kind, plural, true, gvrDesc),
+		"put":    crdReplaceOp(kind, kind, plural, true, false, gvrDesc, example),
+		"patch":  crdPatchOp(kind, kind, plural, true, false, gvrDesc),
+		"delete": crdDeleteOp(kind, kind, plural, true, false, gvrDesc),
+	}
+	paths[itemPath+"/status"] = map[string]any{
+		"get": crdStatusOp(kind, kind, plural, true, gvrDesc),
+	}
+	paths[itemPath+":diagnose"] = map[string]any{
+		"get": operationWithDesc(kind, "diagnosePersistentVolumeClaim", "Diagnose PersistentVolumeClaim provisioning and resizing",
+			"Inspects PVC phase, StorageClass binding mode, resize conditions, active workload consumers, and warning events.",
+			[]any{namespacePathParam(), nameParam()},
+			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
+	}
+	paths["/v1/"+plural] = map[string]any{
+		"get": crdAllNamespacesListOp(kind, kind, listKind, plural, gvrDesc),
+	}
+
+	*tags = append(*tags, map[string]any{
+		"name":             kind,
+		"description":      "Core Kubernetes PersistentVolumeClaims for workspace & workload storage",
+		"x-kind":           kind,
+		"x-plural":         plural,
+		"x-group":          "",
+		"x-version":        "v1",
+		"x-scope":          "Namespaced",
+		"x-collectionPath": collectionPath,
+		"x-viewSchema":     kind,
+		"x-createSchema":   kind,
+		"x-actions":        []string{"diagnose"},
+	})
+}
+
+func addWorkloadActionPaths(paths map[string]any, basePath, tag, kind string) {
+	paths[basePath+"/{name}:diagnose"] = map[string]any{
+		"get": operationWithDesc(tag, "diagnose"+kind, "Diagnose "+kind+" (Conditions + Kueue + Pods/CrashLog + Events)",
+			"Walks up to 8 hops of ownerReferences to correlate workload conditions, Kueue admission, Pod crashes, and warning events.",
+			[]any{namespacePathParam(), nameParam()},
+			map[string]any{"200": jsonResponse("4-dimensional diagnosis.", schemaRef("DiagnoseResponse"))}),
+	}
+	paths[basePath+"/{name}:logs"] = map[string]any{
+		"get": operationWithDesc(tag, "logs"+kind, "Stream or fetch "+kind+" container logs",
+			"Resolves owned Pods via the 8-hop ownerReferences graph and streams logs from the selected container.",
+			[]any{
+				namespacePathParam(),
+				nameParam(),
+				queryParam("pod", "explicit pod name override"),
+				queryParam("container", "container name"),
+				queryParam("tailLines", "number of trailing lines"),
+				boolQueryParam("follow", "stream live log output"),
+				boolQueryParam("previous", "read previous terminated container logs"),
+				queryParam("role", "worker role for multi-pod workloads"),
+				queryParam("rank", "worker rank for multi-pod workloads"),
+				queryParam("replica", "replica index"),
+			},
+			map[string]any{"200": map[string]any{
+				"description": "Log text stream.",
+				"content":     map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}},
+			}}),
+	}
+	paths[basePath+"/{name}:exec"] = map[string]any{
+		"post": operationWithDescAndExample(tag, "exec"+kind, "Execute command in "+kind+" pod",
+			"Runs a non-interactive command inside a Pod owned by this "+kind+".",
+			[]any{namespacePathParam(), nameParam()},
+			jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"nvidia-smi"}}),
+			map[string]any{"200": jsonResponse("Command stdout, stderr, and exit code.", schemaRef("ExecResponse"))}),
+	}
+}
+
+func crdListOp(tag, kind, listKind, plural string, namespaced bool, desc string) map[string]any {
+	params := []any{}
+	opID := "list" + capitalizeWord(plural)
+	summary := "List or watch " + kind + " resources"
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "listNamespaced" + capitalizeWord(plural)
+		summary = "List or watch " + kind + " resources in a namespace"
+	}
+	params = append(params, k8sListQueryParams()...)
+	return operationWithDesc(tag, opID, summary, desc, params,
+		map[string]any{"200": jsonResponse(listKind+".", schemaRef(listKind))})
+}
+
+func crdAllNamespacesListOp(tag, kind, listKind, plural, desc string) map[string]any {
+	return operationWithDesc(
+		tag,
+		"listAll"+capitalizeWord(plural),
+		"List or watch "+kind+" across all namespaces (cluster-admin)",
+		desc+" Requires cluster-admin scope.",
+		k8sListQueryParams(),
+		map[string]any{"200": jsonResponse(listKind+".", schemaRef(listKind))},
+	)
+}
+
+func crdCreateOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, example any) map[string]any {
+	params := []any{}
+	opID := "create" + kind
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "createNamespaced" + kind
+	}
+	params = append(params,
+		queryParam("fieldManager", "field manager identifier for server-side field ownership"),
+		queryParam("dryRun", "set to All to validate without persisting"),
+	)
+	fullDesc := desc + " Stamps `kubeport.scclabs.dev/created-by` with the authenticated principal."
+	if adminOnly {
+		fullDesc += " Requires cluster-admin scope."
+	}
+	return operationWithDescAndExample(tag, opID, "Create "+kind, fullDesc, params,
+		k8sWriteRequestBody(kind, example),
+		map[string]any{
+			"201": jsonResponse("Created "+kind+".", schemaRef(kind)),
+			"200": jsonResponse("Existing "+kind+" (idempotent create).", schemaRef(kind)),
+		})
+}
+
+func crdGetOp(tag, kind, _ string, namespaced bool, desc string) map[string]any {
+	params := []any{}
+	opID := "get" + kind
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "getNamespaced" + kind
+	}
+	params = append(params, nameParam())
+	return operationWithDesc(tag, opID, "Get "+kind, desc, params,
+		map[string]any{
+			"200": jsonResponse(kind+".", schemaRef(kind)),
+			"404": errorResponse(kind + " not found."),
+		})
+}
+
+func crdStatusOp(tag, kind, _ string, namespaced bool, desc string) map[string]any {
+	params := []any{}
+	opID := "get" + kind + "Status"
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "getNamespaced" + kind + "Status"
+	}
+	params = append(params, nameParam())
+	return operationWithDesc(tag, opID, "Read "+kind+" status subresource", desc+" Status is strictly read-only.", params,
+		map[string]any{
+			"200": jsonResponse(kind+" status.", schemaRef(kind)),
+			"404": errorResponse(kind + " not found."),
+		})
+}
+
+func crdReplaceOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, example any) map[string]any {
+	params := []any{}
+	opID := "replace" + kind
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "replaceNamespaced" + kind
+	}
+	params = append(params, nameParam(),
+		queryParam("fieldManager", "field manager identifier"),
+		queryParam("dryRun", "set to All to validate without persisting"),
+	)
+	fullDesc := desc
+	if adminOnly {
+		fullDesc += " Requires cluster-admin scope."
+	}
+	return operationWithDescAndExample(tag, opID, "Replace "+kind, fullDesc, params,
+		k8sWriteRequestBody(kind, example),
+		map[string]any{"200": jsonResponse("Replaced "+kind+".", schemaRef(kind))})
+}
+
+func crdPatchOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) map[string]any {
+	params := []any{}
+	opID := "patch" + kind
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "patchNamespaced" + kind
+	}
+	params = append(params, nameParam(),
+		queryParam("fieldManager", "field manager identifier (required for Server-Side Apply)"),
+		boolQueryParam("force", "force conflict resolution during Server-Side Apply"),
+		queryParam("dryRun", "set to All to validate without persisting"),
+	)
+	fullDesc := desc + " Supports merge-patch, Server-Side Apply (`application/apply-patch+yaml`), JSON Patch (`application/json-patch+json`), and strategic-merge-patch."
+	if adminOnly {
+		fullDesc += " Requires cluster-admin scope."
+	}
+	return operationWithDescAndExample(tag, opID, "Patch or Server-Side Apply "+kind, fullDesc, params,
+		k8sPatchRequestBody(kind),
+		map[string]any{"200": jsonResponse("Patched "+kind+".", schemaRef(kind))})
+}
+
+func crdDeleteOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) map[string]any {
+	params := []any{}
+	opID := "delete" + kind
+	if namespaced {
+		params = append(params, namespacePathParam())
+		opID = "deleteNamespaced" + kind
+	}
+	params = append(params, nameParam(),
+		queryParam("propagationPolicy", "Foreground | Background | Orphan"),
+		queryParam("dryRun", "set to All to validate without persisting"),
+	)
+	fullDesc := desc
+	if adminOnly {
+		fullDesc += " Requires cluster-admin scope."
+	}
+	return operationWithDesc(tag, opID, "Delete "+kind, fullDesc, params,
+		map[string]any{"200": jsonResponse("Deleted resource or Kubernetes Status.", schemaRef("StatusResponse"))})
+}
+
+func k8sListQueryParams() []any {
+	return []any{
+		queryParam("labelSelector", "Kubernetes label selector expression, e.g. app=demo"),
+		queryParam("fieldSelector", "Kubernetes field selector expression, e.g. metadata.name=box1"),
+		intQueryParam("limit", "maximum number of items returned in one page"),
+		queryParam("continue", "pagination token from previous metadata.continue"),
+		queryParam("resourceVersion", "resourceVersion for list consistency or watch bookmarking"),
+		boolQueryParam("watch", "stream Kubernetes watch events as NDJSON"),
+	}
+}
+
+func intQueryParam(name, description string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"in":          "query",
+		"required":    false,
+		"description": description,
+		"schema":      map[string]any{"type": "integer"},
+	}
+}
+
+func k8sWriteRequestBody(kind string, example any) map[string]any {
+	jsonMedia := map[string]any{"schema": schemaRef(kind)}
+	if example != nil {
+		jsonMedia["example"] = example
+	}
+	return map[string]any{
+		"required": true,
+		"content": map[string]any{
+			"application/json":             jsonMedia,
+			"application/apply-patch+yaml": map[string]any{"schema": schemaRef(kind)},
+		},
+	}
+}
+
+func k8sPatchRequestBody(kind string) map[string]any {
+	return map[string]any{
+		"required": true,
+		"content": map[string]any{
+			"application/merge-patch+json":           map[string]any{"schema": schemaRef(kind)},
+			"application/apply-patch+yaml":           map[string]any{"schema": schemaRef(kind)},
+			"application/strategic-merge-patch+json": map[string]any{"schema": schemaRef(kind)},
+			"application/json-patch+json": map[string]any{
+				"schema": map[string]any{
+					"type":  "array",
+					"items": schemaRef("JSONPatchOp"),
+				},
+			},
+		},
+	}
+}
+
+func k8sListSchema(itemKind, listKind string) map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "Kubernetes " + listKind + " envelope.",
+		"properties": map[string]any{
+			"apiVersion": map[string]any{"type": "string"},
+			"kind":       map[string]any{"type": "string", "example": listKind},
+			"metadata":   schemaRef("ListMeta"),
+			"items": map[string]any{
+				"type":  "array",
+				"items": schemaRef(itemKind),
+			},
+		},
+		"required": []string{"items"},
+	}
+}
+
+func registerSharedK8sSchemas(schemas map[string]any) {
+	schemas["ObjectMeta"] = map[string]any{
+		"type":        "object",
+		"description": "Standard Kubernetes ObjectMeta.",
+		"properties": map[string]any{
+			"name":              map[string]any{"type": "string", "description": "DNS-1123 object name unique within its namespace (or cluster)."},
+			"generateName":      map[string]any{"type": "string", "description": "Optional prefix used by the server to generate a unique name."},
+			"namespace":         map[string]any{"type": "string", "description": "Namespace for namespaced resources; must match path namespace when set."},
+			"uid":               map[string]any{"type": "string", "readOnly": true},
+			"resourceVersion":   map[string]any{"type": "string", "description": "Opaque optimistic-concurrency version token."},
+			"generation":        map[string]any{"type": "integer", "readOnly": true},
+			"creationTimestamp": map[string]any{"type": "string", "format": "date-time", "readOnly": true},
+			"deletionTimestamp": map[string]any{"type": "string", "format": "date-time", "readOnly": true},
+			"labels":            map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"annotations":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"finalizers":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		},
+	}
+	schemas["ListMeta"] = map[string]any{
+		"type":        "object",
+		"description": "Standard Kubernetes ListMeta.",
+		"properties": map[string]any{
+			"resourceVersion":    map[string]any{"type": "string"},
+			"continue":           map[string]any{"type": "string"},
+			"remainingItemCount": map[string]any{"type": "integer"},
+		},
+	}
+	schemas["StatusResponse"] = map[string]any{
+		"type":        "object",
+		"description": "Kubernetes Status object returned by delete or status operations.",
+		"properties": map[string]any{
+			"apiVersion": map[string]any{"type": "string"},
+			"kind":       map[string]any{"type": "string"},
+			"status":     map[string]any{"type": "string", "description": "Success or Failure."},
+			"message":    map[string]any{"type": "string"},
+			"reason":     map[string]any{"type": "string"},
+			"code":       map[string]any{"type": "integer"},
+		},
+	}
+	schemas["JSONPatchOp"] = map[string]any{
+		"type":        "object",
+		"description": "RFC 6902 JSON Patch operation.",
+		"properties": map[string]any{
+			"op":    map[string]any{"type": "string", "enum": []string{"add", "remove", "replace", "move", "copy", "test"}},
+			"path":  map[string]any{"type": "string", "description": "JSON Pointer target path, e.g. /spec/desiredState."},
+			"from":  map[string]any{"type": "string", "description": "Source JSON Pointer for move/copy."},
+			"value": map[string]any{"description": "Value to add, replace, or test."},
+		},
+		"required": []string{"op", "path"},
+	}
+}
+
+func pvcSchema() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "Core Kubernetes PersistentVolumeClaim.",
+		"properties": map[string]any{
+			"apiVersion": map[string]any{"type": "string", "example": "v1"},
+			"kind":       map[string]any{"type": "string", "example": "PersistentVolumeClaim"},
+			"metadata":   schemaRef("ObjectMeta"),
+			"spec": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"accessModes":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"}}},
+					"storageClassName": map[string]any{"type": "string"},
+					"volumeMode":       map[string]any{"type": "string", "enum": []string{"Filesystem", "Block"}},
+					"volumeName":       map[string]any{"type": "string"},
+					"resources": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"requests": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+							"limits":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+						},
+					},
+				},
+			},
+			"status": map[string]any{
+				"type":     "object",
+				"readOnly": true,
+				"properties": map[string]any{
+					"phase":       map[string]any{"type": "string", "description": "Pending | Bound | Lost"},
+					"accessModes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"capacity":    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				},
+			},
+		},
+		"required": []string{"metadata", "spec"},
+	}
+}
+
+func capitalizeWord(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}

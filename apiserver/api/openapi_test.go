@@ -27,7 +27,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 	paths := doc["paths"].(map[string]any)
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
 
-	// Management, auth, catalog, metering, troubleshooting, and whitelisted k8s proxy.
+	// Management, auth, catalog, metering, troubleshooting, aggregated CRDs, and raw k8s proxy.
 	for _, p := range []string{
 		"/v1/version",
 		"/v1/capabilities",
@@ -39,6 +39,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/overview",
 		"/v1/instancetypes",
 		"/v1/instancetypes/{name}",
+		"/v1/instancetypes/{name}/status",
 		"/v1/namespaces/{namespace}/instancetypes",
 		"/v1/namespaces/{namespace}/instancetypes/{name}",
 		"/v1/storageclasses",
@@ -48,10 +49,27 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/usage",
 		"/v1/namespaces/{namespace}/volumes:file-session",
 		"/v1/namespaces/{namespace}/volumes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/persistentvolumeclaims",
+		"/v1/namespaces/{namespace}/persistentvolumeclaims/{name}",
+		"/v1/namespaces/{namespace}/persistentvolumeclaims/{name}:diagnose",
+		"/v1/persistentvolumeclaims",
+		"/v1/workspaces",
+		"/v1/workspaces/{name}",
+		"/v1/clusterdatasets",
+		"/v1/clusterdatasets/{name}",
+		"/v1/devboxes",
+		"/v1/namespaces/{namespace}/devboxes",
+		"/v1/namespaces/{namespace}/devboxes/{name}",
+		"/v1/namespaces/{namespace}/devboxes/{name}/status",
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/devboxes/{name}:logs",
+		"/v1/namespaces/{namespace}/devboxes/{name}:exec",
 		"/v1/namespaces/{namespace}/traintaskgroups/{name}:diagnose",
+		"/v1/namespaces/{namespace}/benchmarksuites/{name}:logs",
 		"/v1/namespaces/{namespace}/benchmarks/{name}:logs",
 		"/v1/namespaces/{namespace}/inferenceservices/{name}:exec",
+		"/v1/namespaces/{namespace}/modelrepositories",
+		"/v1/namespaces/{namespace}/resourceusages",
 		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[p]; !ok {
@@ -59,19 +77,58 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		}
 	}
 
-	// Retired domain CRUD and legacy primitive routes must never appear.
+	// Retired legacy primitive and translated DTO routes must never appear.
 	for _, removed := range []string{
 		"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw",
-		"/v1/workspaces", "/v1/workspaces/{name}",
 		"/v1/namespaces/{namespace}/volumes",
-		"/v1/namespaces/{namespace}/devboxes",
-		"/v1/namespaces/{namespace}/imagebuilds",
 		"/v1/namespaces/{namespace}/models",
-		"/v1/namespaces/{namespace}/traintasks",
-		"/v1/namespaces/{namespace}/inferenceservices",
 	} {
 		if _, ok := paths[removed]; ok {
 			t.Fatalf("removed path %q must not be documented", removed)
+		}
+	}
+
+	// Metering CRDs must remain strictly read-only.
+	usageCol := paths["/v1/namespaces/{namespace}/resourceusages"].(map[string]any)
+	if _, hasPost := usageCol["post"]; hasPost {
+		t.Fatal("metering resourceusages must remain read-only (no POST)")
+	}
+	usageItem := paths["/v1/namespaces/{namespace}/resourceusages/{name}"].(map[string]any)
+	for _, method := range []string{"put", "patch", "delete"} {
+		if _, exists := usageItem[method]; exists {
+			t.Fatalf("metering resourceusages/{name} must remain read-only (no %s)", method)
+		}
+	}
+
+	// InstanceTypes keeps GET catalog view + admin CRD writes.
+	itCol := paths["/v1/instancetypes"].(map[string]any)
+	if _, hasGet := itCol["get"]; !hasGet {
+		t.Fatal("/v1/instancetypes missing GET")
+	}
+	if _, hasPost := itCol["post"]; !hasPost {
+		t.Fatal("/v1/instancetypes missing POST for cluster-admin CRD creation")
+	}
+
+	// Verify unique operationIds across every path/method.
+	seenOpIDs := map[string]string{}
+	for path, rawItem := range paths {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		for method, rawOp := range item {
+			op, ok := rawOp.(map[string]any)
+			if !ok {
+				continue
+			}
+			opID, _ := op["operationId"].(string)
+			if opID == "" {
+				t.Fatalf("missing operationId on %s %s", method, path)
+			}
+			if prev, dup := seenOpIDs[opID]; dup {
+				t.Fatalf("duplicate operationId %q on %s %s (previously %s)", opID, method, path, prev)
+			}
+			seenOpIDs[opID] = method + " " + path
 		}
 	}
 
@@ -81,10 +138,24 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"STSTokenRequest",
 		"CapabilitiesResponse",
 		"InstanceTypeView",
+		"InstanceType",
+		"InstanceTypeList",
 		"StorageClassView",
 		"FileSessionResponse",
 		"UsageQueryResponse",
 		"DiagnoseResponse",
+		"ObjectMeta",
+		"ListMeta",
+		"StatusResponse",
+		"JSONPatchOp",
+		"PersistentVolumeClaim",
+		"PersistentVolumeClaimList",
+		"DevBox",
+		"DevBoxList",
+		"InferenceService",
+		"TrainTask",
+		"Workspace",
+		"ClusterDataset",
 	} {
 		if _, ok := schemas[name]; !ok {
 			t.Fatalf("missing schema %q", name)
@@ -97,7 +168,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		tagNames = append(tagNames, tg["name"].(string))
 	}
 	joined := strings.Join(tagNames, ",")
-	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "KubernetesProxy"} {
+	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "DevBox", "InferenceService", "Workspace", "PersistentVolumeClaim", "KubernetesProxy"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing gateway tag %q in %v", want, tagNames)
 		}
@@ -105,6 +176,22 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 	groups := doc["x-tagGroups"].([]map[string]any)
 	if len(groups) == 0 || groups[0]["name"] != "Platform" {
 		t.Fatalf("missing Platform tag group: %+v", groups)
+	}
+}
+
+func TestBuildFilteredRespectsInstalledCRDs(t *testing.T) {
+	doc := BuildFiltered(map[string]bool{
+		"devbox.scclabs.dev/devboxes": true,
+	})
+	paths := doc["paths"].(map[string]any)
+	if _, ok := paths["/v1/namespaces/{namespace}/devboxes"]; !ok {
+		t.Fatal("installed DevBox path missing")
+	}
+	if _, ok := paths["/v1/namespaces/{namespace}/persistentvolumeclaims"]; !ok {
+		t.Fatal("core PersistentVolumeClaim path must always be included")
+	}
+	if _, ok := paths["/v1/namespaces/{namespace}/inferenceservices"]; ok {
+		t.Fatal("uninstalled InferenceService path should be excluded when installed filter is set")
 	}
 }
 

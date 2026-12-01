@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **零业务逻辑与白名单原生 CRD 聚合（`/v1/k8s/...`，默认开启）**：按 `contracts/crds/` 显式登记的 GVR/动词白名单透传原生 CRD 与 PVC 请求，不做字段翻译、不维护后台 Reconciler 或 Lease；`POST` 自动注入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 保留原创建者；`secrets`/`pods`/`nodes`/`namespaces`/RBAC 永不暴露。
+- **零业务逻辑 REST 聚合与自动 CRD OpenAPI 3.1（默认开启）**：编译期嵌入 `contracts/crds/` 全部 26 个锁定 CRD（含核心 PVC），自动生成强类型 OpenAPI 3.1 Schema、示例与 Inspector 视图（`GET /v1/openapi.json`，支持 `?installed=true`）；同时提供简洁 REST 路径 `/v1/[namespaces/{ns}/]{plural}[/{name}[/status]]`（支持管理员跨命名空间列表/Watch、JSON Patch/SSA/Merge Patch）与原生 `/v1/k8s/...` 别名；零字段翻译、无后台 Reconciler/Lease，`POST` 自动注入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 保留原创建者，`secrets`/`pods`/`nodes`/`namespaces`/RBAC 永不暴露。
 - **Fail-Closed 认证、命名空间隔离与 Ed25519 STS**：支持静态 API Key、可信 JWKS JWT、可选 K8s User Impersonation（`--enable-impersonation`）、`/v1/auth/verify` 前向鉴权与 `/v1/sts/token` + `/.well-known/jwks.json` 数据面短期令牌。
 - **高价值管理旁路与 8 跳排障**：实时 CRD 能力探测（`/v1/capabilities`，覆盖全部 11 个子项目）、集群/命名空间概览（`/v1/overview`）、脱敏 `StorageClass` 目录（永不暴露 CSI `parameters`）、多卡碎片感知实时 `InstanceType` 槽位、时间窗 `ResourceUsage` 用量聚合、8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`，以及 `volumes:file-session` WebDAV STS 会话。
 - **`kpctl` 运维 CLI 与自适应 MCP 服务**：提供 `auth`、`config`、`cluster`、`capabilities`、`types`、`storageclass`、`usage`、`diagnose`、`logs`、`exec`、`volume session|ls|cp|diagnose` 与 `KP_AGENT=1` 结构化输出；`kpctl mcp serve` 按 `/v1/capabilities` 动态暴露最多 **7** 个 STDIO 运维/排障工具。

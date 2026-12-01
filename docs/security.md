@@ -12,12 +12,12 @@
    - 命名空间管理与排障请求前强制校验目标 `Namespace` 真实存在且未处于禁用状态。
 3. **可选 Kubernetes User Impersonation（`--enable-impersonation`）**：
    - 开启后为受限命名空间调用注入 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}`，配合 [`charts/kubeport/templates/tenant-rbac.yaml`](../charts/kubeport/templates/tenant-rbac.yaml) 创建的 `kubeport:namespace-member` `ClusterRole` 实施 Kubernetes RBAC 二次隔离（集群管理员不注入）。
-4. **白名单零翻译原生 Kubernetes 透传（`/v1/k8s/...`，默认开启）**：
+4. **白名单零翻译 REST 聚合与透传（`/v1/[namespaces/{ns}/]{plural}` 与 `/v1/k8s/...`，默认开启）**：
    - 仅转发 `apiserver/k8sproxy` 中显式登记的 GVR 与动词，不做字段翻译。
-   - `secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 与 RBAC/准入/证书 API 永不登记；`status` 子资源严格只读，`exec`/`logs`/`scale` 等子资源不暴露。
-   - 计量资源（`resourcemeters`、`resourceusages`）与平台基础设施目录（`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`sshgatewayclasses`、`sshgateways`）严格只读；集群级资源仅 `IsClusterAdmin()` 可访问；命名空间级路径必须显式携带 namespace 并通过 `Principal.AllowsNamespace`。
+   - `secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 与 RBAC/准入/证书 API 永不登记；`status` 子资源严格只读，`exec`/`logs`/`scale` 等原生子资源不暴露。
+   - 计量资源（`resourcemeters`、`resourceusages`）严格只读；集群级平台资源（`workspaces`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses`）仅 `IsClusterAdmin()` 可读写，`sshgateways` 仅 `IsClusterAdmin()` 可写（租户命名空间内只读）；命名空间级读写必须显式携带 namespace 并通过 `Principal.AllowsNamespace` 与 Namespace 存在性校验，跨命名空间列表/Watch（`GET /v1/{plural}`）仅 `IsClusterAdmin()` 放行。
    - 写请求校验 body 中 `metadata.name`/`metadata.namespace` 与 URL 路径一致；仅 `POST` 创建时写入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 严禁覆写原创建者。
-   - `test/boundary` 强制 `contracts/crds/` 中的每个 CRD 在透传表中显式归类，防止新增算子 CRD 被静默暴露。
+   - `test/boundary` 强制 `contracts/crds/` 中的每个 CRD 在透传表与自动生成的 OpenAPI 3.1 中显式归类且读写分类一致，防止新增算子 CRD 被静默暴露。
 5. **无裸 `Pod` 写入与受控排障**：
    - 网关不存在创建、Patch 或删除裸 `Pod` 的路径；排障统一走工作负载 `:logs`、`:exec`、`:diagnose`（支持 `?pod=`/`?rank=`/`?replica=`）。
 6. **最小权限 RBAC 与敏感资源隔离**：

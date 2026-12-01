@@ -63,6 +63,7 @@ api:
   rbac:
     writeAPIGroups:
       - workspace.scclabs.dev
+      - datadock.scclabs.dev
       - devbox.scclabs.dev
       - sshgw.scclabs.dev
       - fileserver.scclabs.dev
@@ -72,9 +73,15 @@ api:
       - infer.scclabs.dev
     writeResources:
       - workspaces
+      - instancetypes
+      - resourcepools
+      - clusterdatasets
+      - clusterdatasetpools
       - devboxes
       - devboxcommits
       - imageprewarms
+      - sshgatewayclasses
+      - sshgateways
       - sshroutes
       - fileservers
       - imagebuilds

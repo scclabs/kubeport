@@ -92,6 +92,7 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	}
 
 	checkTree("pkg", []string{modulePath + "/apiserver", modulePath + "/cli"})
+	checkTree("contracts", []string{modulePath + "/apiserver", modulePath + "/cli"})
 	checkTree("pkg/domain", []string{
 		"k8s.io/client-go",
 		"net/http",
@@ -102,8 +103,9 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
-// TestManagementOnlySurface ensures the gateway stays free of business-domain
-// CRUD translation and legacy primitive routes.
+// TestManagementOnlySurface ensures the gateway stays free of legacy primitive
+// routes and translated business-domain DTOs while documenting management,
+// troubleshooting, and auto-generated native CRD aggregation routes.
 func TestManagementOnlySurface(t *testing.T) {
 	doc := api.Build()
 	paths, ok := doc["paths"].(map[string]any)
@@ -113,7 +115,6 @@ func TestManagementOnlySurface(t *testing.T) {
 	for p := range paths {
 		if strings.HasPrefix(p, "/v1/raw") || p == "/v1/apply" || strings.HasPrefix(p, "/v1/apply/") ||
 			p == "/v1/kinds" || p == "/v1/schema" ||
-			p == "/v1/workspaces" || p == "/v1/namespaces/{namespace}/devboxes" ||
 			p == "/v1/namespaces/{namespace}/volumes" || p == "/v1/namespaces/{namespace}/models" {
 			t.Errorf("retired route %q must not be documented", p)
 		}
@@ -123,11 +124,14 @@ func TestManagementOnlySurface(t *testing.T) {
 		"/v1/namespaces/{namespace}/instancetypes",
 		"/v1/namespaces/{namespace}/storageclasses",
 		"/v1/namespaces/{namespace}/usage",
+		"/v1/namespaces/{namespace}/devboxes",
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/persistentvolumeclaims",
+		"/v1/workspaces",
 		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[want]; !ok {
-			t.Errorf("management gateway contract must document %q", want)
+			t.Errorf("gateway contract must document %q", want)
 		}
 	}
 }

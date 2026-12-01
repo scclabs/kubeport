@@ -7,7 +7,7 @@
 | 维度 | `kubeport` 网关（本仓库） | 下游 11 个 Operator 子项目 / 上游平台 |
 | --- | --- | --- |
 | **认证与鉴权** | 静态 API Key、JWKS JWT、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / ExtAuthz 头 |
-| **原生 CRD 聚合入口** | `/v1/k8s/...` 白名单零翻译透传（校验身份、命名空间、路径一致性、`POST` 创建审计注解） | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
+| **原生 CRD 聚合与 OpenAPI 3.1** | 编译期嵌入 `contracts/crds/` 自动生成强类型 OpenAPI 3.1；暴露简洁路径 `/v1/[namespaces/{ns}/]{plural}` 及 `/v1/k8s/...` 别名，零字段翻译透传 | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD 与 SDK 生成 |
 | **业务编排与默认值** | **不参与**（无业务编译器、无 SSA 编排、无后台 Reconciler、无 Lease） | 各算子原生实现 `instanceTypeRef`、模型挂载、路由/访问投影、预热、FileServer 单例、卷护栏与 Workspace 生命周期 |
 | **只读聚合与脱敏目录** | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass` 目录、多卡碎片感知实时 `InstanceType` 槽位、时间窗 `ResourceUsage` 汇总 | 提供底层 CR / Node / Pod / StorageClass 状态 |
 | **跨多级拓扑排障** | 8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`（Conditions + Kueue + Pods/CrashLog + Warning Events） | 维护标准 `ownerReferences` / 标签与状态条件 |
@@ -20,10 +20,10 @@
    - 校验 `?cluster=` / `X-Kubeport-Cluster` 与本网关 `--cluster-name` 一致。
    - 命名空间路由强制校验 `Principal.AllowsNamespace(ns)` 及目标 `Namespace` 存在性；集群级管理/透传路由仅 `Principal.IsClusterAdmin()` 可访问。
    - 开启 `--enable-impersonation` 时为受限租户注入 `Impersonate-User`/`Impersonate-Group`。
-2. **白名单零翻译透传（`apiserver/k8sproxy`）**：
-   - 匹配 `/v1/k8s/api/v1/...` 与 `/v1/k8s/apis/{group}/{version}/...`。
-   - 严格查表校验 GVR、命名空间/集群作用域、读写动词与 `status` 只读约束。
-   - 校验写请求体中 `metadata.name`/`metadata.namespace` 与 URL 路径一致；仅 `POST` 注入 `kubeport.scclabs.dev/created-by`，`PUT`/`PATCH` 保持原创建者不变，随后将请求流原样转发给 `kube-apiserver`（支持 `watch=true` 流式响应）。
+2. **白名单零翻译聚合与透传（`apiserver/k8sproxy` + `contracts/`）**：
+   - 同时支持简洁路径 `/v1/[namespaces/{namespace}/]{plural}[/{name}[/status]]`（由 `LookupByResource` 解析为唯一 GVR）与原生路径 `/v1/k8s/{api,apis}/...`。
+   - 严格查表校验 GVR、命名空间/集群作用域、跨命名空间管理员读权限、`AdminWriteOnly` 与 `status` 只读约束，并在转发前校验目标 `Namespace` 存在性。
+   - 校验写请求体中 `metadata.name`/`metadata.namespace` 与 URL 路径一致；支持 `application/json`、`application/apply-patch+yaml`、`application/merge-patch+json`、`application/json-patch+json` 与 `application/strategic-merge-patch+json`；仅 `POST` 注入 `kubeport.scclabs.dev/created-by`，`PUT`/`PATCH` 保持原创建者不变，随后将请求流原样转发给 `kube-apiserver`（支持 `watch=true` 流式响应）。
 3. **只读 Informer 缓存与纯函数计算核（`apiserver/cache` + `pkg/domain/compiler`）**：
    - `Store` 通过 `DynamicSharedInformerFactory` 只读订阅非敏感核心资源（`Namespace`、`Pod`、`Service`、`PVC`、`Event`、`Node`、`ConfigMap`、`StorageClass`、`apps`/`batch`）以及已发现的 `*.scclabs.dev`、`kueue.x-k8s.io`、`trainer.kubeflow.org`、`jobset.x-k8s.io`、`leaderworkerset.x-k8s.io` 资源。
    - `pkg/domain/compiler` 为零 IO 纯函数计算库，仅承担 5 项只读计算：

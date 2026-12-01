@@ -169,6 +169,19 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 	_ = ctx
 }
 
-func (s *Server) serveOpenAPI(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	if q := r.URL.Query().Get("installed"); q == "true" || q == "1" {
+		s.syncDiscovery(r.Context(), false)
+		installed := make(map[string]bool)
+		allKinds := s.kinds.All()
+		for i := range allKinds {
+			k := &allKinds[i]
+			if k.Group != "" && k.Plural != "" {
+				installed[k.Group+"/"+k.Plural] = true
+			}
+		}
+		api.WriteJSON(w, http.StatusOK, api.BuildFiltered(installed))
+		return
+	}
 	api.WriteJSON(w, http.StatusOK, api.Build())
 }

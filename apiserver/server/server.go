@@ -34,6 +34,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 )
 
 // Routes is every endpoint the API server exposes, as data.
@@ -72,6 +73,10 @@ type Routes struct {
 	// K8sProxy is the whitelisted zero-translation Kubernetes passthrough
 	// mounted at /v1/k8s/...
 	K8sProxy http.HandlerFunc
+	// Aggregated serves concise REST aggregation routes
+	// (/v1/[namespaces/{namespace}/]{resource}[/{name}[/status]]) backed by
+	// the same zero-translation passthrough engine.
+	Aggregated http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty uses the
 	// embedded OpenAPI Inspector.
@@ -176,13 +181,38 @@ func (s *Server) router() http.Handler {
 		}
 		r.Get("/overview", rt.Overview)
 
-		if rt.InstanceTypes != nil {
-			r.HandleFunc("/instancetypes", rt.InstanceTypes)
-			r.HandleFunc("/instancetypes/{name}", rt.InstanceTypes)
+		if rt.InstanceTypes != nil || rt.Aggregated != nil {
+			instanceTypesHandler := func(w http.ResponseWriter, req *http.Request) {
+				if (req.Method == http.MethodGet || req.Method == http.MethodHead) && rt.InstanceTypes != nil {
+					rt.InstanceTypes(w, req)
+					return
+				}
+				if rt.Aggregated != nil {
+					rt.Aggregated(w, req)
+					return
+				}
+				rt.InstanceTypes(w, req)
+			}
+			r.HandleFunc("/instancetypes", instanceTypesHandler)
+			r.HandleFunc("/instancetypes/{name}", instanceTypesHandler)
+			if rt.Aggregated != nil {
+				r.HandleFunc("/instancetypes/{name}/*", rt.Aggregated)
+			}
 		}
 		if rt.StorageClasses != nil {
 			r.HandleFunc("/storageclasses", rt.StorageClasses)
 			r.HandleFunc("/storageclasses/{name}", rt.StorageClasses)
+		}
+
+		// Management & troubleshooting ops keyed by whitelisted plural resource.
+		opsByResource := map[string]http.HandlerFunc{
+			"devboxes":               rt.DevBoxes,
+			"imagebuilds":            rt.ImageBuilds,
+			"traintasks":             rt.TrainTasks,
+			"traintaskgroups":        rt.TrainTaskGroups,
+			"benchmarksuites":        rt.Benchmarks,
+			"inferenceservices":      rt.InferenceServices,
+			"persistentvolumeclaims": rt.Volumes,
 		}
 
 		mountNamespace := func(prefix string) {
@@ -204,31 +234,54 @@ func (s *Server) router() http.Handler {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)
 				r.HandleFunc(prefix+"/volumes/*", rt.Volumes)
 			}
-			if rt.DevBoxes != nil {
-				r.HandleFunc(prefix+"/devboxes/*", rt.DevBoxes)
-			}
-			if rt.ImageBuilds != nil {
-				r.HandleFunc(prefix+"/imagebuilds/*", rt.ImageBuilds)
-			}
-			if rt.TrainTasks != nil {
-				r.HandleFunc(prefix+"/traintasks/*", rt.TrainTasks)
-			}
-			if rt.TrainTaskGroups != nil {
-				r.HandleFunc(prefix+"/traintaskgroups/*", rt.TrainTaskGroups)
-			}
 			if rt.Benchmarks != nil {
+				// CLI compatibility alias alongside /benchmarksuites/*.
 				r.HandleFunc(prefix+"/benchmarks/*", rt.Benchmarks)
-			}
-			if rt.InferenceServices != nil {
-				r.HandleFunc(prefix+"/inferenceservices/*", rt.InferenceServices)
 			}
 		}
 		mountNamespace("/namespaces/{namespace}")
 
+		// Zero-translation concise REST aggregation routes for every whitelisted
+		// CRD and core PVC (driven directly from k8sproxy.Rules()).
+		for _, rule := range k8sproxy.Rules() {
+			if rule.Resource == "instancetypes" {
+				continue
+			}
+			if rt.Aggregated != nil {
+				// Cluster-scoped collection, or cluster-admin cross-namespace list/watch.
+				r.HandleFunc("/"+rule.Resource, rt.Aggregated)
+				if !rule.Namespaced {
+					r.HandleFunc("/"+rule.Resource+"/*", rt.Aggregated)
+				}
+			}
+			if !rule.Namespaced {
+				continue
+			}
+			ops := opsByResource[rule.Resource]
+			nsBase := "/namespaces/{namespace}/" + rule.Resource
+			if rt.Aggregated != nil {
+				r.HandleFunc(nsBase, rt.Aggregated)
+			}
+			switch {
+			case ops != nil && rt.Aggregated != nil:
+				r.HandleFunc(nsBase+"/*", func(w http.ResponseWriter, req *http.Request) {
+					if isActionPath(req.URL.Path) {
+						ops(w, req)
+						return
+					}
+					rt.Aggregated(w, req)
+				})
+			case ops != nil:
+				r.HandleFunc(nsBase+"/*", ops)
+			case rt.Aggregated != nil:
+				r.HandleFunc(nsBase+"/*", rt.Aggregated)
+			}
+		}
+
 		// Unknown /v1 paths fail with the gateway's structured error envelope.
 		r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 			api.WriteErr(w, api.NotFound("no such endpoint: "+req.URL.Path,
-				"see GET /v1/openapi.json or use /v1/k8s/... for native Kubernetes CRDs"), s.mapError)
+				"see GET /v1/openapi.json for aggregated CRD and management endpoints"), s.mapError)
 		})
 	})
 
@@ -380,6 +433,17 @@ func (s *Server) consoleSource() (fs.FS, bool) {
 		}
 	}
 	return nil, false
+}
+
+func isActionPath(p string) bool {
+	if strings.HasSuffix(p, "/logs") || strings.HasSuffix(p, "/exec") || strings.HasSuffix(p, "/diagnose") {
+		return true
+	}
+	trimmed := strings.TrimRight(p, "/")
+	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 {
+		return strings.Contains(trimmed[idx+1:], ":")
+	}
+	return false
 }
 
 // MapError turns an error into the API server's error vocabulary.

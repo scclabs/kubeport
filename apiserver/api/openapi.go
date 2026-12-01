@@ -31,34 +31,49 @@ func Handler() http.HandlerFunc {
 	}
 }
 
-// Build returns the gateway's static, strongly typed OpenAPI 3.1 document.
-//
-// The document covers the management, authentication, catalog, troubleshooting,
-// and whitelisted native Kubernetes passthrough endpoints without depending on
-// live cluster CRD discovery.
+// Build returns the gateway's full OpenAPI 3.1 document covering all
+// management/catalog/troubleshooting endpoints plus every pinned subchart CRD
+// in contracts/crds/ and core PersistentVolumeClaim.
 func Build() map[string]any {
+	return BuildFiltered(nil)
+}
+
+// BuildFiltered returns the OpenAPI 3.1 document. When installed is non-nil,
+// CRD routes and schemas are filtered to the "group/plural" keys present in
+// installed (management endpoints and core PersistentVolumeClaim stay included).
+func BuildFiltered(installed map[string]bool) map[string]any {
 	paths := map[string]any{
-		"/healthz": publicOperation(operation("System", "Liveness probe", nil,
-			map[string]any{"200": jsonResponse("Process is alive.", schemaRef("HealthResponse"))})),
-		"/readyz": publicOperation(operation("System", "Readiness probe", nil,
-			map[string]any{"200": jsonResponse("Process is ready.", schemaRef("ReadyResponse"))})),
-		"/.well-known/jwks.json": publicOperation(operation("Auth", "Public Ed25519 STS JWKS", nil,
-			map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", schemaRef("JWKSResponse"))})),
-		"/v1/version": publicOperation(operation("System", "Server version & cluster brand", nil,
-			map[string]any{"200": jsonResponse("Version and cluster identity.", schemaRef("VersionResponse"))})),
-		"/v1/whoami": operation("Auth", "Authenticated principal & allowed namespaces", nil,
-			map[string]any{
-				"200": jsonResponse("Caller identity.", schemaRef("WhoamiResponse")),
-				"401": errorResponse("Missing or invalid Bearer credential (UNAUTHENTICATED)."),
-			}),
+		"/healthz": map[string]any{
+			"get": publicOperation(operation("System", "Liveness probe", nil,
+				map[string]any{"200": jsonResponse("Process is alive.", schemaRef("HealthResponse"))})),
+		},
+		"/readyz": map[string]any{
+			"get": publicOperation(operation("System", "Readiness probe", nil,
+				map[string]any{"200": jsonResponse("Process is ready.", schemaRef("ReadyResponse"))})),
+		},
+		"/.well-known/jwks.json": map[string]any{
+			"get": publicOperation(operation("Auth", "Public Ed25519 STS JWKS", nil,
+				map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", schemaRef("JWKSResponse"))})),
+		},
+		"/v1/version": map[string]any{
+			"get": publicOperation(operation("System", "Server version & cluster brand", nil,
+				map[string]any{"200": jsonResponse("Version and cluster identity.", schemaRef("VersionResponse"))})),
+		},
+		"/v1/whoami": map[string]any{
+			"get": operation("Auth", "Authenticated principal & allowed namespaces", nil,
+				map[string]any{
+					"200": jsonResponse("Caller identity.", schemaRef("WhoamiResponse")),
+					"401": errorResponse("Missing or invalid Bearer credential (UNAUTHENTICATED)."),
+				}),
+		},
 		"/v1/auth/verify": map[string]any{
-			"get": operation("Auth", "Edge forward-auth verification",
+			"get": operationWithDesc("Auth", "auth_verify_get", "Edge forward-auth verification (GET)", "",
 				[]any{queryParam("namespace", "target namespace"), queryParam("workspace", "legacy alias for namespace")},
 				map[string]any{
 					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
 					"401": errorResponse("Missing or invalid credential (UNAUTHENTICATED)."),
 				}),
-			"post": operation("Auth", "Edge forward-auth verification",
+			"post": operationWithDesc("Auth", "auth_verify_post", "Edge forward-auth verification (POST)", "",
 				[]any{queryParam("namespace", "target namespace"), queryParam("workspace", "legacy alias for namespace")},
 				map[string]any{
 					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
@@ -72,14 +87,21 @@ func Build() map[string]any {
 				jsonRequestBody("#/components/schemas/STSTokenRequest", map[string]any{"namespace": "default", "audience": "fileserver", "scope": "files:rw", "ttl_seconds": 900}),
 				map[string]any{"200": jsonResponse("Signed EdDSA JWT.", schemaRef("STSTokenResponse"))}),
 		},
-		"/v1/openapi.json": publicOperation(operation("System", "Static gateway OpenAPI 3.1 document", nil,
-			map[string]any{"200": jsonResponse("OpenAPI 3.1 JSON document.", map[string]any{"type": "object"})})),
-		"/v1/overview": operation("Overview", "Cluster overview & resource counts",
-			[]any{queryParam("namespace", "optional namespace filter")},
-			map[string]any{"200": jsonResponse("Cluster overview.", schemaRef("OverviewResponse"))}),
-		"/v1/namespaces/{namespace}/overview": operation("Overview", "Namespace resource summary",
-			[]any{namespacePathParam()},
-			map[string]any{"200": jsonResponse("Namespace overview.", schemaRef("NamespaceOverviewResponse"))}),
+		"/v1/openapi.json": map[string]any{
+			"get": publicOperation(operation("System", "Gateway OpenAPI 3.1 document",
+				[]any{boolQueryParam("installed", "when true, filter CRD paths to operators currently installed in the cluster")},
+				map[string]any{"200": jsonResponse("OpenAPI 3.1 JSON document.", map[string]any{"type": "object"})})),
+		},
+		"/v1/overview": map[string]any{
+			"get": operation("Overview", "Cluster overview & resource counts",
+				[]any{queryParam("namespace", "optional namespace filter")},
+				map[string]any{"200": jsonResponse("Cluster overview.", schemaRef("OverviewResponse"))}),
+		},
+		"/v1/namespaces/{namespace}/overview": map[string]any{
+			"get": operation("Overview", "Namespace resource summary",
+				[]any{namespacePathParam()},
+				map[string]any{"200": jsonResponse("Namespace overview.", schemaRef("NamespaceOverviewResponse"))}),
+		},
 	}
 
 	schemas := map[string]any{
@@ -245,9 +267,11 @@ func Build() map[string]any {
 		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped", "x-cli": "kpctl version"},
 	}
 	xTagGroups := []map[string]any{
-		{"name": "Platform", "tags": []string{"Overview", "Auth", "System"}},
+		{"name": "Platform", "tags": []string{"Overview", "Auth", "System", "Capabilities"}},
 	}
 	registerDomainOpenAPI(paths, &tags, &xTagGroups)
+	registerCRDOpenAPI(paths, schemas, &tags, &xTagGroups, installed)
+	registerK8sProxyOpenAPI(paths, &tags, &xTagGroups)
 	decorateOperations(paths)
 
 	return map[string]any{
@@ -256,9 +280,9 @@ func Build() map[string]any {
 			"title":   "kubeport Management & Aggregation Gateway (kp-apiserver)",
 			"version": apiDocVersion,
 			"description": "Stateless single-cluster Kubernetes management, authentication, catalog, troubleshooting, " +
-				"and whitelisted native CRD aggregation gateway. Business workload CRUD uses native Kubernetes CRDs " +
-				"through /v1/k8s/... (or directly against kube-apiserver); kp-apiserver does not translate or reconcile " +
-				"business specifications.",
+				"and zero-translation CRD REST aggregation gateway. Every pinned operator CRD is exposed with native " +
+				"Kubernetes OpenAPI 3.1 schemas under concise /v1/[namespaces/{namespace}/]{plural} paths (and raw " +
+				"/v1/k8s/... aliases) without field translation or business reconciliation.",
 		},
 		"servers": []map[string]any{{"url": "/"}},
 		"security": []map[string]any{

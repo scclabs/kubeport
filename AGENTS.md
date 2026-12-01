@@ -5,8 +5,8 @@
 `kubeport` **不参与业务逻辑**：不翻译、不校验、不编排、不后台协调业务工作负载字段（如实例规格展开、资源池调度合并、卷护栏、DevBox 路由投影、FileServer 单例创建、ImagePrewarm 联动等全部下沉至下游算子与调用方）。网关只负责管理性工作：
 
 - **身份认证、命名空间隔离与数据面 STS**：静态 API Key、可信 JWKS JWT、可选 K8s User Impersonation、Ed25519 STS JWT 签发与 JWKS 公钥、边缘前向鉴权 `/v1/auth/verify`。
-- **白名单零翻译原生 CRD 聚合入口（默认开启）**：`/v1/k8s/{api,apis}/...` 按 `apiserver/k8sproxy` 显式 GVR/动词白名单透传原生 CRD 与 PVC 读写，不做任何字段翻译，仅校验身份、命名空间范围、路径一致性并在 `POST` 创建时注入 `kubeport.scclabs.dev/created-by` 审计注解。
-- **高价值管理聚合与排障旁路**：`/v1/capabilities`（11 个算子实时能力探测）、`/v1/overview`、脱敏 `StorageClass` 目录、多卡碎片感知实时 `InstanceType` 槽位、时间窗 `ResourceUsage` 用量聚合、8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`，以及 `volumes:file-session`（唤醒既有 `FileServer/default` 并签发 WebDAV STS JWT）。
+- **零翻译简洁 REST 聚合与自动 CRD OpenAPI 3.1（默认开启）**：编译期嵌入 `contracts/crds/` 全部 26 个锁定 CRD（外加核心 `PersistentVolumeClaim`），在 `GET /v1/openapi.json`（支持 `?installed=true`）自动生成完整强类型 OpenAPI 3.1 Schema 与示例；同时暴露简洁 REST 路径（`/v1/namespaces/{namespace}/{plural}[/{name}[/status]]`、`/v1/{plural}[/{name}[/status]]` 含集群管理员跨命名空间列表/Watch）及原生路径别名 `/v1/k8s/{api,apis}/...`，均由 `apiserver/k8sproxy` 按显式 GVR/动词白名单零翻译转发，仅校验身份、命名空间范围、存在性与路径一致性，并在 `POST` 创建时注入 `kubeport.scclabs.dev/created-by` 审计注解。
+- **高价值管理聚合与排障旁路**：`/v1/capabilities`（11 个算子实时能力探测）、`/v1/overview`、脱敏 `StorageClass` 目录、多卡碎片感知实时 `InstanceType` 槽位（`GET` 聚合视图 + 集群管理员 CRD 写）、时间窗 `ResourceUsage` 用量聚合、8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose`，以及 `volumes:file-session`（唤醒既有 `FileServer/default` 并签发 WebDAV STS JWT）。
 
 11 个独立 Operator 子项目（`*.scclabs.dev`）在各自仓库自治维护，完整仓库与生态依赖参阅 [`docs/ecosystem.md`](./docs/ecosystem.md)。
 
@@ -47,7 +47,7 @@ cli/
   mcp/                 STDIO MCP 服务（7 个按 /v1/capabilities 自适应过滤的管理/排障工具）
 cmd/                   kp-apiserver 与 kpctl 入口
 charts/kubeport/       伞状 Helm Chart（kp-apiserver + tenant-rbac + 11 个 OCI Subchart）
-contracts/crds/        make sync-crds 从锁定子 Chart 提取的原生 CRD 快照（透传白名单的唯一契约）
+contracts/             embed.go + crds/：make sync-crds 从锁定子 Chart 提取的原生 CRD 快照，供 OpenAPI 3.1 自动生成与白名单契约校验
 test/
   boundary/            包边界约束、去业务逻辑门禁、CRD 契约与 RBAC 最小权限校验测试
   integration/         Fake K8s 端到端管理/聚合/透传/排障集成测试
@@ -76,7 +76,7 @@ curl -s 127.0.0.1:8080/v1/version   # commit 与 git rev-parse --short HEAD 不�
 ## 核心开发约定
 
 - **严禁引入业务逻辑与字段翻译**：不得在 `kp-apiserver` 中新增业务资源 CRUD 处理器、DTO→CRD 编译器、后台 Reconciler、Lease 选主或跨算子投影逻辑。业务能力必须在对应的 `*.scclabs.dev` 子项目中实现，通过 `make sync-crds` 固化契约并在 `apiserver/k8sproxy/rules.go` 登记白名单即可生效。
-- **白名单零翻译透传（`/v1/k8s/...`，默认开启）**：`--enable-k8s-proxy` 默认 `true`（`api.k8sProxy.enabled=true`），按 `apiserver/k8sproxy` 显式 GVR/动词表转发原生 CRD 与 PVC 请求，不做字段翻译。`secrets`、`pods`、`nodes`、`namespaces`、RBAC/准入/证书 API 永不登记；命名空间级路径必须显式携带 namespace 并通过 `Principal.AllowsNamespace`，集群级资源仅 `IsClusterAdmin` 可读写；仅 `POST` 创建时注入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 严禁覆写原创建者。新增 CRD 必须在该表中显式归类（`test/boundary` 强制）。
+- **白名单零翻译 REST 聚合与透传（默认开启）**：`--enable-k8s-proxy` 默认 `true`（`api.k8sProxy.enabled=true`），按 `apiserver/k8sproxy` 显式 GVR/动词表转发简洁路径 `/v1/[namespaces/{ns}/]{plural}[/{name}[/status]]` 与原生路径 `/v1/k8s/...`，支持 `application/json`、`application/apply-patch+yaml`、`application/merge-patch+json`、`application/json-patch+json` 与 `application/strategic-merge-patch+json`，不做任何字段翻译。`secrets`、`pods`、`nodes`、`namespaces`、RBAC/准入/证书 API 永不登记；命名空间级读写须显式携带 namespace 并通过 `Principal.AllowsNamespace`（集群管理员可执行跨命名空间 `GET /v1/{plural}` 列表/Watch）；集群级资源与 `AdminWriteOnly` 资源写入仅 `IsClusterAdmin` 放行；仅 `POST` 创建时注入 `kubeport.scclabs.dev/created-by` 审计注解，`PUT`/`PATCH` 严禁覆写原创建者。新增 CRD 必须在该表中显式归类并与自动生成的 OpenAPI 3.1 保持一致（`test/boundary` 强制）。
 - **严禁暴露 Secret 与 RBAC**：能力探测显式跳过核心 `secrets`、`nodes` 与 RBAC/准入/证书 API；Helm `ClusterRole` 严禁包含 `secrets`、`rbac.authorization.k8s.io` 或 `leases`，关闭 `api.k8sProxy.enabled=false` 时自动回收所有 CRD/PVC 写权限（仅保留 `fileservers` 唤醒心跳 `patch` 与 `pods/exec`）。
 - **无裸 `Pod` 路由**：网关不存在可创建、Patch 或删除裸 `Pod` 的路径。排障统一走工作负载的 `:logs`、`:exec`、`:diagnose`，并可用 `?pod=`/`?rank=`/`?replica=` 定位到具体 Pod。
 - **Agent 机器模式（`KP_AGENT=1`）**：设置后 `kpctl` 禁用交互提示与 ANSI 色彩，默认输出 `-o json`，并以 `{"code","message","hint","retryable"}` 结构化返回错误。

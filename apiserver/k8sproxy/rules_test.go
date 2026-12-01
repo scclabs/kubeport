@@ -78,6 +78,7 @@ func TestRulesNeverExposeSensitiveResources(t *testing.T) {
 		"serviceaccounts": true, "clusterroles": true, "clusterrolebindings": true,
 		"roles": true, "rolebindings": true,
 	}
+	seen := map[string]bool{}
 	for _, rule := range Rules() {
 		if forbidden[rule.Resource] {
 			t.Errorf("passthrough table exposes %q from group %q", rule.Resource, rule.Group)
@@ -85,6 +86,73 @@ func TestRulesNeverExposeSensitiveResources(t *testing.T) {
 		if rule.Group == "rbac.authorization.k8s.io" || rule.Group == "admissionregistration.k8s.io" {
 			t.Errorf("passthrough table exposes group %q", rule.Group)
 		}
+		if seen[rule.Resource] {
+			t.Errorf("duplicate plural resource %q in passthrough table", rule.Resource)
+		}
+		seen[rule.Resource] = true
+	}
+}
+
+func TestParseAggregatedPathAndUpstreamPath(t *testing.T) {
+	tests := []struct {
+		name         string
+		path         string
+		want         PathInfo
+		wantUpstream string
+		wantErr      bool
+	}{
+		{
+			name:         "namespaced collection",
+			path:         "/v1/namespaces/team-a/devboxes",
+			want:         PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespace: "team-a"},
+			wantUpstream: "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes",
+		},
+		{
+			name:         "namespaced item status",
+			path:         "/v1/namespaces/team-a/inferenceservices/llm/status",
+			want:         PathInfo{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Namespace: "team-a", Name: "llm", Subresource: "status"},
+			wantUpstream: "/apis/infer.scclabs.dev/v1alpha1/namespaces/team-a/inferenceservices/llm/status",
+		},
+		{
+			name:         "core namespaced PVC",
+			path:         "/v1/namespaces/team-a/persistentvolumeclaims/data",
+			want:         PathInfo{Version: "v1", Resource: "persistentvolumeclaims", Namespace: "team-a", Name: "data"},
+			wantUpstream: "/api/v1/namespaces/team-a/persistentvolumeclaims/data",
+		},
+		{
+			name:         "cluster-scoped workspace",
+			path:         "/v1/workspaces/team-a",
+			want:         PathInfo{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Name: "team-a"},
+			wantUpstream: "/apis/workspace.scclabs.dev/v1alpha1/workspaces/team-a",
+		},
+		{
+			name:         "cross-namespace admin list",
+			path:         "/v1/devboxes",
+			want:         PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes"},
+			wantUpstream: "/apis/devbox.scclabs.dev/v1alpha1/devboxes",
+		},
+		{name: "unknown resource", path: "/v1/namespaces/team-a/secrets", wantErr: true},
+		{name: "traversal rejected", path: "/v1/namespaces/team-a/../devboxes", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseAggregatedPath(tt.path)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ParseAggregatedPath(%q) = %+v, want error", tt.path, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseAggregatedPath(%q): %v", tt.path, err)
+			}
+			if got != tt.want {
+				t.Fatalf("ParseAggregatedPath(%q) = %+v, want %+v", tt.path, got, tt.want)
+			}
+			if up := got.UpstreamPath(); up != tt.wantUpstream {
+				t.Fatalf("UpstreamPath() = %q, want %q", up, tt.wantUpstream)
+			}
+		})
 	}
 }
 
@@ -112,11 +180,35 @@ func TestValidateScopesAndVerbs(t *testing.T) {
 		t.Fatal("scoped caller read team-b: want forbidden")
 	}
 
-	// Namespaced resources require an explicit namespace (no cross-namespace list).
-	allNS := devbox
-	allNS.Namespace = ""
-	if e := Validate(&allNS, http.MethodGet, admin); e == nil {
-		t.Fatal("all-namespace list: want bad request")
+	// Cluster-admin cross-namespace list/watch is allowed; non-admin is forbidden;
+	// item-level read or write without namespace is a bad request.
+	allNSList := PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes"}
+	if e := Validate(&allNSList, http.MethodGet, admin); e != nil {
+		t.Fatalf("admin cross-namespace list: %v", e)
+	}
+	if e := Validate(&allNSList, http.MethodGet, scoped); e == nil || e.Status != http.StatusForbidden {
+		t.Fatalf("scoped cross-namespace list = %v, want 403", e)
+	}
+	if e := Validate(&allNSList, http.MethodPost, admin); e == nil || e.Status != http.StatusBadRequest {
+		t.Fatalf("admin cross-namespace POST = %v, want 400", e)
+	}
+	allNSItem := devbox
+	allNSItem.Namespace = ""
+	if e := Validate(&allNSItem, http.MethodGet, admin); e == nil || e.Status != http.StatusBadRequest {
+		t.Fatalf("admin item read without namespace = %v, want 400", e)
+	}
+
+	// AdminWriteOnly namespaced resource (sshgateways): scoped tenant can read in
+	// its namespace, only cluster admin can write.
+	gw := PathInfo{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Namespace: "team-a", Name: "gw1"}
+	if e := Validate(&gw, http.MethodGet, scoped); e != nil {
+		t.Fatalf("scoped read sshgateway: %v", e)
+	}
+	if e := Validate(&gw, http.MethodPatch, scoped); e == nil || e.Status != http.StatusForbidden {
+		t.Fatalf("scoped write sshgateway = %v, want 403", e)
+	}
+	if e := Validate(&gw, http.MethodPatch, admin); e != nil {
+		t.Fatalf("admin write sshgateway: %v", e)
 	}
 
 	// Namespaced PVC writes are allowed within the caller's namespace.

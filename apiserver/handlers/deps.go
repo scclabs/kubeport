@@ -265,9 +265,18 @@ func (h *Handler) resolveModelMounts(ctx context.Context, defaultNS string, moun
 		mc, err := h.deps.Cache.Get(ctx, cache.GVRModelCaches, ns, m.ModelCache)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				return nil, api.NotFound("ModelCache "+m.ModelCache+" not found in namespace "+ns, "list models via GET /v1/namespaces/"+ns+"/models")
+				// The DTO names a ModelCache, but callers (and the persisted
+				// spec snapshot fallback) may name the ModelArtifact instead.
+				// Match a cache warming that artifact before giving up.
+				if caches, lerr := h.deps.Cache.ListFresh(ctx, cache.GVRModelCaches, ns); lerr == nil {
+					mc = compiler.SelectModelCache(caches, m.ModelCache)
+				}
+				if mc == nil {
+					return nil, api.NotFound("ModelCache "+m.ModelCache+" not found in namespace "+ns, "list models via GET /v1/namespaces/"+ns+"/models")
+				}
+			} else {
+				return nil, err
 			}
-			return nil, err
 		}
 		mode, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "mode")
 		claimName, _, _ := unstructured.NestedString(mc.Object, "status", "mountSpec", "claimName")
@@ -285,13 +294,16 @@ func (h *Handler) resolveModelMounts(ctx context.Context, defaultNS string, moun
 				Hint:    "warm the model cache with POST /v1/namespaces/" + ns + "/models/" + m.ModelCache + ":cache and wait until Ready",
 			}
 		}
+		artifactName, artifactNS := compiler.ModelCacheArtifact(mc)
 		resolved = append(resolved, compiler.ResolvedModelMount{
-			ModelCache: m.ModelCache,
-			MountPath:  m.MountPath,
-			ClaimName:  claimName,
-			SubPath:    subPath,
-			Mode:       mode,
-			HostPath:   hostPath,
+			ModelCache:        m.ModelCache,
+			ArtifactName:      artifactName,
+			ArtifactNamespace: artifactNS,
+			MountPath:         m.MountPath,
+			ClaimName:         claimName,
+			SubPath:           subPath,
+			Mode:              mode,
+			HostPath:          hostPath,
 		})
 	}
 	return resolved, nil

@@ -122,7 +122,9 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 		"/v1/capabilities",
 		"/v1/namespaces/{namespace}/instancetypes",
 		"/v1/namespaces/{namespace}/storageclasses",
+		"/v1/namespaces/{namespace}/devboxes",
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/fileservers",
 		"/v1/namespaces/{namespace}/traintaskgroups/{name}:diagnose",
 		"/v1/k8s/{path}",
 	} {
@@ -132,9 +134,8 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 	}
 	for _, p := range []string{
 		"/v1/raw/namespaces/{namespace}/devboxes",
-		"/v1/namespaces/{namespace}/devboxes",
 		"/v1/namespaces/{namespace}/models",
-		"/v1/namespaces/{namespace}/fileservers",
+		"/v1/namespaces/{namespace}/volumes",
 		"/v1/kinds",
 		"/v1/apply",
 	} {

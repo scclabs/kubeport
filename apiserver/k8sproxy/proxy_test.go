@@ -212,3 +212,60 @@ func TestProxyRejectsBodyPathMismatch(t *testing.T) {
 		t.Fatalf("namespace mismatch = %d, want 400", rec.Code)
 	}
 }
+
+func TestProxyServeAggregatedAndJSONPatch(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"kind":"DevBox"}`))
+	})
+
+	// Concise aggregated POST resolves GVR and stamps created-by.
+	createBody := `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box1"},"spec":{"image":"img","instanceTypeRef":"a100"}}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/namespaces/team-a/devboxes", strings.NewReader(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("aggregated POST status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if captured.path != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
+		t.Fatalf("upstream path = %q", captured.path)
+	}
+
+	// RFC 6902 JSON Patch passes through unmodified as a JSON array.
+	patchBody := `[{"op":"replace","path":"/spec/desiredState","value":"Stopped"}]`
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/namespaces/team-a/devboxes/box1", strings.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json-patch+json")
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("json-patch status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if captured.path != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1" {
+		t.Fatalf("upstream patch path = %q", captured.path)
+	}
+	if string(captured.body) != patchBody {
+		t.Fatalf("json-patch body = %s, want %s", captured.body, patchBody)
+	}
+
+	// Cross-namespace admin list via concise /v1/devboxes.
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/devboxes?labelSelector=app%3Ddemo", http.NoBody)
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin cross-namespace GET = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if captured.path != "/apis/devbox.scclabs.dev/v1alpha1/devboxes" || captured.query != "labelSelector=app%3Ddemo" {
+		t.Fatalf("upstream saw %s?%s", captured.path, captured.query)
+	}
+
+	// JSON Patch on POST is rejected with 415.
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/namespaces/team-a/devboxes", strings.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json-patch+json")
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("json-patch on POST = %d, want 415", rec.Code)
+	}
+}

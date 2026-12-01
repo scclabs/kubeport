@@ -23,7 +23,9 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
+	"github.com/scclabs/kubeport/contracts"
 )
 
 type chartMetadata struct {
@@ -235,12 +237,70 @@ func TestK8sProxyTableCoversCRDContracts(t *testing.T) {
 
 	for _, rule := range k8sproxy.Rules() {
 		if rule.Group == "" {
-			// Core resources (PVC reads) have no *.scclabs.dev contract entry.
+			// Core resources (PVC) have no *.scclabs.dev contract entry.
 			continue
 		}
 		if !pinned[gvr{rule.Group, rule.Version, rule.Resource}] {
 			t.Errorf("k8sproxy rule %s/%s %s has no pinned CRD; remove it or run 'make sync-crds'",
 				rule.Group, rule.Version, rule.Resource)
+		}
+	}
+}
+
+// TestOpenAPICoversAllPinnedCRDsAndMatchesProxyRules guarantees that the
+// auto-generated OpenAPI 3.1 contract stays in lockstep with both
+// contracts/crds/ and apiserver/k8sproxy.Rules(): every whitelisted resource
+// has concise REST routes + native schemas, and read-only vs writable verbs
+// match the enforcement table.
+func TestOpenAPICoversAllPinnedCRDsAndMatchesProxyRules(t *testing.T) {
+	crds, err := contracts.LoadCRDs()
+	if err != nil {
+		t.Fatalf("contracts.LoadCRDs: %v", err)
+	}
+	doc := api.Build()
+	paths := doc["paths"].(map[string]any)
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+
+	for _, crd := range crds {
+		if _, ok := schemas[crd.Kind]; !ok {
+			t.Errorf("OpenAPI missing schema for CRD kind %s", crd.Kind)
+		}
+		if _, ok := schemas[crd.ListKind]; !ok {
+			t.Errorf("OpenAPI missing list schema %s", crd.ListKind)
+		}
+	}
+
+	for _, rule := range k8sproxy.Rules() {
+		colPath := "/v1/" + rule.Resource
+		if rule.Namespaced {
+			colPath = "/v1/namespaces/{namespace}/" + rule.Resource
+		}
+		colRaw, ok := paths[colPath]
+		if !ok {
+			t.Errorf("OpenAPI missing concise collection path %s for k8sproxy rule %s/%s", colPath, rule.Group, rule.Resource)
+			continue
+		}
+		col := colRaw.(map[string]any)
+		if _, hasGet := col["get"]; !hasGet {
+			t.Errorf("OpenAPI %s missing GET", colPath)
+		}
+		_, hasPost := col["post"]
+		if hasPost != rule.Writes {
+			t.Errorf("OpenAPI %s POST=%v disagrees with k8sproxy rule Writes=%v", colPath, hasPost, rule.Writes)
+		}
+
+		itemPath := colPath + "/{name}"
+		itemRaw, ok := paths[itemPath]
+		if !ok {
+			t.Errorf("OpenAPI missing item path %s", itemPath)
+			continue
+		}
+		item := itemRaw.(map[string]any)
+		for _, m := range []string{"put", "patch", "delete"} {
+			_, has := item[m]
+			if has != rule.Writes {
+				t.Errorf("OpenAPI %s %s=%v disagrees with k8sproxy rule Writes=%v", itemPath, strings.ToUpper(m), has, rule.Writes)
+			}
 		}
 	}
 }

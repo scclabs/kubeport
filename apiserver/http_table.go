@@ -48,8 +48,10 @@ func (s *Server) Routes() server.Routes {
 		Benchmarks:        s.handlers.WorkloadOps("benchmarks"),
 		InferenceServices: s.handlers.WorkloadOps("inferenceservices"),
 
-		// Whitelisted native Kubernetes passthrough, enabled by default.
-		K8sProxy: s.k8sProxy,
+		// Whitelisted zero-translation Kubernetes aggregation (/v1/{resource},
+		// /v1/namespaces/{ns}/{resource}) and raw path alias (/v1/k8s/...).
+		K8sProxy:   s.k8sProxy,
+		Aggregated: s.aggregated,
 
 		ConsoleDir:     s.cfg.ConsoleDir,
 		InspectorFile:  s.cfg.InspectorFile,

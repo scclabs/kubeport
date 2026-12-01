@@ -6,8 +6,8 @@
 
 `apiserver/` 仅允许导入 `pkg/`（**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`），由 `depguard` 与 `test/boundary` 强制保障：
 
-- 不包含后台 Reconciler、Lease 选主、分权 SSA 或领域写翻译层；所有业务 CRUD 通过默认开启的白名单透传 `/v1/k8s/...`（`k8sproxy/`）直接操作原生 CRD 与 PVC，永不暴露 `secrets`/`pods`/`nodes`/`namespaces`/RBAC。
-- CRD Discovery 仅用于 `/v1/capabilities` 与缓存订阅（不做 OpenAPI v3 抓取）；OpenAPI 3.1 文档完全由 `apiserver/api` 与 `pkg/domain/v1` 静态生成。
+- 不包含后台 Reconciler、Lease 选主、分权 SSA 或领域写翻译层；所有业务 CRUD 通过默认开启的零翻译聚合引擎（`k8sproxy/`）同时挂载简洁路径 `/v1/[namespaces/{ns}/]{plural}[/{name}[/status]]` 与原生路径别名 `/v1/k8s/...`，永不暴露 `secrets`/`pods`/`nodes`/`namespaces`/RBAC。
+- CRD Discovery 仅用于 `/v1/capabilities`、缓存订阅与 `GET /v1/openapi.json?installed=true` 过滤；OpenAPI 3.1 完整 Schema 与示例由 `apiserver/api` 直接基于 `contracts/` 内嵌 CRD 快照与 `pkg/domain/v1` 确定性生成。
 
 ## 核心包与文件职责
 

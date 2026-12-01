@@ -256,8 +256,8 @@ func TestSingleClusterEndpoints(t *testing.T) {
 	if healthAnon["status"] != "ok" || healthAnon["cluster"] != "gpu-bj-1" {
 		t.Fatalf("anonymous health = %+v", healthAnon)
 	}
-	if st, _ := getStatus(t, srvAnon, "/v1/devboxes", ""); st != http.StatusNotFound {
-		t.Fatalf("anonymous /v1/devboxes = %d, want 404", st)
+	if st, _ := getStatus(t, srvAnon, "/v1/kinds", ""); st != http.StatusNotFound {
+		t.Fatalf("anonymous /v1/kinds = %d, want 404", st)
 	}
 
 	// /healthz and /v1/version.
@@ -281,12 +281,15 @@ func TestSingleClusterEndpoints(t *testing.T) {
 		t.Fatalf("unexpected overview = %+v", overview)
 	}
 
-	// Retired domain CRUD routes return structured JSON 404; native CRDs are
-	// served via /v1/k8s/... by default.
-	for _, p := range []string{"/v1/workspaces", "/v1/namespaces/team-a/devboxes", "/api/v1/overview", "/v1/devboxes", "/v1/kinds", "/v1/apply"} {
+	// Legacy primitive and retired routes return structured JSON 404; native
+	// CRDs are served via both concise /v1/[namespaces/{ns}/]{plural} and raw /v1/k8s/...
+	for _, p := range []string{"/api/v1/overview", "/v1/kinds", "/v1/apply", "/v1/raw/workspaces"} {
 		if st, _ := getStatus(t, srv, p, testSecret); st != http.StatusNotFound {
 			t.Fatalf("GET %s status = %d, want 404", p, st)
 		}
+	}
+	if st, body := getStatus(t, srv, "/v1/workspaces", testSecret); st != http.StatusOK {
+		t.Fatalf("GET /v1/workspaces status = %d (%s), want 200", st, body)
 	}
 	if st, body := getStatus(t, srv, "/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces", testSecret); st != http.StatusOK {
 		t.Fatalf("GET /v1/k8s/.../workspaces status = %d (%s), want 200", st, body)

@@ -43,6 +43,9 @@ type Options struct {
 	BaseConfig *rest.Config
 	// Authenticate resolves the kubeport Principal, exactly as the Domain API does.
 	Authenticate func(*http.Request) (*identity.Principal, error)
+	// RequireNamespaceExists optionally rejects requests targeting a non-existent
+	// namespace before forwarding them upstream.
+	RequireNamespaceExists func(ctx context.Context, cluster, ns string) error
 	// EnableImpersonation forwards Kubernetes User Impersonation for
 	// namespace-restricted callers, matching the Domain API behavior.
 	EnableImpersonation bool
@@ -95,7 +98,7 @@ func New(opts *Options) (*Handler, error) {
 	return &Handler{opts: *opts, client: &http.Client{Transport: transport}}, nil
 }
 
-// ServeHTTP implements http.HandlerFunc.
+// ServeHTTP handles raw Kubernetes paths mounted at PathPrefix (/v1/k8s/...).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, h.opts.PathPrefix)
 	if path == r.URL.Path {
@@ -107,7 +110,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest(err.Error(), "use /v1/k8s/apis/{group}/{version}/namespaces/{namespace}/{resource}"))
 		return
 	}
+	h.serveInfo(w, r, &info)
+}
 
+// ServeAggregated handles concise REST aggregation paths:
+//   - /v1/namespaces/{namespace}/{resource}[/{name}[/{subresource}]]
+//   - /v1/{resource}[/{name}[/{subresource}]]
+//
+// It resolves the plural resource against the passthrough rule table and
+// forwards the native Kubernetes payload without field translation.
+func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
+	info, err := ParseAggregatedPath(r.URL.Path)
+	if err != nil {
+		if errors.Is(err, ErrUnknownResource) {
+			writeErr(w, api.NotFound("no such resource: "+r.URL.Path, "check GET /v1/openapi.json for supported resources"))
+			return
+		}
+		writeErr(w, api.BadRequest(err.Error(), "use /v1/namespaces/{namespace}/{resource} or /v1/{resource}"))
+		return
+	}
+	h.serveInfo(w, r, &info)
+}
+
+func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathInfo) {
 	p, err := h.opts.Authenticate(r)
 	if err != nil {
 		writeErr(w, api.Unauthenticated(err.Error(), "run `kpctl auth login`"))
@@ -117,12 +142,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.NotFound("cluster "+cluster+" not found", "omit ?cluster or target "+h.opts.ClusterName))
 		return
 	}
-	if apiErr := Validate(&info, r.Method, p); apiErr != nil {
+	if apiErr := Validate(info, r.Method, p); apiErr != nil {
 		writeErr(w, apiErr)
 		return
 	}
+	if info.Namespace != "" && h.opts.RequireNamespaceExists != nil {
+		if nsErr := h.opts.RequireNamespaceExists(r.Context(), h.opts.ClusterName, info.Namespace); nsErr != nil {
+			var ae *api.Error
+			if errors.As(nsErr, &ae) {
+				writeErr(w, ae)
+			} else {
+				writeErr(w, api.NotFound(nsErr.Error(), ""))
+			}
+			return
+		}
+	}
 
-	body, contentType, apiErr := h.readWriteBody(w, r, &info, p)
+	body, contentType, apiErr := h.readWriteBody(w, r, info, p)
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -131,7 +167,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	query.Del("cluster")
 	watch := query.Get("watch") == "true" || query.Get("watch") == "1"
-	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + path
+	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + info.UpstreamPath()
 	if encoded := query.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
@@ -201,7 +237,7 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 			Status:  http.StatusUnsupportedMediaType,
 			Code:    api.CodeBadRequest,
 			Message: "Content-Type is required for writes",
-			Hint:    "use application/json, application/apply-patch+yaml or application/merge-patch+json",
+			Hint:    "use application/json, application/apply-patch+yaml, application/merge-patch+json or application/json-patch+json",
 		}
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.opts.MaxBodyBytes))
@@ -216,7 +252,7 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 		}
 		return nil, "", api.BadRequest("read request body: "+err.Error(), "")
 	}
-	stamped, auditErr := stampAudit(raw, mediaType, p.QualifiedUser(), r.Method == http.MethodPost, info)
+	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p.QualifiedUser(), info)
 	if auditErr != nil {
 		return nil, "", auditErr
 	}
@@ -226,15 +262,32 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 // stampAudit validates the body against the path and stamps the creator
 // annotation on POST (create). On PUT/PATCH updates it intentionally leaves
 // created-by untouched so partial patches never overwrite the original creator.
-func stampAudit(raw []byte, mediaType, caller string, create bool, info *PathInfo) ([]byte, *api.Error) {
+func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo) ([]byte, *api.Error) {
 	switch mediaType {
 	case "application/json", "application/apply-patch+yaml", "application/merge-patch+json":
+	case "application/strategic-merge-patch+json":
+		if method != http.MethodPatch {
+			return nil, &api.Error{
+				Status:  http.StatusUnsupportedMediaType,
+				Code:    api.CodeBadRequest,
+				Message: mediaType + " is only valid for PATCH requests",
+			}
+		}
+	case "application/json-patch+json":
+		if method != http.MethodPatch {
+			return nil, &api.Error{
+				Status:  http.StatusUnsupportedMediaType,
+				Code:    api.CodeBadRequest,
+				Message: "application/json-patch+json is only valid for PATCH requests",
+			}
+		}
+		return validateJSONPatch(raw)
 	default:
 		return nil, &api.Error{
 			Status:  http.StatusUnsupportedMediaType,
 			Code:    api.CodeBadRequest,
 			Message: "unsupported Content-Type " + mediaType,
-			Hint:    "use application/json, application/apply-patch+yaml or application/merge-patch+json",
+			Hint:    "use application/json, application/apply-patch+yaml, application/merge-patch+json or application/json-patch+json",
 		}
 	}
 	jsonBody, err := yaml.YAMLToJSON(raw)
@@ -260,7 +313,7 @@ func stampAudit(raw []byte, mediaType, caller string, create bool, info *PathInf
 		}
 	}
 
-	if create {
+	if method == http.MethodPost {
 		if meta == nil {
 			meta = map[string]any{}
 			obj["metadata"] = meta
@@ -278,6 +331,22 @@ func stampAudit(raw []byte, mediaType, caller string, create bool, info *PathInf
 		return nil, api.BadRequest("re-encode request body: "+err.Error(), "")
 	}
 	return out, nil
+}
+
+func validateJSONPatch(raw []byte) ([]byte, *api.Error) {
+	var ops []map[string]any
+	if err := json.Unmarshal(raw, &ops); err != nil {
+		return nil, api.BadRequest("JSON Patch body must be a JSON array of patch operations: "+err.Error(), "")
+	}
+	for i, op := range ops {
+		if _, ok := op["op"].(string); !ok {
+			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"op\"", i), "")
+		}
+		if _, ok := op["path"].(string); !ok {
+			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"path\"", i), "")
+		}
+	}
+	return raw, nil
 }
 
 func (h *Handler) setImpersonation(req *http.Request, p *identity.Principal, ns string) {

@@ -109,14 +109,15 @@ type Config struct {
 
 // Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
-	cfg      Config
-	log      *slog.Logger
-	keys     *auth.Store
-	sts      *sts.Issuer
-	kinds    *kinds.Catalog
-	cache    *cache.Store
-	handlers *handlers.Handler
-	k8sProxy http.HandlerFunc
+	cfg        Config
+	log        *slog.Logger
+	keys       *auth.Store
+	sts        *sts.Issuer
+	kinds      *kinds.Catalog
+	cache      *cache.Store
+	handlers   *handlers.Handler
+	k8sProxy   http.HandlerFunc
+	aggregated http.HandlerFunc
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -256,17 +257,19 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	})
 	if !cfg.DisableK8sProxy {
 		proxy, pErr := k8sproxy.New(&k8sproxy.Options{
-			BaseConfig:          localCfg,
-			Authenticate:        s.authenticate,
-			EnableImpersonation: cfg.EnableImpersonation,
-			ClusterName:         cfg.ClusterName,
-			DefaultTimeout:      cfg.DefaultTimeout,
-			Log:                 log,
+			BaseConfig:             localCfg,
+			Authenticate:           s.authenticate,
+			RequireNamespaceExists: s.requireNamespaceExists,
+			EnableImpersonation:    cfg.EnableImpersonation,
+			ClusterName:            cfg.ClusterName,
+			DefaultTimeout:         cfg.DefaultTimeout,
+			Log:                    log,
 		})
 		if pErr != nil {
 			return nil, pErr
 		}
 		s.k8sProxy = proxy.ServeHTTP
+		s.aggregated = proxy.ServeAggregated
 	}
 	return s, nil
 }

@@ -482,22 +482,22 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("schedulableCount = %d, want 4", it.SchedulableCount)
 	}
 
-	// 4. Native CRD writes go through /v1/k8s/... with audit annotation and zero field translation.
-	code, body = doJSON(t, gw, http.MethodPost, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes", intTenantSecret, map[string]any{
+	// 4. Concise zero-translation CRD CRUD on /v1/namespaces/{ns}/devboxes + audit annotation.
+	code, body = doJSON(t, gw, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, map[string]any{
 		"apiVersion": "devbox.scclabs.dev/v1alpha1",
 		"kind":       "DevBox",
 		"metadata":   map[string]any{"name": "pt-dev"},
-		"spec":       map[string]any{"image": "ubuntu:24.04", "instanceTypeRef": map[string]any{"name": "gpu-5090-rdma-1x"}},
+		"spec":       map[string]any{"image": "ubuntu:24.04", "instanceTypeRef": "gpu-5090-rdma-1x"},
 	}, nil)
 	if code != http.StatusCreated {
-		t.Fatalf("POST /v1/k8s devbox = %d (%s)", code, body)
+		t.Fatalf("POST /v1/namespaces/team-a/devboxes = %d (%s)", code, body)
 	}
-	// Partial PATCH via admin preserves alice's created-by annotation.
-	code, body = doJSON(t, gw, http.MethodPatch, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/pt-dev", intAdminSecret, map[string]any{
+	// Partial PATCH via admin on concise route preserves alice's created-by annotation.
+	code, body = doJSON(t, gw, http.MethodPatch, "/v1/namespaces/team-a/devboxes/pt-dev", intAdminSecret, map[string]any{
 		"spec": map[string]any{"desiredState": "Stopped"},
 	}, map[string]string{"Content-Type": "application/merge-patch+json"})
 	if code != http.StatusOK {
-		t.Fatalf("PATCH /v1/k8s devbox = %d (%s)", code, body)
+		t.Fatalf("PATCH /v1/namespaces/team-a/devboxes/pt-dev = %d (%s)", code, body)
 	}
 	var patched map[string]any
 	_ = json.Unmarshal(body, &patched)
@@ -506,7 +506,38 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("created-by after partial patch = %v, want alice@tenant", got)
 	}
 
-	// 5. Diagnose works on the natively created DevBox and on PVCs.
+	// Cluster-admin cross-namespace list succeeds; scoped tenant is rejected with 403.
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/devboxes", intAdminSecret, nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), "pt-dev") {
+		t.Fatalf("admin cross-ns GET /v1/devboxes = %d (%s)", code, body)
+	}
+	code, _ = doJSON(t, gw, http.MethodGet, "/v1/devboxes", intTenantSecret, nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("tenant cross-ns GET /v1/devboxes = %d, want 403", code)
+	}
+
+	// Cluster-scoped Workspace CRD via concise /v1/workspaces (admin-only).
+	code, body = doJSON(t, gw, http.MethodPost, "/v1/workspaces", intAdminSecret, map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "team-a"},
+		"spec":       map[string]any{"displayName": "Team A"},
+	}, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("admin POST /v1/workspaces = %d (%s)", code, body)
+	}
+	code, _ = doJSON(t, gw, http.MethodGet, "/v1/workspaces", intTenantSecret, nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("tenant GET /v1/workspaces = %d, want 403", code)
+	}
+
+	// Raw /v1/k8s/... path alias reads the exact same DevBox object.
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/pt-dev", intTenantSecret, nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"Stopped"`) {
+		t.Fatalf("GET /v1/k8s devbox = %d (%s)", code, body)
+	}
+
+	// 5. Diagnose works on the natively created DevBox and on PVCs (both aliases).
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/devboxes/pt-dev:diagnose", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET devbox:diagnose = %d (%s)", code, body)
@@ -515,8 +546,37 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET volume:diagnose = %d (%s)", code, body)
 	}
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/persistentvolumeclaims/datasets:diagnose", intTenantSecret, nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET persistentvolumeclaims:diagnose = %d (%s)", code, body)
+	}
 
-	// 6. FileServer STS session wakes existing FileServer/default and mints a JWT.
+	// 6. OpenAPI 3.1 publishes full CRD schemas by default and filters with ?installed=true.
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json", "", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/openapi.json = %d", code)
+	}
+	var oaFull map[string]any
+	_ = json.Unmarshal(body, &oaFull)
+	oaPaths := oaFull["paths"].(map[string]any)
+	if _, ok := oaPaths["/v1/namespaces/{namespace}/modelrepositories"]; !ok {
+		t.Fatal("default OpenAPI must include all pinned CRDs (including modelrepositories)")
+	}
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json?installed=true", "", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/openapi.json?installed=true = %d", code)
+	}
+	var oaInstalled map[string]any
+	_ = json.Unmarshal(body, &oaInstalled)
+	oaInstPaths := oaInstalled["paths"].(map[string]any)
+	if _, ok := oaInstPaths["/v1/namespaces/{namespace}/devboxes"]; !ok {
+		t.Fatal("installed OpenAPI missing discovered devboxes")
+	}
+	if _, ok := oaInstPaths["/v1/namespaces/{namespace}/modelrepositories"]; ok {
+		t.Fatal("installed OpenAPI should omit undiscovered modelrepositories")
+	}
+
+	// 7. FileServer STS session wakes existing FileServer/default and mints a JWT.
 	code, body = doJSON(t, gw, http.MethodPost, "/v1/namespaces/team-a/volumes:file-session", intTenantSecret, map[string]any{"scope": "files:rw"}, nil)
 	if code != http.StatusOK {
 		t.Fatalf("POST volumes:file-session = %d (%s)", code, body)
@@ -527,7 +587,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected file session: %+v", sess)
 	}
 
-	// 7. Usage aggregation returns metering totals.
+	// 8. Usage aggregation returns metering totals.
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/usage", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET usage = %d (%s)", code, body)
@@ -538,14 +598,13 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("usage recordCount = %d, want 1", usage.RecordCount)
 	}
 
-	// 8. Retired domain CRUD routes are completely gone (404).
+	// 9. Legacy translated DTO and primitive routes remain permanently removed (404).
 	for _, retired := range []string{
-		"/v1/workspaces",
-		"/v1/namespaces/team-a/devboxes",
+		"/v1/raw",
+		"/v1/apply",
+		"/v1/kinds",
 		"/v1/namespaces/team-a/volumes",
 		"/v1/namespaces/team-a/models",
-		"/v1/namespaces/team-a/traintasks",
-		"/v1/namespaces/team-a/inferenceservices",
 	} {
 		code, _ = doJSON(t, gw, http.MethodGet, retired, intAdminSecret, nil, nil)
 		if code != http.StatusNotFound {
@@ -553,7 +612,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 9. Sensitive resources stay permanently blocked on /v1/k8s/...
+	// 10. Sensitive resources stay permanently blocked on both concise and raw paths.
 	for _, blocked := range []string{
 		"/v1/k8s/api/v1/namespaces/team-a/secrets",
 		"/v1/k8s/api/v1/namespaces/team-a/pods",
@@ -562,6 +621,16 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		code, _ = doJSON(t, gw, http.MethodGet, blocked, intAdminSecret, nil, nil)
 		if code != http.StatusForbidden {
 			t.Errorf("sensitive GET %s = %d, want 403", blocked, code)
+		}
+	}
+	for _, unmounted := range []string{
+		"/v1/namespaces/team-a/secrets",
+		"/v1/namespaces/team-a/pods",
+		"/v1/nodes",
+	} {
+		code, _ = doJSON(t, gw, http.MethodGet, unmounted, intAdminSecret, nil, nil)
+		if code != http.StatusNotFound {
+			t.Errorf("sensitive concise GET %s = %d, want 404", unmounted, code)
 		}
 	}
 }

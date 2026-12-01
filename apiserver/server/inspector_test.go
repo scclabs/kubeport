@@ -66,6 +66,7 @@ func baseTestRoutes() Routes {
 		InferenceServices: okHandler,
 		Usage:             okHandler,
 		K8sProxy:          okHandler,
+		Aggregated:        okHandler,
 	}
 }
 
@@ -125,10 +126,10 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "onNamespaceParamInput") || !strings.Contains(body, "syncNamespaceParamInputs") {
 			t.Fatalf("GET %s missing top-bar namespace binding for OpenAPI parameters", p)
 		}
-		// The console resolves namespaces from the whitelisted k8s proxy
-		// instead of any retired domain /v1/workspaces or /v1/namespaces route.
-		if !strings.Contains(body, "api('/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces')") || strings.Contains(body, "/v1/namespaces?") {
-			t.Fatalf("GET %s must resolve workspaces via /v1/k8s/...", p)
+		// The console resolves namespaces from the aggregated /v1/workspaces
+		// CRD endpoint instead of any retired /v1/namespaces route.
+		if !strings.Contains(body, "api('/v1/workspaces')") || strings.Contains(body, "/v1/namespaces?") {
+			t.Fatalf("GET %s must resolve workspaces via /v1/workspaces", p)
 		}
 		// The resource browser is driven by OpenAPI tag extensions rather than a
 		// hardcoded kind list.

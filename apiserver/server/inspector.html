@@ -1927,12 +1927,12 @@ function renderAuthButton() {
 }
 
 async function loadWhoami() {
-  // Resolve visible workspaces from the whitelisted Kubernetes passthrough for
-  // cluster-admin callers, falling back to /v1/whoami allowed namespaces.
+  // Resolve visible workspaces from the zero-translation aggregated /v1/workspaces
+  // endpoint for cluster-admin callers, falling back to /v1/whoami allowed namespaces.
   const [ver, who, wsObjList, caps] = await Promise.all([
     api('/v1/version'),
     api('/v1/whoami'),
-    api('/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces').catch(() => ({ ok: false, status: 'ERR' })),
+    api('/v1/workspaces').catch(() => ({ ok: false, status: 'ERR' })),
     api('/v1/capabilities').catch(() => ({ ok: false }))
   ]);
   if (ver.ok && ver.data) {
@@ -3402,29 +3402,56 @@ function renderKindSchemaPanel() {
   const reqSchema = k.createSchema ? schemas[k.createSchema] : null;
   const viewSchema = k.viewSchema ? schemas[k.viewSchema] : null;
   if (!reqSchema && !viewSchema) {
-    panel.innerHTML = `<div class="muted">${tr('No DTO schema is published for this domain.', '该领域未发布 DTO 字段模型。')}</div>`;
+    panel.innerHTML = `<div class="muted">${tr('No schema is published for this resource.', '该资源未发布字段模型。')}</div>`;
     return;
   }
+  const sameSchema = reqSchema && viewSchema && k.createSchema === k.viewSchema;
   panel.innerHTML = `
     <div class="row between mb-12">
       <div><strong>${esc(k.tag)}</strong> <span class="muted">${esc(k.collectionPath)}</span></div>
       <div class="row"><span class="pill">${esc(k.kind)}</span>${k.cli ? `<span class="pill">${esc(k.cli)}</span>` : ''}</div>
     </div>
-    ${reqSchema ? `<div class="mb-16">
-      <div class="card-title">${tr('Create / update payload', '创建 / 更新请求')} · ${esc(k.createSchema)}</div>
-      ${renderSchemaTable(reqSchema, { scope: 'resource', expandDepth: 1 })}
-    </div>` : ''}
-    ${viewSchema ? `<div>
-      <div class="card-title">${tr('Read view', '读取视图')} · ${esc(k.viewSchema)}</div>
+    ${sameSchema ? `<div>
+      <div class="card-title">${tr('Native Kubernetes resource schema', '原生 Kubernetes 资源字段模型')} · ${esc(k.viewSchema)}</div>
       ${renderSchemaTable(viewSchema, { scope: 'resource', expandDepth: 1 })}
-    </div>` : ''}
+    </div>` : `
+      ${reqSchema ? `<div class="mb-16">
+        <div class="card-title">${tr('Create / update payload', '创建 / 更新请求')} · ${esc(k.createSchema)}</div>
+        ${renderSchemaTable(reqSchema, { scope: 'resource', expandDepth: 1 })}
+      </div>` : ''}
+      ${viewSchema ? `<div>
+        <div class="card-title">${tr('Read view', '读取视图')} · ${esc(k.viewSchema)}</div>
+        ${renderSchemaTable(viewSchema, { scope: 'resource', expandDepth: 1 })}
+      </div>` : ''}
+    `}
   `;
 }
 
 function renderKindTable(items, k) {
   if (!items.length) return `<div class="muted">${tr('0 objects found in this scope.', '当前范围内未找到资源对象。')}</div>`;
+  const itemName = (it) => (it && (it.name || (it.metadata && it.metadata.name))) || '-';
+  const itemNS = (it) => (it && (it.namespace || it.workspace || (it.metadata && it.metadata.namespace))) || '-';
+  const itemPhase = (it) => {
+    if (!it) return '-';
+    if (it.powerState || it.phase || it.state) return it.powerState || it.phase || it.state;
+    const st = it.status || {};
+    if (st.phase || st.state) return st.phase || st.state;
+    if (Array.isArray(st.conditions)) {
+      const ready = st.conditions.find(c => c && c.type === 'Ready');
+      if (ready) return ready.status === 'True' ? 'Ready' : (ready.reason || 'NotReady');
+    }
+    if (it.ready !== undefined) return it.ready ? 'Ready' : 'NotReady';
+    return '-';
+  };
+  const itemSummary = (it) => {
+    if (!it) return '';
+    const sp = it.spec || {};
+    const st = it.status || {};
+    return it.displayName || it.image || it.outputImage || it.repository || it.message || it.url ||
+      sp.displayName || sp.image || sp.instanceTypeRef || sp.storageClassName || sp.url || st.url || st.message || '';
+  };
   const actionButtons = (it) => {
-    const name = it.name;
+    const name = itemName(it);
     const links = [`<button type="button" class="xs" data-inspect-name="${esc(name)}">${tr('Inspect', '查看')}</button>`];
     if (k.actions.includes('logs')) links.push(`<button type="button" class="xs ghost" data-domain-action="logs" data-domain-tag="${esc(k.tag)}" data-domain-name="${esc(name)}">:logs</button>`);
     if (k.actions.includes('diagnose')) links.push(`<button type="button" class="xs ghost" data-domain-action="diagnose" data-domain-tag="${esc(k.tag)}" data-domain-name="${esc(name)}">:diagnose</button>`);
@@ -3433,10 +3460,10 @@ function renderKindTable(items, k) {
   return `<table>
     <thead><tr><th>Name</th><th>Namespace</th><th>State</th><th>Summary</th><th></th></tr></thead>
     <tbody>${items.map(it => {
-      const name = it.name || '-';
-      const ns = it.namespace || it.workspace || '-';
-      const phase = it.powerState || it.phase || it.state || (it.ready !== undefined ? (it.ready ? 'Ready' : 'NotReady') : '-');
-      const sum = it.displayName || it.image || it.outputImage || it.repository || it.message || it.url || '';
+      const name = itemName(it);
+      const ns = itemNS(it);
+      const phase = itemPhase(it);
+      const sum = itemSummary(it);
       const pCls = (phase === 'Running' || phase === 'Ready' || phase === 'Succeeded' || phase === 'Active' || phase === 'Bound') ? 'ok' : ((phase === 'Stopped' || phase === 'Pending' || phase === 'Suspended' || phase === 'trashed') ? 'warn' : '');
       return `<tr>
         <td><code class="inline">${esc(name)}</code></td>
@@ -3474,7 +3501,7 @@ async function fetchKind() {
   if (tblWrap) {
     if (res.ok && res.data && Array.isArray(res.data.items)) {
       tblWrap.innerHTML = renderKindTable(res.data.items, k);
-    } else if (res.ok && res.data && res.data.name) {
+    } else if (res.ok && res.data && (res.data.name || (res.data.metadata && res.data.metadata.name))) {
       tblWrap.innerHTML = renderKindTable([res.data], k);
     } else {
       tblWrap.innerHTML = '';

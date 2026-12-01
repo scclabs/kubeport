@@ -121,10 +121,10 @@ func TestUnknownNamespaceIsRejectedEverywhere(t *testing.T) {
 		body   string
 	}{
 		{"list via path", http.MethodGet, "/v1/namespaces/no-such-ns/devboxes", "", ""},
-		{"list via legacy alias path", http.MethodGet, "/v1/workspaces/no-such-ns/devboxes", "", ""},
+		{"list via raw k8s path", http.MethodGet, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/no-such-ns/devboxes", "", ""},
 		{"overview", http.MethodGet, "/v1/overview", "no-such-ns", ""},
 		{"namespace overview", http.MethodGet, "/v1/namespaces/no-such-ns/overview", "", ""},
-		{"create", http.MethodPost, "/v1/namespaces/no-such-ns/devboxes", "", `{"name":"box-1","spec":{"image":"ubuntu"}}`},
+		{"create", http.MethodPost, "/v1/namespaces/no-such-ns/devboxes", "", `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1"},"spec":{"image":"ubuntu"}}`},
 		{"logs", http.MethodGet, "/v1/namespaces/no-such-ns/devboxes/box-1:logs", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,10 +183,18 @@ func TestFailClosedNamespaceAuthorizationAndPrimitiveSurfaces(t *testing.T) {
 		t.Fatalf("scoped STS team-b = %d (%s), want 403", st, body)
 	}
 
-	// Generic collections, multi-document apply, bare Pod writes and raw
+	// Cluster-admin can list namespaced CRDs across all namespaces, while a
+	// namespace-scoped principal is rejected with 403.
+	if st, body := getStatus(t, srv, "/v1/devboxes", testSecret); st != http.StatusOK {
+		t.Fatalf("admin cross-ns GET /v1/devboxes = %d (%s), want 200", st, body)
+	}
+	if st, body := getStatus(t, srv, "/v1/devboxes", westSecret); st != http.StatusForbidden {
+		t.Fatalf("scoped cross-ns GET /v1/devboxes = %d (%s), want 403", st, body)
+	}
+
+	// Primitive core resources, multi-document apply, bare Pod writes and raw
 	// passthrough are not part of the gateway for any principal.
 	for _, p := range []string{
-		"/v1/devboxes",
 		"/v1/namespaces/team-a/pods",
 		"/v1/namespaces/team-a/events",
 		"/v1/namespaces/team-a/apply",

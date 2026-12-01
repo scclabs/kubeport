@@ -83,23 +83,24 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		"get": operation("Troubleshooting", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParam()},
 			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
 	}
+	// CLI compatibility alias for BenchmarkSuite troubleshooting.
+	addDiagnosePath(paths, "/v1/namespaces/{namespace}/benchmarks", "Troubleshooting", "BenchmarkSuite")
+	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/benchmarks", "Troubleshooting", "BenchmarkSuite")
 
-	for _, w := range []struct {
-		plural string
-		kind   string
-	}{
-		{"devboxes", "DevBox"},
-		{"imagebuilds", "ImageBuild"},
-		{"traintasks", "TrainTask"},
-		{"traintaskgroups", "TrainTaskGroup"},
-		{"benchmarks", "BenchmarkSuite"},
-		{"inferenceservices", "InferenceService"},
-	} {
-		base := "/v1/namespaces/{namespace}/" + w.plural
-		addDiagnosePath(paths, base, "Troubleshooting", w.kind)
-		addLogsExecPaths(paths, base, "Troubleshooting", w.kind)
-	}
+	*tags = append(*tags,
+		map[string]any{"name": "Capabilities", "description": "Live CRD capability probing and platform defaults", "x-scope": "Cluster-scoped", "x-cli": "kpctl capabilities"},
+		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time GPU fragmentation-aware slot availability (GET) and admin CRD management (POST/PUT/PATCH/DELETE)", "x-scope": "Cluster or Namespace", "x-cli": "kpctl types", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes", "x-viewSchema": "InstanceTypeView", "x-createSchema": "InstanceType"},
+		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kpctl storageclass", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses", "x-viewSchema": "StorageClassView"},
+		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
+		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
+	)
 
+	*xTagGroups = append(*xTagGroups,
+		map[string]any{"name": "Catalogs & Operations", "tags": []string{"InstanceTypes", "StorageClasses", "Usage", "Troubleshooting"}},
+	)
+}
+
+func registerK8sProxyOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]any) {
 	k8sPathParam := map[string]any{
 		"name":        "path",
 		"in":          "path",
@@ -109,25 +110,18 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 	}
 	k8sResp := map[string]any{"200": jsonResponse("Native Kubernetes resource or list.", map[string]any{"type": "object"})}
 	paths["/v1/k8s/{path}"] = map[string]any{
-		"get":    operationWithDesc("KubernetesProxy", "k8s_proxy_get", "Read or watch whitelisted Kubernetes CRD/PVC", "Zero-translation authenticated passthrough enforcing namespace isolation and GVR allowlist.", []any{k8sPathParam}, k8sResp),
-		"post":   operationWithDesc("KubernetesProxy", "k8s_proxy_post", "Create whitelisted Kubernetes CRD/PVC", "Zero-translation passthrough stamping kubeport.scclabs.dev/created-by on creation.", []any{k8sPathParam}, k8sResp),
-		"put":    operationWithDesc("KubernetesProxy", "k8s_proxy_put", "Replace whitelisted Kubernetes CRD/PVC", "Zero-translation passthrough validating path/body namespace and name.", []any{k8sPathParam}, k8sResp),
-		"patch":  operationWithDesc("KubernetesProxy", "k8s_proxy_patch", "Patch or Server-Side Apply whitelisted Kubernetes CRD/PVC", "Supports application/apply-patch+yaml and application/merge-patch+json without modifying business fields.", []any{k8sPathParam}, k8sResp),
-		"delete": operationWithDesc("KubernetesProxy", "k8s_proxy_delete", "Delete whitelisted Kubernetes CRD/PVC", "Zero-translation passthrough enforcing namespace scope.", []any{k8sPathParam}, k8sResp),
+		"get":    operationWithDesc("KubernetesProxy", "k8s_proxy_get", "Read or watch whitelisted Kubernetes CRD/PVC", "Raw Kubernetes path alias for zero-translation authenticated passthrough.", []any{k8sPathParam}, k8sResp),
+		"post":   operationWithDesc("KubernetesProxy", "k8s_proxy_post", "Create whitelisted Kubernetes CRD/PVC", "Raw Kubernetes path alias stamping kubeport.scclabs.dev/created-by on creation.", []any{k8sPathParam}, k8sResp),
+		"put":    operationWithDesc("KubernetesProxy", "k8s_proxy_put", "Replace whitelisted Kubernetes CRD/PVC", "Raw Kubernetes path alias validating path/body namespace and name.", []any{k8sPathParam}, k8sResp),
+		"patch":  operationWithDesc("KubernetesProxy", "k8s_proxy_patch", "Patch or Server-Side Apply whitelisted Kubernetes CRD/PVC", "Supports merge-patch, Server-Side Apply, JSON Patch, and strategic-merge-patch.", []any{k8sPathParam}, k8sResp),
+		"delete": operationWithDesc("KubernetesProxy", "k8s_proxy_delete", "Delete whitelisted Kubernetes CRD/PVC", "Raw Kubernetes path alias enforcing namespace scope.", []any{k8sPathParam}, k8sResp),
 	}
 
 	*tags = append(*tags,
-		map[string]any{"name": "Capabilities", "description": "Live CRD capability probing and platform defaults", "x-scope": "Cluster-scoped", "x-cli": "kpctl capabilities"},
-		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time GPU fragmentation-aware slot availability", "x-scope": "Cluster or Namespace", "x-cli": "kpctl types", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes"},
-		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kpctl storageclass", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses"},
-		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
-		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
-		map[string]any{"name": "KubernetesProxy", "description": "Whitelisted zero-translation Kubernetes API passthrough for native CRDs & PVCs", "x-scope": "Cluster or Namespace"},
+		map[string]any{"name": "KubernetesProxy", "description": "Raw /v1/k8s/{api,apis}/... passthrough alias for native CRDs & PVCs", "x-scope": "Cluster or Namespace"},
 	)
-
 	*xTagGroups = append(*xTagGroups,
-		map[string]any{"name": "Catalogs & Metering", "tags": []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage"}},
-		map[string]any{"name": "Operations & Proxy", "tags": []string{"Troubleshooting", "KubernetesProxy"}},
+		map[string]any{"name": "Kubernetes Passthrough", "tags": []string{"KubernetesProxy"}},
 	)
 }
 

@@ -35,16 +35,15 @@ func TestPrimitiveSurfacesAreAbsent(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// The gateway exposes only the strongly typed domain API. Raw passthrough,
-	// dynamic kind catalogs, generic collections and multi-document apply are
-	// absent for every principal, including cluster admins.
+	// Raw passthrough, dynamic kind catalogs, multi-document apply, and core
+	// sensitive primitives (secrets, pods) are absent for every principal,
+	// including cluster admins.
 	for _, p := range []string{
 		"/v1/raw/namespaces/team-a/devboxes",
 		"/v1/raw/workspaces",
 		"/v1/raw/namespaces/team-a/apply",
 		"/v1/kinds",
 		"/v1/schema",
-		"/v1/devboxes",
 		"/v1/namespaces/team-a/secrets",
 		"/v1/namespaces/team-a/pods",
 	} {

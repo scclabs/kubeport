@@ -29,5 +29,8 @@ dependencies:
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
   version: 0.2.0
-digest: sha256:385ce2f60ae6444463d3f8d97c5da38368c149e9781f285ee69c5d0e8ea93538
-generated: "2026-12-01T10:45:49.348224+08:00"
+- name: datadock
+  repository: oci://ghcr.io/scclabs/charts
+  version: 0.1.0
+digest: sha256:3992e3d8fc3c1a731c82a61e84a416bcd832165ee00d65db95f0d9ee44267ad6
+generated: "2026-12-01T11:58:13.615334+08:00"

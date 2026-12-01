@@ -9,7 +9,7 @@
 - **纯函数编排、分域 SSA 与自愈**：按集群已安装算子自动生成 `/v1/capabilities` 并按契约优雅降级；通过 `kp-apiserver-core` / `-instancetype` / `-projection` 分域 Server-Side Apply 隔离字段所有权（如 GPU→CPU 降配自动清除残留字段），并由 `Lease` 选主的协调器收敛 `FileServer`、DevBox 路由与推理伴生资源。
 - **Fail-Closed 认证与命名空间隔离**：支持静态 API Key、JWKS JWT、可选 K8s User Impersonation（`--enable-impersonation`）与 Ed25519 STS（`/v1/sts/token` + `/.well-known/jwks.json`）；基于注解实现多副本 `Idempotency-Key` 幂等，并沿最多 8 跳 `ownerReferences` 图提供 `:logs`、`:exec` 与 4 维 `:diagnose`。
 - **`kpctl` CLI 与自适应 MCP 服务**：提供覆盖 `capabilities`、`types`、`volume`、`devbox`、`image`、`model`、`train`、`infer`、`usage`、`diagnose`、`logs`、`exec` 的领域子命令与 `KP_AGENT=1` 结构化输出；`kpctl mcp serve` 按集群能力与权限动态暴露最多 **11** 个 STDIO 工具。
-- **全栈伞状交付与自治生态**：[`charts/kubeport`](./charts/kubeport/README.md) 默认聚合 `kp-apiserver`、可选 `tenant-rbac` 与全部 10 个独立自治的 `*.scclabs.dev` Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`），支持 `<subchart>.enabled=false` 按需裁剪；完整仓库与生态说明见 [生态目录](./docs/ecosystem.md)。
+- **全栈伞状交付与自治生态**：[`charts/kubeport`](./charts/kubeport/README.md) 默认聚合 `kp-apiserver`、可选 `tenant-rbac` 与全部 11 个独立自治的 `*.scclabs.dev` Operator（`workspace`、`devbox`、`sshgw`、`fileserver`、`metering`、`trainjob`、`imgbuild`、`modelhub`、`infersvc`、`voltrash`、`datadock`），支持 `<subchart>.enabled=false` 按需裁剪；完整仓库与生态说明见 [生态目录](./docs/ecosystem.md)。
 
 ## 快速开始
 

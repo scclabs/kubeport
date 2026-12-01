@@ -1,6 +1,6 @@
 # `kubeport` 伞状 Helm Chart
 
-`kubeport` 是 KubePort 官方单集群全栈 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC（`templates/tenant-rbac.yaml`）与内嵌 OpenAPI 3.1 Inspector（`/` 与 `/docs`），并默认聚合 10 个独立 Operator Subchart（支持 `<subchart>.enabled` 按需开关）。
+`kubeport` 是 KubePort 官方单集群全栈 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC（`templates/tenant-rbac.yaml`）与内嵌 OpenAPI 3.1 Inspector（`/` 与 `/docs`），并默认聚合 11 个独立 Operator Subchart（支持 `<subchart>.enabled` 按需开关）。
 
 ## 聚合 Subchart 清单
 
@@ -9,19 +9,20 @@
 | 组件名称 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
 | --- | --- | --- | --- | --- |
 | `workspace` | `0.7.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
-| `devbox` | `0.5.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
+| `devbox` | `0.6.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
 | `sshgw` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
-| `fileserver` | `0.4.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
+| `fileserver` | `0.5.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
 | `voltrash` | `0.3.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
 | `imgbuild` | `0.3.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
 | `modelhub` | `0.1.0` | `modelhub.scclabs.dev/v1alpha1` | `ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository` | `modelhub.enabled` |
 | `metering` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
-| `trainjob` | `0.2.2` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
-| `infersvc` | `0.1.1` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
+| `trainjob` | `0.3.1` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
+| `infersvc` | `0.2.0` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
+| `datadock` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
 
 ## 部署与调试指南
 
-### 1. 全栈部署（API 网关 + 全部 10 个算子）
+### 1. 全栈部署（API 网关 + 全部 11 个算子）
 
 ```bash
 kubectl create namespace kubeport-system
@@ -49,7 +50,8 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set sshgw.enabled=false --set fileserver.enabled=false \
   --set voltrash.enabled=false --set imgbuild.enabled=false \
   --set modelhub.enabled=false --set metering.enabled=false \
-  --set trainjob.enabled=false --set infersvc.enabled=false
+  --set trainjob.enabled=false --set infersvc.enabled=false \
+  --set datadock.enabled=false
 ```
 
 ### 3. 本地构建依赖并渲染

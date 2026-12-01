@@ -110,6 +110,15 @@ const (
 	LabelKueueQueueName          = "kueue.x-k8s.io/queue-name"
 	LabelDefaultFileServerExpose = "kubeport.scclabs.dev/expose-fileserver"
 
+	// Pod selector labels the :logs/:exec/:diagnose resolver honours on top of
+	// ownerReferences and upstream controller labels. Operators may set them to
+	// pin a Pod to a workload, role, worker rank or replica index.
+	LabelPodJob     = "kubeport.scclabs.dev/job"
+	LabelPodService = "kubeport.scclabs.dev/service"
+	LabelPodRole    = "kubeport.scclabs.dev/role"
+	LabelPodRank    = "kubeport.scclabs.dev/rank"
+	LabelPodReplica = "kubeport.scclabs.dev/replica"
+
 	// Namespace-scoped singleton resource names.
 	ManagedFileServerName = "default"
 	DefaultSystemNS       = "kubeport-system"

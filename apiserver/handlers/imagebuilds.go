@@ -84,7 +84,6 @@ func (h *Handler) getImageBuild(w http.ResponseWriter, r *http.Request, ns, name
 		h.writeErr(w, err)
 		return
 	}
-	h.maybePrewarmBuild(r.Context(), ib)
 	prewarms := h.indexPrewarmsByBuild(r.Context(), ns)
 	h.writeJSON(w, http.StatusOK, compiler.ProjectImageBuildView(ib, prewarms[name]))
 }
@@ -144,6 +143,26 @@ func (h *Handler) indexPrewarmsByBuild(ctx context.Context, ns string) map[strin
 		}
 	}
 	return out
+}
+
+// ReconcileExtras converges post-build ImagePrewarm projections inside ns.
+// It runs on the elected reconciler leader only (debounced informer events plus
+// the periodic sweep), so reads never write: GET handlers just project state.
+//
+// Routing, rate limiting and LoRA adapters live on the InferenceService spec,
+// so ImagePrewarm is the only remaining cross-operator projection swept here.
+func (h *Handler) ReconcileExtras(ctx context.Context, ns string) error {
+	if h.deps.Cache == nil || !h.deps.Cache.HasKind("imgbuild.scclabs.dev", "imagebuilds") {
+		return nil
+	}
+	builds, err := h.deps.Cache.List(ctx, cache.GVRImageBuilds, ns)
+	if err != nil {
+		return err
+	}
+	for i := range builds {
+		h.maybePrewarmBuild(ctx, &builds[i])
+	}
+	return nil
 }
 
 func (h *Handler) maybePrewarmBuild(ctx context.Context, ib *unstructured.Unstructured) {

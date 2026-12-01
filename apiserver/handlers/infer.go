@@ -323,23 +323,3 @@ func (h *Handler) prepareInferenceBundle(
 		return bundle, nil
 	}
 }
-
-// ReconcileExtras converges post-build ImagePrewarm projections inside ns
-// during background sweeps.
-//
-// Routing, rate limiting and LoRA adapters moved onto the InferenceService
-// spec, so there are no inference companion resources left to sweep.
-func (h *Handler) ReconcileExtras(ctx context.Context, ns string) error {
-	if h.deps.Cache == nil {
-		return nil
-	}
-	if h.deps.Cache.HasKind("imgbuild.scclabs.dev", "imagebuilds") {
-		builds, err := h.deps.Cache.List(ctx, cache.GVRImageBuilds, ns)
-		if err == nil {
-			for i := range builds {
-				h.maybePrewarmBuild(ctx, &builds[i])
-			}
-		}
-	}
-	return nil
-}

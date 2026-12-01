@@ -31,7 +31,8 @@ apiserver/
   auth/                Fail-closed 静态 API Key、JWKS JWT 校验与 K8s User Impersonation
   cache/               SharedInformer 实时缓存、/v1/capabilities 能力探针与 N 跳 Pod 拓扑解析
   ssa/                 分权 fieldManager Server-Side Apply 与集群级 Idempotency-Key 执行器
-  reconciler/          Lease 选主定时自愈协调器（FileServer 同步等跨资源最终一致性）
+  deprecation/         弃用写端点的 Deprecation/Warning 标记、event=deprecated_write 审计与 /metrics、/v1/deprecations
+  reconciler/          Lease 选主定时自愈协调器（FileServer 单例、DevBox 访问路由、ImagePrewarm）
   handlers/            产品领域组合 REST 处理器与 :diagnose 4 维诊断聚合器
   sts/                 Ed25519 STS JWT 签发器与 /.well-known/jwks.json 公钥端点
   k8sproxy/            可选的原生 Kubernetes 白名单透传（GVR/动词表、命名空间隔离、审计注解）
@@ -43,6 +44,7 @@ cli/
   mcp/                 STDIO MCP 服务（11 个按 /v1/capabilities 与权限自适应过滤的领域工具）
 cmd/                   kp-apiserver 与 kpctl 入口
 charts/kubeport/       伞状 Helm Chart（kp-apiserver + tenant-rbac + 11 个 OCI Subchart）
+contracts/crds/        make sync-crds 从锁定子 Chart 提取的原生 CRD 快照（内部平台直写与透传白名单的唯一契约）
 test/
   boundary/            包边界约束与构建版本注入校验测试
   integration/         Stateful Fake K8s 端到端组合与退化集成测试
@@ -78,4 +80,4 @@ curl -s 127.0.0.1:8080/v1/version   # commit 与 git rev-parse --short HEAD 不�
 - **严禁暴露 Secret 与 RBAC**：能力探测显式跳过核心 `secrets`、`nodes` 与 RBAC/准入/证书 API；Helm `ClusterRole` 严禁包含 `secrets` 或 `rbac.authorization.k8s.io`，且写权限必须是精确的领域资源白名单。
 - **无裸 `Pod` 路由**：网关不存在可创建、Patch 或删除裸 `Pod` 的路径。排障统一走领域工作负载的 `:logs`、`:exec`、`:diagnose`，并可用 `?pod=`/`?rank=`/`?replica=` 定位到具体 Pod。
 - **Agent 机器模式（`KP_AGENT=1`）**：设置后 `kpctl` 禁用交互提示与 ANSI 色彩，默认输出 `-o json`，并以 `{"code","message","hint","retryable"}` 结构化返回错误。
-- **弃用可观测（写端点下线门槛）**：迁移到原生 CRD 的领域写端点在 `apiserver/deprecation` 登记，返回 `Deprecation`/`Warning: 299` 头并按族计数；`Sunset` 头仅在 `--deprecation-sunset` 显式配置后发送。下线判据是结构化日志 `event=deprecated_write` 连续两周为零（`/metrics` 与 `/v1/deprecations` 仅反映当前进程），新增写端点必须同步登记替代物。
+- **弃用可观测（写端点下线门槛）**：迁移到原生 CRD 的领域写端点在 `apiserver/deprecation` 登记，返回 `Deprecation`/`Warning: 299` 头并按族计数；`Sunset` 头仅在 `--deprecation-sunset` 显式配置后发送。下线判据是结构化日志 `event=deprecated_write` 连续两周为零（`/metrics` 与 `/v1/deprecations` 仅反映当前进程），新增写端点必须同步登记替代物。`workspaces` 与 `volumes` 是永久写端点（决策 D5），不登记弃用；读接口严禁产生写入副作用。

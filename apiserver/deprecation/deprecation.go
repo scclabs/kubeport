@@ -54,10 +54,15 @@ type Family struct {
 // DefaultFamilies is every collection whose write path moves to a native CRD.
 // Read-only families (instancetypes, storageclasses, usage) are absent on
 // purpose: they keep serving traffic after Phase 3.
+//
+// workspaces and volumes are absent too (decision D5): their writes carry
+// guardrails with no native home while D2=B freezes the admission webhooks —
+// Namespace/ResourceQuota provisioning for Workspace, and the mounted-volume,
+// RWO, system-volume, FileServer and recycle-bin rules for PVCs. The k8s proxy
+// keeps both read-only for the same reason, so they are permanent Domain API
+// write paths, not deprecated ones.
 func DefaultFamilies() []Family {
 	return []Family{
-		{Name: "workspaces", Replacement: "Workspace (workspace.scclabs.dev/v1alpha1)", Scope: "cluster"},
-		{Name: "volumes", Replacement: "PersistentVolumeClaim with kubeport.scclabs.dev/* labels", Scope: "namespace"},
 		{Name: "devboxes", Replacement: "DevBox (devbox.scclabs.dev/v1alpha1)", Scope: "namespace"},
 		{Name: "imagebuilds", Replacement: "ImageBuild (imgbuild.scclabs.dev/v1alpha1)", Scope: "namespace"},
 		{Name: "models", Replacement: "ModelArtifact/ModelCache (modelhub.scclabs.dev/v1alpha1)", Scope: "namespace"},

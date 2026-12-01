@@ -161,6 +161,18 @@ spec:
             {{- if .Values.api.defaultRegistry }}
             - --default-registry={{ .Values.api.defaultRegistry }}
             {{- end }}
+            {{- if and .Values.api.harbor .Values.api.harbor.url }}
+            - --harbor-url={{ .Values.api.harbor.url }}
+            {{- if .Values.api.harbor.insecure }}
+            - --harbor-insecure=true
+            {{- end }}
+            {{- with .Values.api.harbor.publicProject }}
+            - --harbor-public-project={{ . }}
+            {{- end }}
+            {{- with .Values.api.harbor.projectPrefix }}
+            - --harbor-project-prefix={{ . }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             {{- end }}
@@ -173,7 +185,7 @@ spec:
             {{- if and (not .Values.api.keysSecret) (not .Values.api.trustedJwksUrl) }}
             - --allow-anonymous={{ .Values.api.allowAnonymous }}
             {{- end }}
-          {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
+          {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) (and .Values.api.harbor .Values.api.harbor.existingSecret) }}
           env:
             {{- if .Values.api.externalURL }}
             - name: KP_APISERVER_EXTERNAL_URL
@@ -185,6 +197,18 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.api.sts.signingKeySecret }}
                   key: {{ .Values.api.sts.signingKeySecretKey | default "sts.key" }}
+            {{- end }}
+            {{- if and .Values.api.harbor .Values.api.harbor.existingSecret }}
+            - name: KP_APISERVER_HARBOR_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.harbor.existingSecret }}
+                  key: {{ .Values.api.harbor.usernameKey | default "username" }}
+            - name: KP_APISERVER_HARBOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.harbor.existingSecret }}
+                  key: {{ .Values.api.harbor.passwordKey | default "password" }}
             {{- end }}
           {{- end }}
           {{- if .Values.api.keysSecret }}

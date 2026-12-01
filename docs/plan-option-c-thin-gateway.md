@@ -270,6 +270,22 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
 
 ---
 
+### 5.1 实施状态
+
+- **Phase 0 已完成，随 0.3.2 发布**：`make sync-crds` / `make verify-crds` 与 `contracts/crds/` 快照落地，
+  `test/boundary` 强制快照与 `charts/kubeport/Chart.yaml` 一致；严格解码、死字段清理与
+  `hydrateInferenceRequest` 修复均已覆盖单测。
+- **D1=B 已交付**：`/v1/k8s/...` 白名单透传默认关闭（`--enable-k8s-proxy` / `api.k8sProxy.enabled`），
+  白名单以 `contracts/crds/manifest.yaml` 为基线逐项归类；`persistentvolumeclaims` 与 `workspaces`
+  在 Validating Webhook 与 Workspace 编排下沉前保持只读。
+- **D3 已交付**：devbox 0.6.0 的 `DevBox.status.endpoints` 已固化进契约；网关读取视图优先消费
+  CR 字段，缺失键继续由 `spec.access.ports` 与 SSHRoute/Gateway 合成。
+- **D4 观察进行中**：0.3.1 修复了写入审计的路由挂载（此前 `/metrics` 与 `/v1/deprecations` 未生效），
+  0.3.2 起在 bz1-dev1 持续验证；上线以来 `event=deprecated_write` 为零。删路由前仍需连续两周零写流量。
+- **Phase 1 仍按 D2=B 冻结**：`cmd/kp-controller`、Webhook 与伴生投影迁移不实施。devbox 0.6.0 /
+  trainjob 0.3.0 / infersvc 0.2.0 已原生支持 `instanceTypeRef` 与 `modelMounts`，网关侧对应展开逻辑的
+  下线属于 Phase 3 删除项，与 D4 窗口一同推进。
+
 ## 6. 风险登记簿与缓解策略
 
 | 编号 | 风险描述 | 潜在影响 | 工程缓解措施 |

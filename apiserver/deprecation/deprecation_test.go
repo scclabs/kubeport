@@ -57,17 +57,21 @@ func TestClassifyDeprecatedWrites(t *testing.T) {
 		{http.MethodPatch, "/v1/namespaces/team-a/devboxes/box-1", "devboxes", true},
 		{http.MethodDelete, "/v1/namespaces/team-a/devboxes/box-1", "devboxes", true},
 		{http.MethodPost, "/v1/workspaces/team-a/traintasks", "traintasks", true},
-		{http.MethodPost, "/v1/workspaces", "workspaces", true},
-		{http.MethodPatch, "/v1/workspaces/team-a", "workspaces", true},
 		{http.MethodPut, "/v1/namespaces/team-a/inferenceservices/svc:rollout", "inferenceservices", true},
 		{http.MethodPost, "/v1/namespaces/team-a/models/qwen:cache", "models", true},
-		{http.MethodDelete, "/v1/namespaces/team-a/volumes/scratch", "volumes", true},
 
 		// Reads, permanent actions and read-only families are not writes to retire.
 		{http.MethodGet, "/v1/namespaces/team-a/devboxes", "", false},
 		{http.MethodHead, "/v1/namespaces/team-a/devboxes", "", false},
 		{http.MethodPost, "/v1/namespaces/team-a/devboxes/box-1:exec", "", false},
 		{http.MethodPost, "/v1/namespaces/team-a/volumes:file-session", "", false},
+
+		// D5: Workspace and volume writes are permanent Domain API paths.
+		{http.MethodPost, "/v1/workspaces", "", false},
+		{http.MethodDelete, "/v1/workspaces/team-a", "", false},
+		{http.MethodPost, "/v1/namespaces/team-a/volumes", "", false},
+		{http.MethodDelete, "/v1/namespaces/team-a/volumes/scratch", "", false},
+		{http.MethodPost, "/v1/namespaces/team-a/volumes/scratch:expand", "", false},
 		{http.MethodPost, "/v1/namespaces/team-a/instancetypes", "", false},
 		{http.MethodPost, "/v1/namespaces/team-a/storageclasses", "", false},
 		{http.MethodPost, "/v1/namespaces/team-a/usage", "", false},

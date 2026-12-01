@@ -1,6 +1,8 @@
 # KubePort 方案 C（算子面内聚 + 瘦网关）完整落地规划
 
 > 本文档面向 **内部平台（Internal Platform）** 作为核心调用方的场景，定义 KubePort 从「全量领域聚合 CRUD 网关」向「**算子面内聚 + 原生 CRD 直写 + 瘦旁路网关**」演进的完整目标架构、模块设计、分阶段实施路线图与验收门禁。
+>
+> **当前状态（2026-12-01）**：Phase 0、D1=B、D3 已交付；D2=B 冻结了 `kp-controller` 与 Webhook，网关侧翻译层已退出（§5.2）；D4 观察窗口最早 2026-12-15 跑满；D5 把 `workspaces`/`volumes` 定为永久写端点。**下一步与各族下线前置条件见 §5.3**。§3、§4.1、§4.3 与 Phase 1/2 中的 `kp-controller`/Webhook 设计因 D2=B 未实施，保留为重启时的设计参考。
 
 ---
 
@@ -16,7 +18,9 @@
 
 每次子项目 CRD 新增、调整或下线字段，kubeport 侧几乎都要同步修改 **DTO、OpenAPI Schema、纯函数编译器、视图投影器、Handler、Reconciler、Informer/Capabilities、CLI、MCP、Helm RBAC/Values** 等多个平行位置（如近期提交 `0ad10ed` 修改 23 个文件、`33898b1` 修改 31 个文件、`e208415` 修改 27 个文件），极易出现漏改。
 
-结合当前仓库代码审计，以下已定位的真实漏点可直观印证这一结构性风险（同时作为 **Phase 0 现状止血清单**）：
+结合当前仓库代码审计，以下已定位的真实漏点可直观印证这一结构性风险（同时作为 **Phase 0 现状止血清单**）。
+
+> **已全部修复（随 0.3.2 发布）**：下表保留为演进动因的历史记录，描述的是修复前的状态。
 
 | 漏点类别 | 当前仓库真实位置 | 具体表现与风险 |
 | --- | --- | --- |
@@ -95,6 +99,8 @@
 
 ## 3. 十个子项目与核心能力迁移映射矩阵
 
+> 本节「目标归属」中由 `kp-controller` / Webhook 承接的部分因 D2=B 未实施；`infersvc` 伴生 CR、`workspacesNative` 双轨等描述已被 §5.2 的原生字段取代。实际现状以 §5 为准。
+
 ### 3.1 子项目与核心资源归属矩阵
 
 | 子项目 / 核心资源 | 现有 kubeport 逻辑位置 | 方案 C 目标归属 | 内部平台写 / 动作方式 | 内部平台读 / 运维方式 |
@@ -126,6 +132,8 @@
 ## 4. 核心模块详细设计
 
 ### 4.1 集群内胶水控制器与准入层（`cmd/kp-controller`）
+
+> **D2=B：未实施。** 现阶段 DevBox 访问路由、FileServer 单例与 ImagePrewarm 仍由 `kp-apiserver` 内嵌协调器（Lease 选主）承担；卷与 Workspace 护栏留在 Domain API（D5）。本节仅作重启时的设计参考。
 
 #### 设计原则
 1. **严格区分「同算子内聚」与「跨算子胶水」**：
@@ -190,8 +198,8 @@
 
 | 原网关端点 | 原承担角色 | 方案 C 替代方式（内部平台直接操作原生 CRD） |
 | --- | --- | --- |
-| `GET/POST/DELETE /v1/workspaces[/{name}]` | 创建/管理 `Workspace` CR（或降级管理 `Namespace`+`ResourceQuota`） | SSA `workspace.scclabs.dev/v1alpha1/workspaces`（未安装时直接操作 `v1/namespaces` + `v1/resourcequotas`） |
-| `GET/POST/DELETE /v1/namespaces/{ns}/volumes...`<br>`POST ...:restore` / `:expand` | PVC CRUD、软删回收站、恢复、扩容 | SSA/Patch/Delete `v1/persistentvolumeclaims`（软删/恢复通过标准 Label/Annotation Patch；安全由 Validating Webhook 保障） |
+| ~~`GET/POST/DELETE /v1/workspaces[/{name}]`~~ **D5：保留** | 创建/管理 `Workspace` CR（或降级管理 `Namespace`+`ResourceQuota`） | 原计划 SSA `workspaces`；D2=B 下 Namespace/ResourceQuota 编排无原生归宿，改为永久写端点 |
+| ~~`GET/POST/DELETE /v1/namespaces/{ns}/volumes...`<br>`POST ...:restore` / `:expand`~~ **D5：保留** | PVC CRUD、软删回收站、恢复、扩容 | 原计划依赖 Validating Webhook；D2=B 冻结后改为永久写端点（见 §7.1 D5） |
 | `GET/POST/DELETE /v1/namespaces/{ns}/devboxes...`<br>`POST ...:resize` / `:stop` / `:start` / `:restart` / `:reset-rootdisk` / `:commit` | DevBox CRUD、改配、启停、快照 | SSA/Patch/Delete `devbox.scclabs.dev/v1alpha1/devboxes`；`:resize` 直接 Patch `spec.instanceType`（Webhook 重算）；动作直接 Patch `spec.desiredState` / `devbox.scclabs.dev/action`；`:commit` 直接创建 `DevBoxCommit` CR |
 | `GET/POST/DELETE /v1/namespaces/{ns}/imagebuilds...` | 构建任务 CRUD | SSA/Delete `imgbuild.scclabs.dev/v1alpha1/imagebuilds`（带 `prewarm=true` 注解时由 `kp-controller` 联动） |
 | `GET/POST/DELETE /v1/namespaces/{ns}/models...`<br>`POST ...:cache` / `:export` | 模型登记、预热、导出 | 直接操作 `modelhub.scclabs.dev/v1alpha1` 的 `ModelArtifact`、`ModelCache`、`ModelExport` |
@@ -284,7 +292,7 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   `/metrics` 与 `/v1/deprecations` 未生效）。bz1-dev1 当前为 `kp` release rev 25 /
   chart 0.3.3 / `ghcr.io/scclabs/kubeport:0.3.3`（commit `4f22194`），两副本，实测：
   `GET /v1/version` 返回 `v0.3.3` / `bz1-dev1`；`GET /metrics` 200，导出
-  `kubeport_deprecation_window_start_timestamp_seconds` 与九个族的
+  `kubeport_deprecation_window_start_timestamp_seconds` 与九个族（D5 发布后降为七个，`workspaces`/`volumes` 退出）的
   `kubeport_deprecated_write_requests_total{family=...,method="none"} 0`；
   `GET /v1/deprecations` 200，各族的 `writes` 均为空对象。持久证据来自 VictoriaLogs
   （promtail → `vlc-vlinsert`）：`_time:14d "deprecated_write"` 为 **0 命中**，同期
@@ -328,6 +336,32 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   时仍写用户给定规格），`ProjectBenchmarkView` 按 `instanceTypeRef` → 旧 `instanceType` →
   标签投影。至此网关不再展开任何算力规格：资源、`gpuType`、调度与 RDMA 全部由算子从 flavor 解析。
 
+### 5.3 下一步：分族下线前置条件（Phase 3 入口）
+
+D4 只证明「没有调用方在用旧写路由」，不证明「原生直写与旧路由的终态等价」。审计
+（2026-12-01，kubeport `680c9c2`、trainjob `v0.3.1`、devbox `v0.6.0`、infersvc `v0.2.0`）发现，
+即使翻译层已退出，以下语义仍**只**存在于网关编译器中。通过 `/v1/k8s/...` 或 `kubectl` 直写的对象拿不到它们，
+因此删除对应写路由之前，必须先把它们下沉到算子（或由内部平台显式承担并写进契约）：
+
+| 族 | 网关独有语义（代码位置） | 下线前置条件 |
+| --- | --- | --- |
+| `traintasks` / `traintaskgroups` / `benchmarks` | 省略 `queueName` 时注入 Workspace `status.localQueue`（`compiler/train.go:108`、`:406`，`handlers/deps.go:420`）；合并 ResourcePool `nodeSelector`/`tolerations`（`compiler/train.go:160`）；挂载卷的回收站与 RWO 多副本校验（`handlers/train.go:101`、`:219`、`:317`） | trainjob 默认队列与 ResourcePool 解析；或内部平台显式写入 `queueName` 与调度字段；卷护栏需 Webhook 或 VAP，或由平台承担 |
+| `imagebuilds` | 补全默认镜像仓库 `defaults.Registry` 与 `<ns>/` 前缀（`compiler/imagebuild.go:75`）；`prewarm=true` 联动 `ImagePrewarm`（协调器，已对直写生效） | imgbuild 默认仓库，或平台显式写 `spec.destination` |
+| `models` | `:export` 拒绝引用已回收站卷（`409 VOLUME_TRASHED`，`handlers/models.go:204`） | modelhub 准入校验，或接受直写绕过该护栏 |
+| `devboxes` | ResourcePool 调度合并（`compiler/devbox.go:256`）；rootDisk 大小/存储类默认值（`compiler/devbox.go:63`、`handlers/devboxes.go:228`）；卷 RWO/回收站校验（`handlers/devboxes.go:210`）；`ssh.authorizedKeys` 规范化 | devbox 默认值与 ResourcePool 支持；卷护栏需 Webhook 或 VAP |
+| `inferenceservices` | 默认 `queueName`；`ModelCache`→`spec.modelRef` 解析与卷副本校验（`handlers/infer.go:300`）；`PATCH` 依赖 `spec-input` 快照回填；`:rollout` 伴生 `RolloutChannel` | infersvc 默认队列与 ModelCache 名直引；`PATCH` 改为 live CR 合并后删除 `AnnotationSpecSnapshot` |
+
+执行顺序：
+
+1. **2026-12-15 之后**确认 D4 窗口（`_time:14d "deprecated_write"` 为 0 且日志无整天缺口），记录证据。
+2. 对每个族逐项关闭上表前置条件（在对应算子仓库实现并发布 Chart → `make sync-crds`），再配置
+   `--deprecation-sunset` 发出 `Sunset`。
+3. 前置条件全部满足的族才进入 Phase 3：同一 PR 删除写路由、`Compile*`、写 DTO、OpenAPI 路径、
+   `kpctl` 写命令、MCP 写工具与 `api.rbac.writeResources` 中对应资源。GET 视图与 `:logs`/`:exec`/`:diagnose`
+   保留，GET 视图的去留另行观测。
+4. `workspaces`/`volumes` 不在此列（D5）；若将来以 ValidatingAdmissionPolicy 或 Webhook 承接卷护栏，
+   再按 D4 流程重新登记弃用。
+
 ## 6. 风险登记簿与缓解策略
 
 | 编号 | 风险描述 | 潜在影响 | 工程缓解措施 |
@@ -352,6 +386,7 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
 | **D2：`InstanceType` / `ModelMounts` / `InferenceService` 伴生编排过渡策略** | A. 先在 `cmd/kp-controller` Webhook 过渡落地，子算子后续吸收<br>B. 直接冻结等待 10 个子算子全部改造完成后再切换 | **选 A**（最快切断双层翻译税，且不阻塞各子仓库节奏） | KubePort & 算子团队 | **已定：B** |
 | **D3：`DevBox` 合成访问地址消费方式** | A. `kp-controller` 将 SSH/HTTP/gRPC endpoints 写入 `DevBox` annotation（`kubeport.scclabs.dev/endpoints`），平台直读 CR<br>B. 仅在瘦 `kp-apiserver` 保留 `GET .../devboxes/{name}:endpoints` 只读端点 | **选 A**（让内部平台对单资源详情只需 Watch `DevBox` CR 即可拿全信息；B 可作为补充） | 内部平台 & DevBox 团队 | **已定：写入 `DevBox.status.endpoints`** |
 | **D4：旧 CRUD 聚合接口的弃用观察窗口期** | A. 2 周零流量后下线（Phase 3 删除）<br>B. 1 个完整发版周期（约 4 周）零流量后下线 | **选 A（连续 2 周审计零写流量后下线）**，配合 `Deprecation` 响应头提醒 | 内部平台 & KubePort 团队 | **已定：A** |
+| **D5：`workspaces` / `volumes` 写端点去留** | A. 按 D4 一并弃用下线<br>B. 定为瘦网关永久写端点 | **B**（D2=B 下护栏无原生归宿） | KubePort 团队 | **已定：B** |
 
 ### 7.1 决策记录（2026-11-30）
 
@@ -374,6 +409,11 @@ contracts/crds/<subchart>/*.yaml  (提取并归档全量 *.scclabs.dev CRD openA
   CRD，见 7.2。
 - **D4 = A（连续 2 周零写流量）**。Phase 3 删除旧 CRUD 前，至少连续 14 天审计写流量为零；
   删除顺序为先加 `Deprecation`/`Sunset` 响应头与审计日志，再移除路由。
+
+- **D5 = B（2026-12-01，永久写端点）**。`workspaces` 与 `volumes` 退出弃用登记：Workspace 写入伴生
+  Namespace/ResourceQuota 编排，PVC 写入承载挂载中保护、RWO 互斥、系统卷保护、FileServer 暴露与回收站护栏；
+  D2=B 冻结 Webhook 后这些护栏没有原生归宿，D1 透传也对二者保持只读。继续标记弃用会让 D4 零流量判据
+  把它们推向 Phase 3 删除，而删除后不存在合规写通道，因此改为永久保留。重新开启的条件见 §5.3 第 4 步。
 
 ### 7.2 DevBox `status.endpoints` 契约（D3，需 DevBox 子项目实现）
 

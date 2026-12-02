@@ -526,7 +526,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	// 4. Concise zero-translation CRD CRUD on /v1/namespaces/{ns}/devboxes (omitting apiVersion/kind auto-fills GVK).
 	code, body = doJSON(t, gw, http.MethodPost, "/v1/namespaces/team-a/devboxes", intTenantSecret, map[string]any{
 		"metadata": map[string]any{"name": "pt-dev"},
-		"spec":     map[string]any{"image": "ubuntu:24.04", "instanceTypeRef": "gpu-5090-rdma-1x"},
+		"spec":     map[string]any{"image": "ubuntu:24.04"},
 	}, nil)
 	if code != http.StatusCreated || !strings.Contains(string(body), `"kind":"DevBox"`) {
 		t.Fatalf("POST /v1/namespaces/team-a/devboxes = %d (%s)", code, body)

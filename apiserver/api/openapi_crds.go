@@ -53,7 +53,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
-		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService"},
+		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "DevBoxOperation", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService"},
 	},
 	{
 		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",

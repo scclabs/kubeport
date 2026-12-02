@@ -54,6 +54,7 @@ var resourcePolicies = []ResourcePolicy{
 	// devbox.scclabs.dev
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Kind: "DevBox", Namespaced: true, Writes: true, Actions: workloadActions},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Kind: "DevBoxCommit", Namespaced: true, Writes: true},
+	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxoperations", Kind: "DevBoxOperation", Namespaced: true, Writes: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Kind: "ImagePrewarm", Writes: true, AdminWriteOnly: true},
 
 	// fileserver.scclabs.dev — the per-namespace WebDAV singleton is provisioned by

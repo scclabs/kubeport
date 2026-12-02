@@ -1,6 +1,6 @@
 # REST API 集成参考（`/v1`）
 
-`kp-apiserver` 自动基于编译期嵌入的 `contracts/crds/` 全部 26 个 CRD 与核心 `PersistentVolumeClaim` 生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按集群已装算子裁剪）与内嵌交互式浏览器（`/` 与 `/docs`）。所有管理、目录、计量、排障与零翻译 CRD 聚合请求均通过统一认证、命名空间隔离与结构化错误信封 `{"code","message","hint","retryable"}` 暴露。
+`kp-apiserver` 自动基于编译期嵌入的 `contracts/crds/` 全部 28 个 CRD 与核心 `PersistentVolumeClaim` 生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按集群已装算子裁剪）与内嵌交互式浏览器（`/` 与 `/docs`）。所有管理、目录、计量、排障与零翻译 CRD 聚合请求均通过统一认证、命名空间隔离与结构化错误信封 `{"code","message","hint","retryable"}` 暴露。
 
 > **命名空间与集群路由约定**：
 > - 命名空间级路径统一使用 `/v1/namespaces/{namespace}/...`；
@@ -68,7 +68,7 @@
 
 支持 `GET`（含 `?watch=true`）、`HEAD`、`POST`、`PUT`、`PATCH`（`application/merge-patch+json`、`application/apply-patch+yaml`、`application/json-patch+json` 与 `application/strategic-merge-patch+json`）、`DELETE`：
 
-- **命名空间可读写（租户与管理员）**：`persistentvolumeclaims`、`devboxes`、`devboxcommits`、`fileservers`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`tokenratelimitpolicies`、`modelartifacts`、`modelcaches`、`modelexports`、`modelrepositories`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks`。
+- **命名空间可读写（租户与管理员）**：`persistentvolumeclaims`、`devboxes`、`devboxcommits`、`devboxoperations`、`fileservers`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`tokenratelimitpolicies`、`modelartifacts`、`modelcaches`、`modelexports`、`modelrepositories`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks`。
 - **平台管理员可写（`AdminWriteOnly`）**：集群级 `workspaces`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses`，以及命名空间级 `sshgateways`（租户命名空间内只读、管理员可写）。
 - **严格只读**：`resourcemeters`、`resourceusages`（计费计量记录仅由算子产出）。
 - **永久禁止**：`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及所有 RBAC、准入控制与证书 API。

@@ -58,11 +58,13 @@ var curatedExamples = map[string]curatedCRDExample{
 	"devboxes": {
 		name: "pytorch-dev",
 		spec: map[string]any{
-			"displayName":     "PyTorch Dev",
-			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
-			"instanceTypeRef": "gpu-5090-1x",
-			"desiredState":    "Running",
-			"rootDisk":        map[string]any{"size": "40Gi"},
+			"displayName":  "PyTorch Dev",
+			"image":        "nvcr.io/nvidia/pytorch:25.08-py3",
+			"desiredState": "Running",
+			"resources": map[string]any{
+				"limits": map[string]any{"cpu": "8", "memory": "32Gi", "nvidia.com/gpu": "1"},
+			},
+			"rootDisk": map[string]any{"size": "40Gi"},
 		},
 		patchSpec: map[string]any{"desiredState": "Stopped"},
 		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},
@@ -75,6 +77,13 @@ var curatedExamples = map[string]curatedCRDExample{
 				"repository": "team-a/pytorch-dev",
 				"tags":       []any{"v1"},
 			},
+		},
+	},
+	"devboxoperations": {
+		name: "pytorch-dev-restart",
+		spec: map[string]any{
+			"devBoxName": "pytorch-dev",
+			"type":       "Restart",
 		},
 	},
 	"imageprewarms": {

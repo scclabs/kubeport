@@ -95,10 +95,8 @@ api:
       - sshroutes
       - fileservers
       - imagebuilds
-      - modelartifacts
-      - modelcaches
-      - modelexports
-      - modelrepositories
+      - clustermodelpools
+      - clustermodels
       - traintasks
       - traintaskgroups
       - benchmarksuites

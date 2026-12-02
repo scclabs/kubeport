@@ -67,7 +67,7 @@ var (
 	GVRSSHGateways     = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
 	GVRFileServers     = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
 	GVRImageBuilds     = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
-	GVRModelArtifacts  = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelartifacts"}
+	GVRClusterModels   = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels"}
 	GVRResourceUsages  = schema.GroupVersionResource{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages"}
 	GVRTrainTasks      = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks"}
 	GVRTrainTaskGroups = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups"}
@@ -538,10 +538,10 @@ var featureRules = []featureRule{
 	{name: "sshRoutes", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
 	{name: "imageBuilds", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
 	{name: "models", probes: []kindRef{
-		{"modelhub.scclabs.dev", "modelcaches"},
-		{"modelhub.scclabs.dev", "modelartifacts"},
+		{"modelhub.scclabs.dev", "clustermodels"},
+		{"modelhub.scclabs.dev", "clustermodelpools"},
 	}},
-	{name: "modelMounts", probes: []kindRef{{"modelhub.scclabs.dev", "modelcaches"}}},
+	{name: "modelMounts", probes: []kindRef{{"modelhub.scclabs.dev", "clustermodels"}}},
 	{name: "trainTasks", probes: []kindRef{{"trainjob.scclabs.dev", "traintasks"}}},
 	{name: "trainTaskGroups", probes: []kindRef{{"trainjob.scclabs.dev", "traintaskgroups"}}},
 	{name: "benchmarks", probes: []kindRef{{"trainjob.scclabs.dev", "benchmarksuites"}}},
@@ -576,8 +576,8 @@ var moduleRules = []moduleRule{
 	{name: "voltrash", config: true},
 	{name: "imgbuild", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
 	{name: "modelhub", probes: []kindRef{
-		{"modelhub.scclabs.dev", "modelcaches"},
-		{"modelhub.scclabs.dev", "modelartifacts"},
+		{"modelhub.scclabs.dev", "clustermodels"},
+		{"modelhub.scclabs.dev", "clustermodelpools"},
 	}},
 	{name: "metering", probes: []kindRef{
 		{"metering.scclabs.dev", "resourceusages"},

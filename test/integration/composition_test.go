@@ -603,8 +603,8 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	var oaFull map[string]any
 	_ = json.Unmarshal(body, &oaFull)
 	oaPaths := oaFull["paths"].(map[string]any)
-	if _, ok := oaPaths["/v1/namespaces/{namespace}/modelrepositories"]; !ok {
-		t.Fatal("default OpenAPI must include all pinned CRDs (including modelrepositories)")
+	if _, ok := oaPaths["/v1/clustermodels"]; !ok {
+		t.Fatal("default OpenAPI must include all pinned CRDs (including clustermodels)")
 	}
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json?installed=true", "", nil, nil)
 	if code != http.StatusOK {
@@ -616,8 +616,8 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if _, ok := oaInstPaths["/v1/namespaces/{namespace}/devboxes"]; !ok {
 		t.Fatal("installed OpenAPI missing discovered devboxes")
 	}
-	if _, ok := oaInstPaths["/v1/namespaces/{namespace}/modelrepositories"]; ok {
-		t.Fatal("installed OpenAPI should omit undiscovered modelrepositories")
+	if _, ok := oaInstPaths["/v1/clustermodels"]; ok {
+		t.Fatal("installed OpenAPI should omit undiscovered clustermodels")
 	}
 
 	// 7. FileServer STS session wakes existing FileServer/default and mints a JWT.

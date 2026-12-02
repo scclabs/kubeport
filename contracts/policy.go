@@ -76,11 +76,9 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter", Namespaced: true},
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Kind: "ResourceUsage", Namespaced: true},
 
-	// modelhub.scclabs.dev
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelartifacts", Kind: "ModelArtifact", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelcaches", Kind: "ModelCache", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelexports", Kind: "ModelExport", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelrepositories", Kind: "ModelRepository", Namespaced: true, Writes: true},
+	// modelhub.scclabs.dev — cluster-scoped shared model catalog (admin-only).
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodelpools", Kind: "ClusterModelPool", Writes: true, AdminWriteOnly: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels", Kind: "ClusterModel", Writes: true, AdminWriteOnly: true},
 
 	// sshgw.scclabs.dev — gateway infrastructure is admin-writable; routes are namespace-writable.
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses", Kind: "SSHGatewayClass", Writes: true, AdminWriteOnly: true},

@@ -191,39 +191,32 @@ var curatedExamples = map[string]curatedCRDExample{
 			"timeRange":   map[string]any{"start": "2026-12-01T00:00:00Z", "end": "2026-12-01T01:00:00Z"},
 		},
 	},
-	"modelrepositories": {
-		name: "qwen3-8b",
+	"clustermodelpools": {
+		name: "public-models",
 		spec: map[string]any{
-			"displayName": "Qwen3 8B",
-			"category":    "llm",
-			"visibility":  "Private",
-		},
-		patchSpec: map[string]any{"visibility": "Shared"},
-	},
-	"modelartifacts": {
-		name: "qwen3-8b-v1",
-		spec: map[string]any{
-			"repositoryRef": "qwen3-8b",
-			"versionTag":    "v1.0",
-			"ociDigest":     "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		},
-	},
-	"modelcaches": {
-		name: "cache-qwen3-8b",
-		spec: map[string]any{
-			"artifactRef": "qwen3-8b-v1",
-			"strategy":    "SharedFilesystem",
-		},
-	},
-	"modelexports": {
-		name: "export-qwen3-sft",
-		spec: map[string]any{
-			"targetRepository": "qwen3-8b",
-			"versionTag":       "sft-v1",
+			"displayName":       "Public Shared Model Pool",
+			"purpose":           "Public",
+			"capacity":          "10Ti",
+			"namespaceSelector": map[string]any{},
 			"source": map[string]any{
-				"pvcSource": map[string]any{"claimName": "workspace-data", "subPath": "checkpoints/qwen3"},
+				"nfs": map[string]any{
+					"server": "10.0.0.10",
+					"path":   "/exports/models/published",
+				},
 			},
 		},
+		patchSpec: map[string]any{"displayName": "Public Shared Model Pool (NVMe)"},
+	},
+	"clustermodels": {
+		name: "qwen3-8b",
+		spec: map[string]any{
+			"displayName":    "Qwen3 8B",
+			"poolRef":        "public-models",
+			"artifactType":   "FullWeight",
+			"category":       "LLM",
+			"defaultVersion": "v1.0",
+		},
+		patchSpec: map[string]any{"defaultVersion": "v1.1"},
 	},
 	"sshgatewayclasses": {
 		name: "default-ssh",

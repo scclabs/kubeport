@@ -11,7 +11,6 @@
 2. **命名空间 AuthZ 与集群防呆**：
    - 当 `Principal` 携带受限命名空间集合（含空集合 `[]`）时，任何跨命名空间访问一律返回 `403`。
    - 集群级资源操作与未限定命名空间的全量查询仅对 `Principal.IsClusterAdmin()`（`*`）放行。
-   - `excludeNamespaces`（精确名或 `前缀*`）优先于 `namespaces`：命中的命名空间与同名集群级对象（如 `Workspace ext-acme`）一律 `403`，跨命名空间/集群级列表与 Watch 逐条剔除，详见 [外部公司接入](./external-access.md)。
    - 非集群管理员访问 `GET /v1/overview` 必须携带 `?namespace=`，且响应不含全集群命名空间总数；带命名空间的概览返回该命名空间所属 `Workspace` 的只读 `spec`/`status`（配额、资源池、队列），租户无需读取集群级 `workspaces`。
    - 命名空间级 `InstanceType` 目录按所属 `Workspace.spec.resourcePools` 裁剪：只展示白名单资源池的名称，`schedulableCount` 只统计这些池的节点。
    - 若 `?cluster=` 或 `X-Kubeport-Cluster` 与网关 `--cluster-name` 不符，请求立即返回 `404`，防止误操作跨集群。

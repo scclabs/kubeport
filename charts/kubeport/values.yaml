@@ -127,7 +127,7 @@ api:
       - batch
   # 静态 API Key Secret 引用配置。Secret 以目录方式挂载（非 subPath），kp-apiserver
   # 每 keysReloadInterval 轮询并热加载：新增/轮换/吊销 Key 只需更新 Secret，无需重启。
-  # 每个 Key 可选 excludeNamespaces（如 ["ext-*"]）、expiresAt（RFC 3339）与 rateLimit。
+  # 每个 Key 必须声明 namespaces，可选 expiresAt（RFC 3339）与 rateLimit。
   keysSecret: ""
   keysSecretKey: keys.yaml
   keysReloadInterval: 5s

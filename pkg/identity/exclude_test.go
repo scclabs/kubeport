@@ -22,21 +22,15 @@ import (
 	"time"
 )
 
-func TestExcludeNamespacesWinsOverWildcard(t *testing.T) {
-	p := &Principal{User: "platform", Namespaces: []string{"*"}, ExcludeNamespaces: []string{"ext-*", "kube-system"}}
-	for ns, want := range map[string]bool{
-		"team-a": true, "ext-acme": false, "ext-": false, "kube-system": false, "kube-public": true, "*": false, "": false,
-	} {
-		if got := p.AllowsNamespace(ns); got != want {
-			t.Errorf("AllowsNamespace(%q) = %v, want %v", ns, got, want)
+func TestWildcardAllowsEveryNamespace(t *testing.T) {
+	p := &Principal{User: "root", Namespaces: []string{"*"}}
+	for _, ns := range []string{"team-a", "ext-acme", "kube-system", "kube-public", "*"} {
+		if !p.AllowsNamespace(ns) {
+			t.Errorf("AllowsNamespace(%q) = false, want true", ns)
 		}
 	}
-	if !p.IsClusterAdmin() || p.IsUnrestricted() || !p.HasExclusions() {
-		t.Fatalf("platform key: admin=%v unrestricted=%v", p.IsClusterAdmin(), p.IsUnrestricted())
-	}
-	root := &Principal{User: "root", Namespaces: []string{"*"}}
-	if !root.IsUnrestricted() || !root.AllowsNamespace("*") || !root.AllowsNamespace("ext-acme") {
-		t.Fatal("root must stay unrestricted")
+	if !p.IsClusterAdmin() {
+		t.Fatal("wildcard key must be a cluster admin")
 	}
 	// nil Namespaces grants nothing: there is no implicit cluster admin.
 	bare := &Principal{User: "bare"}
@@ -85,7 +79,7 @@ func TestReloadSwapsKeysAndKeepsOldOnError(t *testing.T) {
 	if changed, err := s.Reload(); changed || err != nil {
 		t.Fatalf("unchanged reload = %v %v", changed, err)
 	}
-	write("keys:\n- user: b\n  namespaces: [\"*\"]\n  hash: " + HashToken("kb") + "\n  excludeNamespaces: [ext-*]\n  rateLimit: {qps: 5, maxStreams: 2}\n")
+	write("keys:\n- user: b\n  namespaces: [\"team-*\"]\n  hash: " + HashToken("kb") + "\n  rateLimit: {qps: 5, maxStreams: 2}\n")
 	if changed, err := s.Reload(); !changed || err != nil {
 		t.Fatalf("reload = %v %v", changed, err)
 	}

@@ -2,23 +2,16 @@
 
 同一个 `kp-apiserver` 同时服务内部平台与外部公司：不引入租户 CRD、不加数据库、不部署第二套网关。隔离单元就是 `Workspace`，外部公司分到的 Workspace 统一以 **`ext-`** 开头。
 
-## 1. 三类 Key
+## 1. 两类 Key
 
 | 角色 | `keys.yaml` 配置 | 能做什么 |
 | --- | --- | --- |
-| 集群底座管理员（低频运维） | `namespaces: ["*"]` | 唯一不受限的超管：创建/修改/回收 `ext-*` Workspace，分配外部 Key |
-| 内部业务平台（高频业务） | `namespaces: ["*"]`<br>`excludeNamespaces: ["ext-*"]` | 照常管理所有非 `ext-*` 的 Workspace 与负载，代码不用改；对 `ext-*` 一律 `403`，列表和 Watch 里也看不到 |
-| 外部公司 A | `namespaces: ["ext-acme"]` + `rateLimit` + `expiresAt` | 只能操作 `ext-acme` 里的业务负载；不能读写 Workspace、配额、FileServer 或推理限速策略 |
+| 集群管理员 | `namespaces: ["*"]` | 唯一不受限的超管：创建/修改/回收 `ext-*` Workspace，分配外部 Key |
+| 外部公司 A | `namespaces: ["ext-acme"]` + `rateLimit` + `expiresAt` | 只能操作 `ext-acme` 里的业务负载；不能读写 Workspace、配额、FileServer 或推理限速策略，也不能跨命名空间列表或 Watch |
 
-`excludeNamespaces` 的规则：
+命名空间级请求（路径、`?namespace=`、`X-Kubeport-Namespace`，包括 `:logs`/`:exec`/`:diagnose`、`usage`、`storageclasses`、`volumes:file-session`、STS、`/v1/auth/verify`）只要不在 Key 的 `namespaces` 内，就直接 `403`。集群级资源与跨命名空间列表/Watch 仅集群管理员放行。
 
-- 写法是精确名或 `前缀*`。它的优先级**高于** `namespaces`，对 JWT 中的同名 claim 同样生效。
-- 命名空间级请求（路径、`?namespace=`、`X-Kubeport-Namespace`，包括 `:logs`/`:exec`/`:diagnose`、`usage`、`storageclasses`、`volumes:file-session`、STS、`/v1/auth/verify`）只要命中排除规则，就直接 `403`。
-- 集群级对象按**名称**套用同一规则：`/v1/workspaces/ext-acme`、`/v1/resourcepools/ext-acme-gpu` 的读写都返回 `403`。写请求还会检查 body 中的 `metadata.name`、`metadata.namespace`、`spec.namespace`，JSON Patch 中针对这三个路径的操作也会检查，防止把一个内部 Workspace 改指到 `ext-*` 命名空间。
-- 跨命名空间与集群级的列表和 Watch（`GET /v1/traintasks`、`GET /v1/workspaces?watch=true`、`/v1/k8s/...`）会逐条剔除命中的条目，Workspace 还会额外比对 `spec.namespace` 与 `status.namespace`。剔除时网关强制向上游请求 JSON，`?includeManagedFields=true` 和 Table `Accept` 都绕不过去。
-- `/v1/overview` 的计数同样剔除被排除的部分。带排除规则的 Key 申请 STS 时必须指定命名空间。
-
-> 如果 workspace 算子配置了 `namespacePrefix`（例如 `ws-`），Workspace `ext-acme` 实际落到的命名空间是 `ws-ext-acme`，此时要写成 `excludeNamespaces: ["ext-*", "ws-ext-*"]`。外部专属的 `ResourcePool`、`InstanceType` 也请以 `ext-` 开头命名，这样内部平台 Key 同样看不到、改不了它们。
+> 内部平台与外部公司共用一个集群时，内部平台不能再持有 `namespaces: ["*"]` 的超管 Key（它会看到全部 `ext-*` Workspace）。内部平台应改用列出内部命名空间的 Key，或为内部命名空间单独签发 Key。
 
 ## 2. 发 Key、轮换、吊销（无需重启）
 
@@ -27,8 +20,8 @@
 kpctl auth keygen --user acme-platform --key-id acme --namespaces ext-acme \
   --expires-at 2027-12-31T00:00:00Z --qps 10 --burst 20 --max-streams 10
 
-# 内部平台：除 ext-* 外全部
-kpctl auth keygen --user internal-platform --namespaces '*' --exclude-namespaces 'ext-*'
+# 集群管理员
+kpctl auth keygen --user platform-admin --namespaces '*'
 ```
 
 `keygen` 在本地离线运行，输出明文 `apiKey`（只交付给对方一次）以及 `keys.yaml` 条目（只含 SHA-256）。把条目追加到 `api.keysSecret` 指向的 Secret 的 `keys:` 下：
@@ -38,10 +31,6 @@ anonymous: false
 keys:
   - user: platform-admin
     namespaces: ["*"]
-    hash: <sha256>
-  - user: internal-platform
-    namespaces: ["*"]
-    excludeNamespaces: ["ext-*"]
     hash: <sha256>
   - user: acme-platform
     keyID: acme

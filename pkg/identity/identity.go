@@ -45,13 +45,6 @@ type Principal struct {
 	// scopes it to those namespaces ("team-*" matches a name prefix). A missing
 	// or empty list grants nothing (fail-closed); key files reject it outright.
 	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
-	// ExcludeNamespaces carves namespaces out of an otherwise broader grant and
-	// always wins over Namespaces. Entries are exact names or "prefix-*"
-	// patterns. The same patterns also hide cluster-scoped objects whose name
-	// (or Workspace spec/status namespace) matches, so an internal platform key
-	// with namespaces ["*"] and excludeNamespaces ["ext-*"] can neither see nor
-	// modify Workspaces, namespaces, or pools allocated to external tenants.
-	ExcludeNamespaces []string `json:"excludeNamespaces,omitempty" yaml:"excludeNamespaces,omitempty"`
 	// RateLimit optionally overrides the gateway's per-caller request budget.
 	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
 }
@@ -287,17 +280,10 @@ func (p *Principal) QualifiedUser() string {
 
 // AllowsNamespace reports whether p is permitted to access namespace ns.
 // Callers fail closed unless ns matches a listed name/pattern; an empty ns is
-// never allowed. ExcludeNamespaces always wins. ns == "*" asks whether p may
-// access every namespace, which any exclusion makes false.
+// never allowed. ns == "*" asks whether p may access every namespace, which
+// only an unrestricted cluster admin may.
 func (p *Principal) AllowsNamespace(ns string) bool {
 	if p == nil || ns == "" {
-		return false
-	}
-	if ns == "*" {
-		if p.HasExclusions() {
-			return false
-		}
-	} else if p.ExcludesNamespace(ns) {
 		return false
 	}
 	if ns == "*" {
@@ -312,43 +298,8 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 }
 
 // IsClusterAdmin reports whether p holds cluster-wide wildcard permissions.
-// A cluster admin with ExcludeNamespaces still lists and writes cluster-scoped
-// resources, but callers must hide or reject objects matching the exclusions
-// (see ExcludesNamespace); IsUnrestricted reports the exclusion-free case.
 func (p *Principal) IsClusterAdmin() bool {
 	return p != nil && slices.Contains(p.Namespaces, "*")
-}
-
-// IsUnrestricted reports whether p is a cluster admin with no exclusions.
-func (p *Principal) IsUnrestricted() bool {
-	return p.IsClusterAdmin() && !p.HasExclusions()
-}
-
-// HasExclusions reports whether p carries any ExcludeNamespaces pattern.
-func (p *Principal) HasExclusions() bool {
-	if p == nil {
-		return false
-	}
-	for _, v := range p.ExcludeNamespaces {
-		if strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// ExcludesNamespace reports whether name matches one of p's exclusions. It is
-// applied to namespace names and to cluster-scoped object names alike.
-func (p *Principal) ExcludesNamespace(name string) bool {
-	if p == nil || name == "" {
-		return false
-	}
-	for _, pat := range p.ExcludeNamespaces {
-		if MatchPattern(strings.TrimSpace(pat), name) {
-			return true
-		}
-	}
-	return false
 }
 
 // MatchPattern matches name against an exact value, "*" (everything), or a

@@ -90,8 +90,6 @@ type trustedClaims struct {
 	Iat        int64    `json:"iat,omitempty"`
 	Jti        string   `json:"jti,omitempty"`
 	Namespaces []string `json:"namespaces,omitempty"`
-	// ExcludeNamespaces mirrors identity.Principal.ExcludeNamespaces.
-	ExcludeNamespaces []string `json:"excludeNamespaces,omitempty"`
 }
 
 func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
@@ -195,9 +193,8 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 		return nil, fmt.Errorf("%w: JWT may not grant namespaces [\"*\"] (cluster admin) unless --trusted-jwt-allow-admin is set", identity.ErrUnauthenticated)
 	}
 	return &identity.Principal{
-		User:              sub,
-		Namespaces:        namespaces,
-		ExcludeNamespaces: claims.ExcludeNamespaces,
+		User:       sub,
+		Namespaces: namespaces,
 	}, nil
 }
 

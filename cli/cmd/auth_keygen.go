@@ -37,7 +37,7 @@ const keyPrefix = "kp_sk_"
 func newAuthKeygen(a *ui.Attributes) *cobra.Command {
 	var (
 		user, keyID, expires string
-		namespaces, excludes []string
+		namespaces           []string
 		qps                  float64
 		burst, maxStreams    int
 	)
@@ -53,8 +53,8 @@ Examples:
   kpctl auth keygen --user acme-platform --key-id acme --namespaces ext-acme \
     --expires-at 2027-12-31T00:00:00Z --qps 10 --max-streams 10
 
-  # Internal platform: everything except external tenants
-  kpctl auth keygen --user internal-platform --namespaces '*' --exclude-namespaces 'ext-*'
+  # Cluster admin
+  kpctl auth keygen --user platform-admin --namespaces '*'
 
 Append the printed entry under keys: in the Secret referenced by
 api.keysSecret; kp-apiserver picks it up within seconds.`,
@@ -67,14 +67,13 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 				return &ui.Error{
 					Code:    "BAD_ARGS",
 					Message: "--namespaces is required",
-					Hint:    "pass the tenant namespace(s), or '*' together with --exclude-namespaces for a platform key",
+					Hint:    "pass the tenant namespace(s), or '*' for a cluster admin",
 				}
 			}
 			entry := identity.Key{Principal: identity.Principal{
-				User:              user,
-				KeyID:             keyID,
-				Namespaces:        namespaces,
-				ExcludeNamespaces: excludes,
+				User:       user,
+				KeyID:      keyID,
+				Namespaces: namespaces,
 			}}
 			if qps > 0 || burst > 0 || maxStreams > 0 {
 				entry.RateLimit = &identity.RateLimit{QPS: qps, Burst: burst, MaxStreams: maxStreams}
@@ -107,8 +106,7 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 	f := c.Flags()
 	f.StringVar(&user, "user", "", "principal user recorded in audit annotations and logs")
 	f.StringVar(&keyID, "key-id", "", "optional key/tenant tag appended as user@key-id")
-	f.StringSliceVar(&namespaces, "namespaces", nil, "allowed namespaces (exact, 'prefix-*', or '*')")
-	f.StringSliceVar(&excludes, "exclude-namespaces", nil, "namespaces/cluster object names hidden from this key (exact or 'prefix-*'); wins over --namespaces")
+	f.StringSliceVar(&namespaces, "namespaces", nil, "allowed namespaces (exact, 'prefix-*', or '*'); required")
 	f.StringVar(&expires, "expires-at", "", "expiry as RFC 3339 time or duration from now (e.g. 8760h)")
 	f.Float64Var(&qps, "qps", 0, "per-key sustained request rate (0 uses the gateway default)")
 	f.IntVar(&burst, "burst", 0, "per-key burst (0 uses the gateway default)")

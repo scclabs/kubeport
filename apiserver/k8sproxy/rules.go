@@ -235,9 +235,6 @@ func Validate(info *PathInfo, method string, p *identity.Principal) *api.Error {
 		if !p.IsClusterAdmin() {
 			return api.Forbidden("caller "+p.QualifiedUser()+" cannot access cluster-scoped "+info.Resource, "cluster-admin scope is required")
 		}
-		if info.Name != "" && p.ExcludesNamespace(info.Name) {
-			return api.Forbidden("caller "+p.QualifiedUser()+" is not allowed to access "+info.Resource+"/"+info.Name, "the object is excluded from this credential's scope")
-		}
 	}
 
 	if err := checkMethod(info, &rule, method, p); err != nil {

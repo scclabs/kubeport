@@ -95,13 +95,12 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 		t.Fatalf("JWT without namespaces must be rejected, got %+v", bp)
 	}
 
-	// excludeNamespaces is honored on delegated JWTs.
+	// A cluster-admin JWT is rejected unless the gateway opts in.
 	platform := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
-		"iss":               "https://auth.example.com",
-		"sub":               "platform",
-		"namespaces":        []string{"*"},
-		"excludeNamespaces": []string{"ext-*"},
-		"exp":               now.Add(time.Minute).Unix(),
+		"iss":        "https://auth.example.com",
+		"sub":        "platform",
+		"namespaces": []string{"*"},
+		"exp":        now.Add(time.Minute).Unix(),
 	})
 	reqPlat := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
 	reqPlat.Header.Set("Authorization", "Bearer "+platform)
@@ -117,7 +116,7 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pp, err := adminSt.Authenticate(reqPlat); err != nil || !pp.IsClusterAdmin() || !pp.AllowsNamespace("team-a") || pp.AllowsNamespace("ext-acme") {
+	if pp, err := adminSt.Authenticate(reqPlat); err != nil || !pp.IsClusterAdmin() || !pp.AllowsNamespace("team-a") || !pp.AllowsNamespace("ext-acme") {
 		t.Fatalf("opted-in admin JWT: %+v err=%v", pp, err)
 	}
 

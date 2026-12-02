@@ -16,7 +16,6 @@ package apiserver
 
 import (
 	"bytes"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,10 +27,7 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-const (
-	platformSecret = "kp_sk_platform"
-	acmeSecret     = "kp_sk_acme"
-)
+const acmeSecret = "kp_sk_acme"
 
 func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 	keys := map[string]*identity.Principal{
@@ -116,48 +112,17 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "root", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "platform", Namespaces: []string{"*"}, ExcludeNamespaces: []string{"ext-*"}}, Hash: identity.HashToken(platformSecret)},
 		{Principal: identity.Principal{User: "acme", Namespaces: []string{"ext-acme"}}, Hash: identity.HashToken(acmeSecret)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Platform: internal namespaces fine, external hidden everywhere.
-	if st, body := getStatus(t, srv, "/v1/namespaces/team-a/overview", platformSecret); st != http.StatusOK {
-		t.Fatalf("platform team-a overview = %d %s", st, body)
-	}
-	for _, p := range []string{
-		"/v1/namespaces/ext-acme/overview",
-		"/v1/namespaces/ext-acme/traintasks",
-		"/v1/namespaces/ext-acme/storageclasses",
-		"/v1/workspaces/ext-acme",
-		"/v1/auth/verify?namespace=ext-acme",
-	} {
-		if st, body := getStatus(t, srv, p, platformSecret); st != http.StatusForbidden {
-			t.Errorf("platform GET %s = %d (%s), want 403", p, st, body)
-		}
-	}
 	var list struct {
 		Items []map[string]any `json:"items"`
-	}
-	getJSON(t, srv, "/v1/workspaces", platformSecret, &list)
-	if len(list.Items) != 1 {
-		t.Fatalf("platform workspace list = %+v, want only team-a", list.Items)
 	}
 	getJSON(t, srv, "/v1/workspaces", testSecret, &list)
 	if len(list.Items) != 2 {
 		t.Fatalf("root workspace list = %+v, want both", list.Items)
-	}
-	if st, body := postJSONStatus(t, srv, "/v1/sts/token", platformSecret, map[string]any{}); st != http.StatusBadRequest {
-		t.Fatalf("platform unscoped STS = %d (%s), want 400", st, body)
-	}
-	if st, body := postJSONStatus(t, srv, "/v1/sts/token", platformSecret, map[string]any{"namespace": "ext-acme"}); st != http.StatusForbidden {
-		t.Fatalf("platform ext STS = %d (%s), want 403", st, body)
-	}
-	var who map[string]any
-	getJSON(t, srv, "/v1/whoami", platformSecret, &who)
-	if raw, _ := json.Marshal(who["excludeNamespaces"]); string(raw) != `["ext-*"]` {
-		t.Fatalf("whoami excludeNamespaces = %s", raw)
 	}
 
 	// External tenant: own namespace only, no cluster-wide overview.

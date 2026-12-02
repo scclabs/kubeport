@@ -135,6 +135,12 @@ type Server struct {
 	discMu       sync.Mutex
 	disc         discovery.DiscoveryInterface
 	discSyncedAt time.Time
+
+	liveOpenAPIMu   sync.RWMutex
+	liveSchemas     map[string]map[string]any // keyed by "<group>/<version>/<Kind>"
+	liveSchemaHash  string
+	liveOpenAPIJSON []byte
+	liveOpenAPIETag string
 }
 
 // New wires the stateless single-cluster API server against cfg.LocalConfig.

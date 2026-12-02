@@ -163,12 +163,14 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 	if s.cache != nil && len(discoveredKinds) > 0 {
 		s.cache.SyncInformers()
 	}
+	s.syncLiveCRDSchemas(disc)
 	_ = ctx
 }
 
 func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	s.syncDiscovery(r.Context(), false)
+
 	if q := r.URL.Query().Get("installed"); q == "true" || q == "1" {
-		s.syncDiscovery(r.Context(), false)
 		installed := make(map[string]bool)
 		allKinds := s.kinds.All()
 		for i := range allKinds {
@@ -177,7 +179,12 @@ func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 				installed[k.Group+"/"+k.Plural] = true
 			}
 		}
-		api.WriteJSON(w, http.StatusOK, api.BuildFiltered(installed))
+		api.WriteJSON(w, http.StatusOK, api.BuildWithOverrides(installed, s.liveSchemasSnapshot()))
+		return
+	}
+
+	if raw, etag := s.cachedLiveOpenAPI(); len(raw) > 0 {
+		api.ServeJSONWithETag(w, r, raw, etag)
 		return
 	}
 	api.ServeCachedOpenAPI(w, r)

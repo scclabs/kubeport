@@ -56,6 +56,8 @@ type Options struct {
 	TrustedJWTIssuer string
 	// TrustedJWTAudience optionally restricts accepted JWT aud claims.
 	TrustedJWTAudience string
+	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"].
+	TrustedJWTAllowAdmin bool
 	// TrustedHTTPClient optionally overrides the HTTP client used to fetch TrustedJWKSURL.
 	TrustedHTTPClient *http.Client
 	// AllowAnonymous admits requests with no token. Only for a private
@@ -81,6 +83,7 @@ func New(opts *Options) (*Store, error) {
 			JWKSURL:    opts.TrustedJWKSURL,
 			Issuer:     opts.TrustedJWTIssuer,
 			Audience:   opts.TrustedJWTAudience,
+			AllowAdmin: opts.TrustedJWTAllowAdmin,
 			HTTPClient: opts.TrustedHTTPClient,
 		})
 		if err != nil {
@@ -116,7 +119,7 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	if s == nil || s.keys == nil {
 		// Only reachable in tests that construct a Store directly; New never
 		// returns one without keys.
-		return &identity.Principal{User: "anonymous"}, nil
+		return identity.Anonymous(), nil
 	}
 	token := Bearer(r)
 	if s.jwt != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {

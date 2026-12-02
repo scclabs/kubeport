@@ -1,3 +1,15 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+
+kubeport:namespace-member is what a namespace-scoped caller can do once
+kp-apiserver impersonates it (api.impersonation.enabled=true). It mirrors
+contracts/policy.go exactly: tenant-writable namespaced resources get write
+verbs, AdminWriteOnly and read-only ones get read verbs, cluster-scoped
+resources are absent (the gateway reserves them for cluster admins). Bind it
+per tenant namespace to group kubeport:ns:<namespace> with a RoleBinding.
+test/boundary enforces the mirror.
+*/ -}}
 {{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -10,22 +22,34 @@ rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Workload :logs / :exec / :diagnose resolve pods from the gateway cache,
+  # then read logs and events and open exec as the tenant.
   - apiGroups: [""]
-    resources: ["pods", "pods/log", "services", "events", "resourcequotas"]
+    resources: ["pods", "pods/log", "events"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
-  # Tenant-writable namespaced operator CRDs exposed via /v1/k8s/...
-  # Billing/metering, workspace inventory, and cluster catalogs stay read-only.
-  - apiGroups:
-      - devbox.scclabs.dev
-      - fileserver.scclabs.dev
-      - imgbuild.scclabs.dev
-      - modelhub.scclabs.dev
-      - trainjob.scclabs.dev
-      - infer.scclabs.dev
-    resources: ["*"]
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits", "devboxes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["inferenceservices", "lorabindings", "modelroutes", "rolloutchannels"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["tokenratelimitpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters", "resourceusages"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["modelhub.scclabs.dev"]
+    resources: ["modelartifacts", "modelcaches", "modelexports", "modelrepositories"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["sshgw.scclabs.dev"]
     resources: ["sshroutes"]
@@ -33,18 +57,35 @@ rules:
   - apiGroups: ["sshgw.scclabs.dev"]
     resources: ["sshgateways"]
     verbs: ["get", "list", "watch"]
-  - apiGroups:
-      - workspace.scclabs.dev
-      - datadock.scclabs.dev
-      - metering.scclabs.dev
-      - kueue.x-k8s.io
-      - trainer.kubeflow.org
-      - jobset.x-k8s.io
-      - leaderworkerset.x-k8s.io
-      - inference.networking.k8s.io
-      - gateway.networking.k8s.io
-      - apps
-      - batch
-    resources: ["*"]
-    verbs: ["get", "list", "watch"]
+  - apiGroups: ["trainjob.scclabs.dev"]
+    resources: ["benchmarksuites", "traintaskgroups", "traintasks"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # GET .../{name}/status is a separate RBAC subresource.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["get"]
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits/status", "devboxes/status"]
+    verbs: ["get"]
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers/status"]
+    verbs: ["get"]
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds/status"]
+    verbs: ["get"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["inferenceservices/status", "lorabindings/status", "modelroutes/status", "rolloutchannels/status", "tokenratelimitpolicies/status"]
+    verbs: ["get"]
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters/status", "resourceusages/status"]
+    verbs: ["get"]
+  - apiGroups: ["modelhub.scclabs.dev"]
+    resources: ["modelartifacts/status", "modelcaches/status", "modelexports/status", "modelrepositories/status"]
+    verbs: ["get"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshgateways/status", "sshroutes/status"]
+    verbs: ["get"]
+  - apiGroups: ["trainjob.scclabs.dev"]
+    resources: ["benchmarksuites/status", "traintaskgroups/status", "traintasks/status"]
+    verbs: ["get"]
 {{- end }}

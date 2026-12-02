@@ -78,14 +78,15 @@ func (h *Handler) InstanceTypes(w http.ResponseWriter, r *http.Request) {
 		parsedPools = append(parsedPools, compiler.ParseResourcePool(&rawPools[i]))
 	}
 
+	restricted := false
 	if ns != "" {
-		parsedTypes = compiler.FilterInstanceTypesForNamespace(ns, rawWS, parsedPools, parsedTypes)
+		parsedPools, parsedTypes, restricted = compiler.ScopeToNamespace(ns, rawWS, parsedPools, parsedTypes)
 	}
 
 	if name != "" {
 		for i := range parsedTypes {
 			if parsedTypes[i].Name == name {
-				h.writeJSON(w, http.StatusOK, compiler.ProjectInstanceTypeView(&parsedTypes[i], parsedPools, nodes, pods))
+				h.writeJSON(w, http.StatusOK, compiler.ProjectInstanceTypeViewScoped(&parsedTypes[i], parsedPools, restricted, nodes, pods))
 				return
 			}
 		}
@@ -95,7 +96,7 @@ func (h *Handler) InstanceTypes(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]domainv1.InstanceTypeView, 0, len(parsedTypes))
 	for i := range parsedTypes {
-		items = append(items, compiler.ProjectInstanceTypeView(&parsedTypes[i], parsedPools, nodes, pods))
+		items = append(items, compiler.ProjectInstanceTypeViewScoped(&parsedTypes[i], parsedPools, restricted, nodes, pods))
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }

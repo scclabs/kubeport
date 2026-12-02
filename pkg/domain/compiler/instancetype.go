@@ -165,53 +165,49 @@ func PoolsForInstanceType(itName string, pools []ParsedResourcePool) ([]ParsedRe
 	return matching, len(matching) > 0
 }
 
-// FilterInstanceTypesForNamespace filters instance types against a namespace's
-// Workspace CR resourcePools whitelist when present.
-func FilterInstanceTypesForNamespace(
+// ScopeToNamespace narrows the InstanceType catalog to what namespace ns may
+// schedule on. When the namespace's Workspace whitelists spec.resourcePools,
+// only those pools are returned (so views never name or count capacity in
+// another tenant's pools) and only InstanceTypes claimed by an allowed pool,
+// or by no pool at all, remain. restricted reports whether a whitelist
+// applied; callers must then pass it to ProjectInstanceTypeViewScoped so
+// pool-less InstanceTypes are counted on the allowed pools' nodes only.
+func ScopeToNamespace(
 	ns string,
 	workspaces []unstructured.Unstructured,
 	pools []ParsedResourcePool,
 	types []ParsedInstanceType,
-) []ParsedInstanceType {
+) (scopedPools []ParsedResourcePool, scopedTypes []ParsedInstanceType, restricted bool) {
 	var allowedPools []string
-	for i := range workspaces {
-		ws := &workspaces[i]
-		statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace")
-		specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace")
-		if statusNS == ns || specNS == ns || ws.GetName() == ns {
-			allowedPools, _, _ = unstructured.NestedStringSlice(ws.Object, "spec", "resourcePools")
-			break
-		}
+	if ws := WorkspaceForNamespace(ns, workspaces); ws != nil {
+		allowedPools, _, _ = unstructured.NestedStringSlice(ws.Object, "spec", "resourcePools")
 	}
 	if len(allowedPools) == 0 {
-		return types
+		return pools, types, false
 	}
 
-	allowedSet := map[string]bool{}
-	for _, p := range allowedPools {
-		allowedSet[p] = true
-	}
-
-	// Build map of instanceType -> whether any pool claims it, and whether an allowed pool claims it.
 	claimedByAny := map[string]bool{}
 	claimedByAllowed := map[string]bool{}
 	for i := range pools {
+		allowed := slices.Contains(allowedPools, pools[i].Name)
+		if allowed {
+			scopedPools = append(scopedPools, pools[i])
+		}
 		for _, itName := range pools[i].InstanceTypes {
 			claimedByAny[itName] = true
-			if allowedSet[pools[i].Name] {
+			if allowed {
 				claimedByAllowed[itName] = true
 			}
 		}
 	}
 
-	out := make([]ParsedInstanceType, 0, len(types))
+	scopedTypes = make([]ParsedInstanceType, 0, len(types))
 	for i := range types {
-		it := types[i]
-		if !claimedByAny[it.Name] || claimedByAllowed[it.Name] {
-			out = append(out, it)
+		if !claimedByAny[types[i].Name] || claimedByAllowed[types[i].Name] {
+			scopedTypes = append(scopedTypes, types[i])
 		}
 	}
-	return out
+	return scopedPools, scopedTypes, true
 }
 
 // ComputeSchedulableCount computes exact per-node schedulable slot capacity
@@ -223,10 +219,26 @@ func ComputeSchedulableCount(
 	nodes []unstructured.Unstructured,
 	pods []unstructured.Unstructured,
 ) int {
+	return computeSchedulableCount(it, pools, false, nodes, pods)
+}
+
+// computeSchedulableCount implements ComputeSchedulableCount. With restricted
+// set, an InstanceType no pool claims is confined to the nodes of pools
+// (the caller's whitelisted pools) instead of every node in the cluster.
+func computeSchedulableCount(
+	it *ParsedInstanceType,
+	pools []ParsedResourcePool,
+	restricted bool,
+	nodes []unstructured.Unstructured,
+	pods []unstructured.Unstructured,
+) int {
 	if it == nil {
 		return 0
 	}
 	matchingPools, hasPoolRestriction := PoolsForInstanceType(it.Name, pools)
+	if !hasPoolRestriction && restricted {
+		matchingPools, hasPoolRestriction = pools, true
+	}
 
 	if len(nodes) == 0 {
 		return fallbackSlotsCount(it, matchingPools)
@@ -439,6 +451,18 @@ func ProjectInstanceTypeView(
 	nodes []unstructured.Unstructured,
 	pods []unstructured.Unstructured,
 ) domainv1.InstanceTypeView {
+	return ProjectInstanceTypeViewScoped(it, pools, false, nodes, pods)
+}
+
+// ProjectInstanceTypeViewScoped builds the DTO from the pools ScopeToNamespace
+// returned; restricted is its third result.
+func ProjectInstanceTypeViewScoped(
+	it *ParsedInstanceType,
+	pools []ParsedResourcePool,
+	restricted bool,
+	nodes []unstructured.Unstructured,
+	pods []unstructured.Unstructured,
+) domainv1.InstanceTypeView {
 	matchingPools, _ := PoolsForInstanceType(it.Name, pools)
 	poolNames := make([]string, 0, len(matchingPools))
 	for i := range matchingPools {
@@ -455,7 +479,7 @@ func ProjectInstanceTypeView(
 		RDMA:             it.RDMA,
 		SystemDiskGiB:    int(it.SystemDiskGiB),
 		ResourcePools:    poolNames,
-		SchedulableCount: ComputeSchedulableCount(it, pools, nodes, pods),
+		SchedulableCount: computeSchedulableCount(it, pools, restricted, nodes, pods),
 		Phase:            it.Phase,
 	}
 }

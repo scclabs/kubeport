@@ -24,7 +24,7 @@ import (
 
 func TestForPrincipalImpersonation(t *testing.T) {
 	base := &rest.Config{Host: "https://k8s.local:6443"}
-	admin := &identity.Principal{User: "alice", KeyID: "ops"}
+	admin := &identity.Principal{User: "alice", KeyID: "ops", Namespaces: []string{"*"}}
 	tenant := &identity.Principal{User: "bob", KeyID: "acme", Namespaces: []string{"team-a"}}
 
 	// Disabled keeps base untouched.

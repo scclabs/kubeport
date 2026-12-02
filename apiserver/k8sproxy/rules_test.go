@@ -157,7 +157,7 @@ func TestParseAggregatedPathAndUpstreamPath(t *testing.T) {
 }
 
 func TestValidateScopesAndVerbs(t *testing.T) {
-	admin := &identity.Principal{User: "platform"}
+	admin := &identity.Principal{User: "platform", Namespaces: []string{"*"}}
 	scoped := &identity.Principal{User: "team-a", Namespaces: []string{"team-a"}}
 
 	devbox := PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespace: "team-a", Name: "box"}

@@ -98,7 +98,8 @@ go run ./cmd/kp-apiserver \
 | `api.keysSecret` / `keysSecretKey` | `""` / `keys.yaml` | 静态 API Key Secret 名称与键名 |
 | `api.keysReloadInterval` | `5s` | `keys.yaml` 热加载轮询间隔（Key 新增/轮换/吊销/`expiresAt` 无需重启） |
 | `api.rateLimit.qps` / `burst` / `maxStreams` | `0` / `0` / `0` | 按调用方默认令牌桶与并发 watch/logs/exec 流上限（`0` 不限）；Key 级 `rateLimit` 优先，见 [外部公司接入](../../docs/external-access.md) |
-| `api.trustedJwksUrl` / `trustedJwtIssuer` | `""` / `""` | 上游 Bearer JWT 的 JWKS 公钥 URL 与 `iss` 校验值 |
+| `api.trustedJwksUrl` / `trustedJwtIssuer` | `""` / `""` | 上游 Bearer JWT 的 JWKS 公钥 URL 与 `iss` 校验值；JWT 必须携带非空 `namespaces` 声明 |
+| `api.trustedJwtAllowAdmin` | `false` | 是否允许 JWT 以 `namespaces: ["*"]` 获得集群管理员权限；默认拒绝，管理员只用静态 API Key |
 | `api.allowAnonymous` | `false` | 仅限本地调试：未配置鉴权源时是否允许匿名访问 |
 | `api.deprecationSunset` | `""` | 弃用写端点的 `Sunset` 头（`YYYY-MM-DD` / RFC3339）；留空不发送，待 `event=deprecated_write` 两周为零后再填 |
 | `api.sts.signingKeySecret` | `""` | `/v1/sts/token` 使用的 Ed25519 PKCS#8 PEM 私钥 Secret |

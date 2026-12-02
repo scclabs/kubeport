@@ -74,8 +74,8 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		"keyID":     p.KeyID,
 		"principal": p.QualifiedUser(),
 	}
-	if ns := p.AllowedNamespaces(); len(ns) > 0 {
-		out["namespaces"] = ns
+	if len(p.Namespaces) > 0 {
+		out["namespaces"] = p.Namespaces
 	}
 	if p.HasExclusions() {
 		out["excludeNamespaces"] = p.ExcludeNamespaces
@@ -109,11 +109,18 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := map[string]any{
-		"cluster":    s.localClusterItem(r.Context()),
-		"namespaces": s.countNamespaces(r.Context(), p),
-		"workloads":  s.domainCounts(r.Context(), p, ns),
-		"volumes":    s.volumeCount(r.Context(), p, ns),
-		"pods":       s.podCounts(r.Context(), p, ns),
+		"cluster":   s.localClusterItem(r.Context()),
+		"workloads": s.domainCounts(r.Context(), p, ns),
+		"volumes":   s.volumeCount(r.Context(), p, ns),
+		"pods":      s.podCounts(r.Context(), p, ns),
+	}
+	// The cluster-wide namespace count is admin-only: a namespace-scoped
+	// caller must not learn how many other tenants share the cluster.
+	if p.IsClusterAdmin() {
+		out["namespaces"] = s.countNamespaces(r.Context(), p)
+	}
+	if ws := s.workspaceSummary(r.Context(), ns); ws != nil {
+		out["workspace"] = ws
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -145,6 +152,9 @@ func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
 		"workloads": s.domainCounts(r.Context(), p, ns),
 		"volumes":   s.volumeCount(r.Context(), p, ns),
 		"pods":      s.podCounts(r.Context(), p, ns),
+	}
+	if ws := s.workspaceSummary(r.Context(), ns); ws != nil {
+		out["workspace"] = ws
 	}
 	writeJSON(w, http.StatusOK, out)
 }

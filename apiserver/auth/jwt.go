@@ -27,6 +27,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,19 +44,24 @@ const (
 // TrustedJWTOptions configures stateless verification of upstream delegated
 // Bearer JWTs against a trusted JWKS endpoint.
 type TrustedJWTOptions struct {
-	JWKSURL    string
-	Issuer     string
-	Audience   string
+	JWKSURL  string
+	Issuer   string
+	Audience string
+	// AllowAdmin lets a JWT with namespaces ["*"] act as a cluster admin.
+	// Off by default: a compromised or misconfigured issuer must not be able
+	// to mint cluster-wide credentials; admins use static API keys instead.
+	AllowAdmin bool
 	HTTPClient *http.Client
 	Now        func() time.Time
 }
 
 type jwksVerifier struct {
-	url    string
-	issuer string
-	aud    string
-	client *http.Client
-	now    func() time.Time
+	url        string
+	issuer     string
+	aud        string
+	allowAdmin bool
+	client     *http.Client
+	now        func() time.Time
 
 	mu          sync.RWMutex
 	keys        map[string]parsedJWK
@@ -84,7 +90,6 @@ type trustedClaims struct {
 	Iat        int64    `json:"iat,omitempty"`
 	Jti        string   `json:"jti,omitempty"`
 	Namespaces []string `json:"namespaces,omitempty"`
-	Workspaces []string `json:"workspaces,omitempty"`
 	// ExcludeNamespaces mirrors identity.Principal.ExcludeNamespaces.
 	ExcludeNamespaces []string `json:"excludeNamespaces,omitempty"`
 }
@@ -102,12 +107,13 @@ func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
 		nowFn = time.Now
 	}
 	return &jwksVerifier{
-		url:    strings.TrimSpace(opts.JWKSURL),
-		issuer: strings.TrimSpace(opts.Issuer),
-		aud:    strings.TrimSpace(opts.Audience),
-		client: cl,
-		now:    nowFn,
-		keys:   map[string]parsedJWK{},
+		url:        strings.TrimSpace(opts.JWKSURL),
+		issuer:     strings.TrimSpace(opts.Issuer),
+		aud:        strings.TrimSpace(opts.Audience),
+		allowAdmin: opts.AllowAdmin,
+		client:     cl,
+		now:        nowFn,
+		keys:       map[string]parsedJWK{},
 	}, nil
 }
 
@@ -180,17 +186,17 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if sub == "" {
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
-	namespaces := claims.Namespaces
-	if namespaces == nil && claims.Workspaces == nil {
-		// Fail closed: a delegated JWT without any namespace claim gets no
-		// namespace access instead of silently becoming a cluster admin.
-		// Upstream issuers must mint namespaces ["*"] for admin tokens.
-		namespaces = []string{}
+	// Fail closed: a delegated JWT must name its namespaces explicitly.
+	namespaces, err := identity.NormalizeNamespaces(claims.Namespaces)
+	if err != nil {
+		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
+	}
+	if !v.allowAdmin && slices.Contains(namespaces, "*") {
+		return nil, fmt.Errorf("%w: JWT may not grant namespaces [\"*\"] (cluster admin) unless --trusted-jwt-allow-admin is set", identity.ErrUnauthenticated)
 	}
 	return &identity.Principal{
 		User:              sub,
 		Namespaces:        namespaces,
-		Workspaces:        claims.Workspaces,
 		ExcludeNamespaces: claims.ExcludeNamespaces,
 	}, nil
 }

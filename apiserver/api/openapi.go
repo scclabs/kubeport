@@ -261,11 +261,22 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"type": "object",
 			"properties": map[string]any{
 				"cluster":    schemaRef("ClusterInfo"),
-				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces visible to the caller."},
+				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces in the cluster (cluster admins only; omitted for namespace-scoped callers)."},
 				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, traintaskgroups, benchmarks, inferenceservices."},
 				"volumes":    map[string]any{"type": "integer", "description": "Active (non-trashed, non-system) data volumes."},
 				"pods":       schemaRef("PodCounts"),
+				"workspace":  schemaRef("WorkspaceSummary"),
 			},
+		},
+		"WorkspaceSummary": map[string]any{
+			"type":        "object",
+			"description": "Read-only spec/status of the Workspace owning the requested namespace (quota, resource/storage pools, queues). Present only when ?namespace= is given and a Workspace owns it.",
+			"properties": map[string]any{
+				"name":   map[string]any{"type": "string", "description": "Workspace name."},
+				"spec":   map[string]any{"type": "object", "additionalProperties": true, "description": "Workspace spec as stored (workspace.scclabs.dev)."},
+				"status": map[string]any{"type": "object", "additionalProperties": true, "description": "Workspace status as stored."},
+			},
+			"required": []string{"name"},
 		},
 		"NamespaceOverviewResponse": map[string]any{
 			"type": "object",
@@ -274,6 +285,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 				"workloads": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts in this namespace."},
 				"volumes":   map[string]any{"type": "integer", "description": "Active data volumes in this namespace."},
 				"pods":      schemaRef("PodCounts"),
+				"workspace": schemaRef("WorkspaceSummary"),
 			},
 			"required": []string{"namespace"},
 		},

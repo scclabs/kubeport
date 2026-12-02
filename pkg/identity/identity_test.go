@@ -34,7 +34,7 @@ func store(t *testing.T, keys ...Key) *Store {
 }
 
 func TestAuthenticateMatchesOnlyItsOwnKey(t *testing.T) {
-	s := store(t, Key{Principal: Principal{User: "alice", KeyID: "corp"}})
+	s := store(t, Key{Principal: Principal{User: "alice", KeyID: "corp", Namespaces: []string{"*"}}})
 	p, err := s.Authenticate("secret-alice")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -51,7 +51,7 @@ func TestAuthenticateMatchesOnlyItsOwnKey(t *testing.T) {
 }
 
 func TestNewStoreRejectsMalformedHash(t *testing.T) {
-	if _, err := NewStore([]Key{{Principal: Principal{User: "a"}, Hash: "deadbeef"}}, false); err == nil {
+	if _, err := NewStore([]Key{{Principal: Principal{User: "a", Namespaces: []string{"*"}}, Hash: "deadbeef"}}, false); err == nil {
 		t.Fatal("NewStore accepted a short hash")
 	}
 }
@@ -70,12 +70,11 @@ func TestAnonymousStoreAllowsEmptyToken(t *testing.T) {
 	}
 }
 
-func TestLoadMergesNamespacesAndWorkspacesFailClosed(t *testing.T) {
+func TestLoadNamespacesFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "keys.yaml")
 	raw := "keys:\n" +
-		"  - user: ops\n    keyID: acme\n    groups: [\"kp:platform-admin\"]\n    workspaces: [\"team-a\"]\n    namespaces: [\"team-b\"]\n    hash: \"" + HashToken("tok-ops") + "\"\n" +
-		"  - user: denied\n    namespaces: []\n    hash: \"" + HashToken("tok-denied") + "\"\n" +
+		"  - user: ops\n    keyID: acme\n    namespaces: [\"team-a\", \" team-b \", \"team-a\"]\n    hash: \"" + HashToken("tok-ops") + "\"\n" +
 		"  - user: wildcard\n    namespaces: [\"*\"]\n    hash: \"" + HashToken("tok-wild") + "\"\n"
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -91,35 +90,46 @@ func TestLoadMergesNamespacesAndWorkspacesFailClosed(t *testing.T) {
 	if p.QualifiedUser() != "ops@acme" {
 		t.Fatalf("QualifiedUser = %q, want ops@acme", p.QualifiedUser())
 	}
-	if !p.AllowsNamespace("team-a") || !p.AllowsNamespace("team-b") || p.AllowsNamespace("team-c") {
-		t.Fatalf("unexpected AllowsNamespace results for %+v", p)
+	if len(p.Namespaces) != 2 || !p.AllowsNamespace("team-a") || !p.AllowsNamespace("team-b") || p.AllowsNamespace("team-c") {
+		t.Fatalf("unexpected namespace scope for %+v", p)
 	}
-
-	denied, err := s.Authenticate("tok-denied")
-	if err != nil {
-		t.Fatal(err)
+	if p.AllowsNamespace("") || p.IsClusterAdmin() {
+		t.Fatal("scoped key must not allow the empty namespace or be a cluster admin")
 	}
-	if denied.AllowsNamespace("team-a") {
-		t.Fatal("explicit empty namespaces list must deny all namespaces")
-	}
-
 	wild, err := s.Authenticate("tok-wild")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !wild.AllowsNamespace("anything") {
-		t.Fatal("wildcard namespace must allow any namespace")
+	if !wild.AllowsNamespace("anything") || !wild.IsClusterAdmin() {
+		t.Fatal(`namespaces ["*"] must be a cluster admin`)
 	}
+}
 
-	unrestricted := &Principal{User: "root"}
-	if !unrestricted.AllowsNamespace("team-x") {
-		t.Fatal("nil Namespaces and nil Workspaces should allow any namespace")
+// TestLoadRejectsAmbiguousKeys covers the misconfigurations that used to widen
+// or immortalize a key silently: a misspelled field, a missing or empty
+// namespaces list, "*" mixed with names, duplicate hashes, and no user.
+func TestLoadRejectsAmbiguousKeys(t *testing.T) {
+	h := HashToken("tok")
+	cases := map[string]string{
+		"typo namespace":    "keys:\n- user: a\n  namespace: [team-a]\n  hash: " + h + "\n",
+		"typo expiresAt":    "keys:\n- user: a\n  namespaces: [team-a]\n  expireAt: 2020-01-01T00:00:00Z\n  hash: " + h + "\n",
+		"legacy workspaces": "keys:\n- user: a\n  workspaces: [team-a]\n  hash: " + h + "\n",
+		"missing":           "keys:\n- user: a\n  hash: " + h + "\n",
+		"empty list":        "keys:\n- user: a\n  namespaces: []\n  hash: " + h + "\n",
+		"blank entry":       "keys:\n- user: a\n  namespaces: [\"\"]\n  hash: " + h + "\n",
+		"star mixed":        "keys:\n- user: a\n  namespaces: [\"*\", team-a]\n  hash: " + h + "\n",
+		"no user":           "keys:\n- namespaces: [team-a]\n  hash: " + h + "\n",
+		"duplicate hash":    "keys:\n- user: a\n  namespaces: [x]\n  hash: " + h + "\n- user: b\n  namespaces: [y]\n  hash: " + h + "\n",
+		"unknown top-level": "anonymus: true\nkeys: []\n",
 	}
-	if !unrestricted.IsClusterAdmin() || !wild.IsClusterAdmin() {
-		t.Fatal("unrestricted and wildcard principals must be cluster admins")
-	}
-	if p.IsClusterAdmin() || denied.IsClusterAdmin() {
-		t.Fatal("namespace-restricted principals must not be cluster admins")
+	for name, body := range cases {
+		path := filepath.Join(t.TempDir(), "keys.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Errorf("%s: Load accepted an ambiguous key file", name)
+		}
 	}
 }
 

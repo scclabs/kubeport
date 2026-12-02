@@ -155,7 +155,7 @@ func TestFailClosedNamespaceAuthorizationAndPrimitiveSurfaces(t *testing.T) {
 	defer k8sSrv.Close()
 
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "alice", KeyID: "all", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
 		{Principal: identity.Principal{User: "bob", KeyID: "scoped", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })

@@ -124,3 +124,101 @@ func TestComputeSchedulableCountHandlesFragmentation(t *testing.T) {
 		t.Fatalf("gpu-8x schedulableCount = %d, want 0 (fragmented across 2 nodes)", got)
 	}
 }
+
+func gpuNode(name, pool string) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": name, "labels": map[string]any{"pool": pool}},
+		"status": map[string]any{
+			"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}},
+			"allocatable": map[string]any{"cpu": "128", "memory": "1000Gi", "nvidia.com/gpu": "8"},
+		},
+	}}
+}
+
+func workspaceCR(name, ns string, pools ...string) unstructured.Unstructured {
+	spec := map[string]any{}
+	if len(pools) > 0 {
+		list := make([]any, 0, len(pools))
+		for _, p := range pools {
+			list = append(list, p)
+		}
+		spec["resourcePools"] = list
+	}
+	return unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": name},
+		"spec":     spec,
+		"status":   map[string]any{"namespace": ns},
+	}}
+}
+
+// TestScopeToNamespaceHidesOtherPools checks that a tenant whose Workspace
+// whitelists one pool neither sees another pool's name nor counts its free
+// capacity, including for InstanceTypes shared by both pools or by none.
+func TestScopeToNamespaceHidesOtherPools(t *testing.T) {
+	nodes := []unstructured.Unstructured{gpuNode("int-1", "internal"), gpuNode("ext-1", "external")}
+	pools := []ParsedResourcePool{
+		{Name: "pool-internal", InstanceTypes: []string{"gpu-1x", "gpu-int"}, NodeSelector: map[string]string{"pool": "internal"}},
+		{Name: "pool-external", InstanceTypes: []string{"gpu-1x"}, NodeSelector: map[string]string{"pool": "external"}},
+	}
+	mk := func(name string) ParsedInstanceType {
+		it, err := ParseInstanceType(&unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": name},
+			"spec":     map[string]any{"cpu": int64(8), "memory": "64Gi", "gpu": int64(1)},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	types := []ParsedInstanceType{mk("gpu-1x"), mk("gpu-int"), mk("gpu-free")}
+	workspaces := []unstructured.Unstructured{workspaceCR("acme", "ext-acme", "pool-external")}
+
+	scopedPools, scopedTypes, restricted := ScopeToNamespace("ext-acme", workspaces, pools, types)
+	if !restricted || len(scopedPools) != 1 || scopedPools[0].Name != "pool-external" {
+		t.Fatalf("scoped pools = %+v restricted=%v", scopedPools, restricted)
+	}
+	views := map[string]int{}
+	for i := range scopedTypes {
+		v := ProjectInstanceTypeViewScoped(&scopedTypes[i], scopedPools, restricted, nodes, nil)
+		for _, p := range v.ResourcePools {
+			if p == "pool-internal" {
+				t.Fatalf("%s leaks internal pool name: %v", v.Name, v.ResourcePools)
+			}
+		}
+		views[v.Name] = v.SchedulableCount
+	}
+	if _, ok := views["gpu-int"]; ok {
+		t.Fatal("InstanceType claimed only by another pool must be hidden")
+	}
+	// One external 8-GPU node: 8 slots of a 1-GPU flavor, not 16.
+	if views["gpu-1x"] != 8 {
+		t.Fatalf("gpu-1x schedulableCount = %d, want 8 (external pool only)", views["gpu-1x"])
+	}
+	if views["gpu-free"] != 8 {
+		t.Fatalf("pool-less gpu-free schedulableCount = %d, want 8 (allowed pools' nodes only)", views["gpu-free"])
+	}
+
+	// Without a whitelist the full catalog and cluster capacity apply.
+	allPools, allTypes, restricted := ScopeToNamespace("team-a", workspaces, pools, types)
+	if restricted || len(allPools) != 2 || len(allTypes) != 3 {
+		t.Fatalf("unrestricted scope = %d pools %d types restricted=%v", len(allPools), len(allTypes), restricted)
+	}
+}
+
+func TestWorkspaceForNamespacePrefersExplicitNamespace(t *testing.T) {
+	named := unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "ext-acme"}}}
+	owner := workspaceCR("acme", "ext-acme")
+	other := workspaceCR("ext-acme-old", "ext-acme-old")
+	got := WorkspaceForNamespace("ext-acme", []unstructured.Unstructured{named, other, owner})
+	if got == nil || got.GetName() != "acme" {
+		t.Fatalf("WorkspaceForNamespace = %v, want acme (explicit status.namespace wins)", got)
+	}
+	// A Workspace that records a different namespace never claims ns by name.
+	renamed := workspaceCR("team-a", "team-a-v2")
+	if ws := WorkspaceForNamespace("team-a", []unstructured.Unstructured{renamed}); ws != nil {
+		t.Fatalf("Workspace with status.namespace=team-a-v2 must not own team-a, got %s", ws.GetName())
+	}
+	if ws := WorkspaceForNamespace("", []unstructured.Unstructured{owner}); ws != nil {
+		t.Fatal("empty namespace must match nothing")
+	}
+}

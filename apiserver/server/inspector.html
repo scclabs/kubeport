@@ -906,6 +906,51 @@
     margin-bottom: 8px;
   }
   .form-more summary:hover { color: var(--fg); }
+  .form-nested {
+    grid-column: 1 / -1;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    padding: 8px 10px;
+  }
+  .form-nested > summary {
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    user-select: none;
+  }
+  .form-nested > summary::-webkit-details-marker { display: none; }
+  .form-nested[open] > summary { margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .form-nested-caret { display: inline-block; width: 12px; color: var(--muted); font-size: 10px; }
+  .form-nested[open] > summary .form-nested-caret { transform: rotate(90deg); }
+  .form-arr-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .form-arr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .form-kv-row,
+  .form-scalar-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .form-kv-row input:first-child { flex: 0 0 38%; font-family: var(--font-mono); }
+  .form-kv-row input:nth-child(2),
+  .form-scalar-row > :first-child { flex: 1; }
   .ct-select {
     width: auto;
     font-family: var(--font-mono);
@@ -1614,6 +1659,7 @@ const state = {
   selectedEpId: null,
   detailTab: 'try',
   bodyMode: 'form',
+  openFormGroups: new Set(),
   respTab: 'body',
   epResponses: new Map(),
   apiDrafts: new Map(),
@@ -3419,7 +3465,7 @@ function parseBodyObjectSafe() {
 function getNestedValue(obj, path) {
   let cur = obj;
   for (const seg of path) {
-    if (!cur || typeof cur !== 'object') return undefined;
+    if (cur == null || typeof cur !== 'object') return undefined;
     cur = cur[seg];
   }
   return cur;
@@ -3429,7 +3475,10 @@ function setNestedValue(obj, path, val) {
   let cur = obj;
   for (let i = 0; i < path.length - 1; i++) {
     const seg = path[i];
-    if (!cur[seg] || typeof cur[seg] !== 'object' || Array.isArray(cur[seg])) cur[seg] = {};
+    const nextIsIdx = typeof path[i + 1] === 'number';
+    if (cur[seg] == null || typeof cur[seg] !== 'object' || (nextIsIdx !== Array.isArray(cur[seg]))) {
+      cur[seg] = nextIsIdx ? [] : {};
+    }
     cur = cur[seg];
   }
   cur[path[path.length - 1]] = val;
@@ -3437,58 +3486,320 @@ function setNestedValue(obj, path, val) {
 
 function deleteNestedValue(obj, path) {
   if (!obj || typeof obj !== 'object') return;
+  const head = path[0];
   if (path.length === 1) {
-    delete obj[path[0]];
+    if (!Array.isArray(obj)) delete obj[head];
     return;
   }
-  const head = path[0];
-  if (obj[head] && typeof obj[head] === 'object') {
-    deleteNestedValue(obj[head], path.slice(1));
-    if (!Array.isArray(obj[head]) && Object.keys(obj[head]).length === 0) {
+  const child = obj[head];
+  if (child && typeof child === 'object') {
+    deleteNestedValue(child, path.slice(1));
+    if (!Array.isArray(child) && Object.keys(child).length === 0) {
       delete obj[head];
     }
   }
 }
 
-function renderFormFieldRow(label, pathStr, propSchema, curVal, isReq) {
-  const s = derefSchema(propSchema) || {};
-  const typ = Array.isArray(s.type) ? s.type[0] : (s.type || (s.properties ? 'object' : (s.items ? 'array' : 'string')));
-  const desc = s.description || '';
-  const dataAttrs = `class="bf-in" data-bf-path="${esc(pathStr)}" data-bf-type="${esc(typ)}" oninput="syncFormToBody()" onchange="syncFormToBody()"`;
+function inferFieldKind(rawSchema) {
+  const s = derefSchema(rawSchema) || {};
+  if (Array.isArray(s.enum) && s.enum.length) return 'enum';
+  const unions = s.anyOf || s.oneOf;
+  if (Array.isArray(unions) && unions.length) {
+    const types = unions.map(u => {
+      const du = derefSchema(u) || {};
+      return Array.isArray(du.type) ? du.type[0] : du.type;
+    }).filter(Boolean);
+    if (types.includes('string') && (types.includes('integer') || types.includes('number'))) {
+      return 'int-or-string';
+    }
+  }
+  const typ = Array.isArray(s.type) ? s.type[0] : s.type;
+  if (typ === 'boolean') return 'boolean';
+  if (typ === 'integer') return 'integer';
+  if (typ === 'number') return 'number';
+  if (typ === 'string') return 'string';
+  if (typ === 'array' || s.items) return 'array';
+  if (typ === 'object' || s.properties || s.additionalProperties) {
+    if (s.properties && Object.keys(s.properties).length > 0) return 'object-props';
+    if (s.additionalProperties && typeof s.additionalProperties === 'object') {
+      const valKind = inferFieldKind(s.additionalProperties);
+      if (['string', 'integer', 'number', 'boolean', 'int-or-string', 'enum'].includes(valKind)) {
+        return 'map-scalar';
+      }
+    }
+    return 'json';
+  }
+  return 'string';
+}
 
-  let ctrl = '';
-  if (Array.isArray(s.enum) && s.enum.length) {
+function onFormGroupToggle(det) {
+  const key = det.getAttribute('data-fg-key');
+  if (!key) return;
+  if (det.open) state.openFormGroups.add(key);
+  else state.openFormGroups.delete(key);
+}
+
+function formatPathLabel(path) {
+  let out = '';
+  for (const seg of path) {
+    if (typeof seg === 'number') out += `[${seg}]`;
+    else out += (out ? '.' : '') + seg;
+  }
+  return out;
+}
+
+function renderScalarInput(path, propSchema, curVal, kind) {
+  const s = derefSchema(propSchema) || {};
+  const pathJSON = JSON.stringify(path);
+  const patternAttr = s.pattern ? ' data-bf-pattern="1"' : '';
+  const attrs = `class="bf-in" data-bf-path="${esc(pathJSON)}" data-bf-type="${esc(kind)}"${patternAttr} oninput="syncFormToBody()" onchange="syncFormToBody()"`;
+
+  if (kind === 'enum') {
     const opts = [`<option value="">${tr('(unset)', '（不设置）')}</option>`].concat(
-      s.enum.map(v => `<option value="${esc(String(v))}" ${curVal === v ? 'selected' : ''}>${esc(String(v))}</option>`)
+      (s.enum || []).map(v => `<option value="${esc(String(v))}" ${curVal === v ? 'selected' : ''}>${esc(String(v))}</option>`)
     );
-    ctrl = `<select ${dataAttrs}>${opts.join('')}</select>`;
-  } else if (typ === 'boolean') {
-    ctrl = `<select ${dataAttrs}>
+    return `<select ${attrs}>${opts.join('')}</select>`;
+  }
+  if (kind === 'boolean') {
+    return `<select ${attrs}>
       <option value="" ${curVal === undefined ? 'selected' : ''}>${tr('(unset)', '（不设置）')}</option>
       <option value="true" ${curVal === true ? 'selected' : ''}>true</option>
       <option value="false" ${curVal === false ? 'selected' : ''}>false</option>
     </select>`;
-  } else if (typ === 'integer' || typ === 'number') {
+  }
+  if (kind === 'integer' || kind === 'number') {
     const v = curVal !== undefined && curVal !== null ? String(curVal) : '';
-    ctrl = `<input type="number" ${typ === 'number' ? 'step="any"' : 'step="1"'} ${dataAttrs} value="${esc(v)}" placeholder="${esc(s.default !== undefined ? String(s.default) : typ)}" />`;
-  } else if (typ === 'object' || typ === 'array') {
+    return `<input type="number" ${kind === 'number' ? 'step="any"' : 'step="1"'} ${attrs} value="${esc(v)}" placeholder="${esc(s.default !== undefined ? String(s.default) : kind)}" />`;
+  }
+  if (kind === 'json') {
     const v = curVal !== undefined ? JSON.stringify(curVal, null, 2) : '';
-    const ph = typ === 'array' ? '[...]' : '{...}';
-    ctrl = `<textarea rows="2" ${dataAttrs} placeholder="${ph}">${esc(v)}</textarea>`;
-  } else {
-    const v = curVal !== undefined && curVal !== null ? String(curVal) : '';
-    const ph = s.example !== undefined ? String(s.example) : (s.default !== undefined ? String(s.default) : '');
-    ctrl = `<input type="text" ${dataAttrs} value="${esc(v)}" placeholder="${esc(ph)}" />`;
+    return `<textarea rows="2" ${attrs} placeholder="{}">${esc(v)}</textarea>`;
+  }
+  const v = curVal !== undefined && curVal !== null ? String(curVal) : '';
+  const ph = s.example !== undefined ? String(s.example) : (s.default !== undefined ? String(s.default) : (kind === 'int-or-string' ? 'e.g. 20Gi or 80' : ''));
+  return `<input type="text" ${attrs} value="${esc(v)}" placeholder="${esc(ph)}" />`;
+}
+
+function renderFormNode(label, path, propSchema, obj, isReq, isPatch, depth) {
+  const s = derefSchema(propSchema) || {};
+  const kind = inferFieldKind(s);
+  const curVal = getNestedValue(obj, path);
+  const desc = s.description || '';
+
+  // Recursive nested object with known properties (e.g. spec.rootDisk, spec.ssh, spec.resources)
+  if (kind === 'object-props' && depth < 6) {
+    return renderNestedObjectNode(label, path, s, obj, isReq, isPatch, depth);
+  }
+  // Recursive array (of objects or scalars, e.g. spec.volumes[], spec.ports[], spec.accessModes[])
+  if (kind === 'array' && depth < 6) {
+    return renderArrayNode(label, path, s, curVal, isReq, isPatch, depth);
+  }
+  // Interactive key-value map (e.g. metadata.labels, metadata.annotations, spec.nodeSelector)
+  if (kind === 'map-scalar' && depth < 6) {
+    return renderMapNode(label, path, s, curVal, isReq);
   }
 
+  const ctrl = renderScalarInput(path, s, curVal, kind);
   return `<div>
     <div class="row" style="gap:5px">
       <code class="inline">${esc(label)}</code>
-      <span class="scope-mini">${esc(typ)}</span>
+      <span class="scope-mini">${esc(kind === 'int-or-string' ? 'int|str' : kind)}</span>
       ${isReq ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
     </div>
     ${desc ? `<div class="muted" style="font-size:11px;margin-top:2px;line-height:1.35">${esc(desc)}</div>` : ''}
   </div><div>${ctrl}</div>`;
+}
+
+function renderNestedObjectNode(label, path, schema, obj, isReq, isPatch, depth) {
+  const props = schema.properties || {};
+  const reqSet = new Set(schema.required || []);
+  const curObj = getNestedValue(obj, path);
+  const hasVal = curObj && typeof curObj === 'object' && Object.keys(curObj).length > 0;
+  const fgKey = JSON.stringify(path);
+  const isOpen = isReq || hasVal || state.openFormGroups.has(fgKey);
+
+  const reqRows = [];
+  const optRows = [];
+  for (const [k, childSchema] of Object.entries(props)) {
+    if (childSchema && childSchema.readOnly) continue;
+    const childPath = path.concat(k);
+    const childReq = !isPatch && reqSet.has(k);
+    const childVal = getNestedValue(obj, childPath);
+    const row = renderFormNode(k, childPath, childSchema, obj, childReq, isPatch, depth + 1);
+    if (childReq || childVal !== undefined || Object.keys(props).length <= 8) reqRows.push(row);
+    else optRows.push(row);
+  }
+
+  const filledCount = hasVal ? Object.keys(curObj).length : 0;
+  const badge = filledCount ? `<span class="pill accent">${filledCount} ${tr('set', '已填')}</span>` : `<span class="scope-mini">object</span>`;
+  return `<details class="form-nested" data-fg-key="${esc(fgKey)}" ${isOpen ? 'open' : ''} ontoggle="onFormGroupToggle(this)">
+    <summary>
+      <div class="row" style="gap:6px">
+        <span class="form-nested-caret">▸</span>
+        <code class="inline">${esc(label)}</code>
+        ${isReq ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+        ${schema.description ? `<span class="muted" style="font-size:11px;font-weight:400">${esc(schema.description.slice(0, 120))}${schema.description.length > 120 ? '…' : ''}</span>` : ''}
+      </div>
+      ${badge}
+    </summary>
+    <div class="body-form-grid">${reqRows.join('')}</div>
+    ${optRows.length ? `<details class="form-more">
+      <summary>${tr(`More fields in ${label} (${optRows.length})`, `${label} 更多可选字段 (${optRows.length})`)}</summary>
+      <div class="body-form-grid">${optRows.join('')}</div>
+    </details>` : ''}
+  </details>`;
+}
+
+function renderArrayNode(label, path, schema, curVal, isReq, isPatch, depth) {
+  const itemSchema = derefSchema(schema.items) || { type: 'string' };
+  const itemKind = inferFieldKind(itemSchema);
+  const arr = Array.isArray(curVal) ? curVal : [];
+  const fgKey = JSON.stringify(path);
+  const isOpen = isReq || arr.length > 0 || state.openFormGroups.has(fgKey);
+  const pathJSON = JSON.stringify(path);
+
+  let itemsHtml = '';
+  if (!arr.length) {
+    itemsHtml = `<div class="muted mb-8" style="font-size:11.5px">${tr('Empty list — click "+ Add" to append an item.', '空列表 — 点击「+ 添加」新增元素。')}</div>`;
+  } else if (itemKind === 'object-props') {
+    const itemProps = itemSchema.properties || {};
+    const itemReqSet = new Set(itemSchema.required || []);
+    itemsHtml = arr.map((itemVal, idx) => {
+      const itemPath = path.concat(idx);
+      const rows = [];
+      for (const [k, cs] of Object.entries(itemProps)) {
+        if (cs && cs.readOnly) continue;
+        rows.push(renderFormNode(k, itemPath.concat(k), cs, parseBodyObjectSafe(), !isPatch && itemReqSet.has(k), isPatch, depth + 1));
+      }
+      return `<div class="form-arr-item">
+        <div class="form-arr-head">
+          <span>#${idx}</span>
+          <button type="button" class="xs ghost" data-arr-rm="${esc(pathJSON)}" data-arr-idx="${idx}" onclick="removeFormArrayItem(this)">✕ ${tr('Remove', '移除')}</button>
+        </div>
+        <div class="body-form-grid">${rows.join('')}</div>
+      </div>`;
+    }).join('');
+  } else {
+    itemsHtml = arr.map((val, idx) => `
+      <div class="form-scalar-row">
+        ${renderScalarInput(path.concat(idx), itemSchema, val, itemKind)}
+        <button type="button" class="xs ghost" data-arr-rm="${esc(pathJSON)}" data-arr-idx="${idx}" onclick="removeFormArrayItem(this)">✕</button>
+      </div>
+    `).join('');
+  }
+
+  return `<details class="form-nested" data-fg-key="${esc(fgKey)}" ${isOpen ? 'open' : ''} ontoggle="onFormGroupToggle(this)">
+    <summary>
+      <div class="row" style="gap:6px">
+        <span class="form-nested-caret">▸</span>
+        <code class="inline">${esc(label)}</code>
+        ${isReq ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+        ${schema.description ? `<span class="muted" style="font-size:11px;font-weight:400">${esc(schema.description.slice(0, 100))}${schema.description.length > 100 ? '…' : ''}</span>` : ''}
+      </div>
+      <span class="pill ${arr.length ? 'accent' : ''}">array[${arr.length}]</span>
+    </summary>
+    ${itemsHtml}
+    <button type="button" class="xs" data-arr-add="${esc(pathJSON)}" data-arr-kind="${esc(itemKind)}" onclick="addFormArrayItem(this)">+ ${tr('Add item', '添加项')}</button>
+  </details>`;
+}
+
+function renderMapNode(label, path, schema, curVal, isReq) {
+  const valSchema = derefSchema(schema.additionalProperties) || { type: 'string' };
+  const valKind = inferFieldKind(valSchema);
+  const entries = (curVal && typeof curVal === 'object' && !Array.isArray(curVal)) ? Object.entries(curVal) : [];
+  const fgKey = JSON.stringify(path);
+  const isOpen = isReq || entries.length > 0 || state.openFormGroups.has(fgKey);
+  const pathJSON = JSON.stringify(path);
+
+  const rowsHtml = entries.length ? entries.map(([k, v]) => `
+    <div class="form-kv-row bf-kv-row">
+      <input type="text" class="bf-kv-k" value="${esc(k)}" placeholder="key" oninput="syncFormToBody()" />
+      <input type="text" class="bf-kv-v" value="${esc(v === undefined || v === null ? '' : String(v))}" placeholder="value" oninput="syncFormToBody()" />
+      <button type="button" class="xs ghost" onclick="removeFormMapEntry(this)">✕</button>
+    </div>
+  `).join('') : `<div class="muted mb-8" style="font-size:11.5px">${tr('No entries — click "+ Add entry" to set key-value pairs.', '暂无键值 — 点击「+ 添加键值」新增。')}</div>`;
+
+  return `<details class="form-nested" data-fg-key="${esc(fgKey)}" ${isOpen ? 'open' : ''} ontoggle="onFormGroupToggle(this)">
+    <summary>
+      <div class="row" style="gap:6px">
+        <span class="form-nested-caret">▸</span>
+        <code class="inline">${esc(label)}</code>
+        ${isReq ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+        ${schema.description ? `<span class="muted" style="font-size:11px;font-weight:400">${esc(schema.description.slice(0, 100))}${schema.description.length > 100 ? '…' : ''}</span>` : ''}
+      </div>
+      <span class="pill ${entries.length ? 'accent' : ''}">map[${entries.length}]</span>
+    </summary>
+    <div class="bf-map" data-bf-map-path="${esc(pathJSON)}" data-bf-map-vtype="${esc(valKind)}">
+      ${rowsHtml}
+    </div>
+    <button type="button" class="xs" data-map-add="${esc(pathJSON)}" onclick="addFormMapEntry(this)">+ ${tr('Add entry', '添加键值')}</button>
+  </details>`;
+}
+
+function rerenderActiveBodyForm() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const media = getRequestMedia(ep, activeContentType(ep));
+  if (media && media.schema) renderTryBodyForm(ep, derefSchema(media.schema));
+}
+
+function addFormArrayItem(btn) {
+  const path = JSON.parse(btn.getAttribute('data-arr-add'));
+  const itemKind = btn.getAttribute('data-arr-kind');
+  const obj = parseBodyObjectSafe();
+  const cur = getNestedValue(obj, path);
+  const arr = Array.isArray(cur) ? cur.slice() : [];
+  arr.push(itemKind === 'object-props' ? {} : '');
+  setNestedValue(obj, path, arr);
+  state.openFormGroups.add(JSON.stringify(path));
+  const el = document.getElementById('ep-try-body');
+  if (el) el.value = JSON.stringify(obj, null, 2);
+  validateTryBody();
+  captureDraft();
+  rerenderActiveBodyForm();
+}
+
+function removeFormArrayItem(btn) {
+  const path = JSON.parse(btn.getAttribute('data-arr-rm'));
+  const idx = Number(btn.getAttribute('data-arr-idx'));
+  const obj = parseBodyObjectSafe();
+  const cur = getNestedValue(obj, path);
+  if (!Array.isArray(cur)) return;
+  const arr = cur.slice();
+  arr.splice(idx, 1);
+  if (arr.length === 0) deleteNestedValue(obj, path);
+  else setNestedValue(obj, path, arr);
+  const el = document.getElementById('ep-try-body');
+  if (el) el.value = JSON.stringify(obj, null, 2);
+  validateTryBody();
+  captureDraft();
+  rerenderActiveBodyForm();
+}
+
+function addFormMapEntry(btn) {
+  const path = JSON.parse(btn.getAttribute('data-map-add'));
+  const mapHost = btn.previousElementSibling;
+  if (!mapHost || !mapHost.classList.contains('bf-map')) return;
+  const emptyHint = mapHost.querySelector('.muted');
+  if (emptyHint) emptyHint.remove();
+  const row = document.createElement('div');
+  row.className = 'form-kv-row bf-kv-row';
+  row.innerHTML = `
+    <input type="text" class="bf-kv-k" value="" placeholder="key" oninput="syncFormToBody()" />
+    <input type="text" class="bf-kv-v" value="" placeholder="value" oninput="syncFormToBody()" />
+    <button type="button" class="xs ghost" onclick="removeFormMapEntry(this)">✕</button>
+  `;
+  mapHost.appendChild(row);
+  state.openFormGroups.add(JSON.stringify(path));
+  const kIn = row.querySelector('.bf-kv-k');
+  if (kIn) kIn.focus();
+}
+
+function removeFormMapEntry(btn) {
+  const row = btn.closest('.bf-kv-row');
+  if (row) row.remove();
+  syncFormToBody();
+  rerenderActiveBodyForm();
 }
 
 function renderTryBodyForm(ep, schema) {
@@ -3506,13 +3817,13 @@ function renderTryBodyForm(ep, schema) {
     const metaSchema = derefSchema(props.metadata) || {};
     const metaProps = metaSchema.properties || {};
     if (!isPatch && !ep.path.endsWith('/{name}')) {
-      primaryRows.push(renderFormFieldRow('metadata.name', 'metadata.name', metaProps.name || { type: 'string', description: 'Object name' }, getNestedValue(obj, ['metadata', 'name']), true));
+      primaryRows.push(renderFormNode('metadata.name', ['metadata', 'name'], metaProps.name || { type: 'string', description: 'Object name' }, obj, true, isPatch, 0));
     }
     if (metaProps.labels) {
-      optionalRows.push(renderFormFieldRow('metadata.labels', 'metadata.labels', metaProps.labels, getNestedValue(obj, ['metadata', 'labels']), false));
+      optionalRows.push(renderFormNode('metadata.labels', ['metadata', 'labels'], metaProps.labels, obj, false, isPatch, 0));
     }
     if (metaProps.annotations) {
-      optionalRows.push(renderFormFieldRow('metadata.annotations', 'metadata.annotations', metaProps.annotations, getNestedValue(obj, ['metadata', 'annotations']), false));
+      optionalRows.push(renderFormNode('metadata.annotations', ['metadata', 'annotations'], metaProps.annotations, obj, false, isPatch, 0));
     }
 
     const specSchema = derefSchema(props.spec) || {};
@@ -3522,7 +3833,7 @@ function renderTryBodyForm(ep, schema) {
       if (v && v.readOnly) continue;
       const val = getNestedValue(obj, ['spec', k]);
       const req = !isPatch && specReq.has(k);
-      const row = renderFormFieldRow('spec.' + k, 'spec.' + k, v, val, req);
+      const row = renderFormNode('spec.' + k, ['spec', k], v, obj, req, isPatch, 0);
       if (req || val !== undefined) primaryRows.push(row);
       else optionalRows.push(row);
     }
@@ -3532,7 +3843,7 @@ function renderTryBodyForm(ep, schema) {
       if (v && v.readOnly) continue;
       const val = obj[k];
       const req = !isPatch && reqSet.has(k);
-      const row = renderFormFieldRow(k, k, v, val, req);
+      const row = renderFormNode(k, [k], v, obj, req, isPatch, 0);
       if (req || val !== undefined || Object.keys(props).length <= 6) primaryRows.push(row);
       else optionalRows.push(row);
     }
@@ -3540,7 +3851,7 @@ function renderTryBodyForm(ep, schema) {
 
   const hint = isPatch
     ? `<div class="muted mb-8" style="font-size:11.5px">${tr('PATCH form only includes fields you fill in (empty fields are omitted so existing values stay untouched).', 'PATCH 表单仅序列化已填写的字段（留空字段不会发送，避免覆盖现有值）。')}</div>`
-    : (isK8sCR ? `<div class="muted mb-8" style="font-size:11.5px">${tr('apiVersion and kind are auto-filled by the gateway on concise routes; switch to JSON anytime for full control.', '简洁路径下 apiVersion 与 kind 由网关自动补全；可随时切至 JSON 视图编辑完整对象。')}</div>` : '');
+    : (isK8sCR ? `<div class="muted mb-8" style="font-size:11.5px">${tr('apiVersion and kind are auto-filled by the gateway on concise routes; nested objects, arrays, and maps are fully editable here or in JSON mode.', '简洁路径下 apiVersion 与 kind 由网关自动补全；支持多级嵌套对象、数组与键值 Map 表单编辑，亦可随时切至 JSON 视图。')}</div>` : '');
 
   let html = hint;
   if (primaryRows.length) {
@@ -3549,7 +3860,9 @@ function renderTryBodyForm(ep, schema) {
     html += `<div class="muted" style="font-size:12px">${tr('Expand optional fields below or click "Load Current" to populate values.', '展开下方可选字段或点击「加载当前值」回填。')}</div>`;
   }
   if (optionalRows.length) {
-    html += `<details class="form-more" ${primaryRows.length === 0 ? 'open' : ''}>
+    const moreKey = '__more__' + ep.id;
+    const moreOpen = primaryRows.length === 0 || state.openFormGroups.has(moreKey);
+    html += `<details class="form-more" data-fg-key="${esc(moreKey)}" ${moreOpen ? 'open' : ''} ontoggle="onFormGroupToggle(this)">
       <summary>${tr(`More optional fields (${optionalRows.length})`, `展开更多可选字段 (${optionalRows.length})`)}</summary>
       <div class="body-form-grid">${optionalRows.join('')}</div>
     </details>`;
@@ -3557,38 +3870,65 @@ function renderTryBodyForm(ep, schema) {
   host.innerHTML = html;
 }
 
+function parseTypedScalar(raw, typ, hasPattern) {
+  const trimmed = raw.trim();
+  if (typ === 'boolean') return trimmed === 'true';
+  if (typ === 'integer') {
+    const n = parseInt(trimmed, 10);
+    return Number.isNaN(n) ? undefined : n;
+  }
+  if (typ === 'number') {
+    const n = parseFloat(trimmed);
+    return Number.isNaN(n) ? undefined : n;
+  }
+  if (typ === 'int-or-string') {
+    if (!hasPattern && /^-?\d+$/.test(trimmed)) return parseInt(trimmed, 10);
+    return raw;
+  }
+  if (typ === 'json') {
+    try { return JSON.parse(trimmed); } catch { return undefined; }
+  }
+  return raw;
+}
+
 function syncFormToBody() {
   const el = document.getElementById('ep-try-body');
   const form = document.getElementById('ep-body-form');
   if (!el || !form) return;
   const obj = parseBodyObjectSafe();
+
   form.querySelectorAll('.bf-in').forEach(inp => {
-    const path = inp.getAttribute('data-bf-path').split('.');
+    const path = JSON.parse(inp.getAttribute('data-bf-path'));
     const typ = inp.getAttribute('data-bf-type');
+    const hasPattern = inp.getAttribute('data-bf-pattern') === '1';
     const raw = inp.value;
     const trimmed = raw.trim();
+    const isArrayElem = typeof path[path.length - 1] === 'number';
     if (trimmed === '') {
-      deleteNestedValue(obj, path);
+      if (isArrayElem) setNestedValue(obj, path, '');
+      else deleteNestedValue(obj, path);
       return;
     }
-    if (typ === 'boolean') {
-      setNestedValue(obj, path, trimmed === 'true');
-    } else if (typ === 'integer') {
-      const n = parseInt(trimmed, 10);
-      if (!Number.isNaN(n)) setNestedValue(obj, path, n);
-    } else if (typ === 'number') {
-      const n = parseFloat(trimmed);
-      if (!Number.isNaN(n)) setNestedValue(obj, path, n);
-    } else if (typ === 'object' || typ === 'array') {
-      try {
-        setNestedValue(obj, path, JSON.parse(trimmed));
-      } catch {
-        // Keep previous valid value while user is typing intermediate JSON.
-      }
-    } else {
-      setNestedValue(obj, path, raw);
-    }
+    const parsed = parseTypedScalar(raw, typ, hasPattern);
+    if (parsed !== undefined) setNestedValue(obj, path, parsed);
   });
+
+  form.querySelectorAll('.bf-map').forEach(mapEl => {
+    const path = JSON.parse(mapEl.getAttribute('data-bf-map-path'));
+    const vType = mapEl.getAttribute('data-bf-map-vtype') || 'string';
+    const nextMap = {};
+    mapEl.querySelectorAll('.bf-kv-row').forEach(row => {
+      const k = (row.querySelector('.bf-kv-k') || {}).value || '';
+      const v = (row.querySelector('.bf-kv-v') || {}).value || '';
+      if (k.trim() !== '') {
+        const pv = parseTypedScalar(v, vType, false);
+        nextMap[k.trim()] = pv !== undefined ? pv : v;
+      }
+    });
+    if (Object.keys(nextMap).length === 0) deleteNestedValue(obj, path);
+    else setNestedValue(obj, path, nextMap);
+  });
+
   el.value = JSON.stringify(obj, null, 2);
   validateTryBody();
   captureDraft();

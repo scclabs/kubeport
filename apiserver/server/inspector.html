@@ -868,6 +868,50 @@
     accent-color: var(--accent);
     cursor: pointer;
   }
+  .body-form-wrap {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+  }
+  .body-form-grid {
+    display: grid;
+    grid-template-columns: minmax(170px, 230px) minmax(0, 1fr);
+    gap: 10px 14px;
+    align-items: start;
+  }
+  @media (max-width: 720px) {
+    .body-form-grid { grid-template-columns: 1fr; }
+  }
+  .body-form-grid input,
+  .body-form-grid select,
+  .body-form-grid textarea {
+    width: 100%;
+    font-size: 12px;
+  }
+  .body-form-grid textarea {
+    font-family: var(--font-mono);
+    min-height: 46px;
+  }
+  .form-more {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+  .form-more summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--muted);
+    user-select: none;
+    margin-bottom: 8px;
+  }
+  .form-more summary:hover { color: var(--fg); }
+  .ct-select {
+    width: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 6px;
+  }
   .chip {
     border: 1px solid var(--border);
     background: var(--bg);
@@ -1569,6 +1613,7 @@ const state = {
   collapsedTags: new Set(),
   selectedEpId: null,
   detailTab: 'try',
+  bodyMode: 'form',
   respTab: 'body',
   epResponses: new Map(),
   apiDrafts: new Map(),
@@ -2886,9 +2931,15 @@ function renderDetailSubtab() {
     }).join('') : `<div class="muted">${tr('This endpoint takes no path, query, or header parameters.', '此接口无需路径、查询或请求头参数。')}</div>`;
 
     const hasBody = !!ep.requestBody || ['POST', 'PUT', 'PATCH'].includes(ep.method);
-    const jsonMedia = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'];
-    const defaultBody = jsonMedia ? JSON.stringify(exampleForEndpoint(ep, jsonMedia), null, 2) : '';
+    const mediaTypes = getRequestMediaTypes(ep);
+    const ct = activeContentType(ep);
+    const activeMedia = getRequestMedia(ep, ct);
+    const bodySchema = activeMedia && activeMedia.schema ? derefSchema(activeMedia.schema) : null;
+    const formSupported = supportsBodyForm(ct, bodySchema);
+    const effMode = (formSupported && state.bodyMode === 'form') ? 'form' : 'json';
+    const defaultBody = defaultBodyForEndpoint(ep, ct, activeMedia);
     const bodyValue = draftBody(ep, defaultBody);
+    const canLoadCurrent = (ep.method === 'PATCH' || ep.method === 'PUT') && ep.path.endsWith('/{name}');
     const lastResp = state.epResponses.get(ep.id);
 
     host.innerHTML = `
@@ -2906,18 +2957,29 @@ function renderDetailSubtab() {
       </div>
       ${hasBody ? `
       <div class="mb-16">
-        <div class="row between mb-8">
-          <div class="row" style="gap:8px">
-            <span class="card-title" style="margin:0">${tr('Request Body (JSON)', '请求体 (JSON)')} ${ep.requestBody && ep.requestBody.required ? '<span style="color:var(--err)">*</span>' : `<span class="muted">(${tr('optional', '可选')})</span>`}</span>
+        <div class="row between mb-8" style="gap:8px;flex-wrap:wrap">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="card-title" style="margin:0">${tr('Request Body', '请求体')} ${ep.requestBody && ep.requestBody.required ? '<span style="color:var(--err)">*</span>' : `<span class="muted">(${tr('optional', '可选')})</span>`}</span>
+            ${formSupported ? `
+            <div class="segmented" style="width:auto">
+              <button type="button" id="body-mode-form" class="${effMode === 'form' ? 'active' : ''}" onclick="setBodyMode('form')">${tr('Form', '表单')}</button>
+              <button type="button" id="body-mode-json" class="${effMode === 'json' ? 'active' : ''}" onclick="setBodyMode('json')">JSON</button>
+            </div>` : ''}
+            ${mediaTypes.length > 1 ? `
+            <select id="ep-content-type" class="ct-select" onchange="onContentTypeChange(this.value)" title="Content-Type">
+              ${mediaTypes.map(m => `<option value="${esc(m)}" ${m === ct ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+            </select>` : `<span class="pill" style="font-family:var(--font-mono)">${esc(ct)}</span>`}
             <span class="pill" id="ep-body-valid">empty</span>
           </div>
-          <div class="row" style="gap:5px">
+          <div class="row" style="gap:5px;flex-wrap:wrap">
+            ${canLoadCurrent ? `<button type="button" class="xs" onclick="loadCurrentResourceIntoBody()" title="${tr('Fetch current object from cluster into the editor', '从集群读取当前资源并回填编辑器')}">${tr('Load Current', '加载当前值')}</button>` : ''}
             <button type="button" class="xs" onclick="fillBodyExample()">${tr('Fill Example', '填充示例')}</button>
             <button type="button" class="xs" onclick="formatTryBody()">${tr('Format', '格式化')}</button>
-            <button type="button" class="xs" onclick="document.getElementById('ep-try-body').value='';validateTryBody()">${tr('Clear', '清空')}</button>
+            <button type="button" class="xs" onclick="clearTryBody()">${tr('Clear', '清空')}</button>
           </div>
         </div>
-        <textarea id="ep-try-body" rows="8" style="width:100%" placeholder="{}" oninput="validateTryBody()" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')executeTry()">${esc(bodyValue)}</textarea>
+        ${formSupported ? `<div id="ep-body-form" class="body-form-wrap" style="display:${effMode === 'form' ? '' : 'none'}"></div>` : ''}
+        <textarea id="ep-try-body" rows="8" style="width:100%;display:${effMode === 'json' ? '' : 'none'}" placeholder="${ct === 'application/json-patch+json' ? '[{"op":"replace","path":"/spec/...","value":"..."}]' : '{}'}" oninput="validateTryBody()" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')executeTry()">${esc(bodyValue)}</textarea>
       </div>` : ''}
 
       <div id="ep-resp-wrap">
@@ -2926,12 +2988,16 @@ function renderDetailSubtab() {
     `;
     seedNamespaceFromEndpoint(ep);
     updateResolvedPreview();
-    if (hasBody) validateTryBody();
+    if (hasBody) {
+      if (formSupported && effMode === 'form') renderTryBodyForm(ep, bodySchema);
+      validateTryBody();
+    }
     return;
   }
 
   if (state.detailTab === 'schema') {
-    const reqSchema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
+    const activeMedia = getRequestMedia(ep, activeContentType(ep));
+    const reqSchema = activeMedia && activeMedia.schema;
     let out = '';
     if (reqSchema) {
       out += `<div class="mb-16">
@@ -3248,14 +3314,348 @@ function exampleForEndpoint(ep, mediaObj) {
   return ex;
 }
 
+function getRequestMediaTypes(ep) {
+  const content = ep && ep.requestBody && ep.requestBody.content;
+  if (!content) return ['application/json'];
+  const keys = Object.keys(content);
+  return keys.length ? keys : ['application/json'];
+}
+
+function activeContentType(ep) {
+  const types = getRequestMediaTypes(ep);
+  const d = ep ? state.apiDrafts.get(ep.id) : null;
+  if (d && d.contentType && types.includes(d.contentType)) return d.contentType;
+  if (types.includes('application/json')) return 'application/json';
+  if (types.includes('application/merge-patch+json')) return 'application/merge-patch+json';
+  return types[0];
+}
+
+function getRequestMedia(ep, ct) {
+  const content = ep && ep.requestBody && ep.requestBody.content;
+  if (!content) return null;
+  return content[ct] || content['application/json'] || Object.values(content)[0] || null;
+}
+
+function derefSchema(schema, depth = 0) {
+  if (!schema || depth > 8) return schema;
+  if (schema.$ref && typeof schema.$ref === 'string' && schema.$ref.startsWith('#/components/schemas/')) {
+    const name = schema.$ref.slice('#/components/schemas/'.length);
+    const schemas = (state.openapi && state.openapi.components && state.openapi.components.schemas) || {};
+    if (schemas[name]) return derefSchema(schemas[name], depth + 1);
+  }
+  return schema;
+}
+
+function supportsBodyForm(ct, schema) {
+  if (!schema || ct === 'application/json-patch+json' || ct === 'application/apply-patch+yaml') return false;
+  const resolved = derefSchema(schema);
+  return !!(resolved && resolved.properties && Object.keys(resolved.properties).length > 0);
+}
+
+function defaultBodyForEndpoint(ep, ct, media) {
+  if (ct === 'application/json-patch+json') {
+    return JSON.stringify([{ op: 'replace', path: '/spec/desiredState', value: 'Stopped' }], null, 2);
+  }
+  if (ep.method === 'PATCH') return '{}';
+  if (media) return JSON.stringify(exampleForEndpoint(ep, media), null, 2);
+  return '';
+}
+
+function onContentTypeChange(ct) {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const d = draftFor(ep.id);
+  d.contentType = ct;
+  if (ct === 'application/json-patch+json') {
+    const el = document.getElementById('ep-try-body');
+    if (el && (!el.value.trim() || el.value.trim() === '{}')) {
+      d.body = defaultBodyForEndpoint(ep, ct, null);
+    }
+  }
+  renderDetailSubtab();
+}
+
+function setBodyMode(mode) {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const el = document.getElementById('ep-try-body');
+  if (mode === 'form' && el && el.value.trim()) {
+    try {
+      const parsed = JSON.parse(el.value);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        showToast(tr('Body must be a JSON object to edit in Form mode', '请求体必须是 JSON 对象才能切换到表单模式'), 'warn');
+        return;
+      }
+    } catch {
+      showToast(tr('Fix JSON syntax before switching to Form mode', '请先修正 JSON 语法再切换到表单模式'), 'warn');
+      return;
+    }
+  }
+  state.bodyMode = mode;
+  const formEl = document.getElementById('ep-body-form');
+  const btnForm = document.getElementById('body-mode-form');
+  const btnJson = document.getElementById('body-mode-json');
+  if (btnForm) btnForm.classList.toggle('active', mode === 'form');
+  if (btnJson) btnJson.classList.toggle('active', mode === 'json');
+  if (formEl) formEl.style.display = mode === 'form' ? '' : 'none';
+  if (el) el.style.display = mode === 'json' ? '' : 'none';
+  if (mode === 'form') {
+    const media = getRequestMedia(ep, activeContentType(ep));
+    if (media && media.schema) renderTryBodyForm(ep, derefSchema(media.schema));
+  }
+}
+
+function parseBodyObjectSafe() {
+  const el = document.getElementById('ep-try-body');
+  if (!el || !el.value.trim()) return {};
+  try {
+    const v = JSON.parse(el.value);
+    return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function getNestedValue(obj, path) {
+  let cur = obj;
+  for (const seg of path) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function setNestedValue(obj, path, val) {
+  let cur = obj;
+  for (let i = 0; i < path.length - 1; i++) {
+    const seg = path[i];
+    if (!cur[seg] || typeof cur[seg] !== 'object' || Array.isArray(cur[seg])) cur[seg] = {};
+    cur = cur[seg];
+  }
+  cur[path[path.length - 1]] = val;
+}
+
+function deleteNestedValue(obj, path) {
+  if (!obj || typeof obj !== 'object') return;
+  if (path.length === 1) {
+    delete obj[path[0]];
+    return;
+  }
+  const head = path[0];
+  if (obj[head] && typeof obj[head] === 'object') {
+    deleteNestedValue(obj[head], path.slice(1));
+    if (!Array.isArray(obj[head]) && Object.keys(obj[head]).length === 0) {
+      delete obj[head];
+    }
+  }
+}
+
+function renderFormFieldRow(label, pathStr, propSchema, curVal, isReq) {
+  const s = derefSchema(propSchema) || {};
+  const typ = Array.isArray(s.type) ? s.type[0] : (s.type || (s.properties ? 'object' : (s.items ? 'array' : 'string')));
+  const desc = s.description || '';
+  const dataAttrs = `class="bf-in" data-bf-path="${esc(pathStr)}" data-bf-type="${esc(typ)}" oninput="syncFormToBody()" onchange="syncFormToBody()"`;
+
+  let ctrl = '';
+  if (Array.isArray(s.enum) && s.enum.length) {
+    const opts = [`<option value="">${tr('(unset)', '（不设置）')}</option>`].concat(
+      s.enum.map(v => `<option value="${esc(String(v))}" ${curVal === v ? 'selected' : ''}>${esc(String(v))}</option>`)
+    );
+    ctrl = `<select ${dataAttrs}>${opts.join('')}</select>`;
+  } else if (typ === 'boolean') {
+    ctrl = `<select ${dataAttrs}>
+      <option value="" ${curVal === undefined ? 'selected' : ''}>${tr('(unset)', '（不设置）')}</option>
+      <option value="true" ${curVal === true ? 'selected' : ''}>true</option>
+      <option value="false" ${curVal === false ? 'selected' : ''}>false</option>
+    </select>`;
+  } else if (typ === 'integer' || typ === 'number') {
+    const v = curVal !== undefined && curVal !== null ? String(curVal) : '';
+    ctrl = `<input type="number" ${typ === 'number' ? 'step="any"' : 'step="1"'} ${dataAttrs} value="${esc(v)}" placeholder="${esc(s.default !== undefined ? String(s.default) : typ)}" />`;
+  } else if (typ === 'object' || typ === 'array') {
+    const v = curVal !== undefined ? JSON.stringify(curVal, null, 2) : '';
+    const ph = typ === 'array' ? '[...]' : '{...}';
+    ctrl = `<textarea rows="2" ${dataAttrs} placeholder="${ph}">${esc(v)}</textarea>`;
+  } else {
+    const v = curVal !== undefined && curVal !== null ? String(curVal) : '';
+    const ph = s.example !== undefined ? String(s.example) : (s.default !== undefined ? String(s.default) : '');
+    ctrl = `<input type="text" ${dataAttrs} value="${esc(v)}" placeholder="${esc(ph)}" />`;
+  }
+
+  return `<div>
+    <div class="row" style="gap:5px">
+      <code class="inline">${esc(label)}</code>
+      <span class="scope-mini">${esc(typ)}</span>
+      ${isReq ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+    </div>
+    ${desc ? `<div class="muted" style="font-size:11px;margin-top:2px;line-height:1.35">${esc(desc)}</div>` : ''}
+  </div><div>${ctrl}</div>`;
+}
+
+function renderTryBodyForm(ep, schema) {
+  const host = document.getElementById('ep-body-form');
+  if (!host || !schema || !schema.properties) return;
+  const obj = parseBodyObjectSafe();
+  const isPatch = ep.method === 'PATCH';
+  const props = schema.properties;
+  const isK8sCR = !!(props.metadata && props.spec);
+
+  const primaryRows = [];
+  const optionalRows = [];
+
+  if (isK8sCR) {
+    const metaSchema = derefSchema(props.metadata) || {};
+    const metaProps = metaSchema.properties || {};
+    if (!isPatch && !ep.path.endsWith('/{name}')) {
+      primaryRows.push(renderFormFieldRow('metadata.name', 'metadata.name', metaProps.name || { type: 'string', description: 'Object name' }, getNestedValue(obj, ['metadata', 'name']), true));
+    }
+    if (metaProps.labels) {
+      optionalRows.push(renderFormFieldRow('metadata.labels', 'metadata.labels', metaProps.labels, getNestedValue(obj, ['metadata', 'labels']), false));
+    }
+    if (metaProps.annotations) {
+      optionalRows.push(renderFormFieldRow('metadata.annotations', 'metadata.annotations', metaProps.annotations, getNestedValue(obj, ['metadata', 'annotations']), false));
+    }
+
+    const specSchema = derefSchema(props.spec) || {};
+    const specProps = specSchema.properties || {};
+    const specReq = new Set(specSchema.required || []);
+    for (const [k, v] of Object.entries(specProps)) {
+      if (v && v.readOnly) continue;
+      const val = getNestedValue(obj, ['spec', k]);
+      const req = !isPatch && specReq.has(k);
+      const row = renderFormFieldRow('spec.' + k, 'spec.' + k, v, val, req);
+      if (req || val !== undefined) primaryRows.push(row);
+      else optionalRows.push(row);
+    }
+  } else {
+    const reqSet = new Set(schema.required || []);
+    for (const [k, v] of Object.entries(props)) {
+      if (v && v.readOnly) continue;
+      const val = obj[k];
+      const req = !isPatch && reqSet.has(k);
+      const row = renderFormFieldRow(k, k, v, val, req);
+      if (req || val !== undefined || Object.keys(props).length <= 6) primaryRows.push(row);
+      else optionalRows.push(row);
+    }
+  }
+
+  const hint = isPatch
+    ? `<div class="muted mb-8" style="font-size:11.5px">${tr('PATCH form only includes fields you fill in (empty fields are omitted so existing values stay untouched).', 'PATCH 表单仅序列化已填写的字段（留空字段不会发送，避免覆盖现有值）。')}</div>`
+    : (isK8sCR ? `<div class="muted mb-8" style="font-size:11.5px">${tr('apiVersion and kind are auto-filled by the gateway on concise routes; switch to JSON anytime for full control.', '简洁路径下 apiVersion 与 kind 由网关自动补全；可随时切至 JSON 视图编辑完整对象。')}</div>` : '');
+
+  let html = hint;
+  if (primaryRows.length) {
+    html += `<div class="body-form-grid">${primaryRows.join('')}</div>`;
+  } else {
+    html += `<div class="muted" style="font-size:12px">${tr('Expand optional fields below or click "Load Current" to populate values.', '展开下方可选字段或点击「加载当前值」回填。')}</div>`;
+  }
+  if (optionalRows.length) {
+    html += `<details class="form-more" ${primaryRows.length === 0 ? 'open' : ''}>
+      <summary>${tr(`More optional fields (${optionalRows.length})`, `展开更多可选字段 (${optionalRows.length})`)}</summary>
+      <div class="body-form-grid">${optionalRows.join('')}</div>
+    </details>`;
+  }
+  host.innerHTML = html;
+}
+
+function syncFormToBody() {
+  const el = document.getElementById('ep-try-body');
+  const form = document.getElementById('ep-body-form');
+  if (!el || !form) return;
+  const obj = parseBodyObjectSafe();
+  form.querySelectorAll('.bf-in').forEach(inp => {
+    const path = inp.getAttribute('data-bf-path').split('.');
+    const typ = inp.getAttribute('data-bf-type');
+    const raw = inp.value;
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      deleteNestedValue(obj, path);
+      return;
+    }
+    if (typ === 'boolean') {
+      setNestedValue(obj, path, trimmed === 'true');
+    } else if (typ === 'integer') {
+      const n = parseInt(trimmed, 10);
+      if (!Number.isNaN(n)) setNestedValue(obj, path, n);
+    } else if (typ === 'number') {
+      const n = parseFloat(trimmed);
+      if (!Number.isNaN(n)) setNestedValue(obj, path, n);
+    } else if (typ === 'object' || typ === 'array') {
+      try {
+        setNestedValue(obj, path, JSON.parse(trimmed));
+      } catch {
+        // Keep previous valid value while user is typing intermediate JSON.
+      }
+    } else {
+      setNestedValue(obj, path, raw);
+    }
+  });
+  el.value = JSON.stringify(obj, null, 2);
+  validateTryBody();
+  captureDraft();
+}
+
+async function loadCurrentResourceIntoBody() {
+  const ep = state.epById.get(state.selectedEpId);
+  const el = document.getElementById('ep-try-body');
+  if (!ep || !el) return;
+  const { url } = buildResolvedRequest();
+  const basePath = url.split('?')[0];
+  if (basePath.includes('{')) {
+    showToast(tr('Fill path parameters (namespace / name) first', '请先填写路径参数（namespace / name）'), 'warn');
+    return;
+  }
+  const res = await api(basePath);
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    showToast(tr(`Failed to load current resource (HTTP ${res.status})`, `加载当前资源失败 (HTTP ${res.status})`), 'warn');
+    return;
+  }
+  const clone = JSON.parse(JSON.stringify(res.data));
+  delete clone.status;
+  if (clone.metadata) {
+    delete clone.metadata.uid;
+    delete clone.metadata.creationTimestamp;
+    delete clone.metadata.generation;
+    delete clone.metadata.managedFields;
+    if (ep.method === 'PATCH') delete clone.metadata.resourceVersion;
+  }
+  el.value = JSON.stringify(clone, null, 2);
+  validateTryBody();
+  captureDraft();
+  if (state.bodyMode === 'form') {
+    const media = getRequestMedia(ep, activeContentType(ep));
+    if (media && media.schema) renderTryBodyForm(ep, derefSchema(media.schema));
+  }
+  showToast(tr('Loaded current resource from cluster', '已从集群加载当前资源'), 'ok');
+}
+
+function clearTryBody() {
+  const ep = state.epById.get(state.selectedEpId);
+  const el = document.getElementById('ep-try-body');
+  if (!el) return;
+  el.value = '';
+  validateTryBody();
+  captureDraft();
+  if (ep && state.bodyMode === 'form') {
+    const media = getRequestMedia(ep, activeContentType(ep));
+    if (media && media.schema) renderTryBodyForm(ep, derefSchema(media.schema));
+  }
+}
+
 function fillBodyExample() {
   const ep = state.epById.get(state.selectedEpId);
   const el = document.getElementById('ep-try-body');
   if (!ep || !el) return;
-  const jsonMedia = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'];
-  if (jsonMedia) {
-    el.value = JSON.stringify(exampleForEndpoint(ep, jsonMedia), null, 2);
-    validateTryBody();
+  const ct = activeContentType(ep);
+  const media = getRequestMedia(ep, ct);
+  if (ct === 'application/json-patch+json') {
+    el.value = defaultBodyForEndpoint(ep, ct, null);
+  } else if (media) {
+    el.value = JSON.stringify(exampleForEndpoint(ep, media), null, 2);
+  }
+  validateTryBody();
+  captureDraft();
+  if (state.bodyMode === 'form' && media && media.schema && supportsBodyForm(ct, derefSchema(media.schema))) {
+    renderTryBodyForm(ep, derefSchema(media.schema));
   }
 }
 
@@ -3314,6 +3714,9 @@ function buildResolvedRequest() {
   const url = qStr ? `${urlPath}?${qStr}` : urlPath;
   const bodyEl = document.getElementById('ep-try-body');
   const body = bodyEl ? bodyEl.value.trim() : '';
+  if (body && !headers['Content-Type'] && !['GET', 'HEAD'].includes(ep.method)) {
+    headers['Content-Type'] = activeContentType(ep);
+  }
   return { url, headers, body };
 }
 

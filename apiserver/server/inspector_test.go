@@ -140,7 +140,8 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "renderCapabilities") || !strings.Contains(body, "apiDrafts") {
 			t.Fatalf("GET %s missing capability badges or request draft persistence", p)
 		}
-		// Plan A category pills, installed-only toggle, and OS theme/language auto-switching.
+		// Plan A category pills, installed-only toggle, OS theme/language auto-switching,
+		// and Form/JSON dual-mode request body editor with Content-Type selection.
 		for _, want := range []string{
 			`id="cat-chips"`,
 			`id="installed-only-toggle"`,
@@ -148,6 +149,10 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 			"languagechange",
 			"detectSystemTheme",
 			"detectSystemLang",
+			"renderTryBodyForm",
+			"syncFormToBody",
+			"loadCurrentResourceIntoBody",
+			"onContentTypeChange",
 		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("GET %s missing %s", p, want)

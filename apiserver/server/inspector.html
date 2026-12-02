@@ -1663,6 +1663,7 @@ const state = {
   respTab: 'body',
   epResponses: new Map(),
   apiDrafts: new Map(),
+  lastNameByTag: new Map(),
   schemaExpanded: new Set(),
   schemaCollapsed: new Set(),
   tryAbort: null,
@@ -2690,13 +2691,28 @@ function isPublicEndpoint(path) {
     || path.endsWith('/version') || path.endsWith('/openapi.json');
 }
 
+function exampleNameForTag(tag) {
+  if (tag && state.lastNameByTag.has(tag)) return state.lastNameByTag.get(tag);
+  for (const ep of state.endpoints) {
+    if (ep.tag !== tag || ep.method !== 'POST') continue;
+    const content = ep.requestBody && ep.requestBody.content;
+    const media = content && (content['application/json'] || Object.values(content)[0]);
+    const ex = media && media.example;
+    if (ex && typeof ex === 'object') {
+      const n = (ex.metadata && ex.metadata.name) || ex.name;
+      if (typeof n === 'string' && n.trim()) return n.trim();
+    }
+  }
+  return 'example-' + String(tag || 'resource').toLowerCase();
+}
+
 function defaultParamValue(p, tag) {
   const nonSys = state.workspaces.filter(w => w.category !== 'system');
   if (p.name === 'namespace' || p.name === 'workspace') {
     return store.ws || (nonSys[0] && nonSys[0].name) || (state.workspaces[0] && state.workspaces[0].name) || 'default';
   }
   if (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') return store.ws || '';
-  if (p.name === 'name') return 'demo-' + tag.toLowerCase();
+  if (p.name === 'name') return exampleNameForTag(tag);
   return '';
 }
 
@@ -4166,6 +4182,12 @@ async function executeTry() {
     try { data = JSON.parse(text); } catch {}
     const res = { status: r.status, statusText: r.statusText, ok: r.ok, data, raw: text, ms, headers: r.headers };
     state.epResponses.set(ep.id, res);
+    if (r.ok && ep.method === 'POST' && data && typeof data === 'object') {
+      const createdName = (data.metadata && data.metadata.name) || data.name;
+      if (typeof createdName === 'string' && createdName.trim()) {
+        state.lastNameByTag.set(ep.tag, createdName.trim());
+      }
+    }
     recordRequestHistory(ep, url, r.status, ms);
     wrap.innerHTML = renderTryResponseHTML(res);
   } catch (err) {

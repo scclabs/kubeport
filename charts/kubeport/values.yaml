@@ -137,9 +137,11 @@ api:
     qps: 0
     burst: 0
     maxStreams: 0
-  # 上游委派 Bearer JWT（JWKS）校验配置。
+  # 上游委派 Bearer JWT（JWKS）校验配置。JWT 必须携带非空 namespaces 声明；
+  # namespaces ["*"]（集群管理员）默认拒绝，仅在 trustedJwtAllowAdmin=true 时放行。
   trustedJwksUrl: ""
   trustedJwtIssuer: ""
+  trustedJwtAllowAdmin: false
   allowAnonymous: false
   externalURL: ""
   # 可选：数据面 Ed25519 PKCS#8 PEM 私钥 Secret，用于 /v1/sts/token 签发。

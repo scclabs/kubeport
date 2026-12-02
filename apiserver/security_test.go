@@ -29,7 +29,7 @@ import (
 func TestPrimitiveSurfacesAreAbsent(t *testing.T) {
 	k8sSrv := newFakeLocalAPIServer(t)
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "admin"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "alice", KeyID: "admin", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
 		{Principal: identity.Principal{User: "bob", KeyID: "tenant", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })

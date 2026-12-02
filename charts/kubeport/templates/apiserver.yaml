@@ -194,6 +194,9 @@ spec:
             {{- if .Values.api.trustedJwtIssuer }}
             - --trusted-jwt-issuer={{ .Values.api.trustedJwtIssuer }}
             {{- end }}
+            {{- if .Values.api.trustedJwtAllowAdmin }}
+            - --trusted-jwt-allow-admin=true
+            {{- end }}
             {{- if and (not .Values.api.keysSecret) (not .Values.api.trustedJwksUrl) }}
             - --allow-anonymous={{ .Values.api.allowAnonymous }}
             {{- end }}

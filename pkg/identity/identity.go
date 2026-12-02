@@ -40,13 +40,11 @@ type Principal struct {
 	// KeyID is an optional key tenant/group tag qualified onto User in
 	// QualifiedUser() when User does not already carry "@".
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
-	// Namespaces constrains which Kubernetes namespaces the caller may access.
-	// When omitted (nil) and Workspaces is also omitted, access is cluster-wide.
-	// Include "*" for explicit wildcard access, or "team-*" for a name prefix.
-	// An explicit non-nil empty list denies all namespaced access (fail-closed).
+	// Namespaces lists the Kubernetes namespaces the caller may access. It is
+	// required: ["*"] (alone) makes the caller a cluster admin, any other list
+	// scopes it to those namespaces ("team-*" matches a name prefix). A missing
+	// or empty list grants nothing (fail-closed); key files reject it outright.
 	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
-	// Workspaces is a legacy alias merged into AllowedNamespaces().
-	Workspaces []string `json:"workspaces,omitempty" yaml:"workspaces,omitempty"`
 	// ExcludeNamespaces carves namespaces out of an otherwise broader grant and
 	// always wins over Namespaces. Entries are exact names or "prefix-*"
 	// patterns. The same patterns also hide cluster-scoped objects whose name
@@ -110,14 +108,50 @@ func NewStore(keys []Key, anonymous bool) (*Store, error) {
 }
 
 func normalizeKeys(keys []Key) error {
+	seen := make(map[string]string, len(keys))
 	for i := range keys {
+		user := strings.TrimSpace(keys[i].User)
+		if user == "" {
+			return fmt.Errorf("identity: key #%d must set user", i+1)
+		}
 		h := strings.ToLower(strings.TrimSpace(keys[i].Hash))
 		if len(h) != 64 || strings.Trim(h, "0123456789abcdef") != "" {
-			return errors.New("identity: key for " + keys[i].User + " must carry a 64-character SHA-256 hash")
+			return errors.New("identity: key for " + user + " must carry a 64-character SHA-256 hash")
 		}
-		keys[i].Hash = h
+		if prev, dup := seen[h]; dup {
+			return errors.New("identity: keys for " + prev + " and " + user + " share the same hash")
+		}
+		seen[h] = user
+		ns, err := NormalizeNamespaces(keys[i].Namespaces)
+		if err != nil {
+			return errors.New("identity: key for " + user + ": " + err.Error())
+		}
+		keys[i].User, keys[i].Hash, keys[i].Namespaces = user, h, ns
 	}
 	return nil
+}
+
+// NormalizeNamespaces validates a credential's namespace grant and returns it
+// trimmed and deduplicated. The grant must be non-empty; "*" (cluster admin)
+// must stand alone so an admin key is always spelled out explicitly.
+func NormalizeNamespaces(list []string) ([]string, error) {
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, errors.New("namespaces must not contain empty entries")
+		}
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	switch {
+	case len(out) == 0:
+		return nil, errors.New(`namespaces is required (use ["*"] for a cluster-admin key)`)
+	case len(out) > 1 && slices.Contains(out, "*"):
+		return nil, errors.New(`namespaces "*" grants every namespace and must not be combined with other entries`)
+	}
+	return out, nil
 }
 
 type keyFile struct {
@@ -127,7 +161,9 @@ type keyFile struct {
 
 func parseKeyFile(raw []byte) (*keyFile, error) {
 	var doc keyFile
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	// Strict decoding: a misspelled field (namespace:, expireAt:) must fail the
+	// load instead of silently widening or never expiring a key.
+	if err := yaml.UnmarshalStrict(raw, &doc); err != nil {
 		return nil, err
 	}
 	if err := normalizeKeys(doc.Keys); err != nil {
@@ -201,13 +237,13 @@ func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
 // Authenticate resolves a bearer token to a principal.
 func (s *Store) Authenticate(token string) (*Principal, error) {
 	if s == nil {
-		return &Principal{User: "anonymous"}, nil
+		return Anonymous(), nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if token == "" {
 		if s.anonymous {
-			return &Principal{User: "anonymous"}, nil
+			return Anonymous(), nil
 		}
 		return nil, ErrUnauthenticated
 	}
@@ -223,6 +259,12 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 		}
 	}
 	return nil, ErrUnauthenticated
+}
+
+// Anonymous returns the principal used in --allow-anonymous dev mode: a
+// cluster admin, since anonymous mode is only for private networks.
+func Anonymous() *Principal {
+	return &Principal{User: "anonymous", Namespaces: []string{"*"}}
 }
 
 // HashToken returns the hex SHA-256 of a secret, the only form ever stored.
@@ -243,40 +285,12 @@ func (p *Principal) QualifiedUser() string {
 	return user
 }
 
-// AllowedNamespaces returns the deduplicated list of namespace patterns
-// configured on p (merging Namespaces and legacy Workspaces).
-func (p *Principal) AllowedNamespaces() []string {
-	if p == nil {
-		return nil
-	}
-	var out []string
-	seen := map[string]struct{}{}
-	for _, list := range [][]string{p.Namespaces, p.Workspaces} {
-		for _, raw := range list {
-			v := strings.TrimSpace(raw)
-			if v == "" {
-				continue
-			}
-			if _, ok := seen[v]; ok {
-				continue
-			}
-			seen[v] = struct{}{}
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // AllowsNamespace reports whether p is permitted to access namespace ns.
-// Cluster-scoped principals (with nil Namespaces and nil Workspaces) are allowed;
-// restricted principals fail closed unless ns matches a listed name/pattern.
-// ExcludeNamespaces always wins. ns == "*" asks whether p may access every
-// namespace, which any exclusion makes false.
+// Callers fail closed unless ns matches a listed name/pattern; an empty ns is
+// never allowed. ExcludeNamespaces always wins. ns == "*" asks whether p may
+// access every namespace, which any exclusion makes false.
 func (p *Principal) AllowsNamespace(ns string) bool {
-	if ns == "" {
-		return true
-	}
-	if p == nil {
+	if p == nil || ns == "" {
 		return false
 	}
 	if ns == "*" {
@@ -286,18 +300,10 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 	} else if p.ExcludesNamespace(ns) {
 		return false
 	}
-	if p.Namespaces == nil && p.Workspaces == nil {
-		return true
-	}
-	allowed := p.AllowedNamespaces()
-	if len(allowed) == 0 {
-		// Explicit non-nil empty list denies all namespace access (fail closed).
-		return false
-	}
 	if ns == "*" {
-		return slices.Contains(allowed, "*")
+		return slices.Contains(p.Namespaces, "*")
 	}
-	for _, pat := range allowed {
+	for _, pat := range p.Namespaces {
 		if MatchPattern(pat, ns) {
 			return true
 		}
@@ -310,13 +316,7 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 // resources, but callers must hide or reject objects matching the exclusions
 // (see ExcludesNamespace); IsUnrestricted reports the exclusion-free case.
 func (p *Principal) IsClusterAdmin() bool {
-	if p == nil {
-		return false
-	}
-	if p.Namespaces == nil && p.Workspaces == nil {
-		return true
-	}
-	return slices.Contains(p.AllowedNamespaces(), "*")
+	return p != nil && slices.Contains(p.Namespaces, "*")
 }
 
 // IsUnrestricted reports whether p is a cluster admin with no exclusions.

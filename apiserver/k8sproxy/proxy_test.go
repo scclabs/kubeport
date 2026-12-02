@@ -63,7 +63,7 @@ func newProxyHandler(t *testing.T, p *identity.Principal, upstream http.HandlerF
 }
 
 func TestProxyStampsAuditAnnotationAndPassesThrough(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Upstream", "yes")
 		w.WriteHeader(http.StatusCreated)
@@ -106,7 +106,7 @@ func TestProxyStampsAuditAnnotationAndPassesThrough(t *testing.T) {
 }
 
 func TestProxyPreservesExistingCreatorOnUpdate(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -146,7 +146,7 @@ func TestProxyPreservesExistingCreatorOnUpdate(t *testing.T) {
 }
 
 func TestProxyRejectsUnlistedResourcesWithoutUpstreamCall(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	called := false
 	h, _ := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		called = true
@@ -199,7 +199,7 @@ func TestProxyEnforcesNamespaceIsolationAndReadOnly(t *testing.T) {
 }
 
 func TestProxyRejectsBodyPathMismatch(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	h, _ := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -214,7 +214,7 @@ func TestProxyRejectsBodyPathMismatch(t *testing.T) {
 }
 
 func TestProxyServeAggregatedAndJSONPatch(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"kind":"DevBox"}`))
@@ -271,7 +271,7 @@ func TestProxyServeAggregatedAndJSONPatch(t *testing.T) {
 }
 
 func TestProxyAutoFillsGVKAndNormalizesUpstreamStatus(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	var upstreamStatus int
 	var upstreamBody string
 	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
@@ -334,7 +334,7 @@ func TestProxyAutoFillsGVKAndNormalizesUpstreamStatus(t *testing.T) {
 }
 
 func TestProxyStripsManagementFieldsByDefaultWithOptOut(t *testing.T) {
-	admin := &identity.Principal{User: "platform@ops"}
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
 	payload := `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box1","namespace":"team-a","resourceVersion":"7","managedFields":[{"manager":"kubectl"}],"finalizers":["devbox/finalizer"],"ownerReferences":[{"kind":"Workspace","name":"team-a"}],"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{}","kubeport.scclabs.dev/created-by":"alice"}},"spec":{"image":"img"}}`
 	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

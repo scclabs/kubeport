@@ -53,6 +53,7 @@ func main() {
 		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
 		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
 		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		trustedJWTAdmin     = flag.Bool("trusted-jwt-allow-admin", envBoolOr("KP_APISERVER_TRUSTED_JWT_ALLOW_ADMIN", false), "accept delegated JWTs whose namespaces claim is [\"*\"] (cluster admin)")
 		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
 		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
 		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps")
@@ -117,25 +118,26 @@ func main() {
 			Burst:      *callerBurst,
 			MaxStreams: *callerMaxStreams,
 		},
-		ConsoleURL:          *externalURL,
-		AllowAnonymous:      *anon,
-		STSSigningKey:       stsSigningKey,
-		BrandName:           *brandName,
-		CLIBinary:           *cliBinary,
-		TrustedJWKSURL:      *trustedJWKSURL,
-		TrustedJWTIssuer:    *trustedJWTIssuer,
-		EnableImpersonation: *enableImpersonation,
-		DisableK8sProxy:     !*enableK8sProxy,
-		SystemNamespace:     *systemNamespace,
-		DefaultStorageClass: *defaultStorageClass,
-		SharedStorageClass:  *sharedStorageClass,
-		DefaultRegistry:     *defaultRegistry,
-		HarborURL:           *harborURL,
-		HarborUsername:      *harborUsername,
-		HarborPassword:      *harborPassword,
-		HarborInsecure:      *harborInsecure,
-		HarborPublicProject: *harborPublicProject,
-		HarborProjectPrefix: *harborProjectPrefix,
+		ConsoleURL:           *externalURL,
+		AllowAnonymous:       *anon,
+		STSSigningKey:        stsSigningKey,
+		BrandName:            *brandName,
+		CLIBinary:            *cliBinary,
+		TrustedJWKSURL:       *trustedJWKSURL,
+		TrustedJWTIssuer:     *trustedJWTIssuer,
+		TrustedJWTAllowAdmin: *trustedJWTAdmin,
+		EnableImpersonation:  *enableImpersonation,
+		DisableK8sProxy:      !*enableK8sProxy,
+		SystemNamespace:      *systemNamespace,
+		DefaultStorageClass:  *defaultStorageClass,
+		SharedStorageClass:   *sharedStorageClass,
+		DefaultRegistry:      *defaultRegistry,
+		HarborURL:            *harborURL,
+		HarborUsername:       *harborUsername,
+		HarborPassword:       *harborPassword,
+		HarborInsecure:       *harborInsecure,
+		HarborPublicProject:  *harborPublicProject,
+		HarborProjectPrefix:  *harborProjectPrefix,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

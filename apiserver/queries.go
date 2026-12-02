@@ -96,6 +96,33 @@ func (s *Server) countNamespaces(ctx context.Context, p *identity.Principal) int
 	return n
 }
 
+// workspaceSummary returns the read-only spec/status of the Workspace that
+// owns ns, so a namespace-scoped caller can see its own quota, pools, and
+// queues without being granted the cluster-scoped workspaces resource.
+// It returns nil when the workspace operator is absent or nothing owns ns.
+func (s *Server) workspaceSummary(ctx context.Context, ns string) map[string]any {
+	if ns == "" || s.cache == nil || !s.cache.HasKind("workspace.scclabs.dev", "workspaces") {
+		return nil
+	}
+	gvr := s.cache.ResolveGVR("workspace.scclabs.dev", "workspaces", cache.GVRWorkspaces)
+	items, err := s.cache.List(ctx, gvr, "")
+	if err != nil {
+		return nil
+	}
+	ws := compiler.WorkspaceForNamespace(ns, items)
+	if ws == nil {
+		return nil
+	}
+	out := map[string]any{"name": ws.GetName()}
+	if spec, ok := ws.Object["spec"]; ok {
+		out["spec"] = spec
+	}
+	if status, ok := ws.Object["status"]; ok {
+		out["status"] = status
+	}
+	return out
+}
+
 func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string) map[string]int {
 	if ns == "" && !p.IsClusterAdmin() {
 		return nil

@@ -28,8 +28,8 @@ import (
 
 func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "west"}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "alice", KeyID: "all", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "west", Namespaces: []string{"ws-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)

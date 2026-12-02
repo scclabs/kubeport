@@ -181,8 +181,8 @@ func namespacedCollectionNamespace(path, method string) (string, bool) {
 func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config)) *Server {
 	t.Helper()
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "other"}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "alice", KeyID: "all", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "other", Namespaces: []string{"team-a", "ws-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	cfg := Config{
 		ClusterName:        "gpu-bj-1",
@@ -206,7 +206,7 @@ func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config
 
 func TestAPIServerConfigValidation(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "alice", KeyID: "all", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 

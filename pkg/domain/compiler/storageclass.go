@@ -176,14 +176,8 @@ func FilterStorageClassesForNamespace(
 	classes []domainv1.StorageClassView,
 ) []domainv1.StorageClassView {
 	var allowed []string
-	for i := range workspaces {
-		ws := &workspaces[i]
-		statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace")
-		specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace")
-		if statusNS == ns || specNS == ns || ws.GetName() == ns {
-			allowed, _, _ = unstructured.NestedStringSlice(ws.Object, "spec", "storagePools")
-			break
-		}
+	if ws := WorkspaceForNamespace(ns, workspaces); ws != nil {
+		allowed, _, _ = unstructured.NestedStringSlice(ws.Object, "spec", "storagePools")
 	}
 	if len(allowed) == 0 {
 		return classes

@@ -350,3 +350,91 @@ func TestHelmValuesRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestTenantRBACMatchesResourcePolicy keeps the impersonated tenant ClusterRole
+// (charts/kubeport/templates/tenant-rbac.yaml) an exact mirror of
+// contracts.Resources(): tenant-writable namespaced resources get write verbs,
+// AdminWriteOnly and read-only ones get read verbs only, status is readable,
+// and nothing else (no wildcards, no cluster-scoped or unlisted resources).
+// It is the second line of defense when kp-apiserver impersonates a tenant.
+func TestTenantRBACMatchesResourcePolicy(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "tenant-rbac.yaml"))
+	if err != nil {
+		t.Fatalf("read tenant-rbac.yaml: %v", err)
+	}
+	// Keep only the rules: block; template directives sit outside of it.
+	var body []string
+	inRules := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(line, "rules:"):
+			inRules = true
+		case inRules && strings.HasPrefix(strings.TrimSpace(line), "{{"):
+			inRules = false
+		case inRules:
+			body = append(body, line)
+		}
+	}
+	var rules []struct {
+		APIGroups []string `json:"apiGroups"`
+		Resources []string `json:"resources"`
+		Verbs     []string `json:"verbs"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(body, "\n")), &rules); err != nil {
+		t.Fatalf("parse tenant-rbac.yaml rules: %v", err)
+	}
+
+	got := map[string]string{} // group/resource -> sorted verbs
+	for _, r := range rules {
+		verbs := append([]string(nil), r.Verbs...)
+		sort.Strings(verbs)
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				if g == "*" || res == "*" || strings.HasSuffix(res, "/*") {
+					t.Errorf("tenant-rbac.yaml must not use wildcards (group %q resource %q)", g, res)
+				}
+				key := g + "/" + res
+				if _, dup := got[key]; dup {
+					t.Errorf("tenant-rbac.yaml grants %s more than once", key)
+				}
+				got[key] = strings.Join(verbs, ",")
+			}
+		}
+	}
+
+	const (
+		readVerbs  = "get,list,watch"
+		writeVerbs = "create,delete,get,list,patch,update,watch"
+	)
+	want := map[string]string{
+		// Workload :logs/:exec/:diagnose run as the tenant.
+		"/pods":      readVerbs,
+		"/pods/log":  readVerbs,
+		"/events":    readVerbs,
+		"/pods/exec": "create,get",
+	}
+	for _, p := range contracts.Resources() {
+		if !p.Namespaced {
+			continue // cluster-scoped resources are cluster-admin only at the gateway
+		}
+		key := p.Group + "/" + p.Resource
+		if p.Writes && !p.AdminWriteOnly {
+			want[key] = writeVerbs
+		} else {
+			want[key] = readVerbs
+		}
+		want[key+"/status"] = "get"
+	}
+
+	for key, verbs := range want {
+		if got[key] != verbs {
+			t.Errorf("tenant-rbac.yaml %s verbs = %q, want %q (contracts/policy.go)", key, got[key], verbs)
+		}
+	}
+	for key := range got {
+		if _, ok := want[key]; !ok {
+			t.Errorf("tenant-rbac.yaml grants %s, which contracts/policy.go does not expose to tenants", key)
+		}
+	}
+}

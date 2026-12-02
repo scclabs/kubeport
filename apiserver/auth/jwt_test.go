@@ -91,8 +91,8 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	})
 	reqBare := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
 	reqBare.Header.Set("Authorization", "Bearer "+bare)
-	if bp, err := st.Authenticate(reqBare); err != nil || bp.IsClusterAdmin() || bp.AllowsNamespace("team-a") {
-		t.Fatalf("JWT without namespaces must have no access: %+v err=%v", bp, err)
+	if bp, err := st.Authenticate(reqBare); err == nil {
+		t.Fatalf("JWT without namespaces must be rejected, got %+v", bp)
 	}
 
 	// excludeNamespaces is honored on delegated JWTs.
@@ -105,8 +105,20 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	})
 	reqPlat := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
 	reqPlat.Header.Set("Authorization", "Bearer "+platform)
-	if pp, err := st.Authenticate(reqPlat); err != nil || !pp.AllowsNamespace("team-a") || pp.AllowsNamespace("ext-acme") {
-		t.Fatalf("platform JWT exclusions not applied: %+v err=%v", pp, err)
+	// A JWT may not grant cluster admin unless the gateway opts in.
+	if pp, err := st.Authenticate(reqPlat); err == nil {
+		t.Fatalf(`JWT with namespaces ["*"] must be rejected by default, got %+v`, pp)
+	}
+	adminSt, err := New(&Options{
+		TrustedJWKSURL:       jwksSrv.URL,
+		TrustedJWTIssuer:     "https://auth.example.com",
+		TrustedJWTAllowAdmin: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp, err := adminSt.Authenticate(reqPlat); err != nil || !pp.IsClusterAdmin() || !pp.AllowsNamespace("team-a") || pp.AllowsNamespace("ext-acme") {
+		t.Fatalf("opted-in admin JWT: %+v err=%v", pp, err)
 	}
 
 	// Wrong issuer must be rejected.

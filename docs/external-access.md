@@ -106,5 +106,12 @@ spec:
 
 - 公网入口只转发 `/v1/...` 与 `/.well-known/jwks.json`，不要暴露 `/`、`/docs`（或设置 `api.enableConsole=false`）。
 - 内部平台统一经由 `kp-apiserver` 调用，不要持有直连 kube-apiserver 的超管 kubeconfig，否则网关这一层的隔离会被绕过。
-- 可选开启 `api.impersonation.enabled=true`：为受限 Key 叠加 Kubernetes RBAC 二次隔离，需要在每个 `ext-*` 命名空间内把 `kubeport:ns:<ns>` 组绑定到 `kubeport:namespace-member`。
-- 委派 JWT 如果不带 `namespaces`/`workspaces` claim，一律视为**无权限**，不再默认当作超管。超管 JWT 必须显式签发 `namespaces: ["*"]`。
+- 建议开启 `api.impersonation.enabled=true`：为受限 Key 叠加 Kubernetes RBAC 二次隔离，需要在每个 `ext-*` 命名空间内把 `kubeport:ns:<ns>` 组绑定到 `kubeport:namespace-member`：
+
+  ```bash
+  kubectl -n ext-acme create rolebinding kubeport-tenant \
+    --clusterrole=kubeport:namespace-member --group=kubeport:ns:ext-acme
+  ```
+
+- 每个 Key 都必须写 `namespaces`，超管写 `["*"]`。`keys.yaml` 严格解析，拼错字段会让整个文件加载失败（热加载时保留旧 Key）。
+- 委派 JWT 必须带非空 `namespaces` claim，否则 `401`。JWT 默认不能签出 `namespaces: ["*"]`，需显式开启 `api.trustedJwtAllowAdmin`。

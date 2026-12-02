@@ -25,7 +25,7 @@ import (
 func TestExcludeNamespacesWinsOverWildcard(t *testing.T) {
 	p := &Principal{User: "platform", Namespaces: []string{"*"}, ExcludeNamespaces: []string{"ext-*", "kube-system"}}
 	for ns, want := range map[string]bool{
-		"team-a": true, "ext-acme": false, "ext-": false, "kube-system": false, "kube-public": true, "*": false, "": true,
+		"team-a": true, "ext-acme": false, "ext-": false, "kube-system": false, "kube-public": true, "*": false, "": false,
 	} {
 		if got := p.AllowsNamespace(ns); got != want {
 			t.Errorf("AllowsNamespace(%q) = %v, want %v", ns, got, want)
@@ -38,10 +38,10 @@ func TestExcludeNamespacesWinsOverWildcard(t *testing.T) {
 	if !root.IsUnrestricted() || !root.AllowsNamespace("*") || !root.AllowsNamespace("ext-acme") {
 		t.Fatal("root must stay unrestricted")
 	}
-	// nil Namespaces (legacy cluster-wide) also honors exclusions.
-	legacy := &Principal{User: "legacy", ExcludeNamespaces: []string{"ext-*"}}
-	if legacy.AllowsNamespace("ext-a") || !legacy.AllowsNamespace("team") {
-		t.Fatal("legacy cluster-wide key must honor exclusions")
+	// nil Namespaces grants nothing: there is no implicit cluster admin.
+	bare := &Principal{User: "bare"}
+	if bare.AllowsNamespace("team") || bare.IsClusterAdmin() {
+		t.Fatal("a principal without namespaces must have no access")
 	}
 	// Prefix patterns in the allow list.
 	team := &Principal{User: "t", Namespaces: []string{"team-*"}}
@@ -54,8 +54,8 @@ func TestKeyExpiry(t *testing.T) {
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	future := past.Add(48 * time.Hour)
 	s, err := NewStore([]Key{
-		{Principal: Principal{User: "old"}, Hash: HashToken("old"), ExpiresAt: &past},
-		{Principal: Principal{User: "new"}, Hash: HashToken("new"), ExpiresAt: &future},
+		{Principal: Principal{User: "old", Namespaces: []string{"*"}}, Hash: HashToken("old"), ExpiresAt: &past},
+		{Principal: Principal{User: "new", Namespaces: []string{"*"}}, Hash: HashToken("new"), ExpiresAt: &future},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestReloadSwapsKeysAndKeepsOldOnError(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("keys:\n- user: a\n  hash: " + HashToken("ka") + "\n")
+	write("keys:\n- user: a\n  namespaces: [\"*\"]\n  hash: " + HashToken("ka") + "\n")
 	s, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestReloadSwapsKeysAndKeepsOldOnError(t *testing.T) {
 	if changed, err := s.Reload(); changed || err != nil {
 		t.Fatalf("unchanged reload = %v %v", changed, err)
 	}
-	write("keys:\n- user: b\n  hash: " + HashToken("kb") + "\n  excludeNamespaces: [ext-*]\n  rateLimit: {qps: 5, maxStreams: 2}\n")
+	write("keys:\n- user: b\n  namespaces: [\"*\"]\n  hash: " + HashToken("kb") + "\n  excludeNamespaces: [ext-*]\n  rateLimit: {qps: 5, maxStreams: 2}\n")
 	if changed, err := s.Reload(); !changed || err != nil {
 		t.Fatalf("reload = %v %v", changed, err)
 	}

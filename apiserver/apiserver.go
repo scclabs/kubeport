@@ -92,6 +92,9 @@ type Config struct {
 	TrustedJWKSURL string
 	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
 	TrustedJWTIssuer string
+	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"]
+	// (cluster admin). Off by default; admins use static API keys.
+	TrustedJWTAllowAdmin bool
 	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
 	EnableImpersonation bool
 	// DisableK8sProxy disables the whitelisted native Kubernetes resource
@@ -183,10 +186,11 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	}
 
 	keys, err := auth.New(&auth.Options{
-		KeysFile:         cfg.KeysFile,
-		AllowAnonymous:   cfg.AllowAnonymous,
-		TrustedJWKSURL:   cfg.TrustedJWKSURL,
-		TrustedJWTIssuer: cfg.TrustedJWTIssuer,
+		KeysFile:             cfg.KeysFile,
+		AllowAnonymous:       cfg.AllowAnonymous,
+		TrustedJWKSURL:       cfg.TrustedJWKSURL,
+		TrustedJWTIssuer:     cfg.TrustedJWTIssuer,
+		TrustedJWTAllowAdmin: cfg.TrustedJWTAllowAdmin,
 	})
 	if err != nil {
 		return nil, err

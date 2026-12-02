@@ -113,6 +113,13 @@ func newFakeK8sCluster() *fakeK8sCluster {
 			"nodeSelector":  map[string]any{"gpu": "5090"},
 		},
 	})
+	c.seed("workspaces", "", "team-a", map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "team-a"},
+		"spec":       map[string]any{"displayName": "Team A", "resourcePools": []any{"pool-5090"}},
+		"status":     map[string]any{"namespace": "team-a", "phase": "Running"},
+	})
 	c.seed("configmaps", "kubeport-system", "workspace-platform", map[string]any{
 		"apiVersion": "v1",
 		"kind":       "ConfigMap",
@@ -392,7 +399,7 @@ func startGateway(t *testing.T, cluster *fakeK8sCluster, disc discovery.Discover
 
 	keysPath := filepath.Join(t.TempDir(), "keys.yaml")
 	keysYAML := "keys:\n" +
-		"  - user: admin\n    keyID: admin\n    hash: " + identity.HashToken(intAdminSecret) + "\n" +
+		"  - user: admin\n    keyID: admin\n    namespaces: [\"*\"]\n    hash: " + identity.HashToken(intAdminSecret) + "\n" +
 		"  - user: alice\n    keyID: tenant\n    hash: " + identity.HashToken(intTenantSecret) + "\n    namespaces:\n      - team-a\n"
 	if err := os.WriteFile(keysPath, []byte(keysYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -488,6 +495,32 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	code, _ = doJSON(t, gw, http.MethodGet, "/v1/instancetypes/gpu-5090-rdma-1x?raw=true", intTenantSecret, nil, nil)
 	if code != http.StatusForbidden {
 		t.Fatalf("tenant GET instancetype ?raw=true = %d, want 403", code)
+	}
+
+	// 3b. Overview: tenants see their own Workspace but not the cluster-wide
+	// namespace count; cluster admins see both.
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/overview?namespace=team-a", intTenantSecret, nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("tenant GET /v1/overview = %d (%s)", code, body)
+	}
+	var ov map[string]any
+	_ = json.Unmarshal(body, &ov)
+	if _, leaked := ov["namespaces"]; leaked {
+		t.Fatalf("tenant overview leaks the cluster namespace count: %s", body)
+	}
+	ws, _ := ov["workspace"].(map[string]any)
+	if ws == nil || ws["name"] != "team-a" || ws["spec"] == nil {
+		t.Fatalf("tenant overview missing own workspace summary: %s", body)
+	}
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/overview", intTenantSecret, nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"workspace":{`) {
+		t.Fatalf("tenant GET namespace overview = %d (%s)", code, body)
+	}
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/overview", intAdminSecret, nil, nil)
+	ov = nil
+	_ = json.Unmarshal(body, &ov)
+	if code != http.StatusOK || ov["namespaces"] == nil {
+		t.Fatalf("admin overview must report namespaces: %d (%s)", code, body)
 	}
 
 	// 4. Concise zero-translation CRD CRUD on /v1/namespaces/{ns}/devboxes (omitting apiVersion/kind auto-fills GVK).

@@ -166,49 +166,53 @@ tolerations:
     effect: NoSchedule
 
 # ---------------------------------------------------------------------------
-# 生态独立算子 Subcharts（可通过 <name>.enabled=false 按需关闭任意组件）
+# 生态独立算子 Subcharts（可通过 <name>.enabled=true/false 按需开关任意组件）
 # ---------------------------------------------------------------------------
+
+# --- 发布子项目（Helm 默认开启） ---
 
 # 1. 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
 
-# 2. 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
-devbox:
-  enabled: true
-
-# 3. 基于 sshpiper 的多租户 SSH 网关算子
+# 2. 基于 sshpiper 的多租户 SSH 网关算子
 sshgw:
   enabled: true
 
-# 4. 基于 dufs 的按需文件服务算子
-fileserver:
-  enabled: true
-
-# 5. PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
+# 3. PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
 voltrash:
   enabled: true
 
-# 6. 基于无根 BuildKit 的集群内镜像构建算子
-imgbuild:
+# 4. 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
+devbox:
   enabled: true
 
-# 7. 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
-modelhub:
-  enabled: true
-
-# 8. 基于申请配额与 UTC 窗口切片的算力/存储计量算子
-metering:
-  enabled: true
-
-# 9. 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
+# 5. 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
 trainjob:
   enabled: true
 
-# 10. 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
+# 6. 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
 infersvc:
   enabled: true
 
+# --- 实验性子项目（Experimental，Helm 默认关闭） ---
+
+# 7. 基于 dufs 的按需文件服务算子
+fileserver:
+  enabled: false
+
+# 8. 基于无根 BuildKit 的集群内镜像构建算子
+imgbuild:
+  enabled: false
+
+# 9. 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
+modelhub:
+  enabled: false
+
+# 10. 基于申请配额与 UTC 窗口切片的算力/存储计量算子
+metering:
+  enabled: false
+
 # 11. 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
 datadock:
-  enabled: true
+  enabled: false

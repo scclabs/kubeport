@@ -1,57 +1,56 @@
 # `kubeport` 伞状 Helm Chart
 
-`kubeport` 是 KubePort 官方单集群全栈 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC（`templates/tenant-rbac.yaml`）与内嵌 OpenAPI 3.1 Inspector（`/` 与 `/docs`），并默认聚合 11 个独立 Operator Subchart（支持 `<subchart>.enabled` 按需开关）。
+`kubeport` 是 KubePort 官方单集群全栈 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC（`templates/tenant-rbac.yaml`）与内嵌 OpenAPI 3.1 Inspector（`/` 与 `/docs`），并聚合 11 个独立 Operator Subchart（6 个发布子项目默认开启，5 个实验性子项目默认关闭，均支持 `<subchart>.enabled` 按需开关）。
 
 ## 聚合 Subchart 清单
 
 所有 Subchart 均位于 `oci://ghcr.io/scclabs/charts/<组件名>`：
 
-| 组件名称 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
-| --- | --- | --- | --- | --- |
-| `workspace` | `0.7.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
-| `devbox` | `0.6.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
-| `sshgw` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
-| `fileserver` | `0.5.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
-| `voltrash` | `0.3.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
-| `imgbuild` | `0.3.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
-| `modelhub` | `0.1.0` | `modelhub.scclabs.dev/v1alpha1` | `ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository` | `modelhub.enabled` |
-| `metering` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
-| `trainjob` | `0.3.1` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
-| `infersvc` | `0.2.0` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
-| `datadock` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
+| 组件名称 | 分级 | 默认启用 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `workspace` | 发布 | `true` | `0.7.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
+| `sshgw` | 发布 | `true` | `0.5.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
+| `voltrash` | 发布 | `true` | `0.3.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
+| `devbox` | 发布 | `true` | `0.6.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`ImagePrewarm` | `devbox.enabled` |
+| `trainjob` | 发布 | `true` | `0.3.1` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
+| `infersvc` | 发布 | `true` | `0.2.0` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
+| `fileserver` | 实验性 | `false` | `0.5.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
+| `imgbuild` | 实验性 | `false` | `0.3.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
+| `modelhub` | 实验性 | `false` | `0.1.0` | `modelhub.scclabs.dev/v1alpha1` | `ModelArtifact`、`ModelCache`、`ModelExport`、`ModelRepository` | `modelhub.enabled` |
+| `metering` | 实验性 | `false` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
+| `datadock` | 实验性 | `false` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
 
 ## 部署与调试指南
 
-### 1. 全栈部署（API 网关 + 全部 11 个算子）
+### 1. 默认部署（API 网关 + 6 个发布子项目算子）
 
 ```bash
 kubectl create namespace kubeport-system
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.5 \
+  --version 0.3.3 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
   --wait --timeout 10m
 ```
 
+如需一并开启实验性子项目（如 `fileserver`、`metering` 等），显式传入 `--set <subchart>.enabled=true` 即可。
+
 ### 2. 按需开关或仅部署网关模式
 
-若集群已单独维护 Operator，可关闭所有 Subchart 仅部署无状态 `kp-apiserver`：
+若集群已单独维护 Operator，可关闭默认开启的 6 个发布子项目，仅部署无状态 `kp-apiserver`：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.2.5 \
+  --version 0.3.3 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
-  --set workspace.enabled=false --set devbox.enabled=false \
-  --set sshgw.enabled=false --set fileserver.enabled=false \
-  --set voltrash.enabled=false --set imgbuild.enabled=false \
-  --set modelhub.enabled=false --set metering.enabled=false \
-  --set trainjob.enabled=false --set infersvc.enabled=false \
-  --set datadock.enabled=false
+  --set workspace.enabled=false --set sshgw.enabled=false \
+  --set voltrash.enabled=false --set devbox.enabled=false \
+  --set trainjob.enabled=false --set infersvc.enabled=false
 ```
 
 ### 3. 本地构建依赖并渲染
@@ -104,7 +103,7 @@ go run ./cmd/kp-apiserver \
 | `api.rbac.writeAPIGroups` / `writeResources` | 见 `values.yaml` | 领域写权限算子 API Group 与精确资源白名单（严禁含 `secrets` / `rbac.authorization.k8s.io`） |
 | `api.rbac.readOnlyAPIGroups` | 见 `values.yaml` | 供网关解析下游状态的只读 API Group |
 | `api.gateway.enabled` | `false` | 是否生成 `gateway.networking.k8s.io/v1` `HTTPRoute` |
-| `<subchart>.enabled` | `true` | 对应 Subchart 总开关，Subchart 参数嵌套在各自组件键下 |
+| `<subchart>.enabled` | 发布 `true` / 实验性 `false` | 对应 Subchart 总开关，Subchart 参数嵌套在各自组件键下 |
 
 ### DevBox Gateway 前置条件
 

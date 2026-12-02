@@ -54,6 +54,12 @@ func CachedOpenAPIJSON() (raw []byte, etag string) {
 // ETag conditional GET support (304 Not Modified).
 func ServeCachedOpenAPI(w http.ResponseWriter, r *http.Request) {
 	raw, etag := CachedOpenAPIJSON()
+	ServeJSONWithETag(w, r, raw, etag)
+}
+
+// ServeJSONWithETag writes pre-serialized JSON bytes with ETag conditional GET
+// handling (304 Not Modified).
+func ServeJSONWithETag(w http.ResponseWriter, r *http.Request, raw []byte, etag string) {
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 		if r != nil && strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
@@ -75,13 +81,20 @@ func Handler() http.HandlerFunc {
 // management/catalog/troubleshooting endpoints plus every pinned subchart CRD
 // in contracts/crds/ and core PersistentVolumeClaim.
 func Build() map[string]any {
-	return BuildFiltered(nil)
+	return BuildWithOverrides(nil, nil)
 }
 
 // BuildFiltered returns the OpenAPI 3.1 document. When installed is non-nil,
 // CRD routes and schemas are filtered to the "group/plural" keys present in
 // installed (management endpoints and core PersistentVolumeClaim stay included).
 func BuildFiltered(installed map[string]bool) map[string]any {
+	return BuildWithOverrides(installed, nil)
+}
+
+// BuildWithOverrides builds the OpenAPI 3.1 document with optional live CRD
+// schema overrides keyed by "<group>/<version>/<Kind>". Any CRD not present in
+// liveSchemas falls back to its pinned compile-time contracts/crds/ snapshot.
+func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[string]any) map[string]any {
 	paths := map[string]any{
 		"/healthz": map[string]any{
 			"get": publicOperation(operation("System", "Liveness probe", nil,
@@ -307,7 +320,7 @@ func BuildFiltered(installed map[string]bool) map[string]any {
 		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped", "x-cli": "kpctl version"},
 	}
 	registerDomainOpenAPI(paths, &tags)
-	registerCRDOpenAPI(paths, schemas, &tags, installed)
+	registerCRDOpenAPI(paths, schemas, &tags, installed, liveSchemas)
 	registerK8sProxyOpenAPI(paths, &tags)
 	xTagGroups := buildTagGroups(tags)
 	decorateOperations(paths)

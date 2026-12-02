@@ -28,7 +28,8 @@ import (
 )
 
 type fakeDiscovery struct {
-	lists []*metav1.APIResourceList
+	lists     []*metav1.APIResourceList
+	openAPIV3 openapi.Client
 }
 
 func (f *fakeDiscovery) ServerGroups() (*metav1.APIGroupList, error) {
@@ -50,7 +51,7 @@ func (f *fakeDiscovery) ServerVersion() (*version.Info, error) {
 	return &version.Info{GitVersion: "v1.34.1"}, nil
 }
 func (f *fakeDiscovery) OpenAPISchema() (*openapi_v2.Document, error) { return nil, nil }
-func (f *fakeDiscovery) OpenAPIV3() openapi.Client                    { return nil }
+func (f *fakeDiscovery) OpenAPIV3() openapi.Client                    { return f.openAPIV3 }
 func (f *fakeDiscovery) RESTClient() restclient.Interface             { return nil }
 func (f *fakeDiscovery) WithLegacy() discovery.DiscoveryInterface     { return f }
 
@@ -154,5 +155,152 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 	// Primitives and secret-bearing collections are plain 404s, never routed.
 	if st, body := getStatus(t, srv, "/v1/namespaces/team-a/secrets", testSecret); st != http.StatusNotFound {
 		t.Fatalf("GET /v1/namespaces/team-a/secrets = (%d, %s), want 404", st, body)
+	}
+}
+
+type fakeOpenAPIGV struct {
+	raw    []byte
+	called *bool
+}
+
+func (g *fakeOpenAPIGV) ServerRelativeURL() string { return "" }
+
+func (g *fakeOpenAPIGV) Schema(_ string) ([]byte, error) {
+	if g.called != nil {
+		*g.called = true
+	}
+	return g.raw, nil
+}
+
+type fakeOpenAPIClient struct {
+	paths map[string]openapi.GroupVersion
+}
+
+func (c *fakeOpenAPIClient) Paths() (map[string]openapi.GroupVersion, error) {
+	return c.paths, nil
+}
+
+func TestLiveCRDSchemaOverrideAndAllowlist(t *testing.T) {
+	coreCalled := false
+	rbacCalled := false
+	devboxCalled := false
+
+	// Live DevBox CRD schema removes persistWorkspace and adds rootDisk.encryption.
+	liveDevboxDoc := `{
+		"components": {
+			"schemas": {
+				"dev.scclabs.devbox.v1alpha1.DevBox": {
+					"description": "Live DevBox schema from cluster",
+					"type": "object",
+					"x-kubernetes-group-version-kind": [{"group":"devbox.scclabs.dev","version":"v1alpha1","kind":"DevBox"}],
+					"properties": {
+						"apiVersion": {"type": "string"},
+						"kind": {"type": "string"},
+						"metadata": {"$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"},
+						"spec": {
+							"type": "object",
+							"required": ["image", "instanceTypeRef"],
+							"properties": {
+								"image": {"type": "string"},
+								"instanceTypeRef": {"type": "string"},
+								"rootDisk": {
+									"type": "object",
+									"properties": {
+										"size": {"$ref": "#/components/schemas/io.k8s.apimachinery.pkg.api.resource.Quantity"},
+										"encryption": {"type": "boolean"}
+									}
+								}
+							}
+						}
+					}
+				},
+				"io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta": {"type": "object"}
+			}
+		}
+	}`
+
+	disc := &fakeDiscovery{
+		lists: []*metav1.APIResourceList{
+			{
+				GroupVersion: "devbox.scclabs.dev/v1alpha1",
+				APIResources: []metav1.APIResource{
+					{Name: "devboxes", Kind: "DevBox", Namespaced: true},
+				},
+			},
+		},
+		openAPIV3: &fakeOpenAPIClient{
+			paths: map[string]openapi.GroupVersion{
+				"api/v1":                            &fakeOpenAPIGV{raw: []byte(`{}`), called: &coreCalled},
+				"apis/rbac.authorization.k8s.io/v1": &fakeOpenAPIGV{raw: []byte(`{}`), called: &rbacCalled},
+				"apis/devbox.scclabs.dev/v1alpha1":  &fakeOpenAPIGV{raw: []byte(liveDevboxDoc), called: &devboxCalled},
+			},
+		},
+	}
+
+	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) {
+		cfg.Discovery = disc
+	})
+	s.syncDiscovery(t.Context(), true)
+
+	if !devboxCalled {
+		t.Fatal("expected whitelisted devbox.scclabs.dev/v1alpha1 OpenAPI v3 to be fetched")
+	}
+	if coreCalled || rbacCalled {
+		t.Fatalf("non-whitelisted OpenAPI v3 groups must never be fetched (core=%v, rbac=%v)", coreCalled, rbacCalled)
+	}
+
+	srv := newTestHTTPServer(t, s)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/openapi.json = %d", resp.StatusCode)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag on live OpenAPI response")
+	}
+
+	var parsed map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		t.Fatal(err)
+	}
+	schemas := parsed["components"].(map[string]any)["schemas"].(map[string]any)
+	if _, leaked := schemas["dev.scclabs.devbox.v1alpha1.DevBox"]; leaked {
+		t.Fatal("raw reverse-DNS schema name leaked into OpenAPI components")
+	}
+	devbox := schemas["DevBox"].(map[string]any)
+	props := devbox["properties"].(map[string]any)
+	if meta := props["metadata"].(map[string]any); meta["$ref"] != "#/components/schemas/ObjectMeta" {
+		t.Fatalf("DevBox metadata = %+v, want ObjectMeta $ref", meta)
+	}
+	rootDiskProps := props["spec"].(map[string]any)["properties"].(map[string]any)["rootDisk"].(map[string]any)["properties"].(map[string]any)
+	if _, stillHasRemoved := rootDiskProps["persistWorkspace"]; stillHasRemoved {
+		t.Fatalf("live DevBox schema still contains removed field persistWorkspace: %+v", rootDiskProps)
+	}
+	if _, hasNew := rootDiskProps["encryption"]; !hasNew {
+		t.Fatalf("live DevBox schema missing new field encryption: %+v", rootDiskProps)
+	}
+	// Non-overridden CRDs (e.g. TrainTask) still fall back cleanly to pinned contracts/crds/.
+	if _, ok := schemas["TrainTask"]; !ok {
+		t.Fatal("fallback TrainTask schema missing when only DevBox had a live override")
+	}
+
+	// Conditional GET with matching ETag returns 304 Not Modified.
+	req304, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json", http.NoBody)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := http.DefaultClient.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional GET = %d, want 304", resp304.StatusCode)
 	}
 }

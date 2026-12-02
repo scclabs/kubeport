@@ -14,7 +14,7 @@
 | `GET /healthz` | 公开 | 存活探针，返回 `{"status":"ok","cluster":"..."}` |
 | `GET /readyz` | 公开 | 就绪探针，返回 `{"status":"ready"}` |
 | `GET /v1/version` | 公开 | 服务端版本、Git Commit、构建时间、品牌与集群名 |
-| `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1 契约文档（内置预序列化缓存与 `ETag`/`304`；含 26 个 CRD + PVC 强类型 Schema 与示例；`?installed=true` 仅输出当前集群已安装算子） |
+| `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1 契约文档（优先从集群实时拉取白名单 `*.scclabs.dev` 组的最新 CRD Schema，30s 刷新并带 `ETag`/`304`，离线或未安装时自动回退至编译期 `contracts/crds/` 快照；`?installed=true` 仅输出当前集群已安装算子） |
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS JWT 验证公钥（RFC 8037 OKP JWKS） |
 | `GET /v1/whoami` | Bearer | 返回当前主体（`user`、`principal`、`namespaces`、`isClusterAdmin`） |
 | `GET\|POST /v1/auth/verify` | Bearer / `X-Api-Key` / STS JWT | 边缘网关前向鉴权，校验凭据与 `?namespace=` 权限并回写 `X-Kubeport-*` 头 |

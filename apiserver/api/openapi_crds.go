@@ -83,7 +83,10 @@ var gatewayTagGroups = []tagGroupSpec{
 //
 // When installed is non-nil, only CRDs whose "group/plural" key is present in
 // installed are included (core PersistentVolumeClaim is always included).
-func registerCRDOpenAPI(paths, schemas map[string]any, tags *[]map[string]any, installed map[string]bool) {
+// When liveSchemas contains an entry for "<group>/<version>/<Kind>", it
+// overrides the compile-time CRD snapshot so live cluster CRD upgrades appear
+// immediately without rebuilding kp-apiserver.
+func registerCRDOpenAPI(paths, schemas map[string]any, tags *[]map[string]any, installed map[string]bool, liveSchemas map[string]map[string]any) {
 	registerSharedK8sSchemas(schemas)
 
 	// Core PersistentVolumeClaim (always available in Kubernetes).
@@ -95,11 +98,17 @@ func registerCRDOpenAPI(paths, schemas map[string]any, tags *[]map[string]any, i
 	}
 
 	for i := range crds {
-		crd := &crds[i]
+		crd := crds[i]
 		if installed != nil && !installed[crd.Group+"/"+crd.Plural] {
 			continue
 		}
-		registerOneCRD(crd, paths, schemas, tags)
+		if live := liveSchemas[crd.Group+"/"+crd.Version+"/"+crd.Kind]; live != nil {
+			crd.Schema = live
+			if desc, ok := live["description"].(string); ok && strings.TrimSpace(desc) != "" {
+				crd.Description = strings.TrimSpace(desc)
+			}
+		}
+		registerOneCRD(&crd, paths, schemas, tags)
 	}
 }
 

@@ -121,13 +121,13 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 		},
 		"/v1/auth/verify": map[string]any{
 			"get": operationWithDesc("Auth", "auth_verify_get", "Edge forward-auth verification (GET)", "",
-				[]any{queryParam("namespace", "target namespace"), queryParam("workspace", "legacy alias for namespace")},
+				[]any{queryParamEx("namespace", "target namespace", "default"), queryParam("workspace", "legacy alias for namespace")},
 				map[string]any{
 					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
 					"401": errorResponse("Missing or invalid credential (UNAUTHENTICATED)."),
 				}),
 			"post": operationWithDesc("Auth", "auth_verify_post", "Edge forward-auth verification (POST)", "",
-				[]any{queryParam("namespace", "target namespace"), queryParam("workspace", "legacy alias for namespace")},
+				[]any{queryParamEx("namespace", "target namespace", "default"), queryParam("workspace", "legacy alias for namespace")},
 				map[string]any{
 					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
 					"401": errorResponse("Missing or invalid credential (UNAUTHENTICATED)."),
@@ -147,7 +147,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 		},
 		"/v1/overview": map[string]any{
 			"get": operation("Overview", "Cluster overview & resource counts",
-				[]any{queryParam("namespace", "optional namespace filter")},
+				[]any{queryParamEx("namespace", "optional namespace filter", "default")},
 				map[string]any{"200": jsonResponse("Cluster overview.", schemaRef("OverviewResponse"))}),
 		},
 		"/v1/namespaces/{namespace}/overview": map[string]any{
@@ -477,6 +477,14 @@ func queryParam(name, description string) map[string]any {
 	}
 }
 
+func queryParamEx(name, description string, example any) map[string]any {
+	p := queryParam(name, description)
+	if example != nil {
+		p["example"] = example
+	}
+	return p
+}
+
 func boolQueryParam(name, description string) map[string]any {
 	return map[string]any{
 		"name":        name,
@@ -494,6 +502,14 @@ func nameParam() map[string]any {
 		"required": true,
 		"schema":   map[string]any{"type": "string"},
 	}
+}
+
+func nameParamEx(example string) map[string]any {
+	p := nameParam()
+	if example != "" {
+		p["example"] = example
+	}
+	return p
 }
 
 func namespacePathParam() map[string]any {

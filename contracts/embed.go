@@ -248,8 +248,10 @@ func sanitizeNode(node map[string]any) map[string]any {
 	return out
 }
 
-// ExampleObject synthesizes a minimal valid create example directly from the
-// CRD schema's required spec fields so OpenAPI / Inspector examples never drift.
+// ExampleObject builds a realistic, first-time-user-friendly create example
+// for c. It starts from curatedExamples[c.Plural], prunes any field absent from
+// c.Schema (including live cluster CRD overrides), and auto-fills any required
+// schema fields not already covered so examples never drift or fail validation.
 func ExampleObject(c *CRDContract) map[string]any {
 	if c == nil {
 		return nil
@@ -258,17 +260,27 @@ func ExampleObject(c *CRDContract) map[string]any {
 	if c.Singular == "" {
 		name = "example"
 	}
-	meta := map[string]any{"name": name}
+	specSchema := crdSpecSchema(c)
 	spec := map[string]any{}
-	if props, _ := c.Schema["properties"].(map[string]any); props != nil {
-		if specSchema, _ := props["spec"].(map[string]any); specSchema != nil {
-			spec = exampleFromObjectSchema(specSchema, 0)
+	if cur, ok := curatedExamples[c.Plural]; ok {
+		if cur.name != "" {
+			name = cur.name
+		}
+		if cur.spec != nil {
+			spec = pruneToSchema(cloneAnyMap(cur.spec), specSchema)
+		}
+	}
+	if specSchema != nil {
+		for k, v := range exampleFromObjectSchema(specSchema, 0) {
+			if _, exists := spec[k]; !exists {
+				spec[k] = v
+			}
 		}
 	}
 	return map[string]any{
 		"apiVersion": c.Group + "/" + c.Version,
 		"kind":       c.Kind,
-		"metadata":   meta,
+		"metadata":   map[string]any{"name": name},
 		"spec":       spec,
 	}
 }
@@ -315,7 +327,7 @@ func exampleValue(name string, schema map[string]any, depth int) any {
 	typ, _ := schema["type"].(string)
 	switch typ {
 	case "string":
-		return "<" + name + ">"
+		return semanticStringExample(name)
 	case "integer":
 		if minVal, ok := schema["minimum"]; ok {
 			return minVal
@@ -333,6 +345,6 @@ func exampleValue(name string, schema map[string]any, depth int) any {
 	case "object":
 		return exampleFromObjectSchema(schema, depth)
 	default:
-		return "<" + name + ">"
+		return semanticStringExample(name)
 	}
 }

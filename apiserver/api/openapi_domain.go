@@ -48,7 +48,7 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 			nil, map[string]any{"200": jsonResponse("Storage catalog.", schemaRef("StorageClassListResponse"))}),
 	}
 	paths["/v1/storageclasses/{name}"] = map[string]any{
-		"get": operation("StorageClasses", "Get one StorageClass from the catalog", []any{nameParam()},
+		"get": operation("StorageClasses", "Get one StorageClass from the catalog", []any{nameParamEx("standard-ssd")},
 			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
 	}
 	paths["/v1/namespaces/{namespace}/storageclasses"] = map[string]any{
@@ -58,7 +58,7 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 			map[string]any{"200": jsonResponse("Storage catalog.", schemaRef("StorageClassListResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/storageclasses/{name}"] = map[string]any{
-		"get": operation("StorageClasses", "Get one namespace-visible StorageClass", []any{namespacePathParam(), nameParam()},
+		"get": operation("StorageClasses", "Get one namespace-visible StorageClass", []any{namespacePathParam(), nameParamEx("standard-ssd")},
 			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
 	}
 
@@ -66,9 +66,9 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 		"get": operation("Usage", "Query namespace metering usage",
 			[]any{
 				namespacePathParam(),
-				queryParam("from", "RFC3339 inclusive start time"),
-				queryParam("to", "RFC3339 inclusive end time"),
-				queryParam("groupBy", "workload (default) | kind | instanceType"),
+				queryParamEx("from", "RFC3339 inclusive start time", "2026-01-01T00:00:00Z"),
+				queryParamEx("to", "RFC3339 inclusive end time", "2026-01-02T00:00:00Z"),
+				queryParamEx("groupBy", "workload (default) | kind | instanceType", "workload"),
 			},
 			map[string]any{"200": jsonResponse("Aggregated usage.", schemaRef("UsageQueryResponse"))}),
 	}
@@ -82,7 +82,7 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 			map[string]any{"200": jsonResponse("STS file session.", schemaRef("FileSessionResponse"))}),
 	}
 	paths["/v1/namespaces/{namespace}/volumes/{name}:diagnose"] = map[string]any{
-		"get": operation("Troubleshooting", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParam()},
+		"get": operation("Troubleshooting", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParamEx("shared-data")},
 			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
 	}
 	// CLI compatibility alias for BenchmarkSuite troubleshooting.
@@ -104,6 +104,7 @@ func registerK8sProxyOpenAPI(paths map[string]any, tags *[]map[string]any) {
 		"in":          "path",
 		"required":    true,
 		"description": "Whitelisted Kubernetes resource path, e.g. apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes",
+		"example":     "apis/devbox.scclabs.dev/v1alpha1/namespaces/default/devboxes",
 		"schema":      map[string]any{"type": "string"},
 	}
 	k8sResp := map[string]any{"200": jsonResponse("Native Kubernetes resource or list.", map[string]any{"type": "object"})}
@@ -135,13 +136,13 @@ func addLogsExecPaths(paths map[string]any, basePath, tag, kindLabel string) {
 				namespacePathParam(),
 				nameParam(),
 				queryParam("pod", "explicit pod name override"),
-				queryParam("container", "container name"),
-				queryParam("tailLines", "number of trailing lines"),
+				queryParamEx("container", "container name", "main"),
+				queryParamEx("tailLines", "number of trailing lines", "100"),
 				boolQueryParam("follow", "stream live log output"),
 				boolQueryParam("previous", "read previous terminated container logs"),
-				queryParam("role", "worker role for multi-pod workloads"),
-				queryParam("rank", "worker rank for multi-pod workloads"),
-				queryParam("replica", "replica index"),
+				queryParamEx("role", "worker role for multi-pod workloads", "worker"),
+				queryParamEx("rank", "worker rank for multi-pod workloads", "0"),
+				queryParamEx("replica", "replica index", "0"),
 			},
 			map[string]any{"200": map[string]any{
 				"description": "Log text stream.",

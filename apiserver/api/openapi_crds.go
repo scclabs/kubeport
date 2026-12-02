@@ -171,6 +171,8 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 	readOnly := !hasPolicy || !policy.Writes
 	adminWriteOnly := !crd.Namespaced || (hasPolicy && policy.AdminWriteOnly)
 	example := contracts.ExampleObject(crd)
+	patchEx := contracts.PatchExampleObject(crd)
+	jsonPatchEx := contracts.JSONPatchExample(crd)
 	gvrDesc := fmt.Sprintf("Native Kubernetes `%s/%s` `%s` resource (zero field translation).", crd.Group, crd.Version, crd.Kind)
 
 	// InstanceTypes is special: GET returns the enriched InstanceTypeView
@@ -182,7 +184,7 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 		}
 		if item, ok := paths["/v1/instancetypes/{name}"].(map[string]any); ok {
 			item["put"] = crdReplaceOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc, example)
-			item["patch"] = crdPatchOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc)
+			item["patch"] = crdPatchOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc, patchEx, jsonPatchEx)
 			item["delete"] = crdDeleteOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc)
 		}
 		paths["/v1/instancetypes/{name}/status"] = map[string]any{
@@ -211,7 +213,7 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 		}
 		if !readOnly {
 			itemOps["put"] = crdReplaceOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc, example)
-			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc)
+			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc, patchEx, jsonPatchEx)
 			itemOps["delete"] = crdDeleteOp(tag, crd.Kind, crd.Plural, true, adminWriteOnly, gvrDesc)
 		}
 		paths[itemPath] = itemOps
@@ -245,7 +247,7 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 		}
 		if !readOnly {
 			itemOps["put"] = crdReplaceOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc, example)
-			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc)
+			itemOps["patch"] = crdPatchOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc, patchEx, jsonPatchEx)
 			itemOps["delete"] = crdDeleteOp(tag, crd.Kind, crd.Plural, false, true, gvrDesc)
 		}
 		paths[itemPath] = itemOps
@@ -314,11 +316,19 @@ func registerPVCOpenAPI(paths, schemas map[string]any, tags *[]map[string]any) {
 		"get":  crdListOp(kind, kind, listKind, plural, true, gvrDesc),
 		"post": crdCreateOp(kind, kind, plural, true, false, gvrDesc, example),
 	}
+	pvcPatchEx := map[string]any{
+		"spec": map[string]any{
+			"resources": map[string]any{"requests": map[string]any{"storage": "100Gi"}},
+		},
+	}
+	pvcJSONPatchEx := []map[string]any{
+		{"op": "replace", "path": "/spec/resources/requests/storage", "value": "100Gi"},
+	}
 	itemPath := collectionPath + "/{name}"
 	paths[itemPath] = map[string]any{
 		"get":    crdGetOp(kind, kind, plural, true, gvrDesc),
 		"put":    crdReplaceOp(kind, kind, plural, true, false, gvrDesc, example),
-		"patch":  crdPatchOp(kind, kind, plural, true, false, gvrDesc),
+		"patch":  crdPatchOp(kind, kind, plural, true, false, gvrDesc, pvcPatchEx, pvcJSONPatchEx),
 		"delete": crdDeleteOp(kind, kind, plural, true, false, gvrDesc),
 	}
 	paths[itemPath+"/status"] = map[string]any{
@@ -418,8 +428,8 @@ func crdCreateOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, e
 		opID = "createNamespaced" + kind
 	}
 	params = append(params,
-		queryParam("fieldManager", "field manager identifier for server-side field ownership"),
-		queryParam("dryRun", "set to All to validate without persisting"),
+		queryParamEx("fieldManager", "field manager identifier for server-side field ownership", "kubeport-ui"),
+		queryParamEx("dryRun", "set to All to validate without persisting", "All"),
 	)
 	fullDesc := desc + " Stamps `kubeport.scclabs.dev/created-by` with the authenticated principal."
 	if adminOnly {
@@ -473,8 +483,8 @@ func crdReplaceOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, 
 		opID = "replaceNamespaced" + kind
 	}
 	params = append(params, nameParam(),
-		queryParam("fieldManager", "field manager identifier"),
-		queryParam("dryRun", "set to All to validate without persisting"),
+		queryParamEx("fieldManager", "field manager identifier", "kubeport-ui"),
+		queryParamEx("dryRun", "set to All to validate without persisting", "All"),
 	)
 	fullDesc := desc
 	if adminOnly {
@@ -485,7 +495,7 @@ func crdReplaceOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, 
 		map[string]any{"200": jsonResponse("Replaced "+kind+".", schemaRef(kind))})
 }
 
-func crdPatchOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) map[string]any {
+func crdPatchOp(tag, kind, _ string, namespaced, adminOnly bool, desc string, patchEx any, jsonPatchEx []map[string]any) map[string]any {
 	params := []any{}
 	opID := "patch" + kind
 	if namespaced {
@@ -493,16 +503,16 @@ func crdPatchOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) ma
 		opID = "patchNamespaced" + kind
 	}
 	params = append(params, nameParam(),
-		queryParam("fieldManager", "field manager identifier (required for Server-Side Apply)"),
+		queryParamEx("fieldManager", "field manager identifier (required for Server-Side Apply)", "kubeport-ui"),
 		boolQueryParam("force", "force conflict resolution during Server-Side Apply"),
-		queryParam("dryRun", "set to All to validate without persisting"),
+		queryParamEx("dryRun", "set to All to validate without persisting", "All"),
 	)
 	fullDesc := desc + " Supports merge-patch, Server-Side Apply (`application/apply-patch+yaml`), JSON Patch (`application/json-patch+json`), and strategic-merge-patch."
 	if adminOnly {
 		fullDesc += " Requires cluster-admin scope."
 	}
 	return operationWithDescAndExample(tag, opID, "Patch or Server-Side Apply "+kind, fullDesc, params,
-		k8sPatchRequestBody(kind),
+		k8sPatchRequestBody(kind, patchEx, jsonPatchEx),
 		map[string]any{"200": jsonResponse("Patched "+kind+".", schemaRef(kind))})
 }
 
@@ -514,8 +524,8 @@ func crdDeleteOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) m
 		opID = "deleteNamespaced" + kind
 	}
 	params = append(params, nameParam(),
-		queryParam("propagationPolicy", "Foreground | Background | Orphan"),
-		queryParam("dryRun", "set to All to validate without persisting"),
+		queryParamEx("propagationPolicy", "Foreground | Background | Orphan", "Background"),
+		queryParamEx("dryRun", "set to All to validate without persisting", "All"),
 	)
 	fullDesc := desc
 	if adminOnly {
@@ -527,9 +537,9 @@ func crdDeleteOp(tag, kind, _ string, namespaced, adminOnly bool, desc string) m
 
 func k8sListQueryParams() []any {
 	return []any{
-		queryParam("labelSelector", "Kubernetes label selector expression, e.g. app=demo"),
-		queryParam("fieldSelector", "Kubernetes field selector expression, e.g. metadata.name=box1"),
-		intQueryParam("limit", "maximum number of items returned in one page"),
+		queryParamEx("labelSelector", "Kubernetes label selector expression, e.g. app=demo", "app=demo"),
+		queryParamEx("fieldSelector", "Kubernetes field selector expression, e.g. metadata.name=pytorch-dev", "metadata.name=pytorch-dev"),
+		intQueryParamEx("limit", "maximum number of items returned in one page", 20),
 		queryParam("continue", "pagination token from previous metadata.continue"),
 		queryParam("resourceVersion", "resourceVersion for list consistency or watch bookmarking"),
 		boolQueryParam("watch", "stream Kubernetes watch events as NDJSON"),
@@ -537,12 +547,13 @@ func k8sListQueryParams() []any {
 	}
 }
 
-func intQueryParam(name, description string) map[string]any {
+func intQueryParamEx(name, description string, example int) map[string]any {
 	return map[string]any{
 		"name":        name,
 		"in":          "query",
 		"required":    false,
 		"description": description,
+		"example":     example,
 		"schema":      map[string]any{"type": "integer"},
 	}
 }
@@ -561,19 +572,27 @@ func k8sWriteRequestBody(kind string, example any) map[string]any {
 	}
 }
 
-func k8sPatchRequestBody(kind string) map[string]any {
+func k8sPatchRequestBody(kind string, patchEx any, jsonPatchEx []map[string]any) map[string]any {
+	mergeMedia := map[string]any{"schema": schemaRef(kind)}
+	if patchEx != nil {
+		mergeMedia["example"] = patchEx
+	}
+	jsonPatchMedia := map[string]any{
+		"schema": map[string]any{
+			"type":  "array",
+			"items": schemaRef("JSONPatchOp"),
+		},
+	}
+	if len(jsonPatchEx) > 0 {
+		jsonPatchMedia["example"] = jsonPatchEx
+	}
 	return map[string]any{
 		"required": true,
 		"content": map[string]any{
-			"application/merge-patch+json":           map[string]any{"schema": schemaRef(kind)},
+			"application/merge-patch+json":           mergeMedia,
 			"application/apply-patch+yaml":           map[string]any{"schema": schemaRef(kind)},
-			"application/strategic-merge-patch+json": map[string]any{"schema": schemaRef(kind)},
-			"application/json-patch+json": map[string]any{
-				"schema": map[string]any{
-					"type":  "array",
-					"items": schemaRef("JSONPatchOp"),
-				},
-			},
+			"application/strategic-merge-patch+json": mergeMedia,
+			"application/json-patch+json":            jsonPatchMedia,
 		},
 	}
 }

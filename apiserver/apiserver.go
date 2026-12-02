@@ -66,6 +66,12 @@ type Config struct {
 	KeysFile string
 	// AllowAnonymous admits requests without a token (private networks only).
 	AllowAnonymous bool
+	// KeysReloadInterval is how often KeysFile is re-read for hot key
+	// rotation/revocation (default 5s; negative disables reloading).
+	KeysReloadInterval time.Duration
+	// RateLimit is the default per-caller request budget (zero disables);
+	// API keys may override it with their own rateLimit block.
+	RateLimit RateLimitDefaults
 	// ConsoleURL is the API server's external URL used as the STS JWT issuer.
 	ConsoleURL string
 	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS JWT issuance.
@@ -125,6 +131,7 @@ type Server struct {
 	handlers   *handlers.Handler
 	k8sProxy   http.HandlerFunc
 	aggregated http.HandlerFunc
+	guard      *guard
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
@@ -225,6 +232,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		localDyn: dynClient,
 		disc:     cfg.Discovery,
 	}
+	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
 	var harborClient *harbor.Client
 	if cfg.HarborURL != "" {
 		var hErr error
@@ -304,7 +312,12 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	return s, nil
 }
 
+// authenticate resolves the caller, reusing the Principal the /v1 guard
+// middleware already resolved for this request.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
+	if p, ok := principalFromContext(r.Context()); ok {
+		return p, nil
+	}
 	return s.keys.Authenticate(r)
 }
 
@@ -317,6 +330,10 @@ func (s *Server) Start(ctx context.Context) error {
 		s.syncDiscovery(ctx, false)
 		s.cache.Start(ctx)
 	}()
+
+	if s.cfg.KeysFile != "" && s.cfg.KeysReloadInterval >= 0 {
+		go s.keys.WatchKeys(ctx, s.cfg.KeysReloadInterval, s.log)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -332,6 +349,8 @@ func (s *Server) Start(ctx context.Context) error {
 		"addr", s.cfg.ListenAddr,
 		"console", !s.cfg.DisableConsole,
 		"k8sProxy", !s.cfg.DisableK8sProxy,
+		"callerQPS", s.cfg.RateLimit.QPS,
+		"callerMaxStreams", s.cfg.RateLimit.MaxStreams,
 	)
 	return gateway.Serve(s.cfg.ListenAddr)
 }

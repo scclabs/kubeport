@@ -60,5 +60,6 @@ func (s *Server) Routes() server.Routes {
 		InspectorFile:  s.cfg.InspectorFile,
 		DisableConsole: s.cfg.DisableConsole,
 		MapError:       FromAPI,
+		Middlewares:    []func(http.Handler) http.Handler{s.guard.Middleware},
 	}
 }

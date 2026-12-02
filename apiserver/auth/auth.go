@@ -27,9 +27,12 @@
 package auth
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/scclabs/kubeport/pkg/identity"
 )
@@ -120,6 +123,38 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 		return s.jwt.Verify(r.Context(), token)
 	}
 	return s.keys.Authenticate(token)
+}
+
+// WatchKeys polls the key file every interval (default 5s) until ctx ends and
+// hot-swaps the key set when it changes, so issuing, rotating, expiring, or
+// revoking an API key only requires editing the mounted Secret. Failed reloads
+// keep the previous key set and are logged.
+func (s *Store) WatchKeys(ctx context.Context, interval time.Duration, log *slog.Logger) {
+	if s == nil || s.keys == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			changed, err := s.keys.Reload()
+			switch {
+			case err != nil:
+				log.Warn("auth: key file reload failed; keeping previous keys", "err", err.Error())
+			case changed:
+				log.Info("auth: key file reloaded", "keys", s.keys.Len())
+			}
+		}
+	}
 }
 
 // Bearer extracts a bearer token from the Authorization header.

@@ -57,6 +57,10 @@ type Options struct {
 	DefaultTimeout time.Duration
 	// MaxBodyBytes caps write payloads (default 8 MiB).
 	MaxBodyBytes int64
+	// MaxResponseBytes caps buffered (non-watch) upstream JSON responses the
+	// gateway decodes for sanitizing/filtering (default 64 MiB). Larger lists
+	// must paginate with ?limit=&continue=.
+	MaxResponseBytes int64
 	// PathPrefix is the gateway mount point (default /v1/k8s).
 	PathPrefix string
 	// Log records passthrough decisions.
@@ -86,6 +90,9 @@ func New(opts *Options) (*Handler, error) {
 	}
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = 8 << 20
+	}
+	if opts.MaxResponseBytes <= 0 {
+		opts.MaxResponseBytes = 64 << 20
 	}
 	if opts.Log == nil {
 		opts.Log = slog.Default()
@@ -173,6 +180,12 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	includeManaged := query.Get("includeManagedFields") == "true" || query.Get("includeManagedFields") == "1"
 	query.Del("includeManagedFields")
 	watch := query.Get("watch") == "true" || query.Get("watch") == "1"
+	// Collection reads spanning namespaces (cross-namespace or cluster-scoped
+	// lists/watches) must drop objects the caller's exclusions hide.
+	var filter func(map[string]any) bool
+	if p.HasExclusions() && info.Name == "" && info.Namespace == "" {
+		filter = func(obj map[string]any) bool { return !excludedObject(p, obj) }
+	}
 	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + info.UpstreamPath()
 	if encoded := query.Encode(); encoded != "" {
 		target += "?" + encoded
@@ -190,7 +203,10 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "build upstream request: " + err.Error()})
 		return
 	}
-	if accept := r.Header.Get("Accept"); accept != "" {
+	if filter != nil {
+		// Filtering needs decodable JSON; never forward Table/protobuf here.
+		upReq.Header.Set("Accept", "application/json")
+	} else if accept := r.Header.Get("Accept"); accept != "" {
 		upReq.Header.Set("Accept", accept)
 	}
 	if contentType != "" {
@@ -235,26 +251,67 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		return
 	}
 
-	copyResponseHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	sanitize := !includeManaged && isJSONContentType(resp.Header.Get("Content-Type"))
+	isJSON := isJSONContentType(resp.Header.Get("Content-Type"))
+	sanitize := !includeManaged && isJSON
+	if filter != nil && !isJSON {
+		// Fail closed: an undecodable response could carry excluded objects.
+		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "unexpected non-JSON upstream response for a filtered list"})
+		return
+	}
 	if watch {
-		if sanitize {
-			flushSanitizedWatch(w, resp.Body)
+		copyResponseHeaders(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		if sanitize || filter != nil {
+			flushSanitizedWatch(w, resp.Body, !includeManaged, filter)
 			return
 		}
 		flushCopy(w, resp.Body)
 		return
 	}
-	if sanitize {
-		rawResp, err := io.ReadAll(resp.Body)
+	if sanitize || filter != nil {
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, h.opts.MaxResponseBytes+1))
 		if err != nil {
+			writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "read upstream response: " + err.Error(), Retryable: true})
 			return
 		}
-		_, _ = w.Write(sanitizeJSONBody(rawResp))
+		if int64(len(rawResp)) > h.opts.MaxResponseBytes {
+			writeErr(w, &api.Error{
+				Status:  http.StatusBadGateway,
+				Code:    api.CodeClusterError,
+				Message: fmt.Sprintf("upstream response exceeds %d bytes", h.opts.MaxResponseBytes),
+				Hint:    "paginate with ?limit=500&continue=<token> or narrow with labelSelector",
+			})
+			return
+		}
+		copyResponseHeaders(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(processJSONBody(rawResp, !includeManaged, filter))
 		return
 	}
+	copyResponseHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// excludedObject reports whether obj is hidden from p by ExcludeNamespaces:
+// its namespace, its cluster-scoped name, or the namespace a Workspace
+// declares (spec.namespace) or reports (status.namespace) matches.
+func excludedObject(p *identity.Principal, obj map[string]any) bool {
+	meta, _ := obj["metadata"].(map[string]any)
+	if ns, _ := meta["namespace"].(string); ns != "" {
+		return p.ExcludesNamespace(ns)
+	}
+	if name, _ := meta["name"].(string); p.ExcludesNamespace(name) {
+		return true
+	}
+	for _, section := range []string{"spec", "status"} {
+		if m, ok := obj[section].(map[string]any); ok {
+			if ns, _ := m["namespace"].(string); p.ExcludesNamespace(ns) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *PathInfo, rule *Rule, p *identity.Principal, fillGVK bool) (body []byte, contentType string, apiErr *api.Error) {
@@ -284,7 +341,7 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 		}
 		return nil, "", api.BadRequest("read request body: "+err.Error(), "")
 	}
-	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p.QualifiedUser(), info, rule, fillGVK)
+	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p, info, rule, fillGVK)
 	if auditErr != nil {
 		return nil, "", auditErr
 	}
@@ -295,7 +352,8 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 // on concise aggregated POST/PUT requests, and stamps the creator annotation on
 // POST (create). On PUT/PATCH updates it intentionally leaves created-by
 // untouched so partial patches never overwrite the original creator.
-func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo, rule *Rule, fillGVK bool) ([]byte, *api.Error) {
+func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, info *PathInfo, rule *Rule, fillGVK bool) ([]byte, *api.Error) {
+	caller := p.QualifiedUser()
 	switch mediaType {
 	case "application/json", "application/apply-patch+yaml", "application/merge-patch+json":
 	case "application/strategic-merge-patch+json":
@@ -314,7 +372,7 @@ func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo, ru
 				Message: "application/json-patch+json is only valid for PATCH requests",
 			}
 		}
-		return validateJSONPatch(raw)
+		return validateJSONPatch(raw, p)
 	default:
 		return nil, &api.Error{
 			Status:  http.StatusUnsupportedMediaType,
@@ -362,6 +420,10 @@ func stampAudit(raw []byte, mediaType, method, caller string, info *PathInfo, ru
 				return nil, api.BadRequest("metadata.name "+name+" does not match path name "+info.Name, "")
 			}
 		}
+	}
+
+	if apiErr := checkExcludedRefs(p, obj); apiErr != nil {
+		return nil, apiErr
 	}
 
 	if method == http.MethodPost {
@@ -426,7 +488,38 @@ func normalizeUpstreamStatus(statusCode int, raw []byte) (*api.Error, bool) {
 	}
 }
 
-func validateJSONPatch(raw []byte) ([]byte, *api.Error) {
+// excludedRefPaths are the object fields that name a namespace (or a
+// namespace-backing cluster object) a write could point at.
+var excludedRefPaths = [][]string{
+	{"metadata", "name"},
+	{"metadata", "namespace"},
+	{"spec", "namespace"},
+}
+
+// checkExcludedRefs rejects write bodies that would create or retarget an
+// object into a namespace/name hidden by the caller's ExcludeNamespaces (for
+// example an internal platform key POSTing Workspace "ext-acme").
+func checkExcludedRefs(p *identity.Principal, obj map[string]any) *api.Error {
+	if !p.HasExclusions() {
+		return nil
+	}
+	for _, path := range excludedRefPaths {
+		m, ok := obj[path[0]].(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, _ := m[path[1]].(string); p.ExcludesNamespace(v) {
+			return excludedRefErr(p, path, v)
+		}
+	}
+	return nil
+}
+
+func excludedRefErr(p *identity.Principal, path []string, v string) *api.Error {
+	return api.Forbidden("caller "+p.QualifiedUser()+" cannot set "+strings.Join(path, ".")+" to excluded name "+v, "")
+}
+
+func validateJSONPatch(raw []byte, p *identity.Principal) ([]byte, *api.Error) {
 	var ops []map[string]any
 	if err := json.Unmarshal(raw, &ops); err != nil {
 		return nil, api.BadRequest("JSON Patch body must be a JSON array of patch operations: "+err.Error(), "")
@@ -435,8 +528,18 @@ func validateJSONPatch(raw []byte) ([]byte, *api.Error) {
 		if _, ok := op["op"].(string); !ok {
 			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"op\"", i), "")
 		}
-		if _, ok := op["path"].(string); !ok {
+		path, ok := op["path"].(string)
+		if !ok {
 			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"path\"", i), "")
+		}
+		if p.HasExclusions() {
+			for _, ref := range excludedRefPaths {
+				if path == "/"+strings.Join(ref, "/") {
+					if v, _ := op["value"].(string); p.ExcludesNamespace(v) {
+						return nil, excludedRefErr(p, ref, v)
+					}
+				}
+			}
 		}
 	}
 	return raw, nil

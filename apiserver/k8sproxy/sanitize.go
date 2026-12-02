@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -50,6 +49,12 @@ func isJSONContentType(ct string) bool {
 // leaving spec/status completely untouched. Non-object JSON passes through
 // unmodified.
 func sanitizeJSONBody(raw []byte) []byte {
+	return processJSONBody(raw, true, nil)
+}
+
+// processJSONBody optionally prunes management metadata (prune) and drops List
+// items for which keep returns false. keep is applied to List items only.
+func processJSONBody(raw []byte, prune bool, keep func(map[string]any) bool) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return raw
@@ -58,7 +63,11 @@ func sanitizeJSONBody(raw []byte) []byte {
 	if !ok {
 		return raw
 	}
-	if !pruneResourceObject(obj) {
+	changed := keep != nil && filterItems(obj, keep)
+	if prune && pruneResourceObject(obj) {
+		changed = true
+	}
+	if !changed {
 		return raw
 	}
 	out, err := json.Marshal(obj)
@@ -68,50 +77,76 @@ func sanitizeJSONBody(raw []byte) []byte {
 	return out
 }
 
+func filterItems(obj map[string]any, keep func(map[string]any) bool) bool {
+	items, ok := obj["items"].([]any)
+	if !ok {
+		return false
+	}
+	kept := items[:0]
+	for _, rawItem := range items {
+		if item, ok := rawItem.(map[string]any); ok && !keep(item) {
+			continue
+		}
+		kept = append(kept, rawItem)
+	}
+	if len(kept) == len(items) {
+		return false
+	}
+	obj["items"] = kept
+	return true
+}
+
 // flushSanitizedWatch streams an upstream NDJSON watch response line by line,
-// stripping Kubernetes management metadata from each event's "object" field
-// before flushing immediately to the client.
-func flushSanitizedWatch(w http.ResponseWriter, body io.Reader) {
+// optionally stripping Kubernetes management metadata (prune) from each
+// event's "object" and dropping events whose object keep rejects, flushing
+// immediately to the client.
+func flushSanitizedWatch(w http.ResponseWriter, body io.Reader, prune bool, keep func(map[string]any) bool) {
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReaderSize(body, 32<<10)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			out := sanitizeWatchEventLine(line)
-			if _, writeErr := w.Write(out); writeErr != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
+			out, emit := processWatchEventLine(line, prune, keep)
+			if emit {
+				if _, writeErr := w.Write(out); writeErr != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				return
-			}
 			return
 		}
 	}
 }
 
-func sanitizeWatchEventLine(line []byte) []byte {
+func processWatchEventLine(line []byte, prune bool, keep func(map[string]any) bool) ([]byte, bool) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return line
+		// Undecodable lines cannot be checked; drop them when filtering.
+		return line, keep == nil
 	}
 	ev, ok := decodeJSONObject(trimmed)
 	if !ok {
-		return line
+		return line, keep == nil
 	}
 	inner, ok := ev["object"].(map[string]any)
-	if !ok || !pruneResourceObject(inner) {
-		return line
+	if !ok {
+		return line, true
+	}
+	if keep != nil && !keep(inner) {
+		return nil, false
+	}
+	if !prune || !pruneResourceObject(inner) {
+		return line, true
 	}
 	out, err := json.Marshal(ev)
 	if err != nil {
-		return line
+		return line, true
 	}
-	return append(out, '\n')
+	return append(out, '\n'), true
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, bool) {

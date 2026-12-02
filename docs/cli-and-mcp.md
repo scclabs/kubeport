@@ -14,6 +14,7 @@
 kpctl auth login --server https://api.example.com --api-key kp_sk_... -n team-a
 kpctl auth whoami
 kpctl auth sts --audience fileserver --scope files:rw
+kpctl auth keygen --user acme --namespaces ext-acme --expires-at 8760h --qps 10   # 离线生成 Key 与 keys.yaml 条目
 kpctl version
 kpctl cluster status
 kpctl capabilities

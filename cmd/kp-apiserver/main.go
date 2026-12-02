@@ -22,8 +22,10 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -63,6 +65,10 @@ func main() {
 		harborInsecure      = flag.Bool("harbor-insecure", envBoolOr("KP_APISERVER_HARBOR_INSECURE", false), "skip TLS verification when connecting to Harbor")
 		harborPublicProject = flag.String("harbor-public-project", envOr("KP_APISERVER_HARBOR_PUBLIC_PROJECT", "public"), "Harbor project name serving public images")
 		harborProjectPrefix = flag.String("harbor-project-prefix", envOr("KP_APISERVER_HARBOR_PROJECT_PREFIX", "ws-"), "Harbor project prefix for workspace private repositories")
+		keysReload          = flag.Duration("keys-reload-interval", envDurationOr("KP_APISERVER_KEYS_RELOAD_INTERVAL", 5*time.Second), "how often --keys-file is re-read for hot key rotation (negative disables)")
+		callerQPS           = flag.Float64("caller-qps", envFloatOr("KP_APISERVER_CALLER_QPS", 0), "default per-caller sustained request rate (0 disables; keys may override via rateLimit)")
+		callerBurst         = flag.Int("caller-burst", int(envFloatOr("KP_APISERVER_CALLER_BURST", 0)), "default per-caller burst (0 derives 2x QPS)")
+		callerMaxStreams    = flag.Int("caller-max-streams", int(envFloatOr("KP_APISERVER_CALLER_MAX_STREAMS", 0)), "default per-caller concurrent watch/logs/exec streams (0 disables)")
 		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
@@ -96,15 +102,21 @@ func main() {
 	}
 
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:         *clusterName,
-		ClusterDisplayName:  *clusterDisplayName,
-		ClusterRegion:       *clusterRegion,
-		LocalConfig:         cfg,
-		ListenAddr:          *listenAddr,
-		ConsoleDir:          *consoleDir,
-		InspectorFile:       *inspectorFile,
-		DisableConsole:      !*enableConsole,
-		KeysFile:            *keysFile,
+		ClusterName:        *clusterName,
+		ClusterDisplayName: *clusterDisplayName,
+		ClusterRegion:      *clusterRegion,
+		LocalConfig:        cfg,
+		ListenAddr:         *listenAddr,
+		ConsoleDir:         *consoleDir,
+		InspectorFile:      *inspectorFile,
+		DisableConsole:     !*enableConsole,
+		KeysFile:           *keysFile,
+		KeysReloadInterval: *keysReload,
+		RateLimit: apiserver.RateLimitDefaults{
+			QPS:        *callerQPS,
+			Burst:      *callerBurst,
+			MaxStreams: *callerMaxStreams,
+		},
 		ConsoleURL:          *externalURL,
 		AllowAnonymous:      *anon,
 		STSSigningKey:       stsSigningKey,
@@ -166,6 +178,20 @@ func loadKubeConfig(kubeconfig string) (*rest.Config, error) {
 
 func envOr(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envFloatOr(key string, fallback float64) float64 {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64); err == nil {
+		return v
+	}
+	return fallback
+}
+
+func envDurationOr(key string, fallback time.Duration) time.Duration {
+	if v, err := time.ParseDuration(strings.TrimSpace(os.Getenv(key))); err == nil {
 		return v
 	}
 	return fallback

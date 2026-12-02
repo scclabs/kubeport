@@ -82,6 +82,33 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 		t.Fatalf("unexpected namespace scope on JWT principal: %+v", p)
 	}
 
+	// Missing namespace claims fail closed instead of granting cluster admin.
+	// (No kid: the verifier falls back to the unique EdDSA key.)
+	bare := signTestEdDSAJWT(t, priv, "", map[string]any{
+		"iss": "https://auth.example.com",
+		"sub": "bob@acme",
+		"exp": now.Add(time.Minute).Unix(),
+	})
+	reqBare := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	reqBare.Header.Set("Authorization", "Bearer "+bare)
+	if bp, err := st.Authenticate(reqBare); err != nil || bp.IsClusterAdmin() || bp.AllowsNamespace("team-a") {
+		t.Fatalf("JWT without namespaces must have no access: %+v err=%v", bp, err)
+	}
+
+	// excludeNamespaces is honored on delegated JWTs.
+	platform := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
+		"iss":               "https://auth.example.com",
+		"sub":               "platform",
+		"namespaces":        []string{"*"},
+		"excludeNamespaces": []string{"ext-*"},
+		"exp":               now.Add(time.Minute).Unix(),
+	})
+	reqPlat := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	reqPlat.Header.Set("Authorization", "Bearer "+platform)
+	if pp, err := st.Authenticate(reqPlat); err != nil || !pp.AllowsNamespace("team-a") || pp.AllowsNamespace("ext-acme") {
+		t.Fatalf("platform JWT exclusions not applied: %+v err=%v", pp, err)
+	}
+
 	// Wrong issuer must be rejected.
 	wrongIss := signTestEdDSAJWT(t, priv, "idp-k1", map[string]any{
 		"iss": "https://evil.example",

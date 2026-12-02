@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
@@ -82,24 +83,11 @@ func getJSON(t *testing.T, srv *httptest.Server, path, secret string, out any) {
 func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "keys.yaml")
-	doc := "keys:\n"
-	for i := range keys {
-		k := &keys[i]
-		doc += "  - user: " + k.User + "\n    keyID: " + k.KeyID + "\n    hash: " + k.Hash + "\n"
-		if len(k.Namespaces) > 0 {
-			doc += "    namespaces:\n"
-			for _, ns := range k.Namespaces {
-				doc += "      - " + ns + "\n"
-			}
-		}
-		if len(k.Workspaces) > 0 {
-			doc += "    workspaces:\n"
-			for _, ws := range k.Workspaces {
-				doc += "      - " + ws + "\n"
-			}
-		}
+	doc, err := yaml.Marshal(map[string]any{"keys": keys})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+	if err := os.WriteFile(path, doc, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path

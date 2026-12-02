@@ -31,6 +31,8 @@ type ParsedInstanceType struct {
 	Name          string
 	DisplayName   string
 	CPU           int64
+	CPUString     string
+	CPUMillis     int64
 	Memory        string
 	MemoryBytes   int64
 	GPUs          int64
@@ -69,14 +71,15 @@ func ParseInstanceType(u *unstructured.Unstructured) (ParsedInstanceType, error)
 		return ParsedInstanceType{}, fmt.Errorf("instanceType is nil")
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
-	cpu, _, _ := unstructured.NestedInt64(spec, "cpu")
-	memStr, _, _ := unstructured.NestedString(spec, "memory")
-	var memBytes int64
-	if q, err := resource.ParseQuantity(memStr); err == nil {
-		memBytes = q.Value()
-	}
+	cpuStr := nestedQuantityString(spec, "cpu")
+	cpuMillis := parseMillis(cpuStr)
+	memStr := nestedQuantityString(spec, "memory")
+	memBytes := parseBytes(memStr)
 	gpus, _, _ := unstructured.NestedInt64(spec, "gpu")
-	gpuType, _, _ := unstructured.NestedString(spec, "gpuType")
+	gpuModel, _, _ := unstructured.NestedString(spec, "gpuModel")
+	if gpuModel == "" {
+		gpuModel, _, _ = unstructured.NestedString(spec, "gpuType")
+	}
 	gpuMem, _, _ := unstructured.NestedInt64(spec, "gpuMemoryGiB")
 	rdma, _, _ := unstructured.NestedBool(spec, "rdma")
 	sysDisk, _, _ := unstructured.NestedInt64(spec, "systemDiskGiB")
@@ -88,11 +91,13 @@ func ParseInstanceType(u *unstructured.Unstructured) (ParsedInstanceType, error)
 	return ParsedInstanceType{
 		Name:          u.GetName(),
 		DisplayName:   disp,
-		CPU:           cpu,
+		CPU:           cpuMillis / 1000,
+		CPUString:     cpuStr,
+		CPUMillis:     cpuMillis,
 		Memory:        memStr,
 		MemoryBytes:   memBytes,
 		GPUs:          gpus,
-		GPUModel:      gpuType,
+		GPUModel:      gpuModel,
 		GPUMemoryGiB:  gpuMem,
 		RDMA:          rdma,
 		SystemDiskGiB: sysDisk,
@@ -111,7 +116,10 @@ func ParseResourcePool(u *unstructured.Unstructured) ParsedResourcePool {
 	its, _, _ := unstructured.NestedStringSlice(spec, "instanceTypes")
 	nsMap, _, _ := unstructured.NestedStringMap(spec, "nodeSelector")
 	gpuModel, _, _ := unstructured.NestedString(spec, "gpuModel")
-	rdma, _, _ := unstructured.NestedBool(spec, "rdmaEnabled")
+	rdma, found, _ := unstructured.NestedBool(spec, "rdma")
+	if !found {
+		rdma, _, _ = unstructured.NestedBool(spec, "rdmaEnabled")
+	}
 
 	var taints []map[string]any
 	if rawTaints, ok, _ := unstructured.NestedSlice(spec, "taints"); ok {
@@ -153,12 +161,29 @@ func ParseResourcePool(u *unstructured.Unstructured) ParsedResourcePool {
 	}
 }
 
-// PoolsForInstanceType returns the subset of pools that explicitly list itName
-// (or all pools matching nothing if none explicitly reference itName).
-func PoolsForInstanceType(itName string, pools []ParsedResourcePool) ([]ParsedResourcePool, bool) {
+// poolMatchesInstanceType reports whether pool offers flavor it.
+// Pools with an explicit legacy spec.instanceTypes list match by name;
+// workspace v0.10+ pools without that list match GPU flavors by hardware family
+// (gpuModel + rdma).
+func poolMatchesInstanceType(pool *ParsedResourcePool, it *ParsedInstanceType) bool {
+	if pool == nil || it == nil {
+		return false
+	}
+	if len(pool.InstanceTypes) > 0 {
+		return slices.Contains(pool.InstanceTypes, it.Name)
+	}
+	if it.GPUs > 0 && it.GPUModel != "" && pool.GPUModel != "" {
+		return strings.EqualFold(pool.GPUModel, it.GPUModel) && pool.RDMAEnabled == it.RDMA
+	}
+	return false
+}
+
+// PoolsForInstanceType returns the subset of pools that offer it (by explicit
+// spec.instanceTypes list or, in workspace v0.10+, by hardware family).
+func PoolsForInstanceType(it *ParsedInstanceType, pools []ParsedResourcePool) ([]ParsedResourcePool, bool) {
 	var matching []ParsedResourcePool
 	for i := range pools {
-		if slices.Contains(pools[i].InstanceTypes, itName) {
+		if poolMatchesInstanceType(&pools[i], it) {
 			matching = append(matching, pools[i])
 		}
 	}
@@ -186,24 +211,27 @@ func ScopeToNamespace(
 		return pools, types, false
 	}
 
-	claimedByAny := map[string]bool{}
-	claimedByAllowed := map[string]bool{}
+	allowedFlags := make([]bool, len(pools))
 	for i := range pools {
-		allowed := slices.Contains(allowedPools, pools[i].Name)
-		if allowed {
+		if slices.Contains(allowedPools, pools[i].Name) {
+			allowedFlags[i] = true
 			scopedPools = append(scopedPools, pools[i])
-		}
-		for _, itName := range pools[i].InstanceTypes {
-			claimedByAny[itName] = true
-			if allowed {
-				claimedByAllowed[itName] = true
-			}
 		}
 	}
 
 	scopedTypes = make([]ParsedInstanceType, 0, len(types))
 	for i := range types {
-		if !claimedByAny[types[i].Name] || claimedByAllowed[types[i].Name] {
+		claimedByAny := false
+		claimedByAllowed := false
+		for j := range pools {
+			if poolMatchesInstanceType(&pools[j], &types[i]) {
+				claimedByAny = true
+				if allowedFlags[j] {
+					claimedByAllowed = true
+				}
+			}
+		}
+		if !claimedByAny || claimedByAllowed {
 			scopedTypes = append(scopedTypes, types[i])
 		}
 	}
@@ -235,7 +263,7 @@ func computeSchedulableCount(
 	if it == nil {
 		return 0
 	}
-	matchingPools, hasPoolRestriction := PoolsForInstanceType(it.Name, pools)
+	matchingPools, hasPoolRestriction := PoolsForInstanceType(it, pools)
 	if !hasPoolRestriction && restricted {
 		matchingPools, hasPoolRestriction = pools, true
 	}
@@ -291,9 +319,12 @@ func fitOnNode(it *ParsedInstanceType, availCPUMillis, availMemBytes, availGPUs 
 		return 0
 	}
 	best := int(^uint(0) >> 1) // max int
-	if it.CPU > 0 {
-		need := it.CPU * 1000
-		c := int(availCPUMillis / need)
+	needCPU := it.CPUMillis
+	if needCPU <= 0 && it.CPU > 0 {
+		needCPU = it.CPU * 1000
+	}
+	if needCPU > 0 {
+		c := int(availCPUMillis / needCPU)
 		if c < best {
 			best = c
 		}
@@ -411,6 +442,28 @@ func sumAllocatedPerNode(pods []unstructured.Unstructured) (cpuMillis, memBytes,
 	return cpuMillis, memBytes, gpus
 }
 
+func nestedQuantityString(obj map[string]any, field string) string {
+	raw, ok := obj[field]
+	if !ok || raw == nil {
+		return ""
+	}
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return ""
+	}
+}
+
 func parseMillis(raw string) int64 {
 	if strings.TrimSpace(raw) == "" {
 		return 0
@@ -463,15 +516,19 @@ func ProjectInstanceTypeViewScoped(
 	nodes []unstructured.Unstructured,
 	pods []unstructured.Unstructured,
 ) domainv1.InstanceTypeView {
-	matchingPools, _ := PoolsForInstanceType(it.Name, pools)
+	matchingPools, _ := PoolsForInstanceType(it, pools)
 	poolNames := make([]string, 0, len(matchingPools))
 	for i := range matchingPools {
 		poolNames = append(poolNames, matchingPools[i].Name)
 	}
+	cpuStr := it.CPUString
+	if cpuStr == "" {
+		cpuStr = strconv.FormatInt(it.CPU, 10)
+	}
 	return domainv1.InstanceTypeView{
 		Name:             it.Name,
 		DisplayName:      it.DisplayName,
-		CPU:              strconv.FormatInt(it.CPU, 10),
+		CPU:              cpuStr,
 		Memory:           it.Memory,
 		GPUs:             int(it.GPUs),
 		GPUModel:         it.GPUModel,

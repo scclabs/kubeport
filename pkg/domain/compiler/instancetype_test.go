@@ -222,3 +222,91 @@ func TestWorkspaceForNamespacePrefersExplicitNamespace(t *testing.T) {
 		t.Fatal("empty namespace must match nothing")
 	}
 }
+
+func TestWorkspaceV010HardwareFamilyMatchingAndStringCPU(t *testing.T) {
+	nodes := []unstructured.Unstructured{
+		gpuNode("n-5090", "elastic-5090-rdma"),
+		gpuNode("n-h800", "elastic-h800-rdma"),
+	}
+	pool5090 := ParseResourcePool(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "elastic-5090-rdma"},
+		"spec": map[string]any{
+			"gpuModel":     "5090",
+			"rdma":         true,
+			"nodeSelector": map[string]any{"pool": "elastic-5090-rdma"},
+		},
+	}})
+	poolH800 := ParseResourcePool(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "elastic-h800-rdma"},
+		"spec": map[string]any{
+			"gpuModel":     "h800",
+			"rdma":         true,
+			"nodeSelector": map[string]any{"pool": "elastic-h800-rdma"},
+		},
+	}})
+	pools := []ParsedResourcePool{pool5090, poolH800}
+
+	it5090, err := ParseInstanceType(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "gpu-5090-rdma-1x"},
+		"spec": map[string]any{
+			"cpu":      "15",
+			"memory":   "123Gi",
+			"gpu":      int64(1),
+			"gpuModel": "5090",
+			"rdma":     true,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it5090.GPUModel != "5090" || it5090.CPUMillis != 15000 || !it5090.RDMA {
+		t.Fatalf("parsed 5090 flavor = %+v", it5090)
+	}
+
+	itH800, err := ParseInstanceType(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "gpu-h800-rdma-1x"},
+		"spec": map[string]any{
+			"cpu":      "16",
+			"memory":   "128Gi",
+			"gpu":      int64(1),
+			"gpuModel": "h800",
+			"rdma":     true,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	itFractionalCPU, err := ParseInstanceType(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "cpu-500m"},
+		"spec": map[string]any{
+			"cpu":    "500m",
+			"memory": "1Gi",
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workspaces := []unstructured.Unstructured{workspaceCR("acme", "acme", "elastic-5090-rdma")}
+	scopedPools, scopedTypes, restricted := ScopeToNamespace("acme", workspaces, pools, []ParsedInstanceType{it5090, itH800, itFractionalCPU})
+	if !restricted || len(scopedPools) != 1 || scopedPools[0].Name != "elastic-5090-rdma" {
+		t.Fatalf("scopedPools = %+v restricted=%v", scopedPools, restricted)
+	}
+	if len(scopedTypes) != 2 {
+		t.Fatalf("expected 5090 and cpu-500m only, got %+v", scopedTypes)
+	}
+
+	view5090 := ProjectInstanceTypeViewScoped(&scopedTypes[0], scopedPools, restricted, nodes, nil)
+	if view5090.CPU != "15" || view5090.GPUModel != "5090" || view5090.SchedulableCount != 8 {
+		t.Fatalf("view5090 = %+v", view5090)
+	}
+	if len(view5090.ResourcePools) != 1 || view5090.ResourcePools[0] != "elastic-5090-rdma" {
+		t.Fatalf("view5090.ResourcePools = %v, want [elastic-5090-rdma]", view5090.ResourcePools)
+	}
+
+	viewCPU := ProjectInstanceTypeViewScoped(&scopedTypes[1], scopedPools, restricted, nodes, nil)
+	if viewCPU.CPU != "500m" || viewCPU.SchedulableCount != 256 {
+		t.Fatalf("viewCPU = %+v, want cpu=500m schedulableCount=256 (128 cores / 0.5)", viewCPU)
+	}
+}

@@ -48,8 +48,8 @@ func TestLoadCRDsAndOpenAPI31Sanitization(t *testing.T) {
 		t.Fatalf("metadata schema = %+v, want ObjectMeta $ref", metaRef)
 	}
 	specProps, _ := props["spec"].(map[string]any)["properties"].(map[string]any)
-	if _, ok := specProps["instanceTypeRef"]; !ok {
-		t.Fatalf("DevBox spec schema missing instanceTypeRef")
+	if _, ok := specProps["resources"]; !ok {
+		t.Fatalf("DevBox spec schema missing resources")
 	}
 
 	ex := ExampleObject(devbox)

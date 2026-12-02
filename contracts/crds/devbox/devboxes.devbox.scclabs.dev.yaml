@@ -10,6 +10,8 @@ spec:
     kind: DevBox
     listKind: DevBoxList
     plural: devboxes
+    shortNames:
+    - dbox
     singular: devbox
   scope: Namespaced
   versions:
@@ -17,15 +19,30 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.endpoints.ssh
+      name: SSH
+      type: string
     - jsonPath: .spec.desiredState
       name: State
+      priority: 1
+      type: string
+    - jsonPath: .status.stopReason
+      name: StopReason
+      priority: 1
+      type: string
+    - jsonPath: .status.nodeName
+      name: Node
+      priority: 1
       type: string
     - jsonPath: .status.activeImage
       name: Image
       priority: 1
       type: string
-    - jsonPath: .status.nodeName
-      name: Node
+    - jsonPath: .status.endpoints.ports.*
+      name: Ports
       priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
@@ -61,10 +78,11 @@ spec:
                 properties:
                   ports:
                     description: |-
-                      ports exposes extra web ports on the shared access Service. A northbound
-                      gateway assembles its own routes from the Service and its appProtocol.
+                      ports exposes extra HTTP/gRPC ports on the shared access Service. When
+                      the operator has an HTTP gateway configured, it publishes one HTTPRoute
+                      or GRPCRoute per port.
                     items:
-                      description: DevBoxPort is an extra HTTP port.
+                      description: DevBoxPort is an extra HTTP or gRPC port.
                       properties:
                         name:
                           description: |-
@@ -104,56 +122,32 @@ spec:
                       rule: self.all(p, self.filter(q, q.port == p.port).size() ==
                         1)
                   ssh:
-                    description: ssh configures the in-container SSH server.
+                    description: |-
+                      ssh configures the in-container SSH server. When authorizedKeys is
+                      non-empty, sshd listens on port 22 and is published on the access Service.
                     properties:
                       authorizedKeys:
                         description: |-
-                          authorizedKeys is the managed login key set. It is a set so a northbound
-                          gateway can SSA-merge its own identity key under a separate field manager
-                          without disturbing the user's keys.
+                          authorizedKeys is the managed login key set. Providing at least one key
+                          enables the built-in SSH server; leaving it empty disables SSH.
                         items:
                           type: string
+                        maxItems: 64
                         type: array
                         x-kubernetes-list-type: set
-                      enabled:
-                        default: true
-                        description: enabled turns the in-container sshd on.
-                        type: boolean
-                      passwordSecretRef:
-                        description: passwordSecretRef enables password login from
-                          an existing secret.
-                        properties:
-                          key:
-                            description: The key of the secret to select from.  Must
-                              be a valid secret key.
-                            type: string
-                          name:
-                            default: ""
-                            description: |-
-                              Name of the referent.
-                              This field is effectively required, but due to backwards compatibility is
-                              allowed to be empty. Instances of this type with an empty value here are
-                              almost certainly wrong.
-                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                            type: string
-                          optional:
-                            description: Specify whether the Secret or its key must
-                              be defined
-                            type: boolean
-                        required:
-                        - key
-                        type: object
-                        x-kubernetes-map-type: atomic
-                      username:
-                        default: root
-                        description: username is the login user, root by default.
-                        type: string
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: port 22 is reserved by the built-in SSH server
+                  rule: '!has(self.ssh) || !has(self.ssh.authorizedKeys) || size(self.ssh.authorizedKeys)
+                    == 0 || !has(self.ports) || self.ports.all(p, p.port != 22)'
               args:
-                description: args overrides the image CMD when command is set.
+                description: |-
+                  args overrides the image CMD (or supplies arguments to command when set),
+                  matching standard Kubernetes Container.args semantics.
                 items:
                   type: string
+                maxItems: 128
                 type: array
               command:
                 description: |-
@@ -161,10 +155,14 @@ spec:
                   image has no long running command the container falls back to sleep infinity.
                 items:
                   type: string
+                maxItems: 64
                 type: array
               desiredState:
                 default: Running
-                description: desiredState is the requested power state.
+                description: |-
+                  desiredState is the requested power state. Idle timeout and preemption
+                  also transition desiredState to Stopped under a dedicated fieldManager so
+                  spec and status stay consistent; real failures keep desiredState Running.
                 enum:
                 - Running
                 - Stopped
@@ -366,17 +364,11 @@ spec:
                       type: string
                   type: object
                   x-kubernetes-map-type: atomic
+                maxItems: 16
                 type: array
-                x-kubernetes-list-type: atomic
-              instanceTypeRef:
-                description: |-
-                  instanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-                  InstanceType flavor. When set, the flavor's compute shape (cpu, memory,
-                  gpus, gpuModel, shmRatio) wins over spec.resources, its nodeSelector and
-                  toleration are merged with the spec values (spec entries win on conflict),
-                  and the resolved flavor name is stamped on the pod. rootDisk stays
-                  explicit because the claim shape is immutable in place.
-                type: string
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               lifecycle:
                 description: lifecycle configures idle shutdown and runtime limits.
                 properties:
@@ -386,122 +378,1042 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  maxRuntimeHours:
-                    description: maxRuntimeHours stops the devbox after this many
-                      hours; 0 means unlimited.
-                    format: int32
-                    minimum: 0
-                    type: integer
                 type: object
               nodeSelector:
                 additionalProperties:
                   type: string
                 description: nodeSelector is merged into the pod scheduling requirements.
                 type: object
-              preemptible:
-                default: false
-                description: |-
-                  preemptible marks the DevBox as running on reclaimable capacity. When
-                  true, a platform preemption or node out-of-service drain moves the
-                  DevBox to Interrupted rather than Failed. Immutable after creation.
-                type: boolean
-                x-kubernetes-validations:
-                - message: preemptible is immutable after creation
-                  rule: self == oldSelf
               resources:
-                description: resources describes the compute shape of the DevBox.
+                description: |-
+                  resources follows the standard Pod container ResourceRequirements schema.
+                  Setting limits alone is sufficient: the operator mirrors limits to
+                  requests when requests is omitted to preserve Guaranteed QoS. Leave empty
+                  when a Pod-level mutating webhook (e.g. workspace.scclabs.dev/instance-type)
+                  injects resources at admission time.
                 properties:
-                  cpu:
-                    anyOf:
-                    - type: integer
-                    - type: string
-                    default: "4"
-                    description: cpu is the CPU request/limit quantity, e.g. "8".
-                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                    x-kubernetes-int-or-string: true
-                  gpuModel:
-                    description: gpuModel selects GPU nodes by label value (scclabs.dev/gpu
-                      by default).
-                    type: string
-                  gpus:
-                    description: gpus is the number of GPUs; 0 means a CPU only devbox.
-                    format: int32
-                    maximum: 64
-                    minimum: 0
-                    type: integer
-                  memory:
-                    anyOf:
-                    - type: integer
-                    - type: string
-                    default: 8Gi
-                    description: memory is the memory request/limit quantity, e.g.
-                      "32Gi".
-                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                    x-kubernetes-int-or-string: true
-                  shmRatio:
-                    default: "0.5"
-                    description: shmRatio is the fraction of memory given to /dev/shm,
-                      e.g. "0.5".
-                    pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
-                    type: string
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
                 type: object
               rootDisk:
-                description: rootDisk configures the persistent overlay upperdir block
-                  volume.
+                default:
+                  size: 100Gi
+                description: |-
+                  rootDisk configures the persistent overlay upperdir block volume.
+                  Defaults to 100Gi when omitted.
                 properties:
-                  persistWorkspace:
-                    description: |-
-                      persistWorkspace mounts the persistent root disk subPath "workspace" at
-                      /workspace outside the OverlayFS upper/ directory so user code survives
-                      image rebases and never bloats snapshot layers. Defaults to true unless a
-                      user volume in spec.volumes already targets /workspace.
-                    type: boolean
-                  retentionDaysAfterStop:
-                    default: 15
-                    description: |-
-                      retentionDaysAfterStop releases the devbox after this many days without
-                      running. 0 disables automatic release.
-                    format: int32
-                    minimum: 0
-                    type: integer
                   size:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: size is the volume size; online expansion is supported,
-                      shrinking is not.
+                    default: 100Gi
+                    description: |-
+                      size is the volume size; online expansion is supported, shrinking is not.
+                      Defaults to 100Gi when omitted.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   storageClassName:
-                    description: storageClassName must be an RWO block storage class
-                      such as block-nvme.
-                    minLength: 1
-                    type: string
-                  volumeSnapshotClassName:
                     description: |-
-                      volumeSnapshotClassName overrides the per-storageclass snapshot class
-                      mapping used for online commits.
+                      storageClassName must be an RWO block storage class such as block-nvme.
+                      When omitted, the operator applies its configured default root disk
+                      storage class to newly created claims.
                     type: string
-                required:
-                - size
-                - storageClassName
                 type: object
                 x-kubernetes-validations:
-                - message: rootDisk.storageClassName is immutable
-                  rule: self.storageClassName == oldSelf.storageClassName
+                - message: rootDisk.size must be greater than zero
+                  rule: quantity(self.size).compareTo(quantity('0')) > 0
                 - message: rootDisk.size may only grow
                   rule: quantity(self.size).compareTo(quantity(oldSelf.size)) >= 0
               scheduling:
-                description: scheduling configures sticky node cache affinity and
-                  GPU-free pre-pulling.
+                default: {}
+                description: |-
+                  scheduling configures sticky node cache affinity, custom pod/node affinity,
+                  and GPU-free pre-pulling.
                 properties:
+                  affinity:
+                    description: |-
+                      affinity specifies optional Kubernetes scheduling affinity (such as
+                      NodeAffinity In-expressions for multi-GPU-model matching). Any sticky or
+                      pre-pulled node preference is merged alongside user-defined terms.
+                    properties:
+                      nodeAffinity:
+                        description: Describes node affinity scheduling rules for
+                          the pod.
+                        properties:
+                          preferredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              The scheduler will prefer to schedule pods to nodes that satisfy
+                              the affinity expressions specified by this field, but it may choose
+                              a node that violates one or more of the expressions. The node that is
+                              most preferred is the one with the greatest sum of weights, i.e.
+                              for each node that meets all of the scheduling requirements (resource
+                              request, requiredDuringScheduling affinity expressions, etc.),
+                              compute a sum by iterating through the elements of this field and adding
+                              "weight" to the sum if the node matches the corresponding matchExpressions; the
+                              node(s) with the highest sum are the most preferred.
+                            items:
+                              description: |-
+                                An empty preferred scheduling term matches all objects with implicit weight 0
+                                (i.e. it's a no-op). A null preferred scheduling term matches no objects (i.e. is also a no-op).
+                              properties:
+                                preference:
+                                  description: A node selector term, associated with
+                                    the corresponding weight.
+                                  properties:
+                                    matchExpressions:
+                                      description: A list of node selector requirements
+                                        by node's labels.
+                                      items:
+                                        description: |-
+                                          A node selector requirement is a selector that contains values, a key, and an operator
+                                          that relates the key and values.
+                                        properties:
+                                          key:
+                                            description: The label key that the selector
+                                              applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              Represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              An array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. If the operator is Gt or Lt, the values
+                                              array must have a single element, which will be interpreted as an integer.
+                                              This array is replaced during a strategic merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchFields:
+                                      description: A list of node selector requirements
+                                        by node's fields.
+                                      items:
+                                        description: |-
+                                          A node selector requirement is a selector that contains values, a key, and an operator
+                                          that relates the key and values.
+                                        properties:
+                                          key:
+                                            description: The label key that the selector
+                                              applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              Represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              An array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. If the operator is Gt or Lt, the values
+                                              array must have a single element, which will be interpreted as an integer.
+                                              This array is replaced during a strategic merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                weight:
+                                  description: Weight associated with matching the
+                                    corresponding nodeSelectorTerm, in the range 1-100.
+                                  format: int32
+                                  type: integer
+                              required:
+                              - preference
+                              - weight
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          requiredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              If the affinity requirements specified by this field are not met at
+                              scheduling time, the pod will not be scheduled onto the node.
+                              If the affinity requirements specified by this field cease to be met
+                              at some point during pod execution (e.g. due to an update), the system
+                              may or may not try to eventually evict the pod from its node.
+                            properties:
+                              nodeSelectorTerms:
+                                description: Required. A list of node selector terms.
+                                  The terms are ORed.
+                                items:
+                                  description: |-
+                                    A null or empty node selector term matches no objects. The requirements of
+                                    them are ANDed.
+                                    The TopologySelectorTerm type implements a subset of the NodeSelectorTerm.
+                                  properties:
+                                    matchExpressions:
+                                      description: A list of node selector requirements
+                                        by node's labels.
+                                      items:
+                                        description: |-
+                                          A node selector requirement is a selector that contains values, a key, and an operator
+                                          that relates the key and values.
+                                        properties:
+                                          key:
+                                            description: The label key that the selector
+                                              applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              Represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              An array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. If the operator is Gt or Lt, the values
+                                              array must have a single element, which will be interpreted as an integer.
+                                              This array is replaced during a strategic merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchFields:
+                                      description: A list of node selector requirements
+                                        by node's fields.
+                                      items:
+                                        description: |-
+                                          A node selector requirement is a selector that contains values, a key, and an operator
+                                          that relates the key and values.
+                                        properties:
+                                          key:
+                                            description: The label key that the selector
+                                              applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              Represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              An array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. If the operator is Gt or Lt, the values
+                                              array must have a single element, which will be interpreted as an integer.
+                                              This array is replaced during a strategic merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                type: array
+                                x-kubernetes-list-type: atomic
+                            required:
+                            - nodeSelectorTerms
+                            type: object
+                            x-kubernetes-map-type: atomic
+                        type: object
+                      podAffinity:
+                        description: Describes pod affinity scheduling rules (e.g.
+                          co-locate this pod in the same node, zone, etc. as some
+                          other pod(s)).
+                        properties:
+                          preferredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              The scheduler will prefer to schedule pods to nodes that satisfy
+                              the affinity expressions specified by this field, but it may choose
+                              a node that violates one or more of the expressions. The node that is
+                              most preferred is the one with the greatest sum of weights, i.e.
+                              for each node that meets all of the scheduling requirements (resource
+                              request, requiredDuringScheduling affinity expressions, etc.),
+                              compute a sum by iterating through the elements of this field and adding
+                              "weight" to the sum if the node has pods which matches the corresponding podAffinityTerm; the
+                              node(s) with the highest sum are the most preferred.
+                            items:
+                              description: The weights of all of the matched WeightedPodAffinityTerm
+                                fields are added per-node to find the most preferred
+                                node(s)
+                              properties:
+                                podAffinityTerm:
+                                  description: Required. A pod affinity term, associated
+                                    with the corresponding weight.
+                                  properties:
+                                    labelSelector:
+                                      description: |-
+                                        A label query over a set of resources, in this case pods.
+                                        If it's null, this PodAffinityTerm matches with no Pods.
+                                      properties:
+                                        matchExpressions:
+                                          description: matchExpressions is a list
+                                            of label selector requirements. The requirements
+                                            are ANDed.
+                                          items:
+                                            description: |-
+                                              A label selector requirement is a selector that contains values, a key, and an operator that
+                                              relates the key and values.
+                                            properties:
+                                              key:
+                                                description: key is the label key
+                                                  that the selector applies to.
+                                                type: string
+                                              operator:
+                                                description: |-
+                                                  operator represents a key's relationship to a set of values.
+                                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                                type: string
+                                              values:
+                                                description: |-
+                                                  values is an array of string values. If the operator is In or NotIn,
+                                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                                  the values array must be empty. This array is replaced during a strategic
+                                                  merge patch.
+                                                items:
+                                                  type: string
+                                                type: array
+                                                x-kubernetes-list-type: atomic
+                                            required:
+                                            - key
+                                            - operator
+                                            type: object
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                        matchLabels:
+                                          additionalProperties:
+                                            type: string
+                                          description: |-
+                                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                          type: object
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    matchLabelKeys:
+                                      description: |-
+                                        MatchLabelKeys is a set of pod label keys to select which pods will
+                                        be taken into consideration. The keys are used to lookup values from the
+                                        incoming pod labels, those key-value labels are merged with `labelSelector` as `key in (value)`
+                                        to select the group of existing pods which pods will be taken into consideration
+                                        for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                        pod labels will be ignored. The default value is empty.
+                                        The same key is forbidden to exist in both matchLabelKeys and labelSelector.
+                                        Also, matchLabelKeys cannot be set when labelSelector isn't set.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    mismatchLabelKeys:
+                                      description: |-
+                                        MismatchLabelKeys is a set of pod label keys to select which pods will
+                                        be taken into consideration. The keys are used to lookup values from the
+                                        incoming pod labels, those key-value labels are merged with `labelSelector` as `key notin (value)`
+                                        to select the group of existing pods which pods will be taken into consideration
+                                        for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                        pod labels will be ignored. The default value is empty.
+                                        The same key is forbidden to exist in both mismatchLabelKeys and labelSelector.
+                                        Also, mismatchLabelKeys cannot be set when labelSelector isn't set.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    namespaceSelector:
+                                      description: |-
+                                        A label query over the set of namespaces that the term applies to.
+                                        The term is applied to the union of the namespaces selected by this field
+                                        and the ones listed in the namespaces field.
+                                        null selector and null or empty namespaces list means "this pod's namespace".
+                                        An empty selector ({}) matches all namespaces.
+                                      properties:
+                                        matchExpressions:
+                                          description: matchExpressions is a list
+                                            of label selector requirements. The requirements
+                                            are ANDed.
+                                          items:
+                                            description: |-
+                                              A label selector requirement is a selector that contains values, a key, and an operator that
+                                              relates the key and values.
+                                            properties:
+                                              key:
+                                                description: key is the label key
+                                                  that the selector applies to.
+                                                type: string
+                                              operator:
+                                                description: |-
+                                                  operator represents a key's relationship to a set of values.
+                                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                                type: string
+                                              values:
+                                                description: |-
+                                                  values is an array of string values. If the operator is In or NotIn,
+                                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                                  the values array must be empty. This array is replaced during a strategic
+                                                  merge patch.
+                                                items:
+                                                  type: string
+                                                type: array
+                                                x-kubernetes-list-type: atomic
+                                            required:
+                                            - key
+                                            - operator
+                                            type: object
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                        matchLabels:
+                                          additionalProperties:
+                                            type: string
+                                          description: |-
+                                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                          type: object
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    namespaces:
+                                      description: |-
+                                        namespaces specifies a static list of namespace names that the term applies to.
+                                        The term is applied to the union of the namespaces listed in this field
+                                        and the ones selected by namespaceSelector.
+                                        null or empty namespaces list and null namespaceSelector means "this pod's namespace".
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    topologyKey:
+                                      description: |-
+                                        This pod should be co-located (affinity) or not co-located (anti-affinity) with the pods matching
+                                        the labelSelector in the specified namespaces, where co-located is defined as running on a node
+                                        whose value of the label with key topologyKey matches that of any node on which any of the
+                                        selected pods is running.
+                                        Empty topologyKey is not allowed.
+                                      type: string
+                                  required:
+                                  - topologyKey
+                                  type: object
+                                weight:
+                                  description: |-
+                                    weight associated with matching the corresponding podAffinityTerm,
+                                    in the range 1-100.
+                                  format: int32
+                                  type: integer
+                              required:
+                              - podAffinityTerm
+                              - weight
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          requiredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              If the affinity requirements specified by this field are not met at
+                              scheduling time, the pod will not be scheduled onto the node.
+                              If the affinity requirements specified by this field cease to be met
+                              at some point during pod execution (e.g. due to a pod label update), the
+                              system may or may not try to eventually evict the pod from its node.
+                              When there are multiple elements, the lists of nodes corresponding to each
+                              podAffinityTerm are intersected, i.e. all terms must be satisfied.
+                            items:
+                              description: |-
+                                Defines a set of pods (namely those matching the labelSelector
+                                relative to the given namespace(s)) that this pod should be
+                                co-located (affinity) or not co-located (anti-affinity) with,
+                                where co-located is defined as running on a node whose value of
+                                the label with key <topologyKey> matches that of any node on which
+                                a pod of the set of pods is running
+                              properties:
+                                labelSelector:
+                                  description: |-
+                                    A label query over a set of resources, in this case pods.
+                                    If it's null, this PodAffinityTerm matches with no Pods.
+                                  properties:
+                                    matchExpressions:
+                                      description: matchExpressions is a list of label
+                                        selector requirements. The requirements are
+                                        ANDed.
+                                      items:
+                                        description: |-
+                                          A label selector requirement is a selector that contains values, a key, and an operator that
+                                          relates the key and values.
+                                        properties:
+                                          key:
+                                            description: key is the label key that
+                                              the selector applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              operator represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists and DoesNotExist.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              values is an array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. This array is replaced during a strategic
+                                              merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchLabels:
+                                      additionalProperties:
+                                        type: string
+                                      description: |-
+                                        matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                        map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                        operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                      type: object
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                matchLabelKeys:
+                                  description: |-
+                                    MatchLabelKeys is a set of pod label keys to select which pods will
+                                    be taken into consideration. The keys are used to lookup values from the
+                                    incoming pod labels, those key-value labels are merged with `labelSelector` as `key in (value)`
+                                    to select the group of existing pods which pods will be taken into consideration
+                                    for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                    pod labels will be ignored. The default value is empty.
+                                    The same key is forbidden to exist in both matchLabelKeys and labelSelector.
+                                    Also, matchLabelKeys cannot be set when labelSelector isn't set.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                mismatchLabelKeys:
+                                  description: |-
+                                    MismatchLabelKeys is a set of pod label keys to select which pods will
+                                    be taken into consideration. The keys are used to lookup values from the
+                                    incoming pod labels, those key-value labels are merged with `labelSelector` as `key notin (value)`
+                                    to select the group of existing pods which pods will be taken into consideration
+                                    for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                    pod labels will be ignored. The default value is empty.
+                                    The same key is forbidden to exist in both mismatchLabelKeys and labelSelector.
+                                    Also, mismatchLabelKeys cannot be set when labelSelector isn't set.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                namespaceSelector:
+                                  description: |-
+                                    A label query over the set of namespaces that the term applies to.
+                                    The term is applied to the union of the namespaces selected by this field
+                                    and the ones listed in the namespaces field.
+                                    null selector and null or empty namespaces list means "this pod's namespace".
+                                    An empty selector ({}) matches all namespaces.
+                                  properties:
+                                    matchExpressions:
+                                      description: matchExpressions is a list of label
+                                        selector requirements. The requirements are
+                                        ANDed.
+                                      items:
+                                        description: |-
+                                          A label selector requirement is a selector that contains values, a key, and an operator that
+                                          relates the key and values.
+                                        properties:
+                                          key:
+                                            description: key is the label key that
+                                              the selector applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              operator represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists and DoesNotExist.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              values is an array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. This array is replaced during a strategic
+                                              merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchLabels:
+                                      additionalProperties:
+                                        type: string
+                                      description: |-
+                                        matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                        map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                        operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                      type: object
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                namespaces:
+                                  description: |-
+                                    namespaces specifies a static list of namespace names that the term applies to.
+                                    The term is applied to the union of the namespaces listed in this field
+                                    and the ones selected by namespaceSelector.
+                                    null or empty namespaces list and null namespaceSelector means "this pod's namespace".
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                topologyKey:
+                                  description: |-
+                                    This pod should be co-located (affinity) or not co-located (anti-affinity) with the pods matching
+                                    the labelSelector in the specified namespaces, where co-located is defined as running on a node
+                                    whose value of the label with key topologyKey matches that of any node on which any of the
+                                    selected pods is running.
+                                    Empty topologyKey is not allowed.
+                                  type: string
+                              required:
+                              - topologyKey
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        type: object
+                      podAntiAffinity:
+                        description: Describes pod anti-affinity scheduling rules
+                          (e.g. avoid putting this pod in the same node, zone, etc.
+                          as some other pod(s)).
+                        properties:
+                          preferredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              The scheduler will prefer to schedule pods to nodes that satisfy
+                              the anti-affinity expressions specified by this field, but it may choose
+                              a node that violates one or more of the expressions. The node that is
+                              most preferred is the one with the greatest sum of weights, i.e.
+                              for each node that meets all of the scheduling requirements (resource
+                              request, requiredDuringScheduling anti-affinity expressions, etc.),
+                              compute a sum by iterating through the elements of this field and subtracting
+                              "weight" from the sum if the node has pods which matches the corresponding podAffinityTerm; the
+                              node(s) with the highest sum are the most preferred.
+                            items:
+                              description: The weights of all of the matched WeightedPodAffinityTerm
+                                fields are added per-node to find the most preferred
+                                node(s)
+                              properties:
+                                podAffinityTerm:
+                                  description: Required. A pod affinity term, associated
+                                    with the corresponding weight.
+                                  properties:
+                                    labelSelector:
+                                      description: |-
+                                        A label query over a set of resources, in this case pods.
+                                        If it's null, this PodAffinityTerm matches with no Pods.
+                                      properties:
+                                        matchExpressions:
+                                          description: matchExpressions is a list
+                                            of label selector requirements. The requirements
+                                            are ANDed.
+                                          items:
+                                            description: |-
+                                              A label selector requirement is a selector that contains values, a key, and an operator that
+                                              relates the key and values.
+                                            properties:
+                                              key:
+                                                description: key is the label key
+                                                  that the selector applies to.
+                                                type: string
+                                              operator:
+                                                description: |-
+                                                  operator represents a key's relationship to a set of values.
+                                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                                type: string
+                                              values:
+                                                description: |-
+                                                  values is an array of string values. If the operator is In or NotIn,
+                                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                                  the values array must be empty. This array is replaced during a strategic
+                                                  merge patch.
+                                                items:
+                                                  type: string
+                                                type: array
+                                                x-kubernetes-list-type: atomic
+                                            required:
+                                            - key
+                                            - operator
+                                            type: object
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                        matchLabels:
+                                          additionalProperties:
+                                            type: string
+                                          description: |-
+                                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                          type: object
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    matchLabelKeys:
+                                      description: |-
+                                        MatchLabelKeys is a set of pod label keys to select which pods will
+                                        be taken into consideration. The keys are used to lookup values from the
+                                        incoming pod labels, those key-value labels are merged with `labelSelector` as `key in (value)`
+                                        to select the group of existing pods which pods will be taken into consideration
+                                        for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                        pod labels will be ignored. The default value is empty.
+                                        The same key is forbidden to exist in both matchLabelKeys and labelSelector.
+                                        Also, matchLabelKeys cannot be set when labelSelector isn't set.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    mismatchLabelKeys:
+                                      description: |-
+                                        MismatchLabelKeys is a set of pod label keys to select which pods will
+                                        be taken into consideration. The keys are used to lookup values from the
+                                        incoming pod labels, those key-value labels are merged with `labelSelector` as `key notin (value)`
+                                        to select the group of existing pods which pods will be taken into consideration
+                                        for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                        pod labels will be ignored. The default value is empty.
+                                        The same key is forbidden to exist in both mismatchLabelKeys and labelSelector.
+                                        Also, mismatchLabelKeys cannot be set when labelSelector isn't set.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    namespaceSelector:
+                                      description: |-
+                                        A label query over the set of namespaces that the term applies to.
+                                        The term is applied to the union of the namespaces selected by this field
+                                        and the ones listed in the namespaces field.
+                                        null selector and null or empty namespaces list means "this pod's namespace".
+                                        An empty selector ({}) matches all namespaces.
+                                      properties:
+                                        matchExpressions:
+                                          description: matchExpressions is a list
+                                            of label selector requirements. The requirements
+                                            are ANDed.
+                                          items:
+                                            description: |-
+                                              A label selector requirement is a selector that contains values, a key, and an operator that
+                                              relates the key and values.
+                                            properties:
+                                              key:
+                                                description: key is the label key
+                                                  that the selector applies to.
+                                                type: string
+                                              operator:
+                                                description: |-
+                                                  operator represents a key's relationship to a set of values.
+                                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                                type: string
+                                              values:
+                                                description: |-
+                                                  values is an array of string values. If the operator is In or NotIn,
+                                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                                  the values array must be empty. This array is replaced during a strategic
+                                                  merge patch.
+                                                items:
+                                                  type: string
+                                                type: array
+                                                x-kubernetes-list-type: atomic
+                                            required:
+                                            - key
+                                            - operator
+                                            type: object
+                                          type: array
+                                          x-kubernetes-list-type: atomic
+                                        matchLabels:
+                                          additionalProperties:
+                                            type: string
+                                          description: |-
+                                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                          type: object
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    namespaces:
+                                      description: |-
+                                        namespaces specifies a static list of namespace names that the term applies to.
+                                        The term is applied to the union of the namespaces listed in this field
+                                        and the ones selected by namespaceSelector.
+                                        null or empty namespaces list and null namespaceSelector means "this pod's namespace".
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    topologyKey:
+                                      description: |-
+                                        This pod should be co-located (affinity) or not co-located (anti-affinity) with the pods matching
+                                        the labelSelector in the specified namespaces, where co-located is defined as running on a node
+                                        whose value of the label with key topologyKey matches that of any node on which any of the
+                                        selected pods is running.
+                                        Empty topologyKey is not allowed.
+                                      type: string
+                                  required:
+                                  - topologyKey
+                                  type: object
+                                weight:
+                                  description: |-
+                                    weight associated with matching the corresponding podAffinityTerm,
+                                    in the range 1-100.
+                                  format: int32
+                                  type: integer
+                              required:
+                              - podAffinityTerm
+                              - weight
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          requiredDuringSchedulingIgnoredDuringExecution:
+                            description: |-
+                              If the anti-affinity requirements specified by this field are not met at
+                              scheduling time, the pod will not be scheduled onto the node.
+                              If the anti-affinity requirements specified by this field cease to be met
+                              at some point during pod execution (e.g. due to a pod label update), the
+                              system may or may not try to eventually evict the pod from its node.
+                              When there are multiple elements, the lists of nodes corresponding to each
+                              podAffinityTerm are intersected, i.e. all terms must be satisfied.
+                            items:
+                              description: |-
+                                Defines a set of pods (namely those matching the labelSelector
+                                relative to the given namespace(s)) that this pod should be
+                                co-located (affinity) or not co-located (anti-affinity) with,
+                                where co-located is defined as running on a node whose value of
+                                the label with key <topologyKey> matches that of any node on which
+                                a pod of the set of pods is running
+                              properties:
+                                labelSelector:
+                                  description: |-
+                                    A label query over a set of resources, in this case pods.
+                                    If it's null, this PodAffinityTerm matches with no Pods.
+                                  properties:
+                                    matchExpressions:
+                                      description: matchExpressions is a list of label
+                                        selector requirements. The requirements are
+                                        ANDed.
+                                      items:
+                                        description: |-
+                                          A label selector requirement is a selector that contains values, a key, and an operator that
+                                          relates the key and values.
+                                        properties:
+                                          key:
+                                            description: key is the label key that
+                                              the selector applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              operator represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists and DoesNotExist.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              values is an array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. This array is replaced during a strategic
+                                              merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchLabels:
+                                      additionalProperties:
+                                        type: string
+                                      description: |-
+                                        matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                        map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                        operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                      type: object
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                matchLabelKeys:
+                                  description: |-
+                                    MatchLabelKeys is a set of pod label keys to select which pods will
+                                    be taken into consideration. The keys are used to lookup values from the
+                                    incoming pod labels, those key-value labels are merged with `labelSelector` as `key in (value)`
+                                    to select the group of existing pods which pods will be taken into consideration
+                                    for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                    pod labels will be ignored. The default value is empty.
+                                    The same key is forbidden to exist in both matchLabelKeys and labelSelector.
+                                    Also, matchLabelKeys cannot be set when labelSelector isn't set.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                mismatchLabelKeys:
+                                  description: |-
+                                    MismatchLabelKeys is a set of pod label keys to select which pods will
+                                    be taken into consideration. The keys are used to lookup values from the
+                                    incoming pod labels, those key-value labels are merged with `labelSelector` as `key notin (value)`
+                                    to select the group of existing pods which pods will be taken into consideration
+                                    for the incoming pod's pod (anti) affinity. Keys that don't exist in the incoming
+                                    pod labels will be ignored. The default value is empty.
+                                    The same key is forbidden to exist in both mismatchLabelKeys and labelSelector.
+                                    Also, mismatchLabelKeys cannot be set when labelSelector isn't set.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                namespaceSelector:
+                                  description: |-
+                                    A label query over the set of namespaces that the term applies to.
+                                    The term is applied to the union of the namespaces selected by this field
+                                    and the ones listed in the namespaces field.
+                                    null selector and null or empty namespaces list means "this pod's namespace".
+                                    An empty selector ({}) matches all namespaces.
+                                  properties:
+                                    matchExpressions:
+                                      description: matchExpressions is a list of label
+                                        selector requirements. The requirements are
+                                        ANDed.
+                                      items:
+                                        description: |-
+                                          A label selector requirement is a selector that contains values, a key, and an operator that
+                                          relates the key and values.
+                                        properties:
+                                          key:
+                                            description: key is the label key that
+                                              the selector applies to.
+                                            type: string
+                                          operator:
+                                            description: |-
+                                              operator represents a key's relationship to a set of values.
+                                              Valid operators are In, NotIn, Exists and DoesNotExist.
+                                            type: string
+                                          values:
+                                            description: |-
+                                              values is an array of string values. If the operator is In or NotIn,
+                                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                              the values array must be empty. This array is replaced during a strategic
+                                              merge patch.
+                                            items:
+                                              type: string
+                                            type: array
+                                            x-kubernetes-list-type: atomic
+                                        required:
+                                        - key
+                                        - operator
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                    matchLabels:
+                                      additionalProperties:
+                                        type: string
+                                      description: |-
+                                        matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                        map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                        operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                      type: object
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                namespaces:
+                                  description: |-
+                                    namespaces specifies a static list of namespace names that the term applies to.
+                                    The term is applied to the union of the namespaces listed in this field
+                                    and the ones selected by namespaceSelector.
+                                    null or empty namespaces list and null namespaceSelector means "this pod's namespace".
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                                topologyKey:
+                                  description: |-
+                                    This pod should be co-located (affinity) or not co-located (anti-affinity) with the pods matching
+                                    the labelSelector in the specified namespaces, where co-located is defined as running on a node
+                                    whose value of the label with key topologyKey matches that of any node on which any of the
+                                    selected pods is running.
+                                    Empty topologyKey is not allowed.
+                                  type: string
+                              required:
+                              - topologyKey
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        type: object
+                    type: object
                   prepull:
                     default: Auto
                     description: |-
                       prepull controls GPU-free two-phase pre-pulling before claiming GPUs.
-                      Auto enables it when GPUs > 0, no eligible node caches the image, and
-                      the image size meets the operator threshold. Always forces pre-pull on
-                      GPU DevBoxes when not cached; Never disables it.
+                      Auto enables it when spec.resources requests GPUs, no eligible node
+                      caches the image, and the image size meets the operator threshold.
+                      Always forces pre-pull on such GPU DevBoxes when not cached; Never
+                      disables it. GPUs injected at admission by an instance-type webhook are
+                      not visible in spec.resources, so those DevBoxes are not pre-pulled.
                     enum:
                     - Auto
                     - Always
@@ -513,6 +1425,21 @@ spec:
                       so the node's local containerd layer cache is reused. Defaults to true.
                     type: boolean
                 type: object
+              shmSizePercent:
+                description: |-
+                  shmSizePercent sizes the memory-backed /dev/shm as a percentage (1-100)
+                  of the main container's memory limit; it defaults to 50. Raise it for
+                  PyTorch DataLoader, NCCL or Ray object store workloads. tmpfs pages count
+                  against the container memory limit, so the percentage is a ceiling on
+                  how much of that limit shared memory may take, never extra memory.
+                  When resources.limits.memory is set the operator writes the resulting
+                  emptyDir sizeLimit; when a Pod-level webhook injects the memory limit
+                  (workspace.scclabs.dev/instance-type), devbox-init applies the same
+                  percentage to the container's cgroup limit at boot.
+                format: int32
+                maximum: 100
+                minimum: 1
+                type: integer
               tolerations:
                 description: tolerations are passed through to the pod.
                 items:
@@ -552,6 +1479,7 @@ spec:
                         If the operator is Exists, the value should be empty, otherwise just a regular string.
                       type: string
                   type: object
+                maxItems: 64
                 type: array
               volumes:
                 description: volumes are extra shared data mounts; they are never
@@ -561,13 +1489,18 @@ spec:
                     devbox.
                   properties:
                     mountPath:
-                      description: mountPath is where the volume is mounted inside
-                        the devbox root.
+                      description: |-
+                        mountPath is where the volume is mounted inside the devbox root. It must
+                        be absolute, normalized, and outside the paths the operator owns.
+                      maxLength: 512
                       minLength: 1
                       type: string
                     name:
-                      description: name identifies the volume.
+                      description: name identifies the volume and must follow DNS-1123
+                        label rules.
+                      maxLength: 63
                       minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     persistentVolumeClaim:
                       description: persistentVolumeClaim references an existing claim
@@ -587,23 +1520,46 @@ spec:
                       - claimName
                       type: object
                     readOnly:
-                      description: readOnly mounts the volume read only.
+                      description: |-
+                        readOnly mounts the volume read only. Setting either this field or
+                        persistentVolumeClaim.readOnly mounts both the volume and mount read-only.
                       type: boolean
                   required:
                   - mountPath
                   - name
                   type: object
+                  x-kubernetes-validations:
+                  - message: volumes[].name uses a reserved operator volume name
+                    rule: '![''devbox-init'', ''rootdisk'', ''shm'', ''ssh-hostkey''].exists(r,
+                      r == self.name)'
+                  - message: volumes[].persistentVolumeClaim.claimName is required
+                    rule: has(self.persistentVolumeClaim) && has(self.persistentVolumeClaim.claimName)
+                      && self.persistentVolumeClaim.claimName.size() > 0
+                  - message: volumes[].mountPath must be a non-root absolute path
+                    rule: self.mountPath.startsWith('/') && self.mountPath != '/'
+                  - message: volumes[].mountPath must be a clean normalized path without
+                      '//' or '..'
+                    rule: '!self.mountPath.contains(''//'') && !self.mountPath.split(''/'').exists(seg,
+                      seg == ''..'')'
+                  - message: volumes[].mountPath must not shadow a path the operator
+                      owns (/mnt/.devbox-rootdisk, /run/devbox, /dev/shm)
+                    rule: '!self.mountPath.startsWith(''/mnt/.devbox-rootdisk'') &&
+                      !self.mountPath.startsWith(''/run/devbox'') && !self.mountPath.startsWith(''/dev/shm'')'
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: volumes[].mountPath must be unique
+                  rule: self.all(v, self.filter(w, w.mountPath == v.mountPath).size()
+                    == 1)
               zone:
                 description: zone optionally constrains scheduling to a site/zone
                   label value.
                 type: string
             required:
             - image
-            - rootDisk
             type: object
           status:
             description: status defines the observed state of DevBox
@@ -614,6 +1570,13 @@ spec:
               activeImageDigest:
                 description: activeImageDigest pins the immutable base digest (repo@sha256:...).
                 type: string
+              archivedUsageSeconds:
+                description: |-
+                  archivedUsageSeconds accumulates the closed durations of usage segments
+                  trimmed from status.segments once the 256-entry window is exceeded, so
+                  totalUsageSeconds remains strictly monotonic over the DevBox lifetime.
+                format: int64
+                type: integer
               conditions:
                 description: conditions represent the current state of the DevBox
                   resource.
@@ -678,11 +1641,11 @@ spec:
               endpoints:
                 description: |-
                   endpoints publishes the northbound access addresses of this DevBox so a
-                  platform can watch one resource instead of re-deriving routes. A
-                  northbound gateway fills it while the operator has no public address
-                  configuration; setting the operator's --access-* flags makes the
-                  operator the writer instead. Missing keys mean the address is not
-                  published yet.
+                  platform can watch one resource instead of re-deriving routes. When the
+                  operator is configured with an access gateway it owns the routes and is
+                  the only writer, deriving each address from a route it applied; without
+                  one the field is left to whichever component owns routing. Missing keys
+                  mean the address is not published yet.
                 properties:
                   ports:
                     additionalProperties:
@@ -693,15 +1656,15 @@ spec:
                     type: object
                   ssh:
                     description: |-
-                      ssh is the public SSH target in [user@]host[:port] form. It is empty
-                      when SSH is disabled or no public gateway has been assigned.
+                      ssh is the SSH URI for connecting through the cluster SSH gateway,
+                      formatted as ssh://<user>@<host>:<port> (omitting :22 on the default port).
+                      It is empty when SSH is disabled or no SSH gateway is configured.
                     type: string
                 type: object
               imageCacheState:
                 description: imageCacheState classifies how the node obtains the base
                   image on start.
                 enum:
-                - ""
                 - CacheHit
                 - P2PPulling
                 - Prepulling
@@ -712,21 +1675,11 @@ spec:
                   the image manifest.
                 format: int64
                 type: integer
-              instanceType:
-                description: |-
-                  instanceType is the flavor whose compute shape and scheduling
-                  constraints were applied from spec.instanceTypeRef. It is empty when no
-                  reference is set.
-                type: string
-              interruptedAt:
-                description: interruptedAt records when the devbox last entered Interrupted.
-                format: date-time
-                type: string
               lastNodeName:
                 description: |-
                   lastNodeName remembers the last node that ran this devbox so restarts
                   can prefer the node with a warm containerd image cache. It is retained
-                  across stops and interruptions and cleared on root disk reset.
+                  across stops and cleared on root disk reset.
                 type: string
               message:
                 description: message explains the current phase.
@@ -756,7 +1709,6 @@ spec:
                 - Running
                 - Stopping
                 - Stopped
-                - Interrupted
                 - Failed
                 type: string
               podName:
@@ -776,11 +1728,21 @@ spec:
                 description: rebaseCount counts completed rebases.
                 format: int32
                 type: integer
+              rootDisk:
+                description: |-
+                  rootDisk reports observed details of the bound root disk claim, such as
+                  the effective storageClassName applied at creation time.
+                properties:
+                  storageClassName:
+                    description: storageClassName is the storage class actually bound
+                      on the root disk PVC.
+                    type: string
+                type: object
               rootDiskPVC:
                 description: rootDiskPVC is the generated root disk claim name.
                 type: string
               scheduledReleaseTime:
-                description: scheduledReleaseTime is nonRunningSince + retentionDaysAfterStop.
+                description: scheduledReleaseTime is nonRunningSince + operator retention.daysAfterStop.
                 format: date-time
                 type: string
               segments:
@@ -815,6 +1777,17 @@ spec:
                     nodeName:
                       description: nodeName is the node the segment ran on.
                       type: string
+                    resources:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: |-
+                        resources snapshots the effective container resource limits (or requests)
+                        allocated during this running segment so billing remains accurate across resizes.
+                      type: object
                     startTime:
                       description: startTime is when the segment opened.
                       format: date-time
@@ -836,19 +1809,28 @@ spec:
                 description: startingStep reports granular progress while phase is
                   Starting.
                 enum:
-                - ""
                 - AllocatingResources
                 - MountingStorage
                 - PrepullingImage
                 - PullingImage
                 - StartingContainers
                 type: string
+              stopReason:
+                description: |-
+                  stopReason explains why the DevBox is Stopped (UserStopped, IdleTimeout,
+                  or Preempted). Cleared once the DevBox starts running again.
+                enum:
+                - UserStopped
+                - IdleTimeout
+                - Preempted
+                type: string
               stoppedAt:
                 description: stoppedAt records when the devbox last entered Stopped.
                 format: date-time
                 type: string
               totalUsageSeconds:
-                description: totalUsageSeconds aggregates closed usage segments.
+                description: totalUsageSeconds aggregates archivedUsageSeconds plus
+                  closed usage segments.
                 format: int64
                 type: integer
             type: object

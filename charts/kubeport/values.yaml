@@ -88,6 +88,7 @@ api:
       - clusterdatasetpools
       - devboxes
       - devboxcommits
+      - devboxoperations
       - imageprewarms
       - sshgatewayclasses
       - sshgateways

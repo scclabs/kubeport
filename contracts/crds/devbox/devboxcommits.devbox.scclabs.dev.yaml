@@ -10,6 +10,8 @@ spec:
     kind: DevBoxCommit
     listKind: DevBoxCommitList
     plural: devboxcommits
+    shortNames:
+    - dcommit
     singular: devboxcommit
   scope: Namespaced
   versions:
@@ -56,8 +58,10 @@ spec:
             description: spec defines the desired state of DevBoxCommit
             properties:
               changes:
-                description: changes are config overlays applied on top of the base
-                  image config.
+                description: |-
+                  changes are config overlays applied on top of the base image config. A
+                  pointer so an omitted block stays omitted instead of serializing as
+                  "changes": {}, which the immutable-spec rule would reject as a change.
                 properties:
                   author:
                     description: author sets the config author.
@@ -71,7 +75,7 @@ spec:
                     description: comment sets the config comment.
                     type: string
                   env:
-                    description: env entries are appended.
+                    description: env entries are appended. DEVBOX_* names are reserved.
                     items:
                       description: NameValue is an environment entry.
                       properties:
@@ -83,17 +87,23 @@ spec:
                       required:
                       - name
                       type: object
+                    maxItems: 128
                     type: array
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: changes.env must not override reserved DEVBOX_* variables
+                      rule: self.all(e, !e.name.startsWith('DEVBOX_'))
                   workingDir:
                     description: workingDir replaces the config working directory.
                     type: string
                 type: object
               cleanPackageCache:
                 default: true
-                description: cleanPackageCache strips apt archives and pip http caches.
+                description: |-
+                  cleanPackageCache strips apt archives and pip http caches. A pointer so
+                  an explicit false survives the omitempty round trip against the default.
                 type: boolean
               compression:
                 default: zstd
@@ -115,12 +125,24 @@ spec:
                 description: destination is the registry repository and tags to push.
                 properties:
                   repository:
-                    description: repository is registry/project/repo without a tag.
+                    description: repository is registry/project/repo without a tag
+                      or digest.
+                    maxLength: 256
                     minLength: 1
                     type: string
+                    x-kubernetes-validations:
+                    - message: repository must not include a tag or digest
+                      rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                        - 1].contains('':'')'
                   tags:
-                    description: tags are pushed for the resulting manifest.
+                    description: |-
+                      tags are pushed for the resulting manifest. At least one tag is required:
+                      a repository-only destination cannot be pushed and would only fail once
+                      the build job starts.
                     items:
+                      maxLength: 128
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
                       type: string
                     maxItems: 16
                     minItems: 1
@@ -128,6 +150,7 @@ spec:
                     x-kubernetes-list-type: set
                 required:
                 - repository
+                - tags
                 type: object
               devBoxName:
                 description: devBoxName is the source DevBox in this namespace.
@@ -151,6 +174,14 @@ spec:
                   rebaseDevBox switches the devbox base to the new image and clears upper/
                   on the next start. Only allowed for offline commits.
                 type: boolean
+              ttlSecondsAfterFinished:
+                description: |-
+                  ttlSecondsAfterFinished automatically deletes this DevBoxCommit once it
+                  has been in a terminal phase (Succeeded or Failed) for the given seconds.
+                  Omitted disables automatic cleanup.
+                format: int32
+                minimum: 0
+                type: integer
             required:
             - destination
             - devBoxName
@@ -158,6 +189,10 @@ spec:
             x-kubernetes-validations:
             - message: DevBoxCommit spec is immutable
               rule: self == oldSelf
+            - message: rebaseDevBox cannot be combined with consistency=Freeze; rebase
+                is only allowed for offline commits
+              rule: '!(has(self.rebaseDevBox) && self.rebaseDevBox && has(self.consistency)
+                && self.consistency == ''Freeze'')'
           status:
             description: status defines the observed state of DevBoxCommit
             properties:
@@ -248,10 +283,8 @@ spec:
               mode:
                 description: CommitMode records which source path the commit used.
                 enum:
-                - ""
                 - OfflinePVC
                 - OnlineSnapshot
-                - OnlineSameNode
                 type: string
               modelCacheBytes:
                 description: |-
@@ -268,7 +301,6 @@ spec:
                 - Pending
                 - Snapshotting
                 - Building
-                - Pushing
                 - Succeeded
                 - Failed
                 type: string

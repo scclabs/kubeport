@@ -72,4 +72,4 @@
 - **平台管理员可写（`AdminWriteOnly`）**：集群级 `workspaces`、`instancetypes`、`resourcepools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses`，以及命名空间级 `sshgateways`（租户命名空间内只读、管理员可写）。
 - **严格只读**：`resourcemeters`、`resourceusages`（计费计量记录仅由算子产出）。
 - **永久禁止**：`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及所有 RBAC、准入控制与证书 API。
-- **易用性与统一契约**：简洁路径 `POST`/`PUT` 省略 `apiVersion`/`kind` 时自动按路由补全（传入冲突值返回 `400`）；命名空间存在性优先命中本地 Informer 缓存；上游 Kubernetes `Status` 错误自动归一化为统一 `{"code","message","hint","retryable"}` 信封；所有响应回写 `X-Request-Id`；仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解，`PUT`/`PATCH` 绝不覆写原创建者。
+- **易用性与统一契约**：简洁路径 `POST`/`PUT` 省略 `apiVersion`/`kind` 时自动按路由补全（传入冲突值返回 `400`）；命名空间存在性优先命中本地 Informer 缓存；响应默认过滤客户端无需关心的 Kubernetes 内部管理元数据（`metadata.managedFields`、`selfLink`、`clusterName`、`finalizers`、`ownerReferences`、`deletionGracePeriodSeconds` 及 `kubectl.kubernetes.io/last-applied-configuration`，按需传 `?includeManagedFields=true` 可原样保留）；上游 Kubernetes `Status` 错误自动归一化为统一 `{"code","message","hint","retryable"}` 信封；所有响应回写 `X-Request-Id`；仅 `POST` 创建请求注入 `kubeport.scclabs.dev/created-by` 注解，`PUT`/`PATCH` 绝不覆写原创建者。

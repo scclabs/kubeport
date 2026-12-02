@@ -332,3 +332,44 @@ func TestProxyAutoFillsGVKAndNormalizesUpstreamStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyStripsManagementFieldsByDefaultWithOptOut(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops"}
+	payload := `{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box1","namespace":"team-a","resourceVersion":"7","managedFields":[{"manager":"kubectl"}],"finalizers":["devbox/finalizer"],"ownerReferences":[{"kind":"Workspace","name":"team-a"}],"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{}","kubeport.scclabs.dev/created-by":"alice"}},"spec":{"image":"img"}}`
+	h, captured := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(payload))
+	})
+
+	// Default: Kubernetes management machinery fields are stripped.
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/namespaces/team-a/devboxes/box1", http.NoBody)
+	rec := httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, hidden := range []string{"managedFields", "finalizers", "ownerReferences", "last-applied-configuration"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("default response leaked %q: %s", hidden, body)
+		}
+	}
+	if !strings.Contains(body, `"kubeport.scclabs.dev/created-by":"alice"`) || !strings.Contains(body, `"resourceVersion":"7"`) {
+		t.Fatalf("default response dropped expected metadata: %s", body)
+	}
+
+	// Opt-out (?includeManagedFields=true): returns raw upstream fields verbatim and does not forward the flag upstream.
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/namespaces/team-a/devboxes/box1?includeManagedFields=true", http.NoBody)
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("opt-out GET status = %d", rec.Code)
+	}
+	if strings.Contains(captured.query, "includeManagedFields") {
+		t.Fatalf("includeManagedFields leaked to upstream query: %q", captured.query)
+	}
+	if !strings.Contains(rec.Body.String(), `"managedFields"`) || !strings.Contains(rec.Body.String(), `"finalizers"`) {
+		t.Fatalf("opt-out response should retain managedFields/finalizers: %s", rec.Body.String())
+	}
+}

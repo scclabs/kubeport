@@ -15,9 +15,8 @@
 package api
 
 // registerDomainOpenAPI adds the gateway's management, catalog, metering,
-// troubleshooting, data-plane session, and whitelisted Kubernetes passthrough
-// routes to the static OpenAPI document.
-func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]any) {
+// troubleshooting, and data-plane session routes to the OpenAPI document.
+func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	paths["/v1/capabilities"] = map[string]any{
 		"get": operationWithDesc("Capabilities", "Get cluster capabilities", "Discover active operator modules, feature flags, and platform defaults.",
 			"Returns runtime CRD capability matrix and discovered StorageClass / Ingress / SSHGateway defaults.",
@@ -97,13 +96,9 @@ func registerDomainOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]
 		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
 		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
 	)
-
-	*xTagGroups = append(*xTagGroups,
-		map[string]any{"name": "Catalogs & Operations", "tags": []string{"InstanceTypes", "StorageClasses", "Usage", "Troubleshooting"}},
-	)
 }
 
-func registerK8sProxyOpenAPI(paths map[string]any, tags, xTagGroups *[]map[string]any) {
+func registerK8sProxyOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	k8sPathParam := map[string]any{
 		"name":        "path",
 		"in":          "path",
@@ -122,9 +117,6 @@ func registerK8sProxyOpenAPI(paths map[string]any, tags, xTagGroups *[]map[strin
 
 	*tags = append(*tags,
 		map[string]any{"name": "KubernetesProxy", "description": "Raw /v1/k8s/{api,apis}/... passthrough alias for native CRDs & PVCs", "x-scope": "Cluster or Namespace"},
-	)
-	*xTagGroups = append(*xTagGroups,
-		map[string]any{"name": "Kubernetes Passthrough", "tags": []string{"KubernetesProxy"}},
 	)
 }
 

@@ -306,12 +306,10 @@ func BuildFiltered(installed map[string]bool) map[string]any {
 		{"name": "Auth", "description": "Identity, STS token minting, JWKS, and edge auth verification", "x-scope": "Cluster-scoped", "x-cli": "kpctl auth"},
 		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped", "x-cli": "kpctl version"},
 	}
-	xTagGroups := []map[string]any{
-		{"name": "Platform", "tags": []string{"Overview", "Auth", "System", "Capabilities"}},
-	}
-	registerDomainOpenAPI(paths, &tags, &xTagGroups)
-	registerCRDOpenAPI(paths, schemas, &tags, &xTagGroups, installed)
-	registerK8sProxyOpenAPI(paths, &tags, &xTagGroups)
+	registerDomainOpenAPI(paths, &tags)
+	registerCRDOpenAPI(paths, schemas, &tags, installed)
+	registerK8sProxyOpenAPI(paths, &tags)
+	xTagGroups := buildTagGroups(tags)
 	decorateOperations(paths)
 
 	return map[string]any{

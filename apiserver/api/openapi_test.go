@@ -174,8 +174,17 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		}
 	}
 	groups := doc["x-tagGroups"].([]map[string]any)
-	if len(groups) == 0 || groups[0]["name"] != "Platform" {
-		t.Fatalf("missing Platform tag group: %+v", groups)
+	wantGroups := []string{"Platform & Auth", "Compute", "Storage & Data", "Artifacts & Models", "Networking", "Metering", "Operations"}
+	if len(groups) != len(wantGroups) {
+		t.Fatalf("got %d x-tagGroups (%+v), want %d (%v)", len(groups), groups, len(wantGroups), wantGroups)
+	}
+	for i, want := range wantGroups {
+		if groups[i]["name"] != want {
+			t.Fatalf("x-tagGroups[%d] = %v, want %q", i, groups[i]["name"], want)
+		}
+		if zh, _ := groups[i]["x-label-zh"].(string); zh == "" {
+			t.Fatalf("x-tagGroups[%d] (%s) missing x-label-zh", i, want)
+		}
 	}
 }
 

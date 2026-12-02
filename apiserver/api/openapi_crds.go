@@ -36,19 +36,45 @@ var crdFeatureBySubchart = map[string]string{
 	"workspace":  "workspaces",
 }
 
-// crdTagGroupDef defines how auto-generated CRD tags are grouped in the
-// OpenAPI sidebar (x-tagGroups).
-type crdTagGroupDef struct {
-	name  string
-	kinds []string
+// tagGroupSpec defines one infrastructure domain category in x-tagGroups
+// (shared by OpenAPI Explorer category pills and the Resource Browser dropdown).
+type tagGroupSpec struct {
+	name    string
+	labelZh string
+	shortEn string
+	shortZh string
+	tags    []string
 }
 
-var crdTagGroups = []crdTagGroupDef{
-	{name: "Workspace & Storage", kinds: []string{"Workspace", "ResourcePool", "ClusterDataset", "ClusterDatasetPool", "PersistentVolumeClaim", "FileServer"}},
-	{name: "DevBox & Images", kinds: []string{"DevBox", "DevBoxCommit", "ImagePrewarm", "ImageBuild"}},
-	{name: "Training & Benchmarks", kinds: []string{"TrainTask", "TrainTaskGroup", "BenchmarkSuite"}},
-	{name: "Inference & Models", kinds: []string{"InferenceService", "ModelRoute", "RolloutChannel", "LoRABinding", "TokenRateLimitPolicy", "ModelRepository", "ModelArtifact", "ModelCache", "ModelExport"}},
-	{name: "Networking & Metering", kinds: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "ResourceMeter", "ResourceUsage"}},
+var gatewayTagGroups = []tagGroupSpec{
+	{
+		name: "Platform & Auth", labelZh: "平台与鉴权", shortEn: "Platform", shortZh: "平台",
+		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace"},
+	},
+	{
+		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
+		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService"},
+	},
+	{
+		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",
+		tags: []string{"StorageClasses", "PersistentVolumeClaim", "FileServer", "ClusterDataset", "ClusterDatasetPool"},
+	},
+	{
+		name: "Artifacts & Models", labelZh: "镜像与模型", shortEn: "Models", shortZh: "模型",
+		tags: []string{"ImageBuild", "ImagePrewarm", "ModelRepository", "ModelArtifact", "ModelCache", "ModelExport", "LoRABinding"},
+	},
+	{
+		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
+		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
+	},
+	{
+		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",
+		tags: []string{"Usage", "ResourceMeter", "ResourceUsage"},
+	},
+	{
+		name: "Operations", labelZh: "排障与透传", shortEn: "Ops", shortZh: "运维",
+		tags: []string{"Troubleshooting", "KubernetesProxy"},
+	},
 }
 
 // registerCRDOpenAPI loads every pinned CRD from contracts/crds/ (plus core
@@ -57,14 +83,11 @@ var crdTagGroups = []crdTagGroupDef{
 //
 // When installed is non-nil, only CRDs whose "group/plural" key is present in
 // installed are included (core PersistentVolumeClaim is always included).
-func registerCRDOpenAPI(paths, schemas map[string]any, tags, xTagGroups *[]map[string]any, installed map[string]bool) {
+func registerCRDOpenAPI(paths, schemas map[string]any, tags *[]map[string]any, installed map[string]bool) {
 	registerSharedK8sSchemas(schemas)
-
-	includedKinds := map[string]bool{}
 
 	// Core PersistentVolumeClaim (always available in Kubernetes).
 	registerPVCOpenAPI(paths, schemas, tags)
-	includedKinds["PersistentVolumeClaim"] = true
 
 	crds, err := contracts.LoadCRDs()
 	if err != nil {
@@ -77,41 +100,58 @@ func registerCRDOpenAPI(paths, schemas map[string]any, tags, xTagGroups *[]map[s
 			continue
 		}
 		registerOneCRD(crd, paths, schemas, tags)
-		if crd.Plural != "instancetypes" {
-			includedKinds[crd.Kind] = true
+	}
+}
+
+// buildTagGroups organizes all active OpenAPI tags into the 7 infrastructure
+// domain groups (dropping empty groups under ?installed=true and placing any
+// newly added CRDs into an "Other" fallback group).
+func buildTagGroups(tags []map[string]any) []map[string]any {
+	presentTags := make(map[string]bool, len(tags))
+	orderedPresent := make([]string, 0, len(tags))
+	for _, tg := range tags {
+		if name, _ := tg["name"].(string); name != "" && !presentTags[name] {
+			presentTags[name] = true
+			orderedPresent = append(orderedPresent, name)
 		}
 	}
 
-	// Build x-tagGroups for every included CRD kind.
-	placed := map[string]bool{}
-	for _, grp := range crdTagGroups {
-		var present []string
-		for _, k := range grp.kinds {
-			if includedKinds[k] {
-				present = append(present, k)
-				placed[k] = true
+	placed := make(map[string]bool, len(tags))
+	groups := make([]map[string]any, 0, len(gatewayTagGroups)+1)
+	for _, spec := range gatewayTagGroups {
+		var memberTags []string
+		for _, t := range spec.tags {
+			if presentTags[t] {
+				memberTags = append(memberTags, t)
+				placed[t] = true
 			}
 		}
-		if len(present) > 0 {
-			*xTagGroups = append(*xTagGroups, map[string]any{
-				"name": grp.name,
-				"tags": present,
+		if len(memberTags) > 0 {
+			groups = append(groups, map[string]any{
+				"name":       spec.name,
+				"x-label-zh": spec.labelZh,
+				"x-short-en": spec.shortEn,
+				"x-short-zh": spec.shortZh,
+				"tags":       memberTags,
 			})
 		}
 	}
 	var extra []string
-	for i := range crds {
-		if includedKinds[crds[i].Kind] && !placed[crds[i].Kind] {
-			extra = append(extra, crds[i].Kind)
-			placed[crds[i].Kind] = true
+	for _, t := range orderedPresent {
+		if !placed[t] {
+			extra = append(extra, t)
 		}
 	}
 	if len(extra) > 0 {
-		*xTagGroups = append(*xTagGroups, map[string]any{
-			"name": "Other CRDs",
-			"tags": extra,
+		groups = append(groups, map[string]any{
+			"name":       "Other",
+			"x-label-zh": "其他资源",
+			"x-short-en": "Other",
+			"x-short-zh": "其他",
+			"tags":       extra,
 		})
 	}
+	return groups
 }
 
 func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, tags *[]map[string]any) {
@@ -391,7 +431,9 @@ func crdGetOp(tag, kind, _ string, namespaced bool, desc string) map[string]any 
 		params = append(params, namespacePathParam())
 		opID = "getNamespaced" + kind
 	}
-	params = append(params, nameParam())
+	params = append(params, nameParam(),
+		boolQueryParam("includeManagedFields", "when true, retain Kubernetes machinery metadata (managedFields, finalizers, ownerReferences, last-applied-configuration)"),
+	)
 	return operationWithDesc(tag, opID, "Get "+kind, desc, params,
 		map[string]any{
 			"200": jsonResponse(kind+".", schemaRef(kind)),
@@ -482,6 +524,7 @@ func k8sListQueryParams() []any {
 		queryParam("continue", "pagination token from previous metadata.continue"),
 		queryParam("resourceVersion", "resourceVersion for list consistency or watch bookmarking"),
 		boolQueryParam("watch", "stream Kubernetes watch events as NDJSON"),
+		boolQueryParam("includeManagedFields", "when true, retain Kubernetes machinery metadata (managedFields, finalizers, ownerReferences, last-applied-configuration)"),
 	}
 }
 
@@ -558,7 +601,6 @@ func registerSharedK8sSchemas(schemas map[string]any) {
 			"deletionTimestamp": map[string]any{"type": "string", "format": "date-time", "readOnly": true},
 			"labels":            map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"annotations":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-			"finalizers":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		},
 	}
 	schemas["ListMeta"] = map[string]any{

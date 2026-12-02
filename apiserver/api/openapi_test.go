@@ -68,7 +68,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/benchmarksuites/{name}:logs",
 		"/v1/namespaces/{namespace}/benchmarks/{name}:logs",
 		"/v1/namespaces/{namespace}/inferenceservices/{name}:exec",
-		"/v1/namespaces/{namespace}/modelrepositories",
+		"/v1/clustermodels",
 		"/v1/namespaces/{namespace}/resourceusages",
 		"/v1/k8s/{path}",
 	} {

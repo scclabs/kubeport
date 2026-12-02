@@ -32,7 +32,7 @@ var domainCountGVRs = []struct {
 }{
 	{"devboxes", cache.GVRDevBoxes},
 	{"imagebuilds", cache.GVRImageBuilds},
-	{"models", cache.GVRModelArtifacts},
+	{"models", cache.GVRClusterModels},
 	{"traintasks", cache.GVRTrainTasks},
 	{"traintaskgroups", cache.GVRTrainTaskGroups},
 	{"benchmarks", cache.GVRBenchmarkSuites},

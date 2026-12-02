@@ -170,6 +170,8 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	query := r.URL.Query()
 	query.Del("cluster")
 	query.Del("raw")
+	includeManaged := query.Get("includeManagedFields") == "true" || query.Get("includeManagedFields") == "1"
+	query.Del("includeManagedFields")
 	watch := query.Get("watch") == "true" || query.Get("watch") == "1"
 	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + info.UpstreamPath()
 	if encoded := query.Encode(); encoded != "" {
@@ -235,8 +237,21 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 
 	copyResponseHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
+	sanitize := !includeManaged && isJSONContentType(resp.Header.Get("Content-Type"))
 	if watch {
+		if sanitize {
+			flushSanitizedWatch(w, resp.Body)
+			return
+		}
 		flushCopy(w, resp.Body)
+		return
+	}
+	if sanitize {
+		rawResp, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return
+		}
+		_, _ = w.Write(sanitizeJSONBody(rawResp))
 		return
 	}
 	_, _ = io.Copy(w, resp.Body)

@@ -140,6 +140,19 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "renderCapabilities") || !strings.Contains(body, "apiDrafts") {
 			t.Fatalf("GET %s missing capability badges or request draft persistence", p)
 		}
+		// Plan A category pills, installed-only toggle, and OS theme/language auto-switching.
+		for _, want := range []string{
+			`id="cat-chips"`,
+			`id="installed-only-toggle"`,
+			"prefers-color-scheme",
+			"languagechange",
+			"detectSystemTheme",
+			"detectSystemLang",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET %s missing %s", p, want)
+			}
+		}
 	}
 
 	if code, _, _ := doGet(t, h, "/__dev/inspector-meta"); code != http.StatusNotFound {

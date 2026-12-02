@@ -824,10 +824,49 @@
     font-weight: 600;
     box-shadow: inset 0 0 0 1px var(--accent-border);
   }
+  .cat-chips,
   .method-chips {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+  }
+  .cat-chips .chip {
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    padding: 2px 9px;
+  }
+  .cat-divider {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px 4px;
+    margin-top: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+  }
+  .cat-divider:first-child {
+    margin-top: 0;
+    border-top: 0;
+    padding-top: 4px;
+  }
+  .installed-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .installed-toggle input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
   }
   .chip {
     border: 1px solid var(--border);
@@ -1272,10 +1311,15 @@
             <span class="search-kbd" id="ep-filter-kbd">/</span>
             <button type="button" class="search-clear" id="ep-filter-clear" title="Clear search" onclick="clearEpSearch()">✕</button>
           </div>
+          <div class="cat-chips" id="cat-chips"></div>
           <div class="method-chips" id="method-chips"></div>
-          <div class="row between" style="font-size:11.5px">
+          <div class="row between" style="font-size:11.5px;gap:6px;flex-wrap:wrap">
             <span class="muted" id="ep-count">0 endpoints</span>
-            <div class="row" style="gap:4px">
+            <div class="row" style="gap:6px">
+              <label class="installed-toggle" id="installed-only-label">
+                <input type="checkbox" id="installed-only-toggle" onchange="toggleInstalledOnly(this.checked)" />
+                <span data-i18n="oa.installedOnly">Installed only</span>
+              </label>
               <button type="button" class="xs ghost" onclick="toggleAllTags(true)" data-i18n="oa.expand">Expand</button>
               <button type="button" class="xs ghost" onclick="toggleAllTags(false)" data-i18n="oa.collapse">Collapse</button>
             </div>
@@ -1394,21 +1438,53 @@
 <div class="toast-host" id="toast-host" aria-live="polite"></div>
 
 <script>
+function detectSystemTheme() {
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light';
+  } catch {}
+  return 'dark';
+}
+function detectSystemLang() {
+  try {
+    const langs = (Array.isArray(navigator.languages) && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
+    for (const l of langs) {
+      const low = String(l || '').toLowerCase();
+      if (low.startsWith('zh')) return 'zh';
+      if (low.startsWith('en')) return 'en';
+    }
+  } catch {}
+  return 'en';
+}
+function resolveTheme(pref) {
+  return (pref === 'light' || pref === 'dark') ? pref : detectSystemTheme();
+}
+function resolveLang(pref) {
+  return (pref === 'zh' || pref === 'en') ? pref : detectSystemLang();
+}
+
 const store = {
   get token() { try { return sessionStorage.getItem('kp_token') || ''; } catch { return ''; } },
   set token(v) { try { sessionStorage.setItem('kp_token', v); } catch {} },
   get ws() { try { return sessionStorage.getItem('kp_ws') || ''; } catch { return ''; } },
   set ws(v) { try { sessionStorage.setItem('kp_ws', v); } catch {} },
-  get theme() { try { return localStorage.getItem('kp_theme') || 'dark'; } catch { return 'dark'; } },
-  set theme(v) { try { localStorage.setItem('kp_theme', v); } catch {} },
-  get lang() {
+  get installedOnly() { try { return sessionStorage.getItem('kp_installed_only') === '1'; } catch { return false; } },
+  set installedOnly(v) { try { sessionStorage.setItem('kp_installed_only', v ? '1' : '0'); } catch {} },
+  get themePref() {
+    try {
+      const saved = localStorage.getItem('kp_theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {}
+    return 'system';
+  },
+  set themePref(v) { try { localStorage.setItem('kp_theme', v); } catch {} },
+  get langPref() {
     try {
       const saved = localStorage.getItem('kp_lang');
-      if (saved === 'en' || saved === 'zh') return saved;
+      if (saved === 'en' || saved === 'zh' || saved === 'system') return saved;
     } catch {}
-    return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    return 'system';
   },
-  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} }
+  set langPref(v) { try { localStorage.setItem('kp_lang', v); } catch {} }
 };
 
 const I18N = {
@@ -1425,7 +1501,7 @@ const I18N = {
     'ov.workloads': 'Domain workloads',
     'ov.workloadsHint': 'Live counts from the gateway shared informer cache. Click a card to browse that domain.',
     'ov.caps': 'Capabilities & platform defaults',
-    'oa.expand': 'Expand', 'oa.collapse': 'Collapse',
+    'oa.expand': 'Expand', 'oa.collapse': 'Collapse', 'oa.installedOnly': 'Installed only',
     'oa.selectPrompt': 'Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.',
     'res.title': 'Domain Resource Browser',
     'res.modeLive': 'Live Objects', 'res.modeSchema': 'Domain Model',
@@ -1450,7 +1526,7 @@ const I18N = {
     'ov.workloads': '领域工作负载',
     'ov.workloadsHint': '来自网关 SharedInformer 缓存的实时计数，点击卡片可直接浏览对应领域资源。',
     'ov.caps': '能力矩阵与平台默认配置',
-    'oa.expand': '全部展开', 'oa.collapse': '全部折叠',
+    'oa.expand': '全部展开', 'oa.collapse': '全部折叠', 'oa.installedOnly': '仅已安装',
     'oa.selectPrompt': '从左侧分类目录中选择任意 API 接口，即可查看参数/字段模型、生成 curl / kpctl / fetch 示例并发起实时调试请求。',
     'res.title': '领域资源浏览器',
     'res.modeLive': '实时对象', 'res.modeSchema': '领域字段模型',
@@ -1465,8 +1541,10 @@ const I18N = {
 };
 
 const state = {
-  lang: store.lang,
-  theme: store.theme,
+  langPref: store.langPref,
+  lang: resolveLang(store.langPref),
+  themePref: store.themePref,
+  theme: resolveTheme(store.themePref),
   openapi: null,
   endpoints: [],
   epById: new Map(),
@@ -1485,6 +1563,8 @@ const state = {
   cmdOpen: false,
   cmdItems: [],
   cmdHighlightIdx: 0,
+  categoryFilter: 'ALL',
+  installedOnly: store.installedOnly,
   methodFilter: 'ALL',
   collapsedTags: new Set(),
   selectedEpId: null,
@@ -1527,12 +1607,16 @@ function showToast(msg, tone = 'info') {
 }
 
 function applyTheme() {
+  state.theme = resolveTheme(state.themePref);
   document.documentElement.dataset.theme = state.theme;
   const btn = document.getElementById('theme-btn');
   if (!btn) return;
-  const label = state.theme === 'dark'
-    ? tr('Switch to light theme', '切换为浅色主题')
-    : tr('Switch to dark theme', '切换为深色主题');
+  const isSys = state.themePref === 'system';
+  const curName = state.theme === 'dark' ? tr('Dark', '深色') : tr('Light', '浅色');
+  const nextName = state.theme === 'dark' ? tr('Light', '浅色') : tr('Dark', '深色');
+  const label = isSys
+    ? tr(`Theme: System (${curName}) — click for ${nextName}`, `主题：跟随系统（${curName}）— 点击切换${nextName}`)
+    : tr(`Theme: ${curName} — click to follow System`, `主题：${curName} — 点击切换为跟随系统`);
   btn.title = label;
   btn.setAttribute('aria-label', label);
   if (state.theme === 'dark') {
@@ -1542,19 +1626,34 @@ function applyTheme() {
   }
 }
 function toggleTheme() {
-  state.theme = state.theme === 'dark' ? 'light' : 'dark';
-  store.theme = state.theme;
+  const next = state.theme === 'dark' ? 'light' : 'dark';
+  state.themePref = (next === detectSystemTheme()) ? 'system' : next;
+  store.themePref = state.themePref;
   applyTheme();
 }
 
 function applyLang() {
+  state.lang = resolveLang(state.langPref);
+  document.documentElement.lang = state.lang;
   const dict = I18N[state.lang] || I18N.en;
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const k = el.getAttribute('data-i18n');
     if (dict[k]) el.textContent = dict[k];
   });
   const langBtn = document.getElementById('lang-btn');
-  if (langBtn) langBtn.textContent = state.lang === 'zh' ? 'EN' : '中';
+  if (langBtn) {
+    langBtn.textContent = state.lang === 'zh' ? 'EN' : '中';
+    const isSys = state.langPref === 'system';
+    const langTitle = isSys
+      ? tr('Language: System (English) — click for 中文', '语言：跟随系统（中文）— 点击切换 English')
+      : tr('Language: English — click to switch / follow System', '语言：中文 — 点击切换 / 跟随系统');
+    langBtn.title = langTitle;
+    langBtn.setAttribute('aria-label', langTitle);
+  }
+  const instLabel = document.getElementById('installed-only-label');
+  if (instLabel) {
+    instLabel.title = tr('Filter OpenAPI to operators currently installed in this cluster (?installed=true)', '仅显示当前集群已安装的算子接口 (?installed=true)');
+  }
   const cmdBtn = document.getElementById('cmd-trigger');
   if (cmdBtn) {
     const t = tr('Quick jump (⌘K / Ctrl+K)', '快速跳转 (⌘K / Ctrl+K)');
@@ -1568,14 +1667,31 @@ function applyLang() {
   syncWorkspaceControls();
   renderWorkspaceMenu();
   renderOverviewWorkspaces();
+  if (state.endpoints.length) renderEndpoints();
+  if (state.openapi) loadKinds();
   renderGuide();
   if (state.selectedEpId) renderEndpointDetail();
 }
 function toggleLang() {
-  state.lang = state.lang === 'zh' ? 'en' : 'zh';
-  store.lang = state.lang;
+  const next = state.lang === 'zh' ? 'en' : 'zh';
+  state.langPref = (next === detectSystemLang()) ? 'system' : next;
+  store.langPref = state.langPref;
   applyLang();
 }
+
+// Automatically track OS dark/light mode and browser language changes while in
+// system-follow mode.
+try {
+  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+  if (mq && mq.addEventListener) {
+    mq.addEventListener('change', () => {
+      if (state.themePref === 'system') applyTheme();
+    });
+  }
+} catch {}
+window.addEventListener('languagechange', () => {
+  if (state.langPref === 'system') applyLang();
+});
 
 function uuid4() {
   if (crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -2122,9 +2238,24 @@ function renderCapabilities() {
   `;
 }
 
+function groupLabel(grp, short = false) {
+  if (!grp) return '';
+  if (short) {
+    return state.lang === 'zh'
+      ? (grp['x-short-zh'] || grp['x-label-zh'] || grp.name)
+      : (grp['x-short-en'] || grp.name);
+  }
+  return state.lang === 'zh' ? (grp['x-label-zh'] || grp.name) : grp.name;
+}
+
 /* OpenAPI Parsing, Categorized Tree & Interactive Try-It-Out */
 async function loadOpenAPI() {
-  const res = await api('/v1/openapi.json');
+  const instChk = document.getElementById('installed-only-toggle');
+  if (instChk) instChk.checked = state.installedOnly;
+
+  const res = state.installedOnly
+    ? await api('/v1/openapi.json?installed=true')
+    : await api('/v1/openapi.json');
   if (!res.ok || !res.data || !res.data.paths) return;
   state.openapi = res.data;
   state.endpoints = [];
@@ -2148,7 +2279,7 @@ async function loadOpenAPI() {
       if (!op) continue;
       const method = m.toUpperCase();
       const tag = (op.tags && op.tags[0]) || 'Other';
-      const groupName = tagToGroup[tag] || 'Other Resources';
+      const groupName = tagToGroup[tag] || 'Other';
       const id = method + ' ' + p;
       const ep = {
         id, method, path: p, tag, groupName,
@@ -2171,13 +2302,44 @@ async function loadOpenAPI() {
     if (!knownGroupNames.has(ep.groupName)) extraTags.add(ep.tag);
   }
   if (extraTags.size) {
-    state.groups.push({ name: 'Other Resources', description: 'Additional endpoints', tags: Array.from(extraTags) });
+    state.groups.push({ name: 'Other', 'x-label-zh': '其他资源', 'x-short-en': 'Other', 'x-short-zh': '其他', tags: Array.from(extraTags) });
+  }
+  if (state.categoryFilter !== 'ALL' && !state.groups.some(g => g.name === state.categoryFilter)) {
+    state.categoryFilter = 'ALL';
+  }
+  if (state.selectedEpId && !state.epById.has(state.selectedEpId)) {
+    state.selectedEpId = null;
   }
 
-  // Groups and tags all start expanded so the endpoint list is usable without a
-  // first click; collapsing stays available per group/tag and via Collapse.
-  renderEndpoints();
+  // Collapse tags by default so all categories and resources stay scannable;
+  // selecting an endpoint automatically expands its own tag.
+  state.collapsedTags.clear();
+  for (const ep of state.endpoints) state.collapsedTags.add(ep.tag);
+
   restoreEndpointFromHash();
+  if (!state.selectedEpId && state.endpoints.length) {
+    const firstTag = (state.groups[0] && state.groups[0].tags && state.groups[0].tags[0]) || state.endpoints[0].tag;
+    const firstEp = state.endpoints.find(e => e.tag === firstTag) || state.endpoints[0];
+    selectEndpoint(firstEp.id, false);
+  } else {
+    if (state.selectedEpId) {
+      const selEp = state.epById.get(state.selectedEpId);
+      if (selEp) state.collapsedTags.delete(selEp.tag);
+    }
+    renderEndpoints();
+  }
+}
+
+async function toggleInstalledOnly(checked) {
+  state.installedOnly = !!checked;
+  store.installedOnly = state.installedOnly;
+  await loadOpenAPI();
+  loadKinds();
+}
+
+function setCategoryFilter(cat) {
+  state.categoryFilter = cat;
+  renderEndpoints();
 }
 
 function clearEpSearch() {
@@ -2192,10 +2354,11 @@ function setMethodFilter(method) {
 }
 
 function toggleAllTags(expand) {
+  const targets = state.endpoints.filter(ep => state.categoryFilter === 'ALL' || ep.groupName === state.categoryFilter);
   if (expand) {
-    state.collapsedTags.clear();
+    targets.forEach(ep => state.collapsedTags.delete(ep.tag));
   } else {
-    state.endpoints.forEach(ep => state.collapsedTags.add(ep.tag));
+    targets.forEach(ep => state.collapsedTags.add(ep.tag));
   }
   renderEndpoints();
 }
@@ -2210,27 +2373,50 @@ function renderEndpoints() {
     kbd.style.display = q ? 'none' : '';
   }
 
-  const baseFiltered = state.endpoints.filter(ep => {
+  const grpByName = new Map(state.groups.map(g => [g.name, g]));
+  const searchFiltered = state.endpoints.filter(ep => {
     if (!q) return true;
     const meta = state.tagMeta[ep.tag] || {};
+    const grp = grpByName.get(ep.groupName);
     const cliHint = (meta['x-cli'] || '').toLowerCase();
+    const grpZh = (grp && grp['x-label-zh'] || '').toLowerCase();
     return ep.path.toLowerCase().includes(q)
       || ep.summary.toLowerCase().includes(q)
       || ep.description.toLowerCase().includes(q)
       || ep.tag.toLowerCase().includes(q)
       || ep.groupName.toLowerCase().includes(q)
+      || grpZh.includes(q)
       || cliHint.includes(q);
   });
 
-  const counts = { ALL: baseFiltered.length, GET: 0, POST: 0, PUT: 0, PATCH: 0, DELETE: 0 };
-  baseFiltered.forEach(e => {
+  // Render Category Pills (Plan A: horizontal category filter above method chips).
+  const catCounts = { ALL: searchFiltered.length };
+  searchFiltered.forEach(e => {
+    catCounts[e.groupName] = (catCounts[e.groupName] || 0) + 1;
+  });
+  const catHost = document.getElementById('cat-chips');
+  if (catHost) {
+    const allLabel = tr('All', '全部');
+    let catHtml = `<button type="button" class="chip ${state.categoryFilter === 'ALL' ? 'active' : ''}" data-cat="ALL">${esc(allLabel)} <span class="muted">${catCounts.ALL || 0}</span></button>`;
+    for (const grp of state.groups) {
+      const n = catCounts[grp.name] || 0;
+      if (!n && state.categoryFilter !== grp.name) continue;
+      catHtml += `<button type="button" class="chip ${state.categoryFilter === grp.name ? 'active' : ''}" data-cat="${esc(grp.name)}" title="${esc(groupLabel(grp, false))}">${esc(groupLabel(grp, true))} <span class="muted">${n}</span></button>`;
+    }
+    catHost.innerHTML = catHtml;
+  }
+
+  const catFiltered = searchFiltered.filter(ep => state.categoryFilter === 'ALL' || ep.groupName === state.categoryFilter);
+
+  const counts = { ALL: catFiltered.length, GET: 0, POST: 0, PUT: 0, PATCH: 0, DELETE: 0 };
+  catFiltered.forEach(e => {
     counts[e.method] = (counts[e.method] || 0) + 1;
   });
   document.getElementById('method-chips').innerHTML = ['ALL', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(m =>
     `<button type="button" class="chip ${state.methodFilter === m ? 'active' : ''}" data-method="${m}">${m} <span class="muted">${counts[m] || 0}</span></button>`
   ).join('');
 
-  const visible = baseFiltered.filter(ep => state.methodFilter === 'ALL' || ep.method === state.methodFilter);
+  const visible = catFiltered.filter(ep => state.methodFilter === 'ALL' || ep.method === state.methodFilter);
 
   document.getElementById('ep-count').textContent = `${visible.length} / ${state.endpoints.length} ${tr('endpoints', '个接口')}`;
 
@@ -2241,8 +2427,8 @@ function renderEndpoints() {
   });
 
   const orderWeight = ep => {
-    if (ep.path.endsWith(':{action}')) return 4;
-    if (ep.path.endsWith('/logs')) return 5;
+    if (ep.path.includes(':')) return 4;
+    if (ep.path.endsWith('/status')) return 3.5;
     if (ep.path.endsWith('/{name}')) return 3;
     return ep.method === 'GET' ? 1 : 2;
   };
@@ -2251,42 +2437,56 @@ function renderEndpoints() {
   }
 
   const autoExpand = q.length > 0;
-  const orderedTags = [];
+  const sections = [];
   const seenTags = new Set();
   for (const grp of state.groups) {
+    if (state.categoryFilter !== 'ALL' && grp.name !== state.categoryFilter) continue;
+    const matched = [];
     for (const t of (grp.tags || [])) {
-      if (!seenTags.has(t) && byTag.has(t)) { seenTags.add(t); orderedTags.push(t); }
+      if (!seenTags.has(t) && byTag.has(t)) { seenTags.add(t); matched.push(t); }
     }
+    if (matched.length) sections.push({ grp, tags: matched });
   }
+  const ungrouped = [];
   for (const t of byTag.keys()) {
-    if (!seenTags.has(t)) orderedTags.push(t);
+    if (!seenTags.has(t)) ungrouped.push(t);
+  }
+  if (ungrouped.length) {
+    sections.push({ grp: { name: 'Other', 'x-label-zh': '其他资源' }, tags: ungrouped });
   }
 
+  const showDividers = state.categoryFilter === 'ALL' && sections.length > 1;
   let html = '';
-  for (const tagName of orderedTags) {
-    const eps = byTag.get(tagName);
-    const meta = state.tagMeta[tagName] || {};
-    const scope = meta['x-scope'] || '';
-    const shortScope = (scope === 'Workspace-scoped' || scope === 'Namespaced') ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
-    const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
-    html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
-      <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
-      <span class="row" style="gap:5px">${shortScope ? `<span class="scope-mini">${esc(shortScope)}</span>` : ''}<span class="muted" style="font-size:11px">${eps.length}</span></span>
-    </div>`;
-    if (tagCollapsed) continue;
-
-    for (const ep of eps) {
-      const sel = state.selectedEpId === ep.id ? 'sel' : '';
-      // Show the real path so the tree and the detail pane agree; long paths
-      // ellipsize in CSS and keep the full path in the title.
-      const dispPath = ep.path;
-      html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
-        <div class="ep-item-top">
-          <span class="m-badge m-${ep.method}">${ep.method}</span>
-          <span class="ep-path" title="${esc(ep.path)}">${esc(dispPath)}</span>
-        </div>
-        <div class="ep-sum">${esc(ep.summary)}</div>
+  for (const sec of sections) {
+    if (showDividers) {
+      const secTotal = sec.tags.reduce((acc, tn) => acc + byTag.get(tn).length, 0);
+      html += `<div class="cat-divider"><span>${esc(groupLabel(sec.grp, false))}</span><span class="muted">${secTotal}</span></div>`;
+    }
+    for (const tagName of sec.tags) {
+      const eps = byTag.get(tagName);
+      const meta = state.tagMeta[tagName] || {};
+      const scope = meta['x-scope'] || '';
+      const shortScope = (scope === 'Workspace-scoped' || scope === 'Namespaced') ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
+      const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
+      html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
+        <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
+        <span class="row" style="gap:5px">${shortScope ? `<span class="scope-mini">${esc(shortScope)}</span>` : ''}<span class="muted" style="font-size:11px">${eps.length}</span></span>
       </div>`;
+      if (tagCollapsed) continue;
+
+      for (const ep of eps) {
+        const sel = state.selectedEpId === ep.id ? 'sel' : '';
+        // Show the real path so the tree and the detail pane agree; long paths
+        // ellipsize in CSS and keep the full path in the title.
+        const dispPath = ep.path;
+        html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
+          <div class="ep-item-top">
+            <span class="m-badge m-${ep.method}">${ep.method}</span>
+            <span class="ep-path" title="${esc(ep.path)}">${esc(dispPath)}</span>
+          </div>
+          <div class="ep-sum">${esc(ep.summary)}</div>
+        </div>`;
+      }
     }
   }
 
@@ -2297,6 +2497,11 @@ function renderEndpoints() {
     selectEndpoint(visible[0].id, false);
   }
 }
+
+document.getElementById('cat-chips').addEventListener('click', e => {
+  const btn = e.target.closest('[data-cat]');
+  if (btn) setCategoryFilter(btn.getAttribute('data-cat'));
+});
 
 document.getElementById('method-chips').addEventListener('click', e => {
   const btn = e.target.closest('[data-method]');
@@ -2323,6 +2528,10 @@ function selectEndpoint(id, updateHash = true) {
   if (!ep) return;
   if (state.tryAbort) { state.tryAbort.abort(); state.tryAbort = null; }
   state.selectedEpId = id;
+  state.collapsedTags.delete(ep.tag);
+  if (state.categoryFilter !== 'ALL' && ep.groupName !== state.categoryFilter) {
+    state.categoryFilter = 'ALL';
+  }
   if (updateHash) {
     location.hash = `#openapi/${ep.method}/${encodeURIComponent(ep.path)}`;
   }
@@ -3284,6 +3493,7 @@ async function streamLogs(ep, url, opts, wrap) {
 // feature and supported :actions, so the UI never hardcodes the gateway routes.
 async function loadKinds() {
   const sel = document.getElementById('kind-select');
+  const prevVal = sel ? sel.value : '';
   const tags = (state.openapi && state.openapi.tags) || [];
   state.kinds = tags.filter(t => t && t['x-collectionPath']).map(t => ({
     tag: t.name,
@@ -3306,7 +3516,7 @@ async function loadKinds() {
   for (const grp of state.groups) {
     const matched = (grp.tags || []).map(t => kindMap.get(t)).filter(Boolean);
     if (!matched.length) continue;
-    optionsHtml += `<optgroup label="${esc(grp.name)}">` + matched.map(k => {
+    optionsHtml += `<optgroup label="${esc(groupLabel(grp, false))}">` + matched.map(k => {
       used.add(k.tag);
       return `<option value="${esc(k.tag)}">${esc(k.tag)} (${esc(k.plural)} · ${k.namespaced ? 'NS' : 'Cluster'})</option>`;
     }).join('') + `</optgroup>`;
@@ -3315,7 +3525,10 @@ async function loadKinds() {
   if (rest.length) {
     optionsHtml += rest.map(k => `<option value="${esc(k.tag)}">${esc(k.tag)} (${esc(k.plural)})</option>`).join('');
   }
-  if (sel) sel.innerHTML = optionsHtml || '<option value="">Sign in to load domains</option>';
+  if (sel) {
+    sel.innerHTML = optionsHtml || '<option value="">Sign in to load domains</option>';
+    if (prevVal && kindMap.has(prevVal)) sel.value = prevVal;
+  }
   onKindChange();
 }
 

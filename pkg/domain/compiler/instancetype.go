@@ -37,7 +37,6 @@ type ParsedInstanceType struct {
 	GPUModel      string
 	GPUMemoryGiB  int64
 	RDMA          bool
-	SharedMemory  string
 	SystemDiskGiB int64
 	NodeSelector  map[string]string
 	Toleration    map[string]any
@@ -80,7 +79,6 @@ func ParseInstanceType(u *unstructured.Unstructured) (ParsedInstanceType, error)
 	gpuType, _, _ := unstructured.NestedString(spec, "gpuType")
 	gpuMem, _, _ := unstructured.NestedInt64(spec, "gpuMemoryGiB")
 	rdma, _, _ := unstructured.NestedBool(spec, "rdma")
-	shm, _, _ := unstructured.NestedString(spec, "sharedMemory")
 	sysDisk, _, _ := unstructured.NestedInt64(spec, "systemDiskGiB")
 	disp, _, _ := unstructured.NestedString(spec, "displayName")
 	nsMap, _, _ := unstructured.NestedStringMap(spec, "nodeSelector")
@@ -97,7 +95,6 @@ func ParseInstanceType(u *unstructured.Unstructured) (ParsedInstanceType, error)
 		GPUModel:      gpuType,
 		GPUMemoryGiB:  gpuMem,
 		RDMA:          rdma,
-		SharedMemory:  shm,
 		SystemDiskGiB: sysDisk,
 		NodeSelector:  nsMap,
 		Toleration:    tolMap,
@@ -456,7 +453,6 @@ func ProjectInstanceTypeView(
 		GPUModel:         it.GPUModel,
 		GPUMemoryGiB:     int(it.GPUMemoryGiB),
 		RDMA:             it.RDMA,
-		SharedMemory:     it.SharedMemory,
 		SystemDiskGiB:    int(it.SystemDiskGiB),
 		ResourcePools:    poolNames,
 		SchedulableCount: ComputeSchedulableCount(it, pools, nodes, pods),

@@ -94,7 +94,7 @@ func TestFlushSanitizedWatch(t *testing.T) {
 	stream := `{"type":"ADDED","object":{"kind":"DevBox","metadata":{"name":"b1","managedFields":[{"manager":"m"}],"finalizers":["f"]},"spec":{"image":"img"}}}` + "\n" +
 		`{"type":"MODIFIED","object":{"kind":"DevBox","metadata":{"name":"b1","ownerReferences":[{"kind":"X"}]},"status":{"phase":"Running"}}}` + "\n"
 	rec := httptest.NewRecorder()
-	flushSanitizedWatch(rec, strings.NewReader(stream))
+	flushSanitizedWatch(rec, strings.NewReader(stream), true, nil)
 	out := rec.Body.String()
 	for _, stripped := range []string{"managedFields", "finalizers", "ownerReferences"} {
 		if strings.Contains(out, stripped) {

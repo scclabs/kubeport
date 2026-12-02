@@ -125,9 +125,18 @@ api:
       - gateway.networking.k8s.io
       - apps
       - batch
-  # 静态 API Key Secret 引用配置。
+  # 静态 API Key Secret 引用配置。Secret 以目录方式挂载（非 subPath），kp-apiserver
+  # 每 keysReloadInterval 轮询并热加载：新增/轮换/吊销 Key 只需更新 Secret，无需重启。
+  # 每个 Key 可选 excludeNamespaces（如 ["ext-*"]）、expiresAt（RFC 3339）与 rateLimit。
   keysSecret: ""
   keysSecretKey: keys.yaml
+  keysReloadInterval: 5s
+  # 按调用方（Principal）内存令牌桶限流与并发 watch/logs/exec 流上限；0 表示不限。
+  # keys.yaml 中单个 Key 的 rateLimit 优先于此默认值（推荐给外部公司 Key 单独设置）。
+  rateLimit:
+    qps: 0
+    burst: 0
+    maxStreams: 0
   # 上游委派 Bearer JWT（JWKS）校验配置。
   trustedJwksUrl: ""
   trustedJwtIssuer: ""

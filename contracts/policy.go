@@ -56,8 +56,9 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Kind: "DevBoxCommit", Namespaced: true, Writes: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Kind: "ImagePrewarm", Writes: true, AdminWriteOnly: true},
 
-	// fileserver.scclabs.dev
-	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Kind: "FileServer", Namespaced: true, Writes: true},
+	// fileserver.scclabs.dev — the per-namespace WebDAV singleton is provisioned by
+	// platform admins; tenants only wake it via volumes:file-session.
+	{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Kind: "FileServer", Namespaced: true, Writes: true, AdminWriteOnly: true},
 
 	// imgbuild.scclabs.dev
 	{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Kind: "ImageBuild", Namespaced: true, Writes: true, Actions: workloadActions},
@@ -67,7 +68,8 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "lorabindings", Kind: "LoRABinding", Namespaced: true, Writes: true},
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "modelroutes", Kind: "ModelRoute", Namespaced: true, Writes: true},
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels", Kind: "RolloutChannel", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Kind: "TokenRateLimitPolicy", Namespaced: true, Writes: true},
+	// Token rate-limit policies are platform governance: tenants must not lift their own limits.
+	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Kind: "TokenRateLimitPolicy", Namespaced: true, Writes: true, AdminWriteOnly: true},
 
 	// metering.scclabs.dev — billing/usage records are strictly read-only.
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter", Namespaced: true},

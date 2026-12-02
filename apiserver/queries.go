@@ -17,6 +17,7 @@ package apiserver
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/cache"
@@ -39,23 +40,39 @@ var domainCountGVRs = []struct {
 	{"inferenceservices", cache.GVRInferenceSvcs},
 }
 
-func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
+// visibleTo drops cached objects living in namespaces p's exclusions hide.
+// Namespace-scoped reads (ns != "") were already authorized and pass through.
+func visibleTo(p *identity.Principal, ns string, items []unstructured.Unstructured) []unstructured.Unstructured {
+	if ns != "" || !p.HasExclusions() {
+		return items
+	}
+	out := items[:0:0]
+	for i := range items {
+		if !p.ExcludesNamespace(items[i].GetNamespace()) {
+			out = append(out, items[i])
+		}
+	}
+	return out
+}
+
+func (s *Server) domainCounts(ctx context.Context, p *identity.Principal, ns string) map[string]int {
 	counts := make(map[string]int, len(domainCountGVRs))
 	for _, entry := range domainCountGVRs {
 		items, err := s.cache.List(ctx, entry.gvr, ns)
 		if err != nil {
 			continue
 		}
-		counts[entry.key] = len(items)
+		counts[entry.key] = len(visibleTo(p, ns, items))
 	}
 	return counts
 }
 
-func (s *Server) volumeCount(ctx context.Context, ns string) int {
+func (s *Server) volumeCount(ctx context.Context, p *identity.Principal, ns string) int {
 	pvcs, err := s.cache.List(ctx, cache.GVRPVCs, ns)
 	if err != nil {
 		return 0
 	}
+	pvcs = visibleTo(p, ns, pvcs)
 	active := 0
 	for i := range pvcs {
 		if !compiler.IsTrashedPVC(&pvcs[i]) && !compiler.IsInternalOrSystemPVC(&pvcs[i]) {
@@ -65,22 +82,29 @@ func (s *Server) volumeCount(ctx context.Context, ns string) int {
 	return active
 }
 
-func (s *Server) countNamespaces(ctx context.Context) int {
+func (s *Server) countNamespaces(ctx context.Context, p *identity.Principal) int {
 	items, err := s.cache.List(ctx, cache.GVRNamespaces, "")
 	if err != nil {
 		return 0
 	}
-	return len(items)
+	n := 0
+	for i := range items {
+		if !p.ExcludesNamespace(items[i].GetName()) {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string) map[string]int {
-	if ns == "" && !p.AllowsNamespace("*") {
+	if ns == "" && !p.IsClusterAdmin() {
 		return nil
 	}
 	pods, err := s.cache.List(ctx, cache.GVRPods, ns)
 	if err != nil {
 		return nil
 	}
+	pods = visibleTo(p, ns, pods)
 	running := 0
 	for i := range pods {
 		if pods[i].GetDeletionTimestamp() != nil {

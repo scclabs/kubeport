@@ -152,6 +152,17 @@ spec:
             {{- if and .Values.api.impersonation .Values.api.impersonation.enabled }}
             - --enable-impersonation=true
             {{- end }}
+            {{- with .Values.api.rateLimit }}
+            {{- if .qps }}
+            - --caller-qps={{ .qps }}
+            {{- end }}
+            {{- if .burst }}
+            - --caller-burst={{ .burst }}
+            {{- end }}
+            {{- if .maxStreams }}
+            - --caller-max-streams={{ .maxStreams }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.api.defaultStorageClass }}
             - --default-storage-class={{ .Values.api.defaultStorageClass }}
             {{- end }}
@@ -175,6 +186,7 @@ spec:
             {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
+            - --keys-reload-interval={{ .Values.api.keysReloadInterval | default "5s" }}
             {{- end }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}

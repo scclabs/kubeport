@@ -29,7 +29,7 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "auth",
 		Short: "Manage login state and API keys",
 	}
-	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a), newAuthSTS(a))
+	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a), newAuthSTS(a), newAuthKeygen(a))
 	return c
 }
 

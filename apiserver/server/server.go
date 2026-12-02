@@ -91,6 +91,9 @@ type Routes struct {
 
 	// MapError converts handler errors to *api.Error.
 	MapError func(error) *api.Error
+	// Middlewares run after the built-in request-ID/recover/security/access-log
+	// chain for every route (e.g. caller authentication, rate limiting, audit).
+	Middlewares []func(http.Handler) http.Handler
 }
 
 // Server mounts a Routes table onto a mux and serves it.
@@ -151,6 +154,7 @@ func (s *Server) router() http.Handler {
 	r := chi.NewRouter()
 	// Avoid chi's unconditional RealIP middleware so spoofable X-Forwarded-For headers are ignored.
 	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders, s.accessLog)
+	r.Use(rt.Middlewares...)
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)

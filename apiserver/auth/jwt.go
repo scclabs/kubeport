@@ -85,6 +85,8 @@ type trustedClaims struct {
 	Jti        string   `json:"jti,omitempty"`
 	Namespaces []string `json:"namespaces,omitempty"`
 	Workspaces []string `json:"workspaces,omitempty"`
+	// ExcludeNamespaces mirrors identity.Principal.ExcludeNamespaces.
+	ExcludeNamespaces []string `json:"excludeNamespaces,omitempty"`
 }
 
 func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
@@ -178,10 +180,18 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if sub == "" {
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
+	namespaces := claims.Namespaces
+	if namespaces == nil && claims.Workspaces == nil {
+		// Fail closed: a delegated JWT without any namespace claim gets no
+		// namespace access instead of silently becoming a cluster admin.
+		// Upstream issuers must mint namespaces ["*"] for admin tokens.
+		namespaces = []string{}
+	}
 	return &identity.Principal{
-		User:       sub,
-		Namespaces: claims.Namespaces,
-		Workspaces: claims.Workspaces,
+		User:              sub,
+		Namespaces:        namespaces,
+		Workspaces:        claims.Workspaces,
+		ExcludeNamespaces: claims.ExcludeNamespaces,
 	}, nil
 }
 

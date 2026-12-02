@@ -77,6 +77,9 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	if ns := p.AllowedNamespaces(); len(ns) > 0 {
 		out["namespaces"] = ns
 	}
+	if p.HasExclusions() {
+		out["excludeNamespaces"] = p.ExcludeNamespaces
+	}
 	out["isClusterAdmin"] = p.IsClusterAdmin()
 	writeJSON(w, http.StatusOK, out)
 }
@@ -89,6 +92,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	s.syncDiscovery(r.Context(), false)
 
 	ns := resolveRequestedNamespace(r)
+	if ns == "" && !p.IsClusterAdmin() {
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" cannot read the cluster-wide overview",
+			"pass ?namespace= or use /v1/namespaces/{namespace}/overview"))
+		return
+	}
 	if ns != "" && !p.AllowsNamespace(ns) {
 		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
 		return
@@ -102,9 +110,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 
 	out := map[string]any{
 		"cluster":    s.localClusterItem(r.Context()),
-		"namespaces": s.countNamespaces(r.Context()),
-		"workloads":  s.domainCounts(r.Context(), ns),
-		"volumes":    s.volumeCount(r.Context(), ns),
+		"namespaces": s.countNamespaces(r.Context(), p),
+		"workloads":  s.domainCounts(r.Context(), p, ns),
+		"volumes":    s.volumeCount(r.Context(), p, ns),
 		"pods":       s.podCounts(r.Context(), p, ns),
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -134,8 +142,8 @@ func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
 	s.syncDiscovery(r.Context(), false)
 	out := map[string]any{
 		"namespace": ns,
-		"workloads": s.domainCounts(r.Context(), ns),
-		"volumes":   s.volumeCount(r.Context(), ns),
+		"workloads": s.domainCounts(r.Context(), p, ns),
+		"volumes":   s.volumeCount(r.Context(), p, ns),
 		"pods":      s.podCounts(r.Context(), p, ns),
 	}
 	writeJSON(w, http.StatusOK, out)

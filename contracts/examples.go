@@ -291,7 +291,7 @@ var curatedExamples = map[string]curatedCRDExample{
 			"cpu":         "16",
 			"memory":      "64Gi",
 			"gpu":         1,
-			"gpuType":     "NVIDIA-GeForce-RTX-5090",
+			"gpuModel":    "5090",
 			"rdma":        true,
 		},
 		patchSpec: map[string]any{"displayName": "RTX 5090 1x (RDMA)"},
@@ -299,10 +299,10 @@ var curatedExamples = map[string]curatedCRDExample{
 	"resourcepools": {
 		name: "pool-5090",
 		spec: map[string]any{
-			"displayName":   "RTX 5090 Pool",
-			"gpuModel":      "NVIDIA-GeForce-RTX-5090",
-			"instanceTypes": []any{"gpu-5090-1x"},
-			"nodeSelector":  map[string]any{"gpu.scclabs.dev/model": "5090"},
+			"displayName":  "RTX 5090 Pool",
+			"gpuModel":     "5090",
+			"rdma":         true,
+			"nodeSelector": map[string]any{"gpu.scclabs.dev/model": "5090"},
 		},
 		patchSpec: map[string]any{"displayName": "RTX 5090 Production Pool"},
 	},

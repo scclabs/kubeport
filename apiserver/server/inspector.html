@@ -2712,7 +2712,13 @@ function defaultParamValue(p, tag) {
     return store.ws || (nonSys[0] && nonSys[0].name) || (state.workspaces[0] && state.workspaces[0].name) || 'default';
   }
   if (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace') return store.ws || '';
-  if (p.name === 'name') return exampleNameForTag(tag);
+  if (p.name === 'name') {
+    const tagEx = exampleNameForTag(tag);
+    if (tagEx) return tagEx;
+    if (p.example !== undefined && p.example !== null) return String(p.example);
+    return '';
+  }
+  if (p.in === 'path' && p.example !== undefined && p.example !== null) return String(p.example);
   return '';
 }
 
@@ -2968,8 +2974,11 @@ function renderDetailSubtab() {
         </select>`;
       } else {
         const oninput = isBoundNamespaceParam(p) ? `onNamespaceParamInput(${idx}, this)` : 'updateResolvedPreview()';
+        const ph = (p.example !== undefined && p.example !== null && p.example !== '')
+          ? String(p.example)
+          : (p.schema && p.schema.default !== undefined ? String(p.schema.default) : p.name);
         inputHtml = `<div class="row" style="gap:6px">
-          <input class="ep-param-in" data-p-idx="${idx}" data-p-name="${esc(p.name)}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="${oninput}" style="flex:1;font-family:var(--font-mono)" />
+          <input class="ep-param-in" data-p-idx="${idx}" data-p-name="${esc(p.name)}" value="${esc(defVal)}" placeholder="${esc(ph)}" oninput="${oninput}" style="flex:1;font-family:var(--font-mono)" />
           ${p.name === 'Idempotency-Key' ? `<button type="button" class="xs" onclick="fillParamUUID(${idx})">UUID</button>` : ''}
         </div>`;
       }
@@ -3416,9 +3425,13 @@ function supportsBodyForm(ct, schema) {
 
 function defaultBodyForEndpoint(ep, ct, media) {
   if (ct === 'application/json-patch+json') {
+    if (media && media.example !== undefined) return JSON.stringify(media.example, null, 2);
     return JSON.stringify([{ op: 'replace', path: '/spec/desiredState', value: 'Stopped' }], null, 2);
   }
-  if (ep.method === 'PATCH') return '{}';
+  if (ep.method === 'PATCH') {
+    if (media && media.example !== undefined) return JSON.stringify(media.example, null, 2);
+    return '{}';
+  }
   if (media) return JSON.stringify(exampleForEndpoint(ep, media), null, 2);
   return '';
 }
@@ -3426,13 +3439,14 @@ function defaultBodyForEndpoint(ep, ct, media) {
 function onContentTypeChange(ct) {
   const ep = state.epById.get(state.selectedEpId);
   if (!ep) return;
+  const prevCt = activeContentType(ep);
+  const prevDefault = defaultBodyForEndpoint(ep, prevCt, getRequestMedia(ep, prevCt)).trim();
   const d = draftFor(ep.id);
   d.contentType = ct;
-  if (ct === 'application/json-patch+json') {
-    const el = document.getElementById('ep-try-body');
-    if (el && (!el.value.trim() || el.value.trim() === '{}')) {
-      d.body = defaultBodyForEndpoint(ep, ct, null);
-    }
+  const el = document.getElementById('ep-try-body');
+  const cur = el ? el.value.trim() : '';
+  if (!cur || cur === '{}' || cur === prevDefault) {
+    d.body = defaultBodyForEndpoint(ep, ct, getRequestMedia(ep, ct));
   }
   renderDetailSubtab();
 }
@@ -4003,8 +4017,8 @@ function fillBodyExample() {
   if (!ep || !el) return;
   const ct = activeContentType(ep);
   const media = getRequestMedia(ep, ct);
-  if (ct === 'application/json-patch+json') {
-    el.value = defaultBodyForEndpoint(ep, ct, null);
+  if (ct === 'application/json-patch+json' || ep.method === 'PATCH') {
+    el.value = defaultBodyForEndpoint(ep, ct, media);
   } else if (media) {
     el.value = JSON.stringify(exampleForEndpoint(ep, media), null, 2);
   }

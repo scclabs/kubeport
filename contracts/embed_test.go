@@ -14,7 +14,11 @@
 
 package contracts
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestLoadCRDsAndOpenAPI31Sanitization(t *testing.T) {
 	crds, err := LoadCRDs()
@@ -81,6 +85,49 @@ func TestResourcePolicyMatchesEmbeddedCRDs(t *testing.T) {
 		}
 		if p.Namespaced != crd.Namespaced {
 			t.Errorf("policy %s/%s Namespaced = %v, CRD Namespaced = %v", crd.Group, crd.Plural, p.Namespaced, crd.Namespaced)
+		}
+	}
+}
+
+func TestAllCuratedExamplesMatchCRDSchemas(t *testing.T) {
+	crds, err := LoadCRDs()
+	if err != nil {
+		t.Fatalf("LoadCRDs: %v", err)
+	}
+	for i := range crds {
+		crd := &crds[i]
+		if _, ok := curatedExamples[crd.Plural]; !ok {
+			t.Errorf("CRD %s (%s) missing curated example in contracts/examples.go", crd.Plural, crd.Kind)
+		}
+		ex := ExampleObject(crd)
+		raw, err := json.Marshal(ex)
+		if err != nil {
+			t.Fatalf("marshal example for %s: %v", crd.Plural, err)
+		}
+		if strings.Contains(string(raw), "<") && strings.Contains(string(raw), ">") {
+			t.Errorf("CRD %s example still contains raw angle-bracket placeholder: %s", crd.Plural, raw)
+		}
+		spec, _ := ex["spec"].(map[string]any)
+		specSchema := crdSpecSchema(crd)
+		if specSchema == nil {
+			continue
+		}
+		specProps, _ := specSchema["properties"].(map[string]any)
+		for k := range spec {
+			if len(specProps) > 0 {
+				if _, ok := specProps[k]; !ok {
+					t.Errorf("CRD %s example spec key %q does not exist in CRD schema", crd.Plural, k)
+				}
+			}
+		}
+		if reqRaw, ok := specSchema["required"].([]any); ok {
+			for _, r := range reqRaw {
+				if reqKey, ok := r.(string); ok {
+					if _, present := spec[reqKey]; !present {
+						t.Errorf("CRD %s example missing required spec field %q", crd.Plural, reqKey)
+					}
+				}
+			}
 		}
 	}
 }

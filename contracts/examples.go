@@ -1,0 +1,424 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package contracts
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+type curatedCRDExample struct {
+	name      string
+	spec      map[string]any
+	patchSpec map[string]any
+	jsonPatch []map[string]any
+}
+
+// curatedExamples provides realistic, first-time-user-friendly examples for
+// every pinned CRD in contracts/crds/. Before being emitted in OpenAPI 3.1,
+// ExampleObject prunes any field absent from the active CRD schema (including
+// live cluster schema overrides) and auto-fills any new required fields.
+var curatedExamples = map[string]curatedCRDExample{
+	"clusterdatasetpools": {
+		name: "shared-datasets",
+		spec: map[string]any{
+			"displayName": "Shared Datasets Pool",
+			"capacity":    "1Ti",
+			"namespaceSelector": map[string]any{
+				"matchLabels": map[string]any{"kubeport.scclabs.dev/dataset-access": "enabled"},
+			},
+			"source": map[string]any{
+				"nfs": map[string]any{"server": "nfs.internal", "path": "/exports/datasets"},
+			},
+		},
+		patchSpec: map[string]any{"displayName": "Shared Datasets Pool (Updated)"},
+	},
+	"clusterdatasets": {
+		name: "imagenet-1k",
+		spec: map[string]any{
+			"displayName":    "ImageNet-1K",
+			"poolRef":        "shared-datasets",
+			"defaultVersion": "v1",
+			"versions":       []any{map[string]any{"version": "v1"}},
+		},
+		patchSpec: map[string]any{"defaultVersion": "v2"},
+	},
+	"devboxes": {
+		name: "pytorch-dev",
+		spec: map[string]any{
+			"displayName":     "PyTorch Dev",
+			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
+			"instanceTypeRef": "gpu-5090-1x",
+			"desiredState":    "Running",
+			"rootDisk":        map[string]any{"size": "40Gi"},
+		},
+		patchSpec: map[string]any{"desiredState": "Stopped"},
+		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},
+	},
+	"devboxcommits": {
+		name: "pytorch-dev-v1",
+		spec: map[string]any{
+			"devBoxName": "pytorch-dev",
+			"destination": map[string]any{
+				"repository": "team-a/pytorch-dev",
+				"tags":       []any{"v1"},
+			},
+		},
+	},
+	"imageprewarms": {
+		name: "prewarm-pytorch",
+		spec: map[string]any{
+			"image":          "nvcr.io/nvidia/pytorch:25.08-py3",
+			"maxConcurrency": 4,
+		},
+		patchSpec: map[string]any{"maxConcurrency": 8},
+	},
+	"fileservers": {
+		name: "default",
+		spec: map[string]any{
+			"authMode":    "External",
+			"idleTimeout": "30m",
+		},
+		patchSpec: map[string]any{"idleTimeout": "60m"},
+	},
+	"imagebuilds": {
+		name: "build-vllm-env",
+		spec: map[string]any{
+			"destination": map[string]any{
+				"repository": "team-a/vllm-env",
+				"tags":       []any{"v1"},
+			},
+			"source": map[string]any{
+				"baseImage": "nvcr.io/nvidia/pytorch:25.08-py3",
+				"script":    "pip install --no-cache-dir vllm",
+			},
+		},
+	},
+	"inferenceservices": {
+		name: "qwen3-8b",
+		spec: map[string]any{
+			"displayName":     "Qwen3 8B",
+			"instanceTypeRef": "gpu-5090-1x",
+			"desiredState":    "Running",
+			"engine": map[string]any{
+				"type":        "vllm",
+				"image":       "vllm/vllm-openai:v0.8.5",
+				"maxModelLen": 8192,
+			},
+			"modelRef": map[string]any{"name": "qwen3-8b"},
+		},
+		patchSpec: map[string]any{"desiredState": "Stopped"},
+		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},
+	},
+	"lorabindings": {
+		name: "qwen3-sft-lora",
+		spec: map[string]any{
+			"adapterArtifactRef":   "qwen3-lora-v1",
+			"exposedModelName":     "qwen3-8b-sft",
+			"targetBaseServiceRef": "qwen3-8b",
+		},
+	},
+	"modelroutes": {
+		name: "qwen3-route",
+		spec: map[string]any{
+			"modelName": "qwen3-8b",
+			"backends": []any{
+				map[string]any{"serviceRef": "qwen3-8b", "weight": 100},
+			},
+		},
+		patchSpec: map[string]any{
+			"backends": []any{
+				map[string]any{"serviceRef": "qwen3-8b", "weight": 80},
+				map[string]any{"serviceRef": "qwen3-8b-canary", "weight": 20},
+			},
+		},
+	},
+	"rolloutchannels": {
+		name: "qwen3-rl-rollout",
+		spec: map[string]any{
+			"trainTaskRef":      "sft-qwen3-8b",
+			"rolloutServiceRef": "qwen3-8b",
+		},
+	},
+	"tokenratelimitpolicies": {
+		name: "default-token-limit",
+		spec: map[string]any{
+			"targetGatewayRef": map[string]any{"name": "inference-gateway"},
+			"tiers": []any{
+				map[string]any{
+					"name": "standard",
+					"limitsPerUser": map[string]any{
+						"requestsPerMinute": 60,
+						"tokensPerMinute":   100000,
+					},
+				},
+			},
+		},
+	},
+	"resourcemeters": {
+		name: "gpu-meter",
+		spec: map[string]any{
+			"resources": []any{"cpu", "memory", "nvidia.com/gpu"},
+			"selector":  map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/managed-by": "kubeport"}},
+		},
+	},
+	"resourceusages": {
+		name: "usage-2026-12-01",
+		spec: map[string]any{
+			"meterRef":    "gpu-meter",
+			"resourceRef": map[string]any{"kind": "DevBox", "name": "pytorch-dev"},
+			"timeRange":   map[string]any{"start": "2026-12-01T00:00:00Z", "end": "2026-12-01T01:00:00Z"},
+		},
+	},
+	"modelrepositories": {
+		name: "qwen3-8b",
+		spec: map[string]any{
+			"displayName": "Qwen3 8B",
+			"category":    "llm",
+			"visibility":  "Private",
+		},
+		patchSpec: map[string]any{"visibility": "Shared"},
+	},
+	"modelartifacts": {
+		name: "qwen3-8b-v1",
+		spec: map[string]any{
+			"repositoryRef": "qwen3-8b",
+			"versionTag":    "v1.0",
+			"ociDigest":     "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		},
+	},
+	"modelcaches": {
+		name: "cache-qwen3-8b",
+		spec: map[string]any{
+			"artifactRef": "qwen3-8b-v1",
+			"strategy":    "SharedFilesystem",
+		},
+	},
+	"modelexports": {
+		name: "export-qwen3-sft",
+		spec: map[string]any{
+			"targetRepository": "qwen3-8b",
+			"versionTag":       "sft-v1",
+			"source": map[string]any{
+				"pvcSource": map[string]any{"claimName": "workspace-data", "subPath": "checkpoints/qwen3"},
+			},
+		},
+	},
+	"sshgatewayclasses": {
+		name: "default-ssh",
+		spec: map[string]any{
+			"controllerName": "sshgw.scclabs.dev/gateway-controller",
+			"description":    "Default SSH gateway class",
+		},
+	},
+	"sshgateways": {
+		name: "team-ssh-gw",
+		spec: map[string]any{
+			"gatewayClassName": "default-ssh",
+			"listeners": []any{
+				map[string]any{"name": "ssh", "port": 2222},
+			},
+		},
+	},
+	"sshroutes": {
+		name: "pytorch-dev-ssh",
+		spec: map[string]any{
+			"parentRefs": []any{map[string]any{"name": "team-ssh-gw"}},
+			"rules": []any{
+				map[string]any{
+					"matches":        []any{map[string]any{"username": "dev"}},
+					"authorizedKeys": []any{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey user@laptop"},
+					"backendRefs":    []any{map[string]any{"name": "pytorch-dev", "port": 22}},
+				},
+			},
+		},
+	},
+	"benchmarksuites": {
+		name: "nccl-allreduce",
+		spec: map[string]any{
+			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
+			"instanceTypeRef": "gpu-5090-1x",
+			"workerCounts":    []any{1, 2},
+			"command":         []any{"all_reduce_perf", "-b", "8", "-e", "1G", "-f", "2"},
+		},
+	},
+	"traintaskgroups": {
+		name: "hpo-lr-sweep",
+		spec: map[string]any{
+			"maxParallelism": 2,
+			"template": map[string]any{
+				"image":   "nvcr.io/nvidia/pytorch:25.08-py3",
+				"command": []any{"python", "train.py"},
+			},
+		},
+		patchSpec: map[string]any{"suspend": true},
+	},
+	"traintasks": {
+		name: "sft-qwen3-8b",
+		spec: map[string]any{
+			"description":     "LoRA SFT on Qwen3-8B",
+			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
+			"instanceTypeRef": "gpu-5090-1x",
+			"command":         []any{"torchrun", "--nproc_per_node=1", "train.py"},
+		},
+		patchSpec: map[string]any{"desiredState": "Stopped"},
+	},
+	"instancetypes": {
+		name: "gpu-5090-1x",
+		spec: map[string]any{
+			"displayName": "RTX 5090 1x",
+			"cpu":         "16",
+			"memory":      "64Gi",
+			"gpu":         1,
+			"gpuType":     "NVIDIA-GeForce-RTX-5090",
+			"rdma":        true,
+		},
+		patchSpec: map[string]any{"displayName": "RTX 5090 1x (RDMA)"},
+	},
+	"resourcepools": {
+		name: "pool-5090",
+		spec: map[string]any{
+			"displayName":   "RTX 5090 Pool",
+			"gpuModel":      "NVIDIA-GeForce-RTX-5090",
+			"instanceTypes": []any{"gpu-5090-1x"},
+			"nodeSelector":  map[string]any{"gpu.scclabs.dev/model": "5090"},
+		},
+		patchSpec: map[string]any{"displayName": "RTX 5090 Production Pool"},
+	},
+	"workspaces": {
+		name: "team-a",
+		spec: map[string]any{
+			"displayName":   "Team A",
+			"resourcePools": []any{"pool-5090"},
+		},
+		patchSpec: map[string]any{"displayName": "Team A (AI Lab)"},
+	},
+}
+
+// PatchExampleObject returns a realistic merge-patch example for c (filtered
+// against c.Schema so removed fields are never suggested).
+func PatchExampleObject(c *CRDContract) map[string]any {
+	if c == nil {
+		return nil
+	}
+	specSchema := crdSpecSchema(c)
+	if cur, ok := curatedExamples[c.Plural]; ok && len(cur.patchSpec) > 0 {
+		pruned := pruneToSchema(cloneAnyMap(cur.patchSpec), specSchema)
+		if len(pruned) > 0 {
+			return map[string]any{"spec": pruned}
+		}
+	}
+	return map[string]any{
+		"metadata": map[string]any{
+			"labels": map[string]any{"env": "dev"},
+		},
+	}
+}
+
+// JSONPatchExample returns a realistic RFC 6902 JSON Patch array example for c.
+func JSONPatchExample(c *CRDContract) []map[string]any {
+	if c != nil {
+		if cur, ok := curatedExamples[c.Plural]; ok && len(cur.jsonPatch) > 0 {
+			return cur.jsonPatch
+		}
+	}
+	return []map[string]any{
+		{"op": "add", "path": "/metadata/labels/env", "value": "dev"},
+	}
+}
+
+func crdSpecSchema(c *CRDContract) map[string]any {
+	if c == nil || c.Schema == nil {
+		return nil
+	}
+	props, _ := c.Schema["properties"].(map[string]any)
+	if props == nil {
+		return nil
+	}
+	specSchema, _ := props["spec"].(map[string]any)
+	return specSchema
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+// pruneToSchema removes any keys from obj that are not declared in schema's
+// properties (when schema declares an explicit properties map), ensuring
+// curated examples never emit fields removed by a newer live CRD schema.
+func pruneToSchema(obj, schema map[string]any) map[string]any {
+	if obj == nil || schema == nil {
+		return obj
+	}
+	props, _ := schema["properties"].(map[string]any)
+	if len(props) == 0 {
+		return obj
+	}
+	out := make(map[string]any, len(obj))
+	for k, v := range obj {
+		childSchema, allowed := props[k].(map[string]any)
+		if !allowed {
+			continue
+		}
+		if childObj, ok := v.(map[string]any); ok {
+			out[k] = pruneToSchema(childObj, childSchema)
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// semanticStringExample synthesizes a realistic fallback string based on the
+// field name when a newly added required field is not yet in curatedExamples.
+func semanticStringExample(name string) string {
+	low := strings.ToLower(name)
+	switch {
+	case strings.Contains(low, "image"):
+		return "nvcr.io/nvidia/pytorch:25.08-py3"
+	case strings.Contains(low, "memory"):
+		return "64Gi"
+	case low == "cpu":
+		return "8"
+	case strings.Contains(low, "size") || strings.Contains(low, "capacity") || strings.Contains(low, "storage"):
+		return "50Gi"
+	case strings.Contains(low, "timeout") || strings.Contains(low, "duration") || strings.Contains(low, "interval") || strings.Contains(low, "period"):
+		return "30m"
+	case strings.Contains(low, "digest"):
+		return "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	case strings.Contains(low, "repo"):
+		return "team-a/demo"
+	case strings.Contains(low, "tag") || strings.Contains(low, "version"):
+		return "v1"
+	case strings.Contains(low, "path"):
+		return "/workspace"
+	case strings.Contains(low, "url") || strings.Contains(low, "endpoint"):
+		return "https://example.internal"
+	case strings.Contains(low, "namespace"):
+		return "team-a"
+	case strings.Contains(low, "instancetype"):
+		return "gpu-5090-1x"
+	default:
+		return "example-" + low
+	}
+}

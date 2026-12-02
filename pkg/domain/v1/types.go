@@ -71,7 +71,6 @@ type InstanceTypeView struct {
 	GPUModel         string   `json:"gpuModel,omitempty"`
 	GPUMemoryGiB     int      `json:"gpuMemoryGiB,omitempty"`
 	RDMA             bool     `json:"rdma"`
-	SharedMemory     string   `json:"sharedMemory,omitempty"`
 	SystemDiskGiB    int      `json:"systemDiskGiB,omitempty"`
 	ResourcePools    []string `json:"resourcePools,omitempty"`
 	SchedulableCount int      `json:"schedulableCount"`

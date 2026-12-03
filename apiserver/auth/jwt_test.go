@@ -23,6 +23,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
 func signTestEdDSAJWT(t *testing.T, priv ed25519.PrivateKey, kid string, claims map[string]any) string {
@@ -142,5 +144,81 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	reqExp.Header.Set("Authorization", "Bearer "+expired)
 	if _, err := st.Authenticate(reqExp); err == nil {
 		t.Fatal("expected error for expired JWT")
+	}
+}
+
+func TestTrustedJWTGroupMapping(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "idp-k1",
+				"x": base64.RawURLEncoding.EncodeToString(pub),
+			}},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	st, err := New(&Options{
+		TrustedJWKSURL:            jwksSrv.URL,
+		TrustedJWTIssuer:          "https://auth.example.com",
+		TrustedJWTGroupsClaim:     "groups",
+		TrustedJWTNamespacePrefix: "kp-ns-",
+		TrustedJWTAdminGroup:      "kp-admins",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	claims := func(extra map[string]any) map[string]any {
+		base := map[string]any{
+			"iss": "https://auth.example.com",
+			"sub": "alice@acme",
+			"exp": now.Add(time.Minute).Unix(),
+		}
+		for k, v := range extra {
+			base[k] = v
+		}
+		return base
+	}
+	authenticate := func(extra map[string]any) (*identity.Principal, error) {
+		tok := signTestEdDSAJWT(t, priv, "idp-k1", claims(extra))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return st.Authenticate(req)
+	}
+
+	got, err := authenticate(map[string]any{"groups": []string{"kp-ns-team-a", "kp-ns-team-b", "everyone"}})
+	if err != nil {
+		t.Fatalf("group-mapped JWT rejected: %v", err)
+	}
+	if !got.AllowsNamespace("team-a") || !got.AllowsNamespace("team-b") || got.AllowsNamespace("everyone") {
+		t.Fatalf("unexpected group-derived namespaces: %+v", got)
+	}
+
+	// An explicit namespaces claim wins over group membership.
+	got, err = authenticate(map[string]any{"namespaces": []string{"explicit"}, "groups": []string{"kp-ns-team-a"}})
+	if err != nil {
+		t.Fatalf("explicit namespace JWT rejected: %v", err)
+	}
+	if !got.AllowsNamespace("explicit") || got.AllowsNamespace("team-a") {
+		t.Fatalf("explicit namespaces must win over groups: %+v", got)
+	}
+
+	// Admin-group membership is an explicit operator grant.
+	got, err = authenticate(map[string]any{"groups": []string{"kp-admins", "kp-ns-team-a"}})
+	if err != nil {
+		t.Fatalf("admin-group JWT rejected: %v", err)
+	}
+	if !got.IsClusterAdmin() {
+		t.Fatalf("kp-admins member must be cluster admin: %+v", got)
+	}
+
+	// Groups without a mapped prefix fail closed.
+	if _, err := authenticate(map[string]any{"groups": []string{"everyone"}}); err == nil {
+		t.Fatal("groups without a mapped namespace must be rejected")
 	}
 }

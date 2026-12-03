@@ -4,7 +4,7 @@ KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无�
 
 | 组件 | 职责 |
 | --- | --- |
-| `kp-apiserver` | 身份认证、命名空间隔离、Ed25519 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1（内嵌 Inspector `/`、`/docs`）、脱敏目录/计量聚合与 8 跳排障 |
+| `kp-apiserver` | 身份认证、命名空间隔离、Ed25519 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1（内嵌运维控制台 `/`、Inspector `/docs`）、脱敏目录/计量聚合与 8 跳排障 |
 | `kpctl` | 运维与排障 CLI，并提供能力自适应的 STDIO MCP 服务 |
 | `vmgw` | 独立的 VictoriaMetrics 命名空间隔离只读查询网关 |
 
@@ -90,7 +90,7 @@ go run ./cmd/kp-apiserver \
   --system-namespace kubeport-system --debug
 ```
 
-无鉴权本地调试改用 `--allow-anonymous --debug`。热加载开发：`make watch-api`（air 监听 `.go` 文件；Inspector 磁盘直读并经 `/__dev/inspector-meta` 自动刷新）。用 `curl -s 127.0.0.1:8080/v1/version` 确认 commit 与 `git rev-parse --short HEAD` 一致，避免仍在跑旧进程。
+无鉴权本地调试改用 `--allow-anonymous --debug`。热加载开发：`make watch-api`（air 监听 `.go` 文件；Inspector 磁盘直读并经 `/__dev/inspector-meta` 自动刷新），前端另开 `make web-dev`（Vite 代理 `/v1`、`/docs` 到 `KP_CONSOLE_API`，默认 `http://127.0.0.1:8080`）。用 `curl -s 127.0.0.1:8080/v1/version` 确认 commit 与 `git rev-parse --short HEAD` 一致，避免仍在跑旧进程。
 
 常用启动参数：
 
@@ -99,12 +99,15 @@ go run ./cmd/kp-apiserver \
 | `--cluster-name` | `local` | 集群名；请求的 `?cluster=`/`X-Kubeport-Cluster` 必须匹配 |
 | `--cluster-display-name` / `--cluster-region` | 空 | 控制台展示名与区域标签 |
 | `--listen-addr` | `:8080` | 监听地址 |
-| `--enable-console` | `true` | 内嵌 OpenAPI 3.1 Inspector（`/`、`/docs`） |
+| `--enable-console` | `true` | 内嵌运维控制台（`/`）与 OpenAPI Inspector（`/docs`）；`false` 为纯 API 模式 |
+| `--console-dir` | 空 | 从磁盘目录提供控制台 bundle（前端开发用，优先于内嵌产物） |
 | `--inspector-file` | 空 | 磁盘 `inspector.html`，用于热加载调试 |
 | `--keys-file` | 空 | 静态 API Key 存储（YAML） |
 | `--keys-reload-interval` | `5s` | Key 热加载间隔（负数关闭） |
-| `--trusted-jwks-url` / `--trusted-jwt-issuer` | 空 | 委派 JWT 验签；JWT 必须携带非空 `namespaces` |
+| `--trusted-jwks-url` / `--trusted-jwt-issuer` / `--trusted-jwt-audience` | 空 | 委派 JWT 验签；JWT 必须携带非空 `namespaces` 或可映射的组声明 |
 | `--trusted-jwt-allow-admin` | `false` | 允许 JWT 以 `namespaces: ["*"]` 获得超管 |
+| `--oidc-groups-claim` / `--oidc-namespace-prefix` / `--oidc-admin-group` | `groups` / 空 / 空 | 无 `namespaces` 声明时按 IdP 组映射命名空间（如 `kp-ns-team-a` → `team-a`），指定组获得超管 |
+| `--oidc-issuer` / `--oidc-client-id` / `--oidc-scopes` / `--oidc-redirect-uri` | 空 / 空 / `openid,profile,email` / 空 | 控制台无状态 OIDC 登录（Authorization Code + PKCE，无 client secret）；公开于 `GET /v1/auth/config` |
 | `--enable-impersonation` | `false` | 为受限调用方转发 K8s User Impersonation |
 | `--enable-k8s-proxy` | `true` | 白名单原生 CRD 聚合与 `/v1/k8s/...` 透传 |
 | `--system-namespace` | `kubeport-system` | 平台 ConfigMap 所在命名空间 |
@@ -114,6 +117,16 @@ go run ./cmd/kp-apiserver \
 | `--default-storage-class` / `--shared-storage-class` / `--default-registry` | 空 | 覆盖目录中报告的默认存储/镜像仓库 |
 | `--brand-name` / `--cli-binary` | `kubeport` / `kpctl` | 品牌名与错误提示中引用的 CLI 名 |
 | `--allow-anonymous` / `--debug` | `false` | 仅限本地调试 |
+
+### 2.1 Web 控制台
+
+`kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），`/docs` 保留 OpenAPI Inspector。控制台不引入数据库、会话或业务逻辑，只消费本文档描述的 REST API：
+
+- **能力自适应**：`/v1/capabilities` 与 `/v1/openapi.json?installed=true` 决定可见模块、资源与操作；未在 `contracts/policy.go` 白名单中的 CRD 不会出现。
+- **三种登录**：静态 API Key、匿名（仅 `--allow-anonymous`）、无状态 OIDC Authorization Code + PKCE（浏览器直连 IdP，网关仅按 JWKS 验签）。
+- **无状态凭证**：凭证存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie；OIDC 访问令牌过期时用 refresh token 静默续期。
+- **构建**：`make web-install`、`make web-dev`、`make web-verify`、`make web-build`；`make build` 会先构建 bundle 再经 `go:embed` 打入二进制。`--console-dir` 可指向 `web/dist` 覆盖内嵌产物，`--enable-console=false` 关闭控制台。
+- **OIDC 配置**：`--oidc-issuer` / `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 secret）；后端验签仍需 `--trusted-jwks-url`，`iss` 默认继承 `--oidc-issuer`。
 
 ---
 
@@ -179,7 +192,10 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.clusterName` | `""` | 集群名（默认 `.Release.Name`） |
 | `api.displayName` / `api.region` | `""` | 展示名与区域标签 |
 | `api.externalURL` | `""` | 对外 URL，写入 OpenAPI `servers` 与 STS `iss` |
-| `api.enableConsole` | `true` | 是否启用 `/` 与 `/docs` Inspector |
+| `api.enableConsole` | `true` | 是否启用 `/` 控制台与 `/docs` Inspector |
+| `api.oidc.issuer` / `clientId` / `scopes` / `redirectUri` | `""` / `""` / `[openid, profile, email]` / `""` | 控制台 OIDC 登录；`issuer` 与 `clientId` 同时非空才启用 |
+| `api.oidc.groupsClaim` / `namespacePrefix` / `adminGroup` | `groups` / `""` / `""` | JWT 组声明与命名空间/超管映射 |
+| `api.trustedJwtAudience` | `""` | 委派 JWT `aud` 校验 |
 | `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml` |
 | `api.k8sProxy.enabled` | `true` | 白名单 CRD 聚合与 `/v1/k8s/...` 透传 |
 | `api.defaultStorageClass` / `api.sharedStorageClass` / `api.defaultRegistry` | `""` | 默认存储类、共享 RWX 存储类与镜像仓库前缀 |
@@ -204,7 +220,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 ## 4. 认证、隔离与安全
 
-1. **Fail-Closed 认证**（`apiserver/auth`）：未提供 `--keys-file`、`--trusted-jwks-url` 或 `--allow-anonymous` 时拒绝启动。每个凭据必须显式声明非空 `namespaces`：`["*"]`（只能单独出现）即集群管理员，其余为限定命名空间；缺失或为空直接拒绝加载。`keys.yaml` 严格解析，拼错字段（`namespace:`、`workspace:`）、缺 `user`、重复 `hash` 均导致加载失败；解析失败时热加载保留旧 Key 集合。静态 Key 支持 `expiresAt`。
+1. **Fail-Closed 认证**（`apiserver/auth`）：未提供 `--keys-file`、`--trusted-jwks-url` 或 `--allow-anonymous` 时拒绝启动。每个凭据必须显式声明非空 `namespaces`：`["*"]`（只能单独出现）即集群管理员，其余为限定命名空间；缺失或为空直接拒绝加载。委派 JWT 在无 `namespaces` 声明时可按 IdP 组映射（`--oidc-namespace-prefix`）或由 `--oidc-admin-group` 显式授予超管，映射结果为空同样拒绝。`keys.yaml` 严格解析，拼错字段（`namespace:`、`workspace:`）、缺 `user`、重复 `hash` 均导致加载失败；解析失败时热加载保留旧 Key 集合。静态 Key 支持 `expiresAt`。
 2. **命名空间 AuthZ**：受限 Principal 的任何跨命名空间访问返回 `403`；集群级资源与跨命名空间列表/Watch 仅 `IsClusterAdmin()` 放行；非管理员访问 `GET /v1/overview` 必须带 `?namespace=`，且不返回全集群命名空间总数；`?cluster=` 不匹配立即 `404`。
 3. **可选 Kubernetes Impersonation**：开启后注入 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}`，配合 `tenant-rbac.yaml` 中的 `kubeport:namespace-member` `ClusterRole` 做二次 RBAC 隔离（集群管理员不注入）。该 `ClusterRole` 与 `contracts/policy.go` 逐资源一一对应，由 `test/boundary` 强制。
 4. **白名单透传**：仅转发显式登记的 GVR 与动词；`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及全部 RBAC/准入/证书 API 永不登记；`status` 子资源只读，`exec`/`logs`/`scale` 等原生子资源不暴露。
@@ -489,7 +505,7 @@ apiserver/
   handlers/            目录、用量、排障与 FileServer 会话
   sts/                 Ed25519 签发与 JWKS
   k8sproxy/            白名单零翻译透传
-  server/              chi 路由、安全头与内嵌 inspector.html
+  server/              chi 路由、安全头、SPA 控制台与内嵌 inspector.html
   apiserver.go         装配与优雅停机
   discovery.go         CRD 能力探测
   namespace_scope.go   作用域校验与存在性检查
@@ -505,6 +521,7 @@ cli/
   cmd/                 Cobra 子命令
   mcp/                 STDIO MCP 服务
 vmgw/                  VictoriaMetrics 隔离查询网关
+web/                   React 19 + Vite 运维控制台（构建产物经 go:embed 打入 kp-apiserver）
 cmd/                   三个二进制入口
 charts/kubeport/       伞状 Helm Chart
 contracts/             embed.go、policy.go、crds/：make sync-crds 提取的 CRD 快照与读写策略

@@ -51,6 +51,15 @@ type TrustedJWTOptions struct {
 	// Off by default: a compromised or misconfigured issuer must not be able
 	// to mint cluster-wide credentials; admins use static API keys instead.
 	AllowAdmin bool
+	// GroupsClaim names the IdP claim holding group membership (default
+	// "groups"). It is consulted only when the JWT carries no namespaces claim.
+	GroupsClaim string
+	// NamespacePrefix maps group names such as "kp-ns-team-a" to the namespace
+	// "team-a". Empty disables group-derived namespaces.
+	NamespacePrefix string
+	// AdminGroup grants cluster admin (namespaces ["*"]) to members. This is an
+	// explicit operator decision, independent of AllowAdmin.
+	AdminGroup string
 	HTTPClient *http.Client
 	Now        func() time.Time
 }
@@ -60,6 +69,9 @@ type jwksVerifier struct {
 	issuer     string
 	aud        string
 	allowAdmin bool
+	groups     string
+	nsPrefix   string
+	adminGroup string
 	client     *http.Client
 	now        func() time.Time
 
@@ -92,8 +104,8 @@ type trustedClaims struct {
 	Namespaces []string `json:"namespaces,omitempty"`
 }
 
-func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
-	if strings.TrimSpace(opts.JWKSURL) == "" {
+func newJWKSVerifier(opts *TrustedJWTOptions) (*jwksVerifier, error) {
+	if opts == nil || strings.TrimSpace(opts.JWKSURL) == "" {
 		return nil, errors.New("trusted jwks verifier: JWKSURL is required")
 	}
 	cl := opts.HTTPClient
@@ -104,11 +116,18 @@ func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	groupsClaim := strings.TrimSpace(opts.GroupsClaim)
+	if groupsClaim == "" {
+		groupsClaim = "groups"
+	}
 	return &jwksVerifier{
 		url:        strings.TrimSpace(opts.JWKSURL),
 		issuer:     strings.TrimSpace(opts.Issuer),
 		aud:        strings.TrimSpace(opts.Audience),
 		allowAdmin: opts.AllowAdmin,
+		groups:     groupsClaim,
+		nsPrefix:   strings.TrimSpace(opts.NamespacePrefix),
+		adminGroup: strings.TrimSpace(opts.AdminGroup),
 		client:     cl,
 		now:        nowFn,
 		keys:       map[string]parsedJWK{},
@@ -167,6 +186,10 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if err := json.Unmarshal(payRaw, &claims); err != nil {
 		return nil, identity.ErrUnauthenticated
 	}
+	var rawClaims map[string]any
+	if err := json.Unmarshal(payRaw, &rawClaims); err != nil {
+		return nil, identity.ErrUnauthenticated
+	}
 	now := v.now().Unix()
 	if claims.Exp == 0 || now > claims.Exp+int64(jwtClockSkew.Seconds()) {
 		return nil, fmt.Errorf("%w: JWT expired", identity.ErrUnauthenticated)
@@ -184,18 +207,76 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if sub == "" {
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
-	// Fail closed: a delegated JWT must name its namespaces explicitly.
-	namespaces, err := identity.NormalizeNamespaces(claims.Namespaces)
+	// Fail closed: a delegated JWT must name its namespaces explicitly, either
+	// through the namespaces claim or through IdP group membership mapped by
+	// --oidc-groups-claim/--oidc-namespace-prefix/--oidc-admin-group.
+	namespaces := claims.Namespaces
+	adminFromGroup := false
+	if len(namespaces) == 0 {
+		namespaces, adminFromGroup = v.namespacesFromGroups(v.claimGroups(rawClaims))
+	}
+	namespaces, err = identity.NormalizeNamespaces(namespaces)
 	if err != nil {
 		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
 	}
-	if !v.allowAdmin && slices.Contains(namespaces, "*") {
+	if !v.allowAdmin && !adminFromGroup && slices.Contains(namespaces, "*") {
 		return nil, fmt.Errorf("%w: JWT may not grant namespaces [\"*\"] (cluster admin) unless --trusted-jwt-allow-admin is set", identity.ErrUnauthenticated)
 	}
 	return &identity.Principal{
 		User:       sub,
 		Namespaces: namespaces,
 	}, nil
+}
+
+// claimGroups reads the configured group claim, accepting either a string or a
+// list; anything else is treated as absent so verification fails closed.
+func (v *jwksVerifier) claimGroups(raw map[string]any) []string {
+	value, ok := raw[v.groups]
+	if !ok {
+		return nil
+	}
+	switch groups := value.(type) {
+	case []any:
+		out := make([]string, 0, len(groups))
+		for _, item := range groups {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case []string:
+		return groups
+	case string:
+		if strings.TrimSpace(groups) != "" {
+			return []string{strings.TrimSpace(groups)}
+		}
+	}
+	return nil
+}
+
+// namespacesFromGroups maps IdP groups to namespaces. The admin group is an
+// explicit operator decision, so it grants ["*"] even without AllowAdmin.
+func (v *jwksVerifier) namespacesFromGroups(groups []string) ([]string, bool) {
+	if len(groups) == 0 {
+		return nil, false
+	}
+	if v.adminGroup != "" && slices.Contains(groups, v.adminGroup) {
+		return []string{"*"}, true
+	}
+	if v.nsPrefix == "" {
+		return nil, false
+	}
+	out := make([]string, 0, len(groups))
+	for _, group := range groups {
+		if !strings.HasPrefix(group, v.nsPrefix) {
+			continue
+		}
+		ns := strings.TrimSpace(strings.TrimPrefix(group, v.nsPrefix))
+		if ns != "" && !slices.Contains(out, ns) {
+			out = append(out, ns)
+		}
+	}
+	return out, false
 }
 
 func audMatches(raw any, want string) bool {

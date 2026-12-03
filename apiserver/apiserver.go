@@ -53,6 +53,9 @@ type Config struct {
 	ListenAddr string
 	// InspectorFile points at an inspector.html file on disk for dev live-reload.
 	InspectorFile string
+	// ConsoleDir serves the web console bundle from a directory instead of the
+	// copy embedded at build time (front-end development only).
+	ConsoleDir string
 	// DisableConsole disables serving the web console (including the embedded bundle).
 	DisableConsole bool
 	// DefaultTimeout bounds a single upstream request with no deadline of its own.
@@ -88,9 +91,25 @@ type Config struct {
 	TrustedJWKSURL string
 	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
 	TrustedJWTIssuer string
+	// TrustedJWTAudience constrains accepted delegated JWT `aud` claims when set.
+	TrustedJWTAudience string
 	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"]
 	// (cluster admin). Off by default; admins use static API keys.
 	TrustedJWTAllowAdmin bool
+	// TrustedJWTGroupsClaim names the IdP claim holding group membership
+	// (default "groups") when a JWT carries no namespaces claim.
+	TrustedJWTGroupsClaim string
+	// TrustedJWTNamespacePrefix maps IdP groups like "kp-ns-team-a" to the
+	// namespace "team-a" for delegated JWTs.
+	TrustedJWTNamespacePrefix string
+	// TrustedJWTAdminGroup grants cluster admin to members of this IdP group.
+	TrustedJWTAdminGroup string
+	// OIDCIssuer and OIDCClientID advertise stateless browser PKCE login via
+	// /v1/auth/config. Empty disables the OIDC button; API keys still work.
+	OIDCIssuer      string
+	OIDCClientID    string
+	OIDCScopes      []string
+	OIDCRedirectURI string
 	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
 	EnableImpersonation bool
 	// DisableK8sProxy disables the whitelisted native Kubernetes resource
@@ -174,12 +193,22 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		localCfg.Burst = 100
 	}
 
+	// A console OIDC login always targets the same IdP whose JWTs the gateway
+	// verifies, so its issuer is the natural default for the trusted issuer.
+	if cfg.OIDCIssuer != "" && cfg.TrustedJWTIssuer == "" {
+		cfg.TrustedJWTIssuer = cfg.OIDCIssuer
+	}
+
 	keys, err := auth.New(&auth.Options{
-		KeysFile:             cfg.KeysFile,
-		AllowAnonymous:       cfg.AllowAnonymous,
-		TrustedJWKSURL:       cfg.TrustedJWKSURL,
-		TrustedJWTIssuer:     cfg.TrustedJWTIssuer,
-		TrustedJWTAllowAdmin: cfg.TrustedJWTAllowAdmin,
+		KeysFile:                  cfg.KeysFile,
+		AllowAnonymous:            cfg.AllowAnonymous,
+		TrustedJWKSURL:            cfg.TrustedJWKSURL,
+		TrustedJWTIssuer:          cfg.TrustedJWTIssuer,
+		TrustedJWTAudience:        cfg.TrustedJWTAudience,
+		TrustedJWTAllowAdmin:      cfg.TrustedJWTAllowAdmin,
+		TrustedJWTGroupsClaim:     cfg.TrustedJWTGroupsClaim,
+		TrustedJWTNamespacePrefix: cfg.TrustedJWTNamespacePrefix,
+		TrustedJWTAdminGroup:      cfg.TrustedJWTAdminGroup,
 	})
 	if err != nil {
 		return nil, err

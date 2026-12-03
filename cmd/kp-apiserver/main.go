@@ -37,21 +37,38 @@ import (
 
 func main() {
 	var (
-		kubeconfig          = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
-		clusterName         = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
-		clusterDisplayName  = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
-		clusterRegion       = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
-		enableConsole       = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
-		listenAddr          = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		inspectorFile       = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
-		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
-		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
-		anon                = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		stsKey              = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
-		brandName           = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
-		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
-		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
-		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		kubeconfig         = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
+		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
+		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
+		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
+		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
+		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
+		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
+		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
+		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
+		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
+		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
+		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		trustedJWTAudience = flag.String("trusted-jwt-audience", envOr("KP_APISERVER_TRUSTED_JWT_AUDIENCE", ""), "expected JWT aud claim when verifying delegated Bearer JWTs")
+
+		trustedJWTGroups = flag.String("oidc-groups-claim", envOr("KP_APISERVER_OIDC_GROUPS_CLAIM", "groups"), "IdP claim carrying group membership when a JWT has no namespaces claim")
+
+		jwtNamespacePrefix = flag.String("oidc-namespace-prefix", envOr("KP_APISERVER_OIDC_NAMESPACE_PREFIX", ""), "IdP group prefix mapped to namespaces (e.g. kp-ns- maps kp-ns-team-a to team-a)")
+
+		jwtAdminGroup = flag.String("oidc-admin-group", envOr("KP_APISERVER_OIDC_ADMIN_GROUP", ""), "IdP group whose members become cluster admins")
+
+		oidcIssuer = flag.String("oidc-issuer", envOr("KP_APISERVER_OIDC_ISSUER", ""), "public IdP issuer advertised to the console for stateless PKCE login")
+
+		oidcClientID = flag.String("oidc-client-id", envOr("KP_APISERVER_OIDC_CLIENT_ID", ""), "public OIDC client id used by the console (PKCE, no secret)")
+
+		oidcScopes = flag.String("oidc-scopes", envOr("KP_APISERVER_OIDC_SCOPES", "openid,profile,email"), "comma-separated OIDC scopes requested by the console")
+
+		oidcRedirectURI = flag.String("oidc-redirect-uri", envOr("KP_APISERVER_OIDC_REDIRECT_URI", ""), "optional public redirect_uri (defaults to <console>/auth/callback)")
+
 		trustedJWTAdmin     = flag.Bool("trusted-jwt-allow-admin", envBoolOr("KP_APISERVER_TRUSTED_JWT_ALLOW_ADMIN", false), "accept delegated JWTs whose namespaces claim is [\"*\"] (cluster admin)")
 		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
 		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
@@ -102,6 +119,7 @@ func main() {
 		LocalConfig:        cfg,
 		ListenAddr:         *listenAddr,
 		InspectorFile:      *inspectorFile,
+		ConsoleDir:         *consoleDir,
 		DisableConsole:     !*enableConsole,
 		KeysFile:           *keysFile,
 		KeysReloadInterval: *keysReload,
@@ -110,13 +128,29 @@ func main() {
 			Burst:      *callerBurst,
 			MaxStreams: *callerMaxStreams,
 		},
-		ConsoleURL:           *externalURL,
-		AllowAnonymous:       *anon,
-		STSSigningKey:        stsSigningKey,
-		BrandName:            *brandName,
-		CLIBinary:            *cliBinary,
-		TrustedJWKSURL:       *trustedJWKSURL,
-		TrustedJWTIssuer:     *trustedJWTIssuer,
+		ConsoleURL:         *externalURL,
+		AllowAnonymous:     *anon,
+		STSSigningKey:      stsSigningKey,
+		BrandName:          *brandName,
+		CLIBinary:          *cliBinary,
+		TrustedJWKSURL:     *trustedJWKSURL,
+		TrustedJWTIssuer:   *trustedJWTIssuer,
+		TrustedJWTAudience: *trustedJWTAudience,
+
+		TrustedJWTGroupsClaim: *trustedJWTGroups,
+
+		TrustedJWTNamespacePrefix: *jwtNamespacePrefix,
+
+		TrustedJWTAdminGroup: *jwtAdminGroup,
+
+		OIDCIssuer: *oidcIssuer,
+
+		OIDCClientID: *oidcClientID,
+
+		OIDCScopes: splitCSV(*oidcScopes),
+
+		OIDCRedirectURI: *oidcRedirectURI,
+
 		TrustedJWTAllowAdmin: *trustedJWTAdmin,
 		EnableImpersonation:  *enableImpersonation,
 		DisableK8sProxy:      !*enableK8sProxy,
@@ -162,6 +196,17 @@ func loadKubeConfig(kubeconfig string) (*rest.Config, error) {
 	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+}
+
+// splitCSV trims and drops empty entries, so an unset flag yields nil.
+func splitCSV(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(item); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func envOr(key, fallback string) string {

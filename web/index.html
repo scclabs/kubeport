@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="kubeport console — AI compute control plane" />
+    <script>
+      (() => {
+        try {
+          const m = localStorage.getItem("kp.theme");
+          const d =
+            m === "dark" ||
+            (m !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const r = document.documentElement;
+          r.classList.toggle("dark", d);
+          if (m === "light" || m === "dark") r.setAttribute("data-theme", m);
+        } catch {}
+      })();
+    </script>
+    <title>KubePort Console</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

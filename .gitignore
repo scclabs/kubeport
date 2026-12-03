@@ -24,6 +24,10 @@ go.work
 go.work.sum
 
 # Front-end
+/web/node_modules/
+# Built console assets are generated; only the embed placeholder is tracked.
+/web/dist/*
+!/web/dist/.gitkeep
 
 # Helm chart downloaded dependency archives (keep Chart.lock tracked)
 charts/*/charts/

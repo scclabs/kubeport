@@ -70,6 +70,38 @@ func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Princ
 	return p, true
 }
 
+// authConfig is public: the login page needs to know which credential modes
+// the gateway offers before the caller has any credential. It never exposes
+// keys, JWKS contents, or group mappings.
+func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
+	mode := "keys"
+	if s.cfg.AllowAnonymous {
+		mode = "anonymous"
+	}
+	out := map[string]any{
+		"mode":      mode,
+		"anonymous": s.cfg.AllowAnonymous,
+	}
+	if s.cfg.OIDCIssuer != "" && s.cfg.OIDCClientID != "" {
+		scopes := s.cfg.OIDCScopes
+		if len(scopes) == 0 {
+			scopes = []string{"openid", "profile", "email"}
+		}
+		oidc := map[string]any{
+			"enabled":  true,
+			"issuer":   s.cfg.OIDCIssuer,
+			"clientId": s.cfg.OIDCClientID,
+			"scopes":   scopes,
+		}
+		if s.cfg.OIDCRedirectURI != "" {
+			oidc["redirectUri"] = s.cfg.OIDCRedirectURI
+		}
+		out["mode"] = "oidc"
+		out["oidc"] = oidc
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authenticate(r)
 	if err != nil {

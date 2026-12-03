@@ -21,10 +21,8 @@ package server
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -78,12 +76,10 @@ type Routes struct {
 	// the same zero-translation passthrough engine.
 	Aggregated http.HandlerFunc
 
-	// ConsoleDir points at a built web/ bundle on disk; empty uses the
-	// embedded OpenAPI Inspector.
-	ConsoleDir string
 	// InspectorFile points at an inspector.html file on disk for dev live-reload.
 	InspectorFile string
-	// DisableConsole turns off the web console so kp-apiserver runs headless.
+	// DisableConsole turns off the embedded OpenAPI Inspector (/ and /docs)
+	// so kp-apiserver runs headless.
 	DisableConsole bool
 
 	// MapError converts handler errors to *api.Error.
@@ -172,7 +168,6 @@ func (s *Server) router() http.Handler {
 		}
 		if rt.STSToken != nil {
 			r.Post("/sts/token", rt.STSToken)
-			r.Post("/iam:mintScopedToken", rt.STSToken)
 		}
 		if rt.AuthVerify != nil {
 			r.Get("/auth/verify", rt.AuthVerify)
@@ -402,8 +397,6 @@ func (s *Server) serveConsole(r chi.Router) {
 	if s.routes.InspectorFile != "" {
 		r.Get("/__dev/inspector-meta", s.serveInspectorDevMeta)
 	}
-	files, indexExists := s.consoleSource()
-
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
 		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
@@ -414,34 +407,12 @@ func (s *Server) serveConsole(r chi.Router) {
 			http.NotFound(w, req)
 			return
 		}
-		if files != nil && indexExists {
-			if filepath.Ext(p) != "" {
-				if _, err := fs.Stat(files, strings.TrimPrefix(filepath.Clean(p), "/")); err != nil {
-					http.NotFound(w, req)
-					return
-				}
-				http.FileServer(http.FS(files)).ServeHTTP(w, req)
-				return
-			}
-			req.URL.Path = "/"
-			http.FileServer(http.FS(files)).ServeHTTP(w, req)
-			return
-		}
 		if filepath.Ext(p) != "" && p != "/index.html" {
 			http.NotFound(w, req)
 			return
 		}
 		s.serveInspectorDoc(w, req)
 	})
-}
-
-func (s *Server) consoleSource() (fs.FS, bool) {
-	if s.routes.ConsoleDir != "" {
-		if _, err := os.Stat(filepath.Join(s.routes.ConsoleDir, "index.html")); err == nil {
-			return os.DirFS(s.routes.ConsoleDir), true
-		}
-	}
-	return nil, false
 }
 
 func isActionPath(p string) bool {

@@ -312,22 +312,8 @@ func TestSingleClusterEndpoints(t *testing.T) {
 
 func TestDisableConsole(t *testing.T) {
 	k8sSrv := newFakeLocalAPIServer(t)
-	consoleDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(consoleDir, "index.html"), []byte("<html>ok</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	sOn := newStandaloneTestServer(t, k8sSrv.URL, func(c *Config) {
-		c.ConsoleDir = consoleDir
-		c.DisableConsole = false
-	})
-	srvOn := newTestHTTPServer(t, sOn)
-	if st, body := getStatus(t, srvOn, "/", ""); st != http.StatusOK || string(body) != "<html>ok</html>" {
-		t.Fatalf("console enabled: status=%d body=%q", st, body)
-	}
 
 	sOff := newStandaloneTestServer(t, k8sSrv.URL, func(c *Config) {
-		c.ConsoleDir = consoleDir
 		c.DisableConsole = true
 	})
 	srvOff := newTestHTTPServer(t, sOff)

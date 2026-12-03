@@ -24,10 +24,6 @@ go.work
 go.work.sum
 
 # Front-end
-web/node_modules/
-web/dist/
-web/console/dist/
-web/.vite/
 
 # Helm chart downloaded dependency archives (keep Chart.lock tracked)
 charts/*/charts/

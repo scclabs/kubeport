@@ -53,7 +53,6 @@ func (s *Server) Routes() server.Routes {
 		K8sProxy:   s.k8sProxy,
 		Aggregated: s.aggregated,
 
-		ConsoleDir:     s.cfg.ConsoleDir,
 		InspectorFile:  s.cfg.InspectorFile,
 		DisableConsole: s.cfg.DisableConsole,
 		MapError:       FromAPI,

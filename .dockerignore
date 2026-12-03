@@ -2,7 +2,5 @@
 .github
 bin
 dist
-web/node_modules
-web/dist
 *.test
 coverage.out

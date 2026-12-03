@@ -51,8 +51,6 @@ var Version = "dev"
 type Config struct {
 	// ListenAddr is the API/console listen address.
 	ListenAddr string
-	// ConsoleDir points at the built web/ assets; empty uses the embedded bundle.
-	ConsoleDir string
 	// InspectorFile points at an inspector.html file on disk for dev live-reload.
 	InspectorFile string
 	// DisableConsole disables serving the web console (including the embedded bundle).

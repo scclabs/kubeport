@@ -79,8 +79,28 @@ endef
 
 ##@ Build & Run
 
+WEB_DIR ?= web
+BUN     ?= bun
+
+.PHONY: web-install
+web-install: ## Install console dependencies from web/bun.lock.
+	cd $(WEB_DIR) && $(BUN) install --frozen-lockfile
+
+.PHONY: web-verify
+web-verify: web-install ## Type-check the console (tsc --noEmit).
+	cd $(WEB_DIR) && $(BUN) run verify
+
+.PHONY: web-build
+web-build: web-install ## Build the console bundle embedded into kp-apiserver.
+	cd $(WEB_DIR) && $(BUN) run build
+	@touch $(WEB_DIR)/dist/.gitkeep
+
+.PHONY: web-dev
+web-dev: web-install ## Run the Vite dev server (proxies /v1 to KP_CONSOLE_API).
+	cd $(WEB_DIR) && $(BUN) run dev
+
 .PHONY: build
-build: $(BINARIES) ## Build kpctl and kp-apiserver binaries into bin/.
+build: web-build $(BINARIES) ## Build kpctl and kp-apiserver binaries into bin/.
 
 .PHONY: $(BINARIES)
 $(BINARIES):

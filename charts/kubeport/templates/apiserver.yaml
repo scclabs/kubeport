@@ -182,6 +182,32 @@ spec:
             {{- if .Values.api.trustedJwtIssuer }}
             - --trusted-jwt-issuer={{ .Values.api.trustedJwtIssuer }}
             {{- end }}
+            {{- if .Values.api.trustedJwtAudience }}
+            - --trusted-jwt-audience={{ .Values.api.trustedJwtAudience }}
+            {{- end }}
+            {{- with .Values.api.oidc }}
+            {{- if .issuer }}
+            - --oidc-issuer={{ .issuer }}
+            {{- end }}
+            {{- if .clientId }}
+            - --oidc-client-id={{ .clientId }}
+            {{- end }}
+            {{- if .scopes }}
+            - --oidc-scopes={{ join "," .scopes }}
+            {{- end }}
+            {{- if .redirectUri }}
+            - --oidc-redirect-uri={{ .redirectUri }}
+            {{- end }}
+            {{- if .groupsClaim }}
+            - --oidc-groups-claim={{ .groupsClaim }}
+            {{- end }}
+            {{- if .namespacePrefix }}
+            - --oidc-namespace-prefix={{ .namespacePrefix }}
+            {{- end }}
+            {{- if .adminGroup }}
+            - --oidc-admin-group={{ .adminGroup }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.api.trustedJwtAllowAdmin }}
             - --trusted-jwt-allow-admin=true
             {{- end }}

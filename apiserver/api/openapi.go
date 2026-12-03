@@ -112,6 +112,27 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"get": publicOperation(operation("System", "Server version & cluster brand", nil,
 				map[string]any{"200": jsonResponse("Version and cluster identity.", schemaRef("VersionResponse"))})),
 		},
+		"/v1/auth/config": map[string]any{
+			"get": publicOperation(operation("Auth", "Console login modes (public)", nil,
+				map[string]any{"200": jsonResponse("Credential modes the console login page may offer.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"mode":      map[string]any{"type": "string", "enum": []any{"keys", "anonymous", "oidc"}},
+						"anonymous": map[string]any{"type": "boolean"},
+						"oidc": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"enabled":     map[string]any{"type": "boolean"},
+								"issuer":      map[string]any{"type": "string"},
+								"clientId":    map[string]any{"type": "string"},
+								"scopes":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"redirectUri": map[string]any{"type": "string"},
+							},
+						},
+					},
+				})})),
+		},
 		"/v1/whoami": map[string]any{
 			"get": operation("Auth", "Authenticated principal & allowed namespaces", nil,
 				map[string]any{

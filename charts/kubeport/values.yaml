@@ -33,7 +33,7 @@ api:
   clusterName: ""
   displayName: ""
   region: ""
-  # 设为 false 可关闭内嵌 / 与 /docs Web Inspector，仅保留纯 API 网关模式。
+  # 设为 false 可关闭内嵌控制台 / 与 /docs Inspector，仅保留纯 API 网关模式。
   enableConsole: true
   # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
   impersonation:
@@ -127,11 +127,29 @@ api:
     qps: 0
     burst: 0
     maxStreams: 0
-  # 上游委派 Bearer JWT（JWKS）校验配置。JWT 必须携带非空 namespaces 声明；
-  # namespaces ["*"]（集群管理员）默认拒绝，仅在 trustedJwtAllowAdmin=true 时放行。
+  # 上游委派 Bearer JWT（JWKS）校验配置。JWT 必须携带非空 namespaces 声明，
+  # 或通过下方 oidc.namespacePrefix / oidc.adminGroup 将 IdP 组映射为命名空间；
+  # namespaces ["*"]（集群管理员）默认拒绝，仅在 trustedJwtAllowAdmin=true 时放行
+  # （oidc.adminGroup 是显式管理员授权，不受此开关限制）。
   trustedJwksUrl: ""
   trustedJwtIssuer: ""
+  trustedJwtAudience: ""
   trustedJwtAllowAdmin: false
+  # 控制台无状态 OIDC 登录（Authorization Code + PKCE，浏览器直连 IdP，
+  # kubeport 不保存会话或 client secret）。issuer 与 clientId 同时非空时，
+  # 登录页展示 OIDC 按钮，/v1/auth/config 会公开这两个值。
+  oidc:
+    issuer: ""
+    clientId: ""
+    scopes: [openid, profile, email]
+    # 可选：注册到 IdP 的 redirect_uri，默认 <控制台地址>/auth/callback。
+    redirectUri: ""
+    # 读取 IdP 组声明的 claim 名（仅当 JWT 无 namespaces 声明时使用）。
+    groupsClaim: groups
+    # 组名前缀映射命名空间：kp-ns-team-a -> team-a；空表示不映射。
+    namespacePrefix: ""
+    # 该组成员获得集群管理员权限。
+    adminGroup: ""
   allowAnonymous: false
   externalURL: ""
   # 可选：数据面 Ed25519 PKCS#8 PEM 私钥 Secret，用于 /v1/sts/token 签发。

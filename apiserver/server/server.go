@@ -21,9 +21,14 @@ package server
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +55,7 @@ type Routes struct {
 	Capabilities http.HandlerFunc
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
+	AuthConfig   http.HandlerFunc
 	AuthVerify   http.HandlerFunc
 
 	// Single-cluster and namespace overview views.
@@ -78,8 +84,15 @@ type Routes struct {
 
 	// InspectorFile points at an inspector.html file on disk for dev live-reload.
 	InspectorFile string
-	// DisableConsole turns off the embedded OpenAPI Inspector (/ and /docs)
-	// so kp-apiserver runs headless.
+	// Console is the prebuilt web console bundle served at / (SPA with hash
+	// routing). Nil keeps the legacy behaviour: the OpenAPI Inspector answers
+	// / as well as /docs.
+	Console fs.FS
+	// OIDCIssuer, when set, allows the console CSP to reach the IdP for
+	// discovery and the Authorization Code token exchange.
+	OIDCIssuer string
+	// DisableConsole turns off the embedded web console and OpenAPI Inspector
+	// (/ and /docs) so kp-apiserver runs headless.
 	DisableConsole bool
 
 	// MapError converts handler errors to *api.Error.
@@ -163,6 +176,9 @@ func (s *Server) router() http.Handler {
 		}
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
+		if rt.AuthConfig != nil {
+			r.Get("/auth/config", rt.AuthConfig)
+		}
 		if rt.JWKS != nil {
 			r.Get("/.well-known/jwks.json", rt.JWKS)
 		}
@@ -302,6 +318,21 @@ const consoleCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style
 	"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
 	"form-action 'none'; frame-ancestors 'none'"
 
+// consoleCSP extends connect-src with the IdP origin so the stateless PKCE
+// login can fetch discovery and exchange the code without widening the policy
+// to arbitrary hosts.
+func (s *Server) consoleCSP() string {
+	issuer := strings.TrimSpace(s.routes.OIDCIssuer)
+	if issuer == "" {
+		return consoleCSP
+	}
+	u, err := url.Parse(issuer)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return consoleCSP
+	}
+	return strings.Replace(consoleCSP, "connect-src 'self';", "connect-src 'self' "+u.Scheme+"://"+u.Host+";", 1)
+}
+
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -315,7 +346,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 			h.Set("Cache-Control", "no-store")
 		}
 		if isConsoleDocumentPath(r.URL.Path) {
-			h.Set("Content-Security-Policy", consoleCSP)
+			h.Set("Content-Security-Policy", s.consoleCSP())
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -397,22 +428,83 @@ func (s *Server) serveConsole(r chi.Router) {
 	if s.routes.InspectorFile != "" {
 		r.Get("/__dev/inspector-meta", s.serveInspectorDevMeta)
 	}
-	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
-		p := req.URL.Path
-		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
-			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), s.mapError)
-			return
+	r.Get("/*", s.serveConsoleFallback)
+}
+
+// serveConsoleFallback serves the SPA bundle (when configured) and otherwise
+// keeps the legacy Inspector at /, while never turning unknown API paths into
+// an HTML page.
+func (s *Server) serveConsoleFallback(w http.ResponseWriter, req *http.Request) {
+	p := req.URL.Path
+	if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
+		api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), s.mapError)
+		return
+	}
+	if strings.HasPrefix(p, "/__dev/") {
+		http.NotFound(w, req)
+		return
+	}
+	if s.routes.Console != nil && s.serveConsoleFile(w, req) {
+		return
+	}
+	if filepath.Ext(p) != "" && p != "/index.html" {
+		http.NotFound(w, req)
+		return
+	}
+	s.serveInspectorDoc(w, req)
+}
+
+var consoleContentTypes = map[string]string{
+	".css":   "text/css; charset=utf-8",
+	".html":  "text/html; charset=utf-8",
+	".ico":   "image/x-icon",
+	".js":    "text/javascript; charset=utf-8",
+	".json":  "application/json",
+	".map":   "application/json",
+	".mjs":   "text/javascript; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".txt":   "text/plain; charset=utf-8",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
+// serveConsoleFile streams a file from the embedded bundle. Unknown
+// extensionless paths (hash-router deep links) receive index.html so the SPA
+// can take over. It reports false when the bundle cannot answer the request.
+func (s *Server) serveConsoleFile(w http.ResponseWriter, req *http.Request) bool {
+	name := strings.TrimPrefix(path.Clean("/"+req.URL.Path), "/")
+	if name == "" || !strings.Contains(path.Base(name), ".") {
+		name = "index.html"
+	}
+	raw, err := fs.ReadFile(s.routes.Console, name)
+	if err != nil {
+		if name != "index.html" {
+			return false
 		}
-		if strings.HasPrefix(p, "/__dev/") {
-			http.NotFound(w, req)
-			return
-		}
-		if filepath.Ext(p) != "" && p != "/index.html" {
-			http.NotFound(w, req)
-			return
-		}
-		s.serveInspectorDoc(w, req)
-	})
+		// Placeholder-only checkouts have no index.html yet; fall back to the
+		// Inspector instead of breaking / entirely.
+		return false
+	}
+	ct := consoleContentTypes[strings.ToLower(filepath.Ext(name))]
+	if ct == "" {
+		ct = mime.TypeByExtension(filepath.Ext(name))
+	}
+	if ct == "" {
+		ct = http.DetectContentType(raw)
+	}
+	switch {
+	case name == "index.html":
+		w.Header().Set("Cache-Control", "no-cache")
+	case strings.HasPrefix(name, "assets/"):
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	default:
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+	return true
 }
 
 func isActionPath(p string) bool {

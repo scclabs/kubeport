@@ -58,6 +58,14 @@ type Options struct {
 	TrustedJWTAudience string
 	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"].
 	TrustedJWTAllowAdmin bool
+	// TrustedJWTGroupsClaim names the IdP claim holding group membership
+	// (default "groups"), used only when the JWT has no namespaces claim.
+	TrustedJWTGroupsClaim string
+	// TrustedJWTNamespacePrefix maps groups like "kp-ns-team-a" to namespace
+	// "team-a". Empty disables group-derived namespaces.
+	TrustedJWTNamespacePrefix string
+	// TrustedJWTAdminGroup grants cluster admin to members of this IdP group.
+	TrustedJWTAdminGroup string
 	// TrustedHTTPClient optionally overrides the HTTP client used to fetch TrustedJWKSURL.
 	TrustedHTTPClient *http.Client
 	// AllowAnonymous admits requests with no token. Only for a private
@@ -79,12 +87,15 @@ func New(opts *Options) (*Store, error) {
 
 	st := &Store{}
 	if strings.TrimSpace(opts.TrustedJWKSURL) != "" {
-		jv, err := newJWKSVerifier(TrustedJWTOptions{
-			JWKSURL:    opts.TrustedJWKSURL,
-			Issuer:     opts.TrustedJWTIssuer,
-			Audience:   opts.TrustedJWTAudience,
-			AllowAdmin: opts.TrustedJWTAllowAdmin,
-			HTTPClient: opts.TrustedHTTPClient,
+		jv, err := newJWKSVerifier(&TrustedJWTOptions{
+			JWKSURL:         opts.TrustedJWKSURL,
+			Issuer:          opts.TrustedJWTIssuer,
+			Audience:        opts.TrustedJWTAudience,
+			AllowAdmin:      opts.TrustedJWTAllowAdmin,
+			GroupsClaim:     opts.TrustedJWTGroupsClaim,
+			NamespacePrefix: opts.TrustedJWTNamespacePrefix,
+			AdminGroup:      opts.TrustedJWTAdminGroup,
+			HTTPClient:      opts.TrustedHTTPClient,
 		})
 		if err != nil {
 			return nil, err

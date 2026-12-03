@@ -15,10 +15,22 @@
 package apiserver
 
 import (
+	"io/fs"
 	"net/http"
+	"os"
 
 	"github.com/scclabs/kubeport/apiserver/server"
+	"github.com/scclabs/kubeport/web"
 )
+
+// consoleFS returns the prebuilt console bundle: --console-dir for local
+// front-end development, otherwise the bundle embedded in the binary.
+func (s *Server) consoleFS() fs.FS {
+	if s.cfg.ConsoleDir != "" {
+		return os.DirFS(s.cfg.ConsoleDir)
+	}
+	return web.Dist()
+}
 
 // Routes returns the API server's endpoint table as data.
 func (s *Server) Routes() server.Routes {
@@ -31,6 +43,7 @@ func (s *Server) Routes() server.Routes {
 		Capabilities: s.capabilities,
 		OpenAPI:      http.HandlerFunc(s.serveOpenAPI),
 		Whoami:       s.whoami,
+		AuthConfig:   s.authConfig,
 		AuthVerify:   s.authVerify,
 
 		Overview:          s.overview,
@@ -54,6 +67,8 @@ func (s *Server) Routes() server.Routes {
 		Aggregated: s.aggregated,
 
 		InspectorFile:  s.cfg.InspectorFile,
+		Console:        s.consoleFS(),
+		OIDCIssuer:     s.cfg.OIDCIssuer,
 		DisableConsole: s.cfg.DisableConsole,
 		MapError:       FromAPI,
 		Middlewares:    []func(http.Handler) http.Handler{s.guard.Middleware},

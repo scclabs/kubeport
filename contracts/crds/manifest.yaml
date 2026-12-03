@@ -10,7 +10,7 @@ charts:
   sshgw: "0.6.0"
   trainjob: "0.3.3"
   voltrash: "0.4.0"
-  workspace: "0.14.1"
+  workspace: "0.14.2"
 crds:
   datadock:
     - clusterdatasetpools.datadock.scclabs.dev

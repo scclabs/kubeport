@@ -87,7 +87,7 @@ func TestReloadSwapsKeysAndKeepsOldOnError(t *testing.T) {
 		t.Fatal("revoked key still authenticates")
 	}
 	p, err := s.Authenticate("kb")
-	if err != nil || p.RateLimit == nil || p.RateLimit.QPS != 5 || p.AllowsNamespace("ext-x") {
+	if err != nil || p.RateLimit == nil || p.RateLimit.QPS != 5 || p.AllowsNamespace("other") {
 		t.Fatalf("new key = %+v %v", p, err)
 	}
 	write("keys:\n- user: c\n  hash: not-a-hash\n")

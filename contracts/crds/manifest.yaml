@@ -8,7 +8,7 @@ charts:
   metering: "0.2.0"
   modelhub: "0.2.0"
   sshgw: "0.6.0"
-  trainjob: "0.3.2"
+  trainjob: "0.3.3"
   voltrash: "0.4.0"
   workspace: "0.14.1"
 crds:

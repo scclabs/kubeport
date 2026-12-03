@@ -25,12 +25,12 @@ dependencies:
   version: 0.2.0
 - name: trainjob
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.3.2
+  version: 0.3.3
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
   version: 0.3.0
 - name: datadock
   repository: oci://ghcr.io/scclabs/charts
   version: 0.1.0
-digest: sha256:451ef1e7c13b80c7adf882c10fff65da37817f30dad3b921f5438a82a6eedf36
-generated: "2026-12-03T12:32:00.594616+08:00"
+digest: sha256:3bc7695ab59960fd1b56c96ad9a37acab200fa567bf7d03e50030a6959b05eba
+generated: "2026-12-03T13:47:16.51209+08:00"

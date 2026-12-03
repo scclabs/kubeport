@@ -21,7 +21,7 @@ import (
 // nil. A Workspace owns ns when its status.namespace or spec.namespace names
 // it; a Workspace that records no namespace at all falls back to its own name.
 // An explicit namespace field always wins over a name match, so a Workspace
-// called "acme" that provisions "ext-acme" never claims namespace "acme".
+// called "acme" that provisions "acme-team" never claims namespace "acme".
 func WorkspaceForNamespace(ns string, workspaces []unstructured.Unstructured) *unstructured.Unstructured {
 	if ns == "" {
 		return nil

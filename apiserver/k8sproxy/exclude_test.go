@@ -42,11 +42,11 @@ func doProxy(t *testing.T, h *Handler, method, path, contentType, body string) *
 // A namespace-scoped caller may read but not write governance resources in its
 // own namespace, and cannot reach cluster-scoped resources or other namespaces.
 func TestScopedTenantCannotWriteGovernanceResources(t *testing.T) {
-	acme := &identity.Principal{User: "acme", Namespaces: []string{"ext-acme"}}
+	acme := &identity.Principal{User: "acme", Namespaces: []string{"acme"}}
 	h, _ := newProxyHandler(t, acme, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	for _, path := range []string{
-		"/v1/namespaces/ext-acme/fileservers",
-		"/v1/namespaces/ext-acme/tokenratelimitpolicies",
+		"/v1/namespaces/acme/fileservers",
+		"/v1/namespaces/acme/tokenratelimitpolicies",
 	} {
 		if rec := doProxy(t, h, http.MethodPost, path, "application/json", `{"metadata":{"name":"x"}}`); rec.Code != http.StatusForbidden {
 			t.Errorf("POST %s = %d, want 403", path, rec.Code)
@@ -55,12 +55,12 @@ func TestScopedTenantCannotWriteGovernanceResources(t *testing.T) {
 			t.Errorf("GET %s = %d, want 200", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/v1/workspaces", "/v1/workspaces/ext-acme", "/v1/traintasks", "/v1/namespaces/ext-other/traintasks"} {
+	for _, path := range []string{"/v1/workspaces", "/v1/workspaces/acme", "/v1/traintasks", "/v1/namespaces/other/traintasks"} {
 		if rec := doProxy(t, h, http.MethodGet, path, "", ""); rec.Code != http.StatusForbidden {
 			t.Errorf("GET %s = %d, want 403", path, rec.Code)
 		}
 	}
-	if rec := doProxy(t, h, http.MethodPost, "/v1/namespaces/ext-acme/traintasks", "application/json", `{"metadata":{"name":"job"}}`); rec.Code != http.StatusOK {
+	if rec := doProxy(t, h, http.MethodPost, "/v1/namespaces/acme/traintasks", "application/json", `{"metadata":{"name":"job"}}`); rec.Code != http.StatusOK {
 		t.Errorf("tenant workload create = %d, want 200", rec.Code)
 	}
 }

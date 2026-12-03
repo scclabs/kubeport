@@ -24,7 +24,7 @@ import (
 
 func TestWildcardAllowsEveryNamespace(t *testing.T) {
 	p := &Principal{User: "root", Namespaces: []string{"*"}}
-	for _, ns := range []string{"team-a", "ext-acme", "kube-system", "kube-public", "*"} {
+	for _, ns := range []string{"team-a", "acme", "kube-system", "kube-public", "*"} {
 		if !p.AllowsNamespace(ns) {
 			t.Errorf("AllowsNamespace(%q) = false, want true", ns)
 		}

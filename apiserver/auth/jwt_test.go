@@ -116,7 +116,7 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pp, err := adminSt.Authenticate(reqPlat); err != nil || !pp.IsClusterAdmin() || !pp.AllowsNamespace("team-a") || !pp.AllowsNamespace("ext-acme") {
+	if pp, err := adminSt.Authenticate(reqPlat); err != nil || !pp.IsClusterAdmin() || !pp.AllowsNamespace("team-a") || !pp.AllowsNamespace("acme") {
 		t.Fatalf("opted-in admin JWT: %+v err=%v", pp, err)
 	}
 

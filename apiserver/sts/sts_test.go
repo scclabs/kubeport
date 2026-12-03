@@ -119,7 +119,7 @@ func TestVerifyWithAudience(t *testing.T) {
 	tok, err := iss.Issue(&TokenRequest{
 		Subject:   "alice@acme",
 		Audience:  "grafana",
-		Namespace: "ext-acme",
+		Namespace: "acme",
 		Scope:     "metrics:read",
 	})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestVerifyWithAudience(t *testing.T) {
 	if _, err := iss.VerifyWithAudience(tok.AccessToken, "fileserver"); err == nil {
 		t.Fatal("mismatched audience must be rejected to prevent cross-service replay")
 	}
-	noAudTok, err := iss.Issue(&TokenRequest{Subject: "alice@acme", Namespace: "ext-acme"})
+	noAudTok, err := iss.Issue(&TokenRequest{Subject: "alice@acme", Namespace: "acme"})
 	if err != nil {
 		t.Fatal(err)
 	}

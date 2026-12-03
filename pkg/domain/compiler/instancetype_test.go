@@ -171,9 +171,9 @@ func TestScopeToNamespaceHidesOtherPools(t *testing.T) {
 		return it
 	}
 	types := []ParsedInstanceType{mk("gpu-1x"), mk("gpu-int"), mk("gpu-free")}
-	workspaces := []unstructured.Unstructured{workspaceCR("acme", "ext-acme", "pool-external")}
+	workspaces := []unstructured.Unstructured{workspaceCR("acme", "acme", "pool-external")}
 
-	scopedPools, scopedTypes, restricted := ScopeToNamespace("ext-acme", workspaces, pools, types)
+	scopedPools, scopedTypes, restricted := ScopeToNamespace("acme", workspaces, pools, types)
 	if !restricted || len(scopedPools) != 1 || scopedPools[0].Name != "pool-external" {
 		t.Fatalf("scoped pools = %+v restricted=%v", scopedPools, restricted)
 	}
@@ -206,10 +206,10 @@ func TestScopeToNamespaceHidesOtherPools(t *testing.T) {
 }
 
 func TestWorkspaceForNamespacePrefersExplicitNamespace(t *testing.T) {
-	named := unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "ext-acme"}}}
-	owner := workspaceCR("acme", "ext-acme")
-	other := workspaceCR("ext-acme-old", "ext-acme-old")
-	got := WorkspaceForNamespace("ext-acme", []unstructured.Unstructured{named, other, owner})
+	named := unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "acme"}}}
+	owner := workspaceCR("acme", "acme")
+	other := workspaceCR("acme-old", "acme-legacy")
+	got := WorkspaceForNamespace("acme", []unstructured.Unstructured{named, other, owner})
 	if got == nil || got.GetName() != "acme" {
 		t.Fatalf("WorkspaceForNamespace = %v, want acme (explicit status.namespace wins)", got)
 	}

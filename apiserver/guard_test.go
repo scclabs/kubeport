@@ -31,7 +31,7 @@ const acmeSecret = "kp_sk_acme"
 
 func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 	keys := map[string]*identity.Principal{
-		"Bearer acme":     {User: "acme", Namespaces: []string{"ext-acme"}, RateLimit: &identity.RateLimit{QPS: 1, Burst: 2, MaxStreams: 1}},
+		"Bearer acme":     {User: "acme", Namespaces: []string{"acme"}, RateLimit: &identity.RateLimit{QPS: 1, Burst: 2, MaxStreams: 1}},
 		"Bearer platform": {User: "platform", Namespaces: []string{"*"}},
 	}
 	var authCalls atomic.Int32
@@ -64,7 +64,7 @@ func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 	}
 
 	for i, want := range []int{200, 200, 429} {
-		if got := call("Bearer acme", "/v1/namespaces/ext-acme/traintasks"); got != want {
+		if got := call("Bearer acme", "/v1/namespaces/acme/traintasks"); got != want {
 			t.Fatalf("acme request %d = %d, want %d", i, got, want)
 		}
 	}
@@ -77,10 +77,10 @@ func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 	// Refill after one second.
 	clock = clock.Add(time.Second)
 	done := make(chan int)
-	go func() { done <- call("Bearer acme", "/v1/namespaces/ext-acme/traintasks?watch=true") }()
+	go func() { done <- call("Bearer acme", "/v1/namespaces/acme/traintasks?watch=true") }()
 	<-entered
 	clock = clock.Add(5 * time.Second)
-	if got := call("Bearer acme", "/v1/namespaces/ext-acme/devboxes/b:logs"); got != http.StatusTooManyRequests {
+	if got := call("Bearer acme", "/v1/namespaces/acme/devboxes/b:logs"); got != http.StatusTooManyRequests {
 		t.Fatalf("second concurrent stream = %d, want 429", got)
 	}
 	close(release)
@@ -88,7 +88,7 @@ func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 		t.Fatalf("first stream = %d", got)
 	}
 	clock = clock.Add(5 * time.Second)
-	if got := call("Bearer acme", "/v1/namespaces/ext-acme/traintasks?watch=true"); got != 200 {
+	if got := call("Bearer acme", "/v1/namespaces/acme/traintasks?watch=true"); got != 200 {
 		t.Fatalf("stream after release = %d, want 200", got)
 	}
 	if !strings.Contains(logBuf.String(), `"status":429`) || !strings.Contains(logBuf.String(), `"caller":"acme"`) {
@@ -98,12 +98,12 @@ func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 
 func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveNamespaceGet(w, r, map[string]bool{"team-a": true, "ext-acme": true}) {
+		if serveNamespaceGet(w, r, map[string]bool{"team-a": true, "acme": true}) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/workspaces") {
-			_, _ = w.Write([]byte(`{"kind":"WorkspaceList","items":[{"metadata":{"name":"team-a"}},{"metadata":{"name":"ext-acme"}}]}`))
+			_, _ = w.Write([]byte(`{"kind":"WorkspaceList","items":[{"metadata":{"name":"team-a"}},{"metadata":{"name":"acme"}}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
@@ -112,7 +112,7 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "root", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "acme", Namespaces: []string{"ext-acme"}}, Hash: identity.HashToken(acmeSecret)},
+		{Principal: identity.Principal{User: "acme", Namespaces: []string{"acme"}}, Hash: identity.HashToken(acmeSecret)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
@@ -126,7 +126,7 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 	}
 
 	// External tenant: own namespace only, no cluster-wide overview.
-	if st, body := getStatus(t, srv, "/v1/namespaces/ext-acme/overview", acmeSecret); st != http.StatusOK {
+	if st, body := getStatus(t, srv, "/v1/namespaces/acme/overview", acmeSecret); st != http.StatusOK {
 		t.Fatalf("acme own overview = %d %s", st, body)
 	}
 	for _, p := range []string{"/v1/overview", "/v1/namespaces/team-a/overview", "/v1/workspaces", "/v1/traintasks"} {
@@ -134,7 +134,7 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 			t.Errorf("acme GET %s = %d (%s), want 403", p, st, body)
 		}
 	}
-	if st, body := getStatus(t, srv, "/v1/overview?namespace=ext-acme", acmeSecret); st != http.StatusOK {
+	if st, body := getStatus(t, srv, "/v1/overview?namespace=acme", acmeSecret); st != http.StatusOK {
 		t.Fatalf("acme scoped overview = %d %s", st, body)
 	}
 }

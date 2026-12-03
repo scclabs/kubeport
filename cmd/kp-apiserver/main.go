@@ -43,7 +43,6 @@ func main() {
 		clusterRegion       = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
 		enableConsole       = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
 		listenAddr          = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		consoleDir          = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
 		inspectorFile       = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
 		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
 		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
@@ -102,7 +101,6 @@ func main() {
 		ClusterRegion:      *clusterRegion,
 		LocalConfig:        cfg,
 		ListenAddr:         *listenAddr,
-		ConsoleDir:         *consoleDir,
 		InspectorFile:      *inspectorFile,
 		DisableConsole:     !*enableConsole,
 		KeysFile:           *keysFile,

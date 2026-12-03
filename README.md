@@ -174,7 +174,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `image.pullPolicy` | `IfNotPresent` | 拉取策略 |
 | `api.enabled` | `true` | 是否部署 `kp-apiserver` |
 | `api.imageTag` | `""` | 覆盖镜像标签 |
-| `api.replicas` | `1` | 副本数（无状态，可水平扩展） |
+| `api.replicas` | `1` | 副本数；无状态可水平扩展，`> 1` 时必须提供 `api.sts.signingKeySecret`（否则渲染失败，避免各副本各自生成临时签名键） |
 | `api.listenAddr` | `:8080` | 监听地址 |
 | `api.clusterName` | `""` | 集群名（默认 `.Release.Name`） |
 | `api.displayName` / `api.region` | `""` | 展示名与区域标签 |

@@ -122,12 +122,21 @@ func TestHarborImageHandlers(t *testing.T) {
 		"/v1/namespaces/team-a/image-repositories/alice/devbox/artifacts/sha256:short",
 		"/v1/namespaces/team-a/image-repositories/UpperCase/artifacts/v1",
 		"/v1/namespaces/team-a/image-repositories/..%2Fother/artifacts/v1",
+		"/v1/namespaces/team-a/image-repositories/alice/devbox/artifacts/%2E%2E",
+		"/v1/namespaces/team-a/image-repositories/alice%2F..%2Fbob/artifacts/v1",
 	} {
 		rec = httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodDelete, badPath, http.NoBody))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for %s, got %d body=%s", badPath, rec.Code, rec.Body.String())
 		}
+	}
+
+	// Percent-encoded repository and reference (browser encodeURIComponent) are decoded once.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/namespaces/team-a/image-repositories/alice%2Fdevbox/artifacts/v1", http.NoBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("encoded repo: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// pageSize > 100 is capped in both the Harbor call and the JSON response.

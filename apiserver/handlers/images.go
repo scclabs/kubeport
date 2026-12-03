@@ -17,6 +17,7 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -104,7 +105,17 @@ func (h *Handler) ImageRepositories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := h.deps.Harbor.ProjectName(ns)
-	tail := strings.Trim(chi.URLParam(r, "*"), "/")
+	// chi matches on the raw (escaped) path, so decode the wildcard once:
+	// browsers send encodeURIComponent("sha256:…") as "sha256%3A…" and
+	// nested repositories as "alice%2Fdevbox". Decoded "." / ".." segments
+	// are still rejected by harbor.ValidateRepository/ValidateReference.
+	rawTail := chi.URLParam(r, "*")
+	decodedTail, err := url.PathUnescape(rawTail)
+	if err != nil {
+		h.writeErr(w, api.BadRequest("malformed percent-encoding in image repository path", ""))
+		return
+	}
+	tail := strings.Trim(decodedTail, "/")
 
 	if tail == "" {
 		if r.Method != http.MethodGet {

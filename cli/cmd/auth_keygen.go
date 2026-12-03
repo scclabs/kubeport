@@ -49,16 +49,16 @@ grants it. Only the SHA-256 hash goes into the entry; hand the plain key to
 its owner once and never store it.
 
 Examples:
-  # External company: one namespace, expires with the contract, rate limited
-  kpctl auth keygen --user acme-platform --key-id acme --namespaces ext-acme \
+  # External customer: single workspace namespace, expires with the contract, rate limited
+  kpctl auth keygen --user acme-platform --key-id acme --namespaces acme \
     --expires-at 2027-12-31T00:00:00Z --qps 10 --max-streams 10
 
   # Read-only metrics datasource key (for external Grafana -> vmgw)
-  kpctl auth keygen --user acme-metrics --key-id acme --namespaces ext-acme \
+  kpctl auth keygen --user acme-metrics --key-id acme --namespaces acme \
     --scopes metrics:read --expires-at 2027-12-31T00:00:00Z
 
-  # Cluster admin
-  kpctl auth keygen --user platform-admin --namespaces '*'
+  # Internal platform / cluster admin
+  kpctl auth keygen --user internal-platform --namespaces '*'
 
 Append the printed entry under keys: in the Secret referenced by
 api.keysSecret; kp-apiserver picks it up within seconds.`,

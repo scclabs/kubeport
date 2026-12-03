@@ -45,7 +45,7 @@ func TestKeygenSnippetLoadsIntoStore(t *testing.T) {
 	stdout := os.Stdout
 	os.Stdout = w
 	root := newAuthKeygen(&ui.Attributes{Output: "json"})
-	root.SetArgs([]string{"--user", "acme", "--namespaces", "ext-acme", "--qps", "10", "--expires-at", "720h"})
+	root.SetArgs([]string{"--user", "acme", "--namespaces", "acme", "--qps", "10", "--expires-at", "720h"})
 	err := root.Execute()
 	_ = w.Close()
 	os.Stdout = stdout
@@ -72,7 +72,7 @@ func TestKeygenSnippetLoadsIntoStore(t *testing.T) {
 		t.Fatalf("load %s: %v\n%s", path, err, doc)
 	}
 	p, err := st.Authenticate(key)
-	if err != nil || !p.AllowsNamespace("ext-acme") || p.AllowsNamespace("team-a") || p.RateLimit.QPS != 10 {
+	if err != nil || !p.AllowsNamespace("acme") || p.AllowsNamespace("team-a") || p.RateLimit.QPS != 10 {
 		t.Fatalf("principal = %+v %v", p, err)
 	}
 }
@@ -82,7 +82,7 @@ func TestKeygenWithScopesLoadsIntoStore(t *testing.T) {
 	stdout := os.Stdout
 	os.Stdout = w
 	root := newAuthKeygen(&ui.Attributes{Output: "json"})
-	root.SetArgs([]string{"--user", "acme-metrics", "--namespaces", "ext-acme", "--scopes", "metrics:read"})
+	root.SetArgs([]string{"--user", "acme-metrics", "--namespaces", "acme", "--scopes", "metrics:read"})
 	err := root.Execute()
 	_ = w.Close()
 	os.Stdout = stdout

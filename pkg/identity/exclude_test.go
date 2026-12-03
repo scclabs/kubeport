@@ -24,7 +24,7 @@ import (
 
 func TestWildcardAllowsEveryNamespace(t *testing.T) {
 	p := &Principal{User: "root", Namespaces: []string{"*"}}
-	for _, ns := range []string{"team-a", "ext-acme", "kube-system", "kube-public", "*"} {
+	for _, ns := range []string{"team-a", "acme", "kube-system", "kube-public", "*"} {
 		if !p.AllowsNamespace(ns) {
 			t.Errorf("AllowsNamespace(%q) = false, want true", ns)
 		}
@@ -87,7 +87,7 @@ func TestReloadSwapsKeysAndKeepsOldOnError(t *testing.T) {
 		t.Fatal("revoked key still authenticates")
 	}
 	p, err := s.Authenticate("kb")
-	if err != nil || p.RateLimit == nil || p.RateLimit.QPS != 5 || p.AllowsNamespace("ext-x") {
+	if err != nil || p.RateLimit == nil || p.RateLimit.QPS != 5 || p.AllowsNamespace("other") {
 		t.Fatalf("new key = %+v %v", p, err)
 	}
 	write("keys:\n- user: c\n  hash: not-a-hash\n")

@@ -207,11 +207,23 @@ func (s *Store) SyncInformers() {
 }
 
 func shouldCacheGroup(group string) bool {
-	if strings.HasSuffix(group, ".scclabs.dev") {
-		return true
-	}
 	switch group {
-	case "apps", "batch", "kueue.x-k8s.io", "trainer.kubeflow.org", "jobset.x-k8s.io", "leaderworkerset.x-k8s.io":
+	case "workspace.scclabs.dev",
+		"datadock.scclabs.dev",
+		"devbox.scclabs.dev",
+		"sshgw.scclabs.dev",
+		"fileserver.scclabs.dev",
+		"imgbuild.scclabs.dev",
+		"modelhub.scclabs.dev",
+		"trainjob.scclabs.dev",
+		"infer.scclabs.dev",
+		"metering.scclabs.dev",
+		"apps",
+		"batch",
+		"kueue.x-k8s.io",
+		"trainer.kubeflow.org",
+		"jobset.x-k8s.io",
+		"leaderworkerset.x-k8s.io":
 		return true
 	default:
 		return false

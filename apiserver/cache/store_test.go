@@ -190,3 +190,40 @@ func TestFeatureRulesAreSingleSourceOfTruth(t *testing.T) {
 		t.Error("unknown features must be disabled")
 	}
 }
+
+func TestShouldCacheGroupAllowlist(t *testing.T) {
+	allowed := []string{
+		"workspace.scclabs.dev",
+		"datadock.scclabs.dev",
+		"devbox.scclabs.dev",
+		"sshgw.scclabs.dev",
+		"fileserver.scclabs.dev",
+		"imgbuild.scclabs.dev",
+		"modelhub.scclabs.dev",
+		"trainjob.scclabs.dev",
+		"infer.scclabs.dev",
+		"metering.scclabs.dev",
+		"apps",
+		"batch",
+		"kueue.x-k8s.io",
+		"trainer.kubeflow.org",
+		"jobset.x-k8s.io",
+		"leaderworkerset.x-k8s.io",
+	}
+	for _, g := range allowed {
+		if !shouldCacheGroup(g) {
+			t.Errorf("shouldCacheGroup(%q) = false, want true", g)
+		}
+	}
+	disallowed := []string{
+		"nodehealth.scclabs.dev",
+		"unknown.scclabs.dev",
+		"rbac.authorization.k8s.io",
+		"cert-manager.io",
+	}
+	for _, g := range disallowed {
+		if shouldCacheGroup(g) {
+			t.Errorf("shouldCacheGroup(%q) = true, want false", g)
+		}
+	}
+}

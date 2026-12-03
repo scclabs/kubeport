@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,10 +39,53 @@ const (
 	DefaultProjectPrefix = "ws-"
 	// DefaultPublicCacheTTL bounds how long the public image catalog is cached in memory.
 	DefaultPublicCacheTTL = 30 * time.Second
+	// MaxPageSize caps list pagination size sent to Harbor.
+	MaxPageSize = 100
 )
 
-// ErrNotFound is returned when Harbor responds with HTTP 404.
-var ErrNotFound = errors.New("harbor resource not found")
+var (
+	// ErrNotFound is returned when Harbor responds with HTTP 404.
+	ErrNotFound = errors.New("harbor resource not found")
+	// ErrInvalidInput is returned when a repository name or artifact reference fails OCI syntax validation.
+	ErrInvalidInput = errors.New("invalid harbor resource identifier")
+
+	repoNamePattern  = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
+	tagRefPattern    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	digestRefPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+)
+
+// UpstreamError represents a non-2xx/404 response from Harbor's REST API.
+type UpstreamError struct {
+	Operation string
+	Status    int
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("harbor %s failed with status %d", e.Operation, e.Status)
+}
+
+// Retryable reports whether retrying the upstream Harbor call may succeed.
+func (e *UpstreamError) Retryable() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status >= http.StatusInternalServerError
+}
+
+// ValidateRepository verifies that repo is a safe, relative OCI repository path
+// (no registry host, no leading/trailing slash, no "." or ".." path traversal).
+func ValidateRepository(repo string) error {
+	if repo == "" || len(repo) > 200 || !repoNamePattern.MatchString(repo) {
+		return fmt.Errorf("%w: repository %q must match lowercase OCI path segments (e.g. alice/devbox)", ErrInvalidInput, repo)
+	}
+	return nil
+}
+
+// ValidateReference verifies that ref is either an OCI tag or a sha256 digest,
+// rejecting path traversal segments such as "." or "..".
+func ValidateReference(ref string) error {
+	if digestRefPattern.MatchString(ref) || tagRefPattern.MatchString(ref) {
+		return nil
+	}
+	return fmt.Errorf("%w: reference %q must be a valid OCI tag or sha256:<64-hex> digest", ErrInvalidInput, ref)
+}
 
 // Config configures the Harbor v2 client.
 type Config struct {
@@ -201,8 +245,8 @@ func (c *Client) ListRepositories(ctx context.Context, project string, page, pag
 	if pageSize <= 0 {
 		pageSize = 20
 	}
-	if pageSize > 100 {
-		pageSize = 100
+	if pageSize > MaxPageSize {
+		pageSize = MaxPageSize
 	}
 	params := url.Values{
 		"page":      {strconv.Itoa(page)},
@@ -220,7 +264,7 @@ func (c *Client) ListRepositories(ctx context.Context, project string, page, pag
 		return []Repository{}, 0, nil
 	}
 	if status != http.StatusOK {
-		return nil, 0, fmt.Errorf("harbor list repositories: status %d: %s", status, strings.TrimSpace(string(body)))
+		return nil, 0, &UpstreamError{Operation: "list repositories", Status: status}
 	}
 	var raw []rawRepo
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -322,14 +366,17 @@ func (c *Client) toArtifact(project, repo string, r *rawArtifact) Artifact {
 
 // ListArtifacts lists artifacts in a Harbor repository.
 func (c *Client) ListArtifacts(ctx context.Context, project, repo string, page, pageSize int, query string) ([]Artifact, int, error) {
+	if err := ValidateRepository(repo); err != nil {
+		return nil, 0, err
+	}
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 {
 		pageSize = 20
 	}
-	if pageSize > 100 {
-		pageSize = 100
+	if pageSize > MaxPageSize {
+		pageSize = MaxPageSize
 	}
 	params := url.Values{
 		"page":               {strconv.Itoa(page)},
@@ -351,7 +398,7 @@ func (c *Client) ListArtifacts(ctx context.Context, project, repo string, page, 
 		return nil, 0, ErrNotFound
 	}
 	if status != http.StatusOK {
-		return nil, 0, fmt.Errorf("harbor list artifacts: status %d: %s", status, strings.TrimSpace(string(body)))
+		return nil, 0, &UpstreamError{Operation: "list artifacts", Status: status}
 	}
 	var raw []rawArtifact
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -370,6 +417,12 @@ func (c *Client) ListArtifacts(ctx context.Context, project, repo string, page, 
 
 // GetArtifact fetches one artifact by tag or digest.
 func (c *Client) GetArtifact(ctx context.Context, project, repo, ref string) (*Artifact, error) {
+	if err := ValidateRepository(repo); err != nil {
+		return nil, err
+	}
+	if err := ValidateReference(ref); err != nil {
+		return nil, err
+	}
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts/%s?with_tag=true&with_label=true&with_scan_overview=true",
 		url.PathEscape(project), EncodeRepository(repo), url.PathEscape(ref))
 	status, _, body, err := c.do(ctx, http.MethodGet, path)
@@ -380,7 +433,7 @@ func (c *Client) GetArtifact(ctx context.Context, project, repo, ref string) (*A
 		return nil, ErrNotFound
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("harbor get artifact: status %d: %s", status, strings.TrimSpace(string(body)))
+		return nil, &UpstreamError{Operation: "get artifact", Status: status}
 	}
 	var raw rawArtifact
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -392,9 +445,15 @@ func (c *Client) GetArtifact(ctx context.Context, project, repo, ref string) (*A
 
 // DeleteArtifact deletes an artifact by digest or tag.
 func (c *Client) DeleteArtifact(ctx context.Context, project, repo, ref string) error {
+	if err := ValidateRepository(repo); err != nil {
+		return err
+	}
+	if err := ValidateReference(ref); err != nil {
+		return err
+	}
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts/%s",
 		url.PathEscape(project), EncodeRepository(repo), url.PathEscape(ref))
-	status, _, body, err := c.do(ctx, http.MethodDelete, path)
+	status, _, _, err := c.do(ctx, http.MethodDelete, path)
 	if err != nil {
 		return err
 	}
@@ -402,7 +461,7 @@ func (c *Client) DeleteArtifact(ctx context.Context, project, repo, ref string) 
 		return ErrNotFound
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
-		return fmt.Errorf("harbor delete artifact: status %d: %s", status, strings.TrimSpace(string(body)))
+		return &UpstreamError{Operation: "delete artifact", Status: status}
 	}
 	return nil
 }
@@ -417,7 +476,7 @@ func (c *Client) GetProjectQuota(ctx context.Context, project string) (*Quota, e
 		return nil, ErrNotFound
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("harbor get project: status %d: %s", status, strings.TrimSpace(string(body)))
+		return nil, &UpstreamError{Operation: "get project", Status: status}
 	}
 	var proj struct {
 		ProjectID int64 `json:"project_id"`
@@ -432,7 +491,7 @@ func (c *Client) GetProjectQuota(ctx context.Context, project string) (*Quota, e
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("harbor list quotas: status %d: %s", status, strings.TrimSpace(string(body)))
+		return nil, &UpstreamError{Operation: "list quotas", Status: status}
 	}
 	var quotas []struct {
 		Hard map[string]int64 `json:"hard"`

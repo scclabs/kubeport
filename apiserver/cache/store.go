@@ -97,6 +97,7 @@ type StoreConfig struct {
 	DefaultStorageCls string
 	SharedStorageCls  string
 	DefaultRegistry   string
+	HarborEnabled     bool
 	EnableVolTrash    *bool
 	Kinds             *kinds.Catalog
 	Dynamic           dynamic.Interface
@@ -524,6 +525,7 @@ type featureRule struct {
 	name   string
 	always bool
 	config bool // derived from the platform ConfigMap, not from CRD discovery
+	harbor bool // derived from --harbor-url gateway configuration
 	probes []kindRef
 }
 
@@ -537,6 +539,7 @@ var featureRules = []featureRule{
 	{name: "devboxes", probes: []kindRef{{"devbox.scclabs.dev", "devboxes"}}},
 	{name: "sshRoutes", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
 	{name: "imageBuilds", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
+	{name: "images", harbor: true},
 	{name: "models", probes: []kindRef{
 		{"modelhub.scclabs.dev", "clustermodels"},
 		{"modelhub.scclabs.dev", "clustermodelpools"},
@@ -562,6 +565,7 @@ type moduleRule struct {
 	name   string
 	group  string // any CRD in this API group enables the module
 	config bool
+	harbor bool
 	probes []kindRef
 }
 
@@ -575,6 +579,7 @@ var moduleRules = []moduleRule{
 	{name: "fileserver", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
 	{name: "voltrash", config: true},
 	{name: "imgbuild", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
+	{name: "harbor", harbor: true},
 	{name: "modelhub", probes: []kindRef{
 		{"modelhub.scclabs.dev", "clustermodels"},
 		{"modelhub.scclabs.dev", "clustermodelpools"},
@@ -613,6 +618,8 @@ func (s *Store) featureActive(ctx context.Context, rule featureRule) bool {
 		return true
 	case rule.config:
 		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
+	case rule.harbor:
+		return s.cfg.HarborEnabled
 	}
 	for _, probe := range rule.probes {
 		if s.HasKind(probe.group, probe.plural) {
@@ -632,6 +639,8 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 		switch {
 		case rule.config:
 			modules[rule.name] = s.detectVolTrash(ctx, pc.SystemNamespace)
+		case rule.harbor:
+			modules[rule.name] = s.cfg.HarborEnabled
 		case rule.group != "":
 			modules[rule.name] = s.hasGroup(rule.group)
 		default:

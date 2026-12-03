@@ -189,4 +189,13 @@ func TestFeatureRulesAreSingleSourceOfTruth(t *testing.T) {
 	if st.FeatureEnabled(t.Context(), "no-such-feature") {
 		t.Error("unknown features must be disabled")
 	}
+	if caps.Features["images"] || caps.Modules["harbor"] {
+		t.Fatalf("expected harbor/images disabled by default, got modules=%v features=%v", caps.Modules["harbor"], caps.Features["images"])
+	}
+
+	stHarbor := NewStore(&StoreConfig{HarborEnabled: true, DefaultRegistry: "cr.example.com"})
+	capsHarbor := stHarbor.Capabilities(t.Context())
+	if !capsHarbor.Features["images"] || !capsHarbor.Modules["harbor"] || capsHarbor.Defaults.Registry != "cr.example.com" {
+		t.Fatalf("expected harbor/images enabled, got %+v", capsHarbor)
+	}
 }

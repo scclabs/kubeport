@@ -42,6 +42,18 @@
 | `GET /v1/namespaces/{namespace}/storageclasses/{name}` | 命名空间 | 命名空间可见的单个脱敏存储类详情 |
 | `GET /v1/namespaces/{namespace}/usage` | 命名空间 | 计量汇总；支持 `?from=`、`?to=`（RFC3339）与 `?groupBy=workload\|kind\|instanceType` |
 
+## 3.5 Harbor 镜像目录与工作空间私有仓库
+
+配置 `--harbor-url`（Helm `api.harbor.*`）后开启，`/v1/capabilities` 上报 `modules.harbor=true`、`features.images=true` 并在未显式设置 `--default-registry` 时自动推导 `defaults.registry`；未配置时返回 `503 CAPABILITY_DISABLED`。
+
+| 方法与路径 | 作用域 | 说明 |
+| --- | --- | --- |
+| `GET /v1/images/public` | 认证调用方 | 聚合 Harbor 公共项目镜像目录（进程内缓存 30s），解析 `image.scclabs.dev/*` 注解与 Trivy 扫描摘要；支持 `?category=`、`?framework=`、`?cuda=`、`?q=` 过滤 |
+| `GET /v1/namespaces/{namespace}/image-quota` | 命名空间 | 查询 `ws-{namespace}` 项目的 Harbor 存储与制品数配额/用量 |
+| `GET /v1/namespaces/{namespace}/image-repositories` | 命名空间 | 分页列出 `ws-{namespace}` 下的私有镜像仓库（`?page=`、`?pageSize=` 最大 100、`?q=` 子串搜索） |
+| `GET /v1/namespaces/{namespace}/image-repositories/{repository}/artifacts` | 命名空间 | 列出指定私有仓库（支持多级路径如 `alice/devbox`）的 OCI 制品、Tag、注解与 Trivy 扫描摘要 |
+| `GET \| DELETE /v1/namespaces/{namespace}/image-repositories/{repository}/artifacts/{reference}` | 命名空间 | 按合法 OCI Tag 或 `sha256:<64-hex>` Digest 查询或删除制品（删除记入网关审计日志；`repository` 与 `reference` 均严格校验 OCI 语法，拒绝路径穿越） |
+
 ## 4. 8 跳排障与数据面会话
 
 | 方法与路径 | 说明 |

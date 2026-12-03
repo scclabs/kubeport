@@ -209,6 +209,26 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
 
+	var harborClient *harbor.Client
+	if cfg.HarborURL != "" {
+		var hErr error
+		harborClient, hErr = harbor.NewClient(&harbor.Config{
+			URL:           cfg.HarborURL,
+			Username:      cfg.HarborUsername,
+			Password:      cfg.HarborPassword,
+			Insecure:      cfg.HarborInsecure,
+			PublicProject: cfg.HarborPublicProject,
+			ProjectPrefix: cfg.HarborProjectPrefix,
+		})
+		if hErr != nil {
+			return nil, fmt.Errorf("apiserver: harbor client: %w", hErr)
+		}
+	}
+	defaultRegistry := cfg.DefaultRegistry
+	if defaultRegistry == "" && harborClient != nil {
+		defaultRegistry = harborClient.RegistryHost()
+	}
+
 	dynClient, _ := dynamic.NewForConfig(localCfg)
 	csClient, _ := kubernetes.NewForConfig(localCfg)
 
@@ -217,7 +237,8 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		SystemNamespace:   cfg.SystemNamespace,
 		DefaultStorageCls: cfg.DefaultStorageClass,
 		SharedStorageCls:  cfg.SharedStorageClass,
-		DefaultRegistry:   cfg.DefaultRegistry,
+		DefaultRegistry:   defaultRegistry,
+		HarborEnabled:     harborClient != nil,
 		EnableVolTrash:    cfg.EnableVolTrash,
 		Kinds:             kindCat,
 		Dynamic:           dynClient,
@@ -237,21 +258,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		disc:     cfg.Discovery,
 	}
 	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
-	var harborClient *harbor.Client
-	if cfg.HarborURL != "" {
-		var hErr error
-		harborClient, hErr = harbor.NewClient(&harbor.Config{
-			URL:           cfg.HarborURL,
-			Username:      cfg.HarborUsername,
-			Password:      cfg.HarborPassword,
-			Insecure:      cfg.HarborInsecure,
-			PublicProject: cfg.HarborPublicProject,
-			ProjectPrefix: cfg.HarborProjectPrefix,
-		})
-		if hErr != nil {
-			return nil, fmt.Errorf("apiserver: harbor client: %w", hErr)
-		}
-	}
 
 	s.handlers = handlers.New(&handlers.Deps{
 		ClusterName:  cfg.ClusterName,

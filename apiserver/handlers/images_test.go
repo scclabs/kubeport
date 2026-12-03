@@ -115,6 +115,28 @@ func TestHarborImageHandlers(t *testing.T) {
 		t.Fatalf("quota: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
+	// Path traversal in repo or ref is rejected with 400 before contacting Harbor.
+	for _, badPath := range []string{
+		"/v1/namespaces/team-a/image-repositories/alice/devbox/artifacts/..",
+		"/v1/namespaces/team-a/image-repositories/alice/devbox/artifacts/.",
+		"/v1/namespaces/team-a/image-repositories/alice/devbox/artifacts/sha256:short",
+		"/v1/namespaces/team-a/image-repositories/UpperCase/artifacts/v1",
+		"/v1/namespaces/team-a/image-repositories/..%2Fother/artifacts/v1",
+	} {
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodDelete, badPath, http.NoBody))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d body=%s", badPath, rec.Code, rec.Body.String())
+		}
+	}
+
+	// pageSize > 100 is capped in both the Harbor call and the JSON response.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/namespaces/team-a/image-repositories?pageSize=500", http.NoBody))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pageSize":100`) {
+		t.Fatalf("expected capped pageSize=100, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
 	// Unconfigured Harbor returns 503.
 	hNoHarbor := New(&Deps{
 		Authenticate: func(_ *http.Request) (*identity.Principal, error) { return principal, nil },

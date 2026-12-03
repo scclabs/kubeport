@@ -75,6 +75,11 @@ func (h *Handler) ImageQuota(w http.ResponseWriter, r *http.Request) {
 	project := h.deps.Harbor.ProjectName(ns)
 	quota, err := h.deps.Harbor.GetProjectQuota(r.Context(), project)
 	if err != nil {
+		if errors.Is(err, harbor.ErrNotFound) {
+			h.writeErr(w, api.NotFound("harbor project "+project+" not found",
+				"ensure the workspace Harbor project has been provisioned"))
+			return
+		}
 		h.writeHarborErr(w, err)
 		return
 	}
@@ -128,6 +133,10 @@ func (h *Handler) ImageRepositories(w http.ResponseWriter, r *http.Request) {
 			"use /image-repositories/{repo}/artifacts[/{ref}]"))
 		return
 	}
+	if err := harbor.ValidateRepository(repo); err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), "use lowercase OCI repository segments such as alice/devbox"))
+		return
+	}
 
 	if ref == "" {
 		if r.Method != http.MethodGet {
@@ -150,6 +159,10 @@ func (h *Handler) ImageRepositories(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if err := harbor.ValidateReference(ref); err != nil {
+		h.writeErr(w, api.BadRequest(err.Error(), "pass a valid OCI tag or sha256:<64-hex> digest"))
+		return
+	}
 
 	switch r.Method {
 	case http.MethodGet:
@@ -163,6 +176,15 @@ func (h *Handler) ImageRepositories(w http.ResponseWriter, r *http.Request) {
 		if err := h.deps.Harbor.DeleteArtifact(r.Context(), project, repo, ref); err != nil {
 			h.writeHarborErr(w, err)
 			return
+		}
+		if h.deps.Log != nil {
+			h.deps.Log.Info("harbor: artifact deleted",
+				"principal", p.QualifiedUser(),
+				"namespace", ns,
+				"project", project,
+				"repository", repo,
+				"reference", ref,
+			)
 		}
 		h.writeJSON(w, http.StatusOK, map[string]any{
 			"deleted":    true,
@@ -189,8 +211,22 @@ func (h *Handler) requireHarbor(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) writeHarborErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, harbor.ErrInvalidInput) {
+		h.writeErr(w, api.BadRequest(err.Error(), ""))
+		return
+	}
 	if errors.Is(err, harbor.ErrNotFound) {
 		h.writeErr(w, api.NotFound("image repository or artifact not found", ""))
+		return
+	}
+	var upErr *harbor.UpstreamError
+	if errors.As(err, &upErr) {
+		h.writeErr(w, &api.Error{
+			Status:    http.StatusBadGateway,
+			Code:      api.CodeClusterError,
+			Message:   upErr.Error(),
+			Retryable: upErr.Retryable(),
+		})
 		return
 	}
 	h.writeErr(w, &api.Error{
@@ -219,6 +255,9 @@ func parsePageParams(r *http.Request) (page, pageSize int) {
 	}
 	if v, err := strconv.Atoi(r.URL.Query().Get("pageSize")); err == nil && v > 0 {
 		pageSize = v
+	}
+	if pageSize > harbor.MaxPageSize {
+		pageSize = harbor.MaxPageSize
 	}
 	return page, pageSize
 }

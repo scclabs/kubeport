@@ -17,6 +17,7 @@ package harbor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,7 +112,8 @@ func TestHarborClientCatalogAndDoubleEncoding(t *testing.T) {
 	}
 
 	// Double URL encoding on nested repo name.
-	if err := c.DeleteArtifact(ctx, "ws-team-a", "alice/devbox", "sha256:1234"); err != nil {
+	validDigest := "sha256:" + strings.Repeat("a", 64)
+	if err := c.DeleteArtifact(ctx, "ws-team-a", "alice/devbox", validDigest); err != nil {
 		t.Fatalf("DeleteArtifact: %v", err)
 	}
 	if !strings.Contains(lastDeleteRawPath, "alice%252Fdevbox") {
@@ -122,5 +124,33 @@ func TestHarborClientCatalogAndDoubleEncoding(t *testing.T) {
 	q, err := c.GetProjectQuota(ctx, "ws-team-a")
 	if err != nil || q.StorageHard != 500 || q.StorageUsed != 120 {
 		t.Fatalf("GetProjectQuota: %+v err=%v", q, err)
+	}
+}
+
+func TestValidateRepositoryAndReference(t *testing.T) {
+	validRepos := []string{"app", "alice/devbox", "team-1/sub_2/img.v1"}
+	for _, r := range validRepos {
+		if err := ValidateRepository(r); err != nil {
+			t.Fatalf("expected valid repository %q, got %v", r, err)
+		}
+	}
+	invalidRepos := []string{"", ".", "..", "alice/../bob", "/leading", "trailing/", "UpperCase", "a//b", "repo:tag", "repo?q=1"}
+	for _, r := range invalidRepos {
+		if err := ValidateRepository(r); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for repository %q, got %v", r, err)
+		}
+	}
+
+	validRefs := []string{"v1", "2.5-cuda12.4", "latest", "_dev", "sha256:" + strings.Repeat("0", 64)}
+	for _, ref := range validRefs {
+		if err := ValidateReference(ref); err != nil {
+			t.Fatalf("expected valid reference %q, got %v", ref, err)
+		}
+	}
+	invalidRefs := []string{"", ".", "..", "../other", ".hidden", "-dash", "sha256:short", "sha256:" + strings.Repeat("G", 64), "a/b"}
+	for _, ref := range invalidRefs {
+		if err := ValidateReference(ref); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for reference %q, got %v", ref, err)
+		}
 	}
 }

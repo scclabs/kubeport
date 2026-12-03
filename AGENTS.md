@@ -36,7 +36,8 @@ apiserver/
   api/                 统一 HTTP 响应/错误码封装、请求辅助函数与静态 OpenAPI 3.1 构建器
   auth/                Fail-closed 静态 API Key、JWKS JWT 校验与 K8s User Impersonation
   cache/               SharedInformer 只读缓存、/v1/capabilities 能力探针（含全部 11 个子项目）与 8 跳 Pod 拓扑解析
-  handlers/            只读目录、用量聚合、8 跳排障（:logs/:exec/:diagnose）与 FileServer STS 会话处理器
+  handlers/            只读目录、用量聚合、Harbor 镜像接口、8 跳排障（:logs/:exec/:diagnose）与 FileServer STS 会话处理器
+  harbor/              无状态 Harbor v2 REST 客户端（公共镜像目录缓存、私有仓库/制品管理、配额查询与 OCI 路径校验）
   sts/                 Ed25519 STS JWT 签发器与 /.well-known/jwks.json 公钥端点
   k8sproxy/            默认开启的原生 Kubernetes 白名单零翻译透传（GVR/动词表、命名空间隔离、POST 审计注解）
   server/              chi HTTP 路由器、安全响应头与内嵌 inspector.html

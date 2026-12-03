@@ -33,7 +33,10 @@ interface AccountState {
 }
 
 const STORAGE_KEY = "kp.accounts.v1";
-const EVENT_NAME = "kp:accounts-changed";
+// Deliberately distinct from the account-switcher's "kp:accounts-changed":
+// sharing one event made the sidebar store's writes re-trigger credential
+// reloads (and vice versa), which looped the console's data load forever.
+const EVENT_NAME = "kp:credentials-changed";
 
 function emptyState(): AccountState {
   return { items: [] };

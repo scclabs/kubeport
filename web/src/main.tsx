@@ -1,40 +1,26 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
-import { I18nProvider } from "./i18n";
-import { ToastHost } from "./toast";
-import { router } from "./router";
-import { completeOIDCLogin } from "./oidc";
-import { APIError } from "./api";
+import { App } from "./App";
+import { pageTitle, useDocumentTitle, useRoute } from "./document";
+import { completeOIDCLogin, OIDC_ERROR_KEY } from "./oidc";
 import "./style.css";
 
-const OIDC_ERROR_KEY = "kp.oidc.error";
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: (failureCount, error) => {
-        if (error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404)) {
-          return false;
-        }
-        return failureCount < 1;
-      },
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+function Root() {
+  const route = useRoute();
+  useDocumentTitle(pageTitle(route));
+  return <App route={route} />;
+}
 
 async function bootstrap() {
   // The IdP redirects to /auth/callback?code=... (query, not hash). Finish the
-  // PKCE exchange before the router mounts, then return to the hash route.
+  // PKCE exchange before the app mounts, then return to the hash route.
   if (window.location.pathname.replace(/\/+$/, "").endsWith("/auth/callback")) {
     const result = await completeOIDCLogin(window.location.search);
     if (result.error) {
       try {
         sessionStorage.setItem(OIDC_ERROR_KEY, result.error);
       } catch {
-        /* ignore */
+        /* storage unavailable */
       }
     }
     const base = window.location.pathname.replace(/\/auth\/callback\/?$/, "/");
@@ -48,17 +34,9 @@ async function bootstrap() {
 
   createRoot(container).render(
     <StrictMode>
-      <I18nProvider>
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-          <ToastHost />
-        </QueryClientProvider>
-      </I18nProvider>
+      <Root />
     </StrictMode>,
   );
 }
 
 void bootstrap();
-
-export { OIDC_ERROR_KEY };
-export { queryClient };

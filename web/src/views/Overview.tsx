@@ -1,216 +1,607 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { useEffect, useMemo } from "react";
 import {
   ActivityIcon,
-  HardDriveIcon,
-  LayersIcon,
-  RefreshCwIcon,
-  ServerIcon,
+  ArrowRightIcon,
+  BoxesIcon,
+  CpuIcon,
+  FolderKanbanIcon,
+  PlusIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import {
+  getInventory,
+  listFleetKind,
+  listFleetResourcePools,
+  type FlavorAvailability,
+} from "../api";
+import { href } from "../router";
+import type { ViewProps } from "../viewprops";
+import { useAsync } from "../useAsync";
+import {
+  ClusterPill,
+  Empty,
+  Meter,
+  Metric,
+  Notice,
+  PageHeader,
+  Pill,
+  StatusBadge,
+  timeAgo,
+} from "../ui";
+import { PauseIcon, PlayIcon, RefreshIcon, NavBadge, resourceVisual } from "../icons";
+import { useI18n } from "../i18n";
+import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions";
+import { Page, PageBody, PageSection } from "@/components/console/page";
+import {
+  DataTable,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/console/table";
 import { Badge } from "@/components/ui/badge";
-import { DetailGrid, DetailItem } from "@/components/console/detail";
-import { Page, PageBody, PageHeader, PageSection } from "@/components/console/page";
-import { ErrorNotice, InfoRow, LoadingBlock } from "@/components/common";
-import { useI18n } from "@/i18n";
-import { flattenObject } from "@/components/common";
-import { queryKeys, useOverview } from "@/queries";
-import { useSession } from "@/session";
-import { buildNav, metaForPlural } from "@/catalog";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 
-export function OverviewPage() {
-  const { t } = useI18n();
-  const session = useSession();
-  const client = useQueryClient();
-  const overview = useOverview(session.workspace);
-  const nav = buildNav(session.openapi, session.capabilities, session.whoami);
+interface WorkloadRow {
+  tab: "devboxes" | "traintasks" | "inferenceservices";
+  kindLabel: string;
+  cluster: string;
+  name: string;
+  namespace?: string;
+  phase: string;
+  createdAt?: string;
+  detail: string;
+}
 
-  const data = overview.data;
-  const workloadCounts = Object.entries(data?.workloads ?? {}).filter(([, count]) => count > 0);
-  const workloadTotal = workloadCounts.reduce((sum, [, count]) => sum + count, 0);
+const INACTIVE_PHASES = new Set([
+  "stopped",
+  "paused",
+  "suspended",
+  "succeeded",
+  "completed",
+  "failed",
+  "terminated",
+  "canceled",
+]);
+
+function isWorkloadActive(phase: string): boolean {
+  const p = phase.trim().toLowerCase();
+  return !p || !INACTIVE_PHASES.has(p);
+}
+
+export function OverviewView({ fleet, workspace }: ViewProps) {
+  const { t, tRes, locale } = useI18n();
+  const cluster = fleet.cluster;
+  const clusterName = cluster?.name ?? fleet.version?.cluster ?? "";
+  const scopedWs = workspace || undefined;
+  const needsWorkspace = !workspace && !fleet.capabilities.canViewAllScopes;
+
+  const pools = useAsync(
+    () => (clusterName ? listFleetResourcePools({ workspace: scopedWs }) : Promise.resolve(null)),
+    [clusterName, scopedWs],
+  );
+  const inventory = useAsync(
+    () => (clusterName ? getInventory() : Promise.resolve(undefined)),
+    [clusterName],
+  );
+  const workloads = useAsync(async () => {
+    if (!clusterName || needsWorkspace) {
+      return { devboxes: [], traintasks: [], inferenceservices: [] };
+    }
+    const [devRes, trainRes, inferRes] = await Promise.allSettled([
+      listFleetKind("devboxes", { workspace: scopedWs }),
+      listFleetKind("traintasks", { workspace: scopedWs }),
+      listFleetKind("inferenceservices", { workspace: scopedWs }),
+    ]);
+    return {
+      devboxes: devRes.status === "fulfilled" ? devRes.value.items ?? [] : [],
+      traintasks: trainRes.status === "fulfilled" ? trainRes.value.items ?? [] : [],
+      inferenceservices: inferRes.status === "fulfilled" ? inferRes.value.items ?? [] : [],
+    };
+  }, [clusterName, scopedWs, needsWorkspace]);
+
+  const poolEntries = useMemo(() => pools.data?.items ?? [], [pools.data]);
+  const poolList = useMemo(() => poolEntries.map((it) => it.object), [poolEntries]);
+  const availability = inventory.data?.availability ?? [];
+
+  const poolStats = useMemo(() => {
+    let gpusTotal = 0;
+    let gpusUsed = 0;
+    let gpusFree = 0;
+    let nodes = 0;
+    for (const p of poolList) {
+      const pm = poolMetrics(p);
+      gpusTotal += pm.totalGPU;
+      gpusUsed += pm.allocatedGPU;
+      gpusFree += pm.freeGPU;
+      nodes += pm.totalNodes;
+    }
+    return { gpusTotal, gpusUsed, gpusFree, nodes };
+  }, [poolList]);
+
+  const flavorByPool = useMemo(() => {
+    const map = new Map<string, FlavorAvailability[]>();
+    for (const item of availability) {
+      const key = item.cluster ? `${item.cluster}/${item.pool}` : item.pool;
+      const list = map.get(key) ?? [];
+      list.push(item);
+      map.set(key, list);
+      if (item.cluster) {
+        const plain = map.get(item.pool) ?? [];
+        plain.push(item);
+        map.set(item.pool, plain);
+      }
+    }
+    return map;
+  }, [availability]);
+
+  const workloadRows = useMemo<WorkloadRow[]>(() => {
+    const data = workloads.data;
+    if (!data) return [];
+    const rows: WorkloadRow[] = [];
+    for (const entry of data.devboxes) {
+      const o = entry.object;
+      const m = metaOf(o);
+      rows.push({
+        tab: "devboxes",
+        kindLabel: tRes("devboxes", "DevBox"),
+        cluster: entry.cluster,
+        name: m.name,
+        namespace: m.namespace,
+        phase: phaseOf(o) || "Pending",
+        createdAt: m.creationTimestamp,
+        detail: [getPath(o, "spec.resourcePool"), getPath(o, "spec.instanceType")]
+          .filter(Boolean)
+          .join(" · "),
+      });
+    }
+    for (const entry of data.traintasks) {
+      const o = entry.object;
+      const m = metaOf(o);
+      rows.push({
+        tab: "traintasks",
+        kindLabel: tRes("traintasks", "TrainTask"),
+        cluster: entry.cluster,
+        name: m.name,
+        namespace: m.namespace,
+        phase: phaseOf(o) || "Pending",
+        createdAt: m.creationTimestamp,
+        detail: [getPath(o, "spec.framework"), getPath(o, "spec.resourcePool")]
+          .filter(Boolean)
+          .join(" · "),
+      });
+    }
+    for (const entry of data.inferenceservices) {
+      const o = entry.object;
+      const m = metaOf(o);
+      const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
+      const desired = Number(getPath(o, "spec.replicas") ?? 0);
+      rows.push({
+        tab: "inferenceservices",
+        kindLabel: tRes("inferenceservices", "InferenceService"),
+        cluster: entry.cluster,
+        name: m.name,
+        namespace: m.namespace,
+        phase: phaseOf(o) || "Pending",
+        createdAt: m.creationTimestamp,
+        detail: `${ready}/${desired} ${locale === "zh" ? "副本" : "replicas"}`,
+      });
+    }
+    return rows.sort((a, b) => {
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+  }, [workloads.data, tRes, locale]);
+
+  const devCount = workloads.data?.devboxes.length ?? 0;
+  const trainCount = workloads.data?.traintasks.length ?? 0;
+  const inferCount = workloads.data?.inferenceservices.length ?? 0;
+  const totalWorkloads = devCount + trainCount + inferCount;
+  const activeWorkloads = useMemo(
+    () => workloadRows.filter((w) => isWorkloadActive(w.phase)).length,
+    [workloadRows],
+  );
+
+  useEffect(() => {
+    fleet.shell.setStatusText(
+      `${t("nav.overviewL1")} · ${clusterName || "local"} · ${poolList.length} ${t("nav.resourcepools")} · ${totalWorkloads} ${t("nav.workloads")}`,
+    );
+  }, [clusterName, poolList.length, totalWorkloads, fleet.shell, t]);
+
+  const refreshAll = () => {
+    fleet.reload();
+    pools.reload();
+    inventory.reload();
+    workloads.reload();
+  };
+
+  const tabLink = (tab: string) =>
+    href({ view: "resource", tab, workspace: scopedWs });
+
+  const createLink = (tab: string) =>
+    href({ view: "resource", tab, workspace: scopedWs, action: "create" });
+
+  const quickEntries = [
+    {
+      key: "devboxes",
+      title: tRes("devboxes", "DevBoxes"),
+      desc: t("overview.qaDevBoxSub"),
+      href: tabLink("devboxes"),
+      createHref: createLink("devboxes"),
+      count: needsWorkspace ? undefined : devCount,
+    },
+    {
+      key: "traintasks",
+      title: tRes("traintasks", "Training Jobs"),
+      desc: t("overview.qaTrainSub"),
+      href: tabLink("traintasks"),
+      createHref: createLink("traintasks"),
+      count: needsWorkspace ? undefined : trainCount,
+    },
+    {
+      key: "inferenceservices",
+      title: tRes("inferenceservices", "Inference Services"),
+      desc: t("overview.qaInferSub"),
+      href: tabLink("inferenceservices"),
+      createHref: createLink("inferenceservices"),
+      count: needsWorkspace ? undefined : inferCount,
+    },
+  ];
+
+  const { telemetry } = fleet;
+
+  const clusterCount = fleet.clusters?.length ?? 0;
+  const onlineClusters = (fleet.overviewClusters ?? []).filter((c) => c.reachable).length;
+  const showClusterCol = clusterCount > 0 || workloadRows.some((w) => Boolean(w.cluster));
 
   return (
     <Page>
       <PageHeader
-        title={t("overview.title")}
-        description={t("overview.description")}
+        title={t("nav.overviewL1")}
         badges={
-          session.whoami.isClusterAdmin ? (
-            <Badge variant="info">{t("overview.clusterAdmin")}</Badge>
-          ) : (
-            <Badge variant="outline">{t("overview.scopedUser")}</Badge>
-          )
+          <>
+            {clusterCount > 1 ? (
+              <Pill
+                label={
+                  locale === "zh"
+                    ? `${onlineClusters || clusterCount}/${clusterCount} 集群在线`
+                    : `${onlineClusters || clusterCount}/${clusterCount} clusters online`
+                }
+                tone={(onlineClusters || clusterCount) > 0 ? "live" : "degraded"}
+              />
+            ) : cluster ? (
+              <ClusterPill cluster={cluster} />
+            ) : null}
+            <Pill label={workspace || t("shell.allWorkspacesPlaceholder")} />
+          </>
         }
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void client.invalidateQueries({ queryKey: queryKeys.overview(session.workspace) });
-            }}
-            disabled={overview.isFetching}
-          >
-            <RefreshCwIcon className={overview.isFetching ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
-            {t("common.refresh")}
-          </Button>
+        extra={
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="icon"
+              className="bg-card"
+              disabled={pools.pending || workloads.pending}
+              onClick={refreshAll}
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
+            >
+              <RefreshIcon spin={pools.pending || workloads.pending} />
+            </Button>
+            <Button
+              variant={fleet.telemetry.paused ? "secondary" : "outline"}
+              size="icon"
+              className={fleet.telemetry.paused ? "text-amber-700 dark:text-amber-400" : "bg-card"}
+              onClick={fleet.telemetry.togglePause}
+              title={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+              aria-label={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+            >
+              {fleet.telemetry.paused ? <PlayIcon /> : <PauseIcon />}
+            </Button>
+          </div>
         }
       />
-      <PageBody>
-        <ErrorNotice error={overview.error} />
 
-        {overview.isLoading ? (
-          <LoadingBlock rows={6} />
-        ) : (
-          <>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-              <StatCard
-                label={t("overview.runningPods")}
-                value={data?.pods ? `${data.pods.running}/${data.pods.total}` : "—"}
-                icon={<ActivityIcon className="h-4 w-4" />}
-                hint={t("nav.workloads")}
-              />
-              <StatCard
-                label={t("overview.workloads")}
-                value={String(workloadTotal)}
-                icon={<LayersIcon className="h-4 w-4" />}
-                hint={`${workloadCounts.length} kind(s)`}
-              />
-              <StatCard
-                label={t("overview.volumes")}
-                value={data?.volumes !== undefined ? String(data.volumes) : "—"}
-                icon={<HardDriveIcon className="h-4 w-4" />}
-                hint={t("nav.volumes")}
-              />
-              <StatCard
-                label={t("overview.namespaces")}
-                value={data?.namespaces !== undefined ? String(data.namespaces) : session.workspace ?? "—"}
-                icon={<ServerIcon className="h-4 w-4" />}
-                hint={session.workspace ?? t("common.allNamespaces")}
-              />
-            </div>
+      <PageBody className="gap-5">
+        {fleet.error ? <Notice kind="error" message={fleet.error} /> : null}
 
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-              <PageSection title={t("overview.workloads")} description={t("overview.description")}>
-                {workloadCounts.length === 0 ? (
-                  <div className="text-xs text-muted-foreground">{t("common.empty")}</div>
-                ) : (
-                  <div className="flex flex-col divide-y divide-border/60">
-                    {workloadCounts.map(([kind, count]) => (
-                      <div key={kind} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                        <span className="font-mono text-[12.5px] text-foreground">{kind}</span>
-                        <div className="flex items-center gap-3">
-                          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary"
-                              style={{ width: `${Math.min(100, (count / Math.max(1, workloadTotal)) * 100)}%` }}
-                            />
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          {poolStats.gpusTotal > 0 ? (
+            <Metric
+              label={t("overview.kpiGpu")}
+              value={`${poolStats.gpusUsed}/${poolStats.gpusTotal}`}
+              icon={<CpuIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+              foot={
+                locale === "zh"
+                  ? `空闲 ${poolStats.gpusFree} 卡 · ${poolList.length} 资源组 · ${poolStats.nodes} 节点`
+                  : `${poolStats.gpusFree} free · ${poolList.length} pools · ${poolStats.nodes} nodes`
+              }
+            />
+          ) : (
+            <Metric
+              label={t("overview.kpiNodes")}
+              value={String(poolStats.nodes)}
+              icon={<CpuIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+              foot={`${poolList.length} ${t("nav.resourcepools")}`}
+            />
+          )}
+          <Metric
+            label={t("overview.kpiWorkloads")}
+            value={needsWorkspace ? "—" : String(activeWorkloads)}
+            icon={<ActivityIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+            foot={
+              needsWorkspace
+                ? t("cluster.wsRequiredTitle")
+                : `${tRes("devboxes")} ${devCount} · ${tRes("traintasks")} ${trainCount} · ${tRes("inferenceservices")} ${inferCount} (${locale === "zh" ? `共 ${totalWorkloads}` : `${totalWorkloads} total`})`
+            }
+          />
+          <Metric
+            label={t("overview.kpiPods")}
+            value={
+              telemetry.podsTotal !== undefined
+                ? `${telemetry.podsRunning ?? 0}/${telemetry.podsTotal}`
+                : "—"
+            }
+            icon={<BoxesIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+            foot={cluster?.kubernetesVersion || cluster?.phase || "—"}
+          />
+          <Metric
+            label={t("nav.workspaces")}
+            value={String(fleet.workspaces.length)}
+            icon={<FolderKanbanIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+            foot={workspace || t("shell.allWorkspacesPlaceholder")}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+          {quickEntries.map((item) => {
+            const { color, glyph } = resourceVisual(item.key);
+            return (
+              <Card
+                key={item.key}
+                className="group flex flex-col justify-between gap-3 rounded-xl border-border/80 bg-card p-4 shadow-xs transition-colors hover:border-primary/40"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <NavBadge color={color} variant="tile">
+                      {glyph}
+                    </NavBadge>
+                    <div className="min-w-0">
+                      <a
+                        href={item.href}
+                        className="flex items-center gap-1.5 text-[14px] font-semibold text-foreground transition-colors group-hover:text-primary"
+                      >
+                        <span className="truncate">{item.title}</span>
+                        <ArrowRightIcon
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+                          aria-hidden="true"
+                        />
+                      </a>
+                      {item.count !== undefined ? (
+                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                          {locale === "zh" ? `当前 ${item.count} 个实例` : `${item.count} instances`}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  {workspace ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs shrink-0"
+                      render={<a href={item.createHref} />}
+                    >
+                      <PlusIcon className="h-3 w-3" aria-hidden="true" />
+                      <span>{t("common.create")}</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <p className="m-0 text-xs leading-relaxed text-muted-foreground">{item.desc}</p>
+              </Card>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]">
+          <PageSection
+            title={t("overview.sectionPools")}
+            actions={
+              clusterName ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-primary hover:text-primary"
+                  render={<a href={tabLink("resourcepools")} />}
+                >
+                  <span>{t("overview.viewAll")}</span>
+                  <ArrowRightIcon className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              ) : null
+            }
+          >
+            {pools.pending && !pools.data ? (
+              <div className="flex flex-col gap-2.5">
+                <Skeleton className="h-16 w-full rounded-lg" />
+                <Skeleton className="h-16 w-full rounded-lg" />
+              </div>
+            ) : poolEntries.length === 0 ? (
+              <Empty flat title={t("empty.noData")} body={t("overview.noPoolsBody")} />
+            ) : (
+              <div className="flex flex-col gap-3">
+                {poolEntries.map((entry) => {
+                  const p = entry.object;
+                  const m = metaOf(p);
+                  const pm = poolMetrics(p);
+                  const disp = String(getPath(p, "spec.displayName") ?? m.name);
+                  const mode = String(getPath(p, "spec.mode") ?? "");
+                  const rdma = Boolean(
+                    getPath(p, "spec.rdmaEnabled") ??
+                      getPath(p, "spec.rdma.enabled") ??
+                      getPath(p, "spec.rdma"),
+                  );
+                  const startableRaw = getPath(p, "status.startableCounts");
+                  const crdSlots: Array<[string, number]> =
+                    startableRaw && typeof startableRaw === "object" && !Array.isArray(startableRaw)
+                      ? Object.entries(startableRaw as Record<string, unknown>)
+                          .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
+                          .filter(([, n]) => n > 0)
+                      : [];
+                  const invSlots = (
+                    (entry.cluster ? flavorByPool.get(`${entry.cluster}/${m.name}`) : undefined) ??
+                    flavorByPool.get(m.name) ??
+                    []
+                  ).filter((f) => f.startable > 0);
+                  const slotChips =
+                    crdSlots.length > 0
+                      ? crdSlots.map(([flavor, count]) => ({ flavor, count }))
+                      : invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }));
+
+                  return (
+                    <div
+                      key={`${entry.cluster}/${m.name}`}
+                      className="rounded-lg border border-border/70 bg-muted/25 p-3.5 transition-colors hover:border-border"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <a
+                            href={href({
+                              view: "resource",
+                              tab: "resourcepools",
+                              workspace: scopedWs,
+                              cluster: entry.cluster || undefined,
+                              inspect: m.name,
+                            })}
+                            className="text-[13.5px] font-semibold text-foreground hover:text-primary"
+                          >
+                            {disp}
+                          </a>
+                          <div className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                            {m.name} · {pm.totalNodes} {locale === "zh" ? "节点" : "nodes"}
                           </div>
-                          <span className="w-8 text-right font-mono text-[12.5px] tabular-nums text-foreground">{count}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entry.cluster ? (
+                            <Pill
+                              label={entry.region ? `${entry.region} · ${entry.cluster}` : entry.cluster}
+                              tone="live"
+                            />
+                          ) : null}
+                          {mode ? <Pill label={mode} /> : null}
+                          {rdma ? <Badge variant="outline">RDMA</Badge> : null}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </PageSection>
-
-              <div className="flex flex-col gap-4">
-                <PageSection title={t("overview.cluster")}>
-                  <DetailGrid columns={1}>
-                    <DetailItem label={t("overview.cluster")} value={data?.cluster.displayName || data?.cluster.name || session.version?.cluster || "—"} />
-                    <DetailItem label={t("overview.kubernetesVersion")} value={data?.cluster.kubernetesVersion} mono />
-                    <DetailItem label={t("common.status")} value={data?.cluster.ready ? "Ready" : data?.cluster.phase} />
-                    <DetailItem label={t("settings.version")} value={session.version?.version} mono />
-                  </DetailGrid>
-                </PageSection>
-
-                <PageSection title={t("overview.quickActions")}>
-                  <div className="flex flex-wrap gap-2">
-                    {nav
-                      .flatMap((section) => section.items)
-                      .slice(0, 8)
-                      .map((meta) => (
-                        <Link
-                          key={meta.plural}
-                          className={buttonVariants({ variant: "outline", size: "sm" })}
-                          to="/r/$plural"
-                          params={{ plural: meta.plural }}
-                          search={{ workspace: session.workspace }}
-                        >
-                          {meta.labelKey ? t(meta.labelKey) : meta.kind}
-                        </Link>
-                      ))}
-                  </div>
-                </PageSection>
+                      {pm.totalGPU > 0 ? (
+                        <Meter
+                          label={
+                            locale === "zh"
+                              ? `GPU 已分配（空闲 ${pm.freeGPU} 卡）`
+                              : `GPUs allocated (${pm.freeGPU} free)`
+                          }
+                          used={pm.allocatedGPU}
+                          total={pm.totalGPU}
+                        />
+                      ) : null}
+                      {slotChips.length > 0 ? (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11.5px] text-muted-foreground">
+                            {t("overview.startableSlots")}:
+                          </span>
+                          {slotChips.slice(0, 6).map((s) => (
+                            <Badge key={s.flavor} variant="secondary" className="font-mono text-[11px]">
+                              {s.flavor} × {s.count}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+            )}
+          </PageSection>
 
-            {data?.workspace ? (
-              <PageSection title={t("overview.workspace")} description={data.workspace.name}>
-                <DetailGrid columns={3}>
-                  {flattenObject(data.workspace.spec, "spec")
-                    .slice(0, 12)
-                    .map((entry) => (
-                      <DetailItem key={entry.key} label={entry.key} value={entry.value} />
-                    ))}
-                  {flattenObject(data.workspace.status, "status")
-                    .slice(0, 9)
-                    .map((entry) => (
-                      <DetailItem key={entry.key} label={entry.key} value={entry.value} mono />
-                    ))}
-                </DetailGrid>
-              </PageSection>
-            ) : session.workspace ? (
-              <InfoRow label={t("overview.workspace")}>
-                <span className="text-xs text-muted-foreground">{t("overview.noNamespace")}</span>
-              </InfoRow>
-            ) : null}
-
-            <PageSection title={t("overview.moduleStatus")}>
-              <div className="flex flex-wrap gap-1.5">
-                {Object.entries(session.capabilities?.modules ?? {})
-                  .sort(([a], [b]) => a.localeCompare(b))
-                  .map(([name, enabled]) => (
-                    <Badge key={name} variant={enabled ? "success" : "outline"} className="font-mono text-[11px]">
-                      {name}
-                      {enabled ? "" : ` · ${t("common.notInstalled")}`}
-                    </Badge>
-                  ))}
+          <PageSection
+            title={t("overview.sectionWorkloads")}
+            actions={
+              <Badge variant="secondary" className="font-mono tabular-nums">
+                {needsWorkspace ? "—" : workloadRows.length}
+              </Badge>
+            }
+            noPadding={!needsWorkspace && !(workloads.pending && !workloads.data) && workloadRows.length > 0}
+          >
+            {needsWorkspace ? (
+              <Empty flat title={t("cluster.wsRequiredTitle")} body={t("overview.selectWsHint")} />
+            ) : workloads.pending && !workloads.data ? (
+              <div className="flex flex-col gap-2.5">
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-9 w-full" />
               </div>
-            </PageSection>
-          </>
-        )}
+            ) : workloadRows.length === 0 ? (
+              <Empty flat title={t("empty.noData")} body={t("overview.noWorkloadsBody")} />
+            ) : (
+              <DataTable className="border-0 rounded-none shadow-none">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>{t("common.name")}</TableHead>
+                      <TableHead>{locale === "zh" ? "类型" : "Type"}</TableHead>
+                      {showClusterCol ? (
+                        <TableHead>{locale === "zh" ? "所属集群" : "Cluster"}</TableHead>
+                      ) : null}
+                      <TableHead>{locale === "zh" ? "规格" : "Spec"}</TableHead>
+                      <TableHead>{t("common.status")}</TableHead>
+                      <TableHead>{t("common.age")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {workloadRows.slice(0, 8).map((w) => (
+                      <TableRow key={`${w.tab}:${w.cluster}:${w.namespace ?? ""}/${w.name}`}>
+                        <TableCell>
+                          <a
+                            className="ve-table-link font-medium"
+                            href={href({
+                              view: "resource",
+                              tab: w.tab,
+                              workspace: w.namespace || scopedWs,
+                              cluster: w.cluster || undefined,
+                              inspect: w.name,
+                            })}
+                          >
+                            {w.name}
+                          </a>
+                          {w.namespace ? (
+                            <div className="font-mono text-[11.5px] text-muted-foreground">
+                              {w.namespace}
+                            </div>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">{w.kindLabel}</TableCell>
+                        {showClusterCol ? (
+                          <TableCell className="font-mono text-xs">{w.cluster || "—"}</TableCell>
+                        ) : null}
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {w.detail || "—"}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge phase={w.phase} />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {timeAgo(w.createdAt)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </DataTable>
+            )}
+          </PageSection>
+        </div>
       </PageBody>
     </Page>
   );
-}
-
-function StatCard({
-  label,
-  value,
-  hint,
-  icon,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  icon: ReactNode;
-}) {
-  return (
-    <Card className="gap-0 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] font-medium text-muted-foreground">{label}</span>
-        <span className="text-muted-foreground/70">{icon}</span>
-      </div>
-      <div className="mt-2 font-mono text-[24px] font-semibold leading-none tracking-tight tabular-nums text-foreground">
-        {value}
-      </div>
-      {hint ? <div className="mt-2 truncate text-[11.5px] text-muted-foreground">{hint}</div> : null}
-    </Card>
-  );
-}
-
-export function overviewMetaFor(plural: string) {
-  return metaForPlural(plural);
 }

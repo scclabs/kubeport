@@ -8,7 +8,7 @@
 
 | 组件名称 | 分级 | 默认启用 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `workspace` | 发布 | `true` | `0.10.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
+| `workspace` | 发布 | `true` | `0.13.1` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
 | `sshgw` | 发布 | `true` | `0.6.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
 | `voltrash` | 发布 | `true` | `0.4.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
 | `devbox` | 发布 | `true` | `0.7.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`DevBoxOperation`、`ImagePrewarm` | `devbox.enabled` |
@@ -20,6 +20,8 @@
 | `metering` | 实验性 | `false` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
 | `datadock` | 实验性 | `false` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
 
+`workspace` 默认开启 Pod 准入 Webhook（证书依赖 cert-manager，与 `trainjob` 相同），以及要求租户命名空间中的 `DevBox` 声明 `workspace.scclabs.dev/instance-type` 与 `kueue.x-k8s.io/queue-name` 的 `ValidatingAdmissionPolicy`（Kubernetes 1.30+）；不需要时分别设 `workspace.webhook.enabled=false`、`workspace.admissionPolicy.requireDevBoxInstanceTypeAndQueue=false`。
+
 ## 部署与调试指南
 
 ### 1. 默认部署（API 网关 + 6 个发布子项目算子）
@@ -29,7 +31,7 @@ kubectl create namespace kubeport-system
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.4.2 \
+  --version 0.4.3 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -44,7 +46,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.4.2 \
+  --version 0.4.3 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \

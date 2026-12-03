@@ -184,6 +184,14 @@ tolerations:
 # 1. 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
+  # Pod 准入 Webhook：按 workspace.scclabs.dev/instance-type 注入规格并补默认 Kueue 队列；
+  # 证书由 cert-manager 签发（Chart 内自签 Issuer，可用 certManager.issuerRef 改用已有签发者）。
+  # workspace Chart 默认还开启 DevBox 准入策略：租户命名空间中的 DevBox 必须声明
+  # instance-type 与 kueue.x-k8s.io/queue-name（admissionPolicy.requireDevBoxInstanceTypeAndQueue）。
+  certManager:
+    enabled: true
+  webhook:
+    enabled: true
 
 # 2. 基于 sshpiper 的多租户 SSH 网关算子
 sshgw:

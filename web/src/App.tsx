@@ -1101,7 +1101,16 @@ function Sidebar({
           <div className="nav-group">
             {renderGroupTitle("compute")}
             <div className="nav-group-items">
-              {groupLink("workloads")}
+              {["devboxes", "traintasks", "inferenceservices"].map((id) => (
+                <SidebarLink
+                  key={id}
+                  id={id}
+                  label={tRes(id, id)}
+                  hrefUrl={tabUrl(id)}
+                  active={activeTab === id}
+                  collapsed={collapsed}
+                />
+              ))}
             </div>
           </div>
         ) : null}

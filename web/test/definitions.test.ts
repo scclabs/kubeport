@@ -154,13 +154,6 @@ describe("buildManifest", () => {
     expect(taskSpec.command).toEqual(["python", "train.py", "--epochs", "10"]);
     expect(taskSpec.workers).toBe(1);
 
-    const suiteValues = valuesFor(def("benchmarksuites"));
-    suiteValues.image = "busybox:1.36";
-    suiteValues.workerCounts = "1,2,4";
-    expect(specOf(buildManifest(def("benchmarksuites"), "ladder", WORKSPACE, suiteValues)).workerCounts).toEqual([
-      1, 2, 4,
-    ]);
-
     const wsValues = valuesFor(def("workspaces"));
     wsValues.displayName = "AI Research";
     wsValues.resourcePools = "gpu-h20, cpu-shared";
@@ -183,15 +176,15 @@ describe("buildManifest", () => {
   });
 
   it("parses JSON fields and reports invalid JSON by its label", () => {
-    const values = valuesFor(def("traintaskgroups"));
-    values.template = '{"spec":{"image":"pytorch:24.10"}}';
-    const spec = specOf(buildManifest(def("traintaskgroups"), "sweep-1", WORKSPACE, values));
-    expect(spec.template).toEqual({ spec: { image: "pytorch:24.10" } });
+    const values = valuesFor(def("modelroutes"));
+    values.backends = '[{"service":"svc-a","weight":100}]';
+    const spec = specOf(buildManifest(def("modelroutes"), "route-1", WORKSPACE, values));
+    expect(spec.backends).toEqual([{ service: "svc-a", weight: 100 }]);
 
-    const broken = { ...values, template: "{not json" };
-    const result = buildManifest(def("traintaskgroups"), "sweep-2", WORKSPACE, broken);
+    const broken = { ...values, backends: "{not json" };
+    const result = buildManifest(def("modelroutes"), "route-2", WORKSPACE, broken);
     expect(result.manifest).toBeUndefined();
-    expect(result.error).toBe("Template (JSON) must be valid JSON.");
+    expect(result.error).toBe("Backends (JSON) must be valid JSON.");
   });
 
   it("reports a missing required field by its label", () => {
@@ -361,8 +354,8 @@ describe("categories, tab groups and RBAC", () => {
     expect(def("tokenratelimitpolicies").category).toBe("management");
   });
 
-  it("ships exactly the 27 whitelisted kubeport kinds", () => {
-    expect(RESOURCES.length).toBe(27);
+  it("ships exactly the 25 whitelisted kubeport kinds", () => {
+    expect(RESOURCES.length).toBe(25);
     for (const id of ["resourceusages", "resourcemeters"]) {
       expect(def(id).readOnly).toBe(true);
     }

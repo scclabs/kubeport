@@ -150,7 +150,7 @@ const MESSAGES = {
   "nav.group.resourcegroups": { zh: "资源组", en: "Resource Groups" },
   "nav.group.gateway": { zh: "SSH 网关", en: "SSH Gateway" },
   "nav.group.httpgateway": { zh: "HTTP 网关", en: "HTTP Gateway" },
-  "nav.group.workloads": { zh: "负载", en: "Workloads" },
+  "nav.group.workloads": { zh: "计算", en: "Compute" },
   "nav.group.builds": { zh: "镜像构建与预热", en: "Builds & Prewarms" },
   "nav.group.resources": { zh: "资源池与规格", en: "Pools & Specs" },
   "nav.group.network": { zh: "网络接入", en: "Network Access" },
@@ -890,7 +890,7 @@ const MESSAGES = {
 export type MessageKey = keyof typeof MESSAGES;
 
 const CATEGORY_LABELS: Record<ResourceCategory, { zh: string; en: string }> = {
-  compute: { zh: "负载", en: "Workloads" },
+  compute: { zh: "计算", en: "Compute" },
   assets: { zh: "资源资产", en: "Assets" },
   resources: { zh: "资源", en: "Resources" },
   network: { zh: "网络", en: "Network" },

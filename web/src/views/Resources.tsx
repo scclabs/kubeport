@@ -38,7 +38,6 @@ import {
 import { ResourceCreatePage } from "../resources/ResourceCreatePage";
 import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import {
-  LadderPanel,
   NetworkAccessPanel,
   PoolPanel,
   ResourcePoolPanel,
@@ -400,7 +399,6 @@ function ResourceManager({
     (isPoolView && allItems.length > 0) ||
     (def.id === "sandboxpools" && allItems.length > 0) ||
     (def.id === "rljobs" && allItems.length > 0) ||
-    (def.id === "benchmarksuites" && allItems.length > 0) ||
     (def.id === "networkaccesspolicies" && (allItems.length > 0 || Boolean(workspace))) ||
     def.id === "imagebuilds";
 
@@ -581,9 +579,6 @@ function ResourceManager({
                 ) : null}
                 {def.id === "rljobs" ? (
                   <RoleTopology full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
-                ) : null}
-                {def.id === "benchmarksuites" ? (
-                  <LadderPanel full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
                 ) : null}
                 {def.id === "networkaccesspolicies" ? (
                   <NetworkAccessPanel full={allItems} workspace={workspace} />

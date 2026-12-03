@@ -2,13 +2,13 @@
 charts:
   datadock: "0.1.0"
   devbox: "0.7.0"
-  fileserver: "0.6.0"
+  fileserver: "0.6.1"
   imgbuild: "0.4.1"
-  infersvc: "0.3.0"
+  infersvc: "0.3.1"
   metering: "0.2.0"
   modelhub: "0.2.0"
   sshgw: "0.6.0"
-  trainjob: "0.3.3"
+  trainjob: "0.3.4"
   voltrash: "0.4.0"
   workspace: "0.14.2"
 crds:

@@ -274,6 +274,7 @@ spec:
                             required:
                             - name
                             type: object
+                          maxItems: 256
                           type: array
                         envFrom:
                           description: EnvFrom populates environment variables from
@@ -324,6 +325,7 @@ spec:
                                 type: object
                                 x-kubernetes-map-type: atomic
                             type: object
+                          maxItems: 64
                           type: array
                         faultTolerance:
                           default: {}
@@ -876,6 +878,7 @@ spec:
                       required:
                       - name
                       type: object
+                    maxItems: 256
                     type: array
                   envFrom:
                     description: EnvFrom populates environment variables from ConfigMaps
@@ -924,6 +927,7 @@ spec:
                           type: object
                           x-kubernetes-map-type: atomic
                       type: object
+                    maxItems: 64
                     type: array
                   faultTolerance:
                     default: {}
@@ -1232,6 +1236,9 @@ spec:
                 - image
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of spec.members or spec.sweep must be set
+              rule: (has(self.members) && size(self.members) > 0) != has(self.sweep)
           status:
             description: TrainTaskGroupStatus summarizes progress across member TrainTasks.
             properties:

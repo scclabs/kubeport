@@ -213,6 +213,19 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	if respNS.StatusCode != http.StatusBadRequest {
 		t.Fatalf("require_namespace override = %d, want 400", respNS.StatusCode)
 	}
+	// 9. Conflicting X-Kubeport-Namespace header and ?namespace= query must be rejected.
+	reqNSConflict, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
+	reqNSConflict.Header.Set("Authorization", "Bearer "+westSecret)
+	reqNSConflict.Header.Set("X-Kubeport-Namespace", "team-b")
+	respNSConflict, err := http.DefaultClient.Do(reqNSConflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNSConflict.Body.Close()
+	if respNSConflict.StatusCode != http.StatusBadRequest {
+		t.Fatalf("conflicting namespace header/query = %d, want 400", respNSConflict.StatusCode)
+	}
 }
 
 func TestScopedMetricsKeyCannotAccessControlPlane(t *testing.T) {

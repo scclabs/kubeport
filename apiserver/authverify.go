@@ -35,7 +35,11 @@ import (
 //   - require_namespace / X-Kubeport-Require-Namespace: when true, rejects
 //     requests that do not resolve a non-empty authorized namespace.
 func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
-	reqNS := resolveRequestedNamespace(r)
+	reqNS, err := verifyNamespace(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	expectedAud, err := verifyConstraint(r, "X-Kubeport-Expected-Audience", "audience")
 	if err != nil {
 		writeErr(w, err)
@@ -172,6 +176,27 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		out["scopes"] = p.Scopes
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// verifyNamespace resolves the target namespace from header/query parameters
+// and rejects conflicting values across channels (for example a client-spoofed
+// X-Kubeport-Namespace header disagreeing with a gateway-pinned ?namespace=).
+func verifyNamespace(r *http.Request) (string, error) {
+	ns, err := verifyConstraint(r, api.HeaderNamespace, "namespace")
+	if err != nil {
+		return "", err
+	}
+	ws, err := verifyConstraint(r, api.HeaderWorkspace, "workspace")
+	if err != nil {
+		return "", err
+	}
+	if ns != "" && ws != "" && ns != ws {
+		return "", api.BadRequest("namespace conflicts with workspace", "")
+	}
+	if ns != "" {
+		return ns, nil
+	}
+	return ws, nil
 }
 
 // verifyConstraint reads an ext-authz constraint from the gateway-set header,

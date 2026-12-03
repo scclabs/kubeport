@@ -65,9 +65,8 @@ export const VOLUME_KINDS_BY_WORKLOAD: Record<
   Array<{ kind: string; zh: string; en: string; lookupKey: string }>
 > = {
   devboxes: [
-    { kind: "sharedVolume", zh: "并行共享存储 (SharedVolume)", en: "SharedVolume", lookupKey: "sharedvolumes" },
-    { kind: "cloudDisk", zh: "云盘 (CloudDisk)", en: "CloudDisk", lookupKey: "clouddisks" },
-    { kind: "publicData", zh: "公共数据 (PublicData)", en: "PublicData", lookupKey: "publicdata" },
+    // DevBoxVolume is a PVC reference only; there is no shared-volume,
+    // cloud-disk or dataset mount kind in the devbox CRD.
     { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
   ],
   trainjobs: [
@@ -565,6 +564,9 @@ export function WorkloadVolumesSection({
   onChangeVolumes: (updater: (prev: VolumeRow[]) => VolumeRow[]) => void;
 }) {
   const volumeKindOptions = VOLUME_KINDS_BY_WORKLOAD[kindId];
+  // DevBoxVolume has no subPath and needs a mount path, unlike the workload
+  // volume shapes the other kinds use.
+  const showSubPath = kindId !== "devboxes";
 
   const addVolumeRow = () => {
     const first = volumeKindOptions[0];
@@ -586,9 +588,13 @@ export function WorkloadVolumesSection({
         <div>
           <h3 className="ve-create-section-title">{zh ? "存储挂载" : "Storage Mounts"}</h3>
           <p className="ve-create-section-sub">
-            {zh
-              ? "挂载并行共享存储、对象存储或公共数据集至容器目录（对应 API 字段 volumes[]）"
-              : "Mount shared volumes, object storage, or datasets into the workload (volumes[])"}
+            {kindId === "devboxes"
+              ? zh
+                ? "将同命名空间的 PVC 挂载到开发机目录（对应 API 字段 volumes[]）"
+                : "Mount PersistentVolumeClaims from this namespace into the devbox (volumes[])"
+              : zh
+                ? "挂载并行共享存储、对象存储或公共数据集至容器目录（对应 API 字段 volumes[]）"
+                : "Mount shared volumes, object storage, or datasets into the workload (volumes[])"}
             {targetCluster
               ? zh
                 ? ` · 仅列出同集群 (${targetCluster}) 内可挂载存储`
@@ -614,8 +620,8 @@ export function WorkloadVolumesSection({
               <tr>
                 <th>{zh ? "卷类型" : "Kind"}</th>
                 <th>{zh ? "存储名称" : "Name"}</th>
-                <th>{zh ? "挂载路径（可选）" : "Mount Path"}</th>
-                <th>{zh ? "子路径（可选）" : "SubPath"}</th>
+                <th>{showSubPath ? (zh ? "挂载路径（可选）" : "Mount Path") : zh ? "挂载路径" : "Mount Path"}</th>
+                {showSubPath ? <th>{zh ? "子路径（可选）" : "SubPath"}</th> : null}
                 <th>{zh ? "只读" : "RO"}</th>
                 <th />
               </tr>
@@ -696,21 +702,23 @@ export function WorkloadVolumesSection({
                         }
                       />
                     </td>
-                    <td>
-                      <input
-                        type="text"
-                        className="mono"
-                        value={row.subPath}
-                        placeholder="sub/dir"
-                        onChange={(e) =>
-                          onChangeVolumes((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, subPath: e.target.value } : item,
-                            ),
-                          )
-                        }
-                      />
-                    </td>
+                    {showSubPath ? (
+                      <td>
+                        <input
+                          type="text"
+                          className="mono"
+                          value={row.subPath}
+                          placeholder="sub/dir"
+                          onChange={(e) =>
+                            onChangeVolumes((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, subPath: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                    ) : null}
                     <td style={{ textAlign: "center" }}>
                       <input
                         type="checkbox"

@@ -45,6 +45,7 @@ import {
   type VolumeRow,
   type WorkloadKindId,
 } from "./WorkloadFormParts";
+import { buildDevBoxPayload } from "./devboxPayload";
 
 export type { WorkloadKindId };
 
@@ -136,9 +137,13 @@ export function WorkloadCreatePage({
 
   const [systemDiskGiB, setSystemDiskGiB] = useState("100");
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
-  const [sshEnabled, setSshEnabled] = useState(true);
+  // One OpenSSH public key per line; the DevBox CRD has no key source of its
+  // own, so SSH stays off until the operator pastes a key here.
+  const [sshPublicKeysText, setSshPublicKeysText] = useState("");
   const [extraPortsText, setExtraPortsText] = useState("8888");
   const [suspend, setSuspend] = useState(false);
+  // Optional entrypoint override for a DevBox; empty means the image's ENTRYPOINT.
+  const [devboxCommandText, setDevboxCommandText] = useState("");
 
   const [framework, setFramework] = useState<"Torchrun" | "DDP" | "MPI" | "Ray">("Torchrun");
   const [workers, setWorkers] = useState("1");
@@ -529,10 +534,11 @@ export function WorkloadCreatePage({
     if (nErr) return { error: nErr };
     const ws = targetWs.trim();
     if (!ws) return { error: zh ? "请选择工作空间。" : "Select a workspace." };
+    // Every kind's CRD requires an image; fail here instead of at the API server.
+    if (!image.trim()) {
+      return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
+    }
     if (kindId !== "devboxes") {
-      if (!image.trim()) {
-        return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
-      }
       if (!resourcePool.trim()) {
         return { error: zh ? "请选择资源池。" : "Select a resource pool." };
       }
@@ -551,6 +557,37 @@ export function WorkloadCreatePage({
       };
     }
 
+    // A DevBox has its own CRD contract (labels, nested rootDisk/lifecycle/
+    // access, PVC-only volumes); build it separately instead of melding it
+    // into the flat container payload the other kinds use.
+    if (kindId === "devboxes") {
+      const extraPorts = extraPortsText
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
+      const devbox = buildDevBoxPayload({
+        zh,
+        displayName,
+        image,
+        instanceType,
+        queue,
+        systemDiskGiB,
+        idleShutdownMinutes,
+        sshPublicKeys: sshPublicKeysText,
+        extraPorts,
+        suspend,
+        env: envRows.map((row) => ({ name: row.key, value: row.value })),
+        command: parseArgv(devboxCommandText.trim()),
+        volumes: volumes
+          .filter((v) => v.name.trim())
+          .map((v) => ({ name: v.name, mountPath: v.mountPath, readOnly: v.readOnly })),
+      });
+      if (devbox.error || !devbox.payload) {
+        return { error: devbox.error };
+      }
+      return { payload: { name: trimmedName, workspace: ws, ...devbox.payload } };
+    }
+
     const payload: Record<string, unknown> = {
       name: trimmedName,
       workspace: ws,
@@ -562,14 +599,13 @@ export function WorkloadCreatePage({
       ...(priority.trim() ? { priority: priority.trim() } : {}),
     };
 
-    const envMap: Record<string, string> = {};
-    for (const row of envRows) {
-      if (row.key.trim()) {
-        envMap[row.key.trim()] = row.value;
-      }
-    }
-    if (Object.keys(envMap).length > 0) {
-      payload.env = envMap;
+    // The CRDs model env as corev1.EnvVar, so this must be a list — a map is
+    // rejected as an unknown field by the API server.
+    const envList = envRows
+      .filter((row) => row.key.trim())
+      .map((row) => ({ name: row.key.trim(), value: row.value }));
+    if (envList.length > 0) {
+      payload.env = envList;
     }
 
     const cleanVolumes = volumes
@@ -585,19 +621,7 @@ export function WorkloadCreatePage({
       payload.volumes = cleanVolumes;
     }
 
-    if (kindId === "devboxes") {
-      const disk = Number(systemDiskGiB);
-      if (Number.isFinite(disk) && disk > 0) payload.systemDiskGiB = disk;
-      const idle = Number(idleShutdownMinutes);
-      if (Number.isFinite(idle) && idle >= 0) payload.idleShutdownMinutes = idle;
-      payload.sshEnabled = sshEnabled;
-      if (suspend) payload.suspend = true;
-      const ports = extraPortsText
-        .split(",")
-        .map((s) => Number(s.trim()))
-        .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
-      if (ports.length > 0) payload.extraPorts = ports;
-    } else if (kindId === "trainjobs") {
+    if (kindId === "trainjobs") {
       payload.framework = framework;
       const w = Number(workers);
       if (!Number.isInteger(w) || w < 1) {
@@ -1025,7 +1049,6 @@ export function WorkloadCreatePage({
 
               <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "环境与算力配置" : "Environment & Compute"}</h3>
-                {imagePicker}
                 {instanceTypeSelector}
                 <div className="ve-form-row">
                   <div className="ve-form-label">
@@ -1065,24 +1088,47 @@ export function WorkloadCreatePage({
               </section>
 
               <section className="ve-create-section">
+                <h3 className="ve-create-section-title">{zh ? "新建环境" : "New Environment"}</h3>
+                {imagePicker}
+                {envEditor}
+                <div className="ve-form-row">
+                  <div className="ve-form-label">{zh ? "入口命令（可选）" : "Entry command (optional)"}</div>
+                  <div className="ve-form-control">
+                    <textarea
+                      className="mono"
+                      rows={2}
+                      value={devboxCommandText}
+                      placeholder="jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
+                      onChange={(e) => setDevboxCommandText(e.target.value)}
+                    />
+                    <div className="field-hint">
+                      {zh
+                        ? "留空则使用镜像自带的 ENTRYPOINT；填写后覆盖启动命令。"
+                        : "Leave empty to keep the image ENTRYPOINT; otherwise it overrides the start command."}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="ve-create-section">
                 <h3 className="ve-create-section-title">
                   {zh ? "访问配置与闲置策略" : "Access & Idle Policy"}
                 </h3>
                 <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "SSH 接入" : "SSH Access"}</div>
+                  <div className="ve-form-label">{zh ? "SSH 公钥" : "SSH Public Keys"}</div>
                   <div className="ve-form-control">
-                    <label className="ve-check-label">
-                      <input
-                        type="checkbox"
-                        checked={sshEnabled}
-                        onChange={(e) => setSshEnabled(e.target.checked)}
-                      />
-                      <span>
-                        {zh
-                          ? "开启 SSH 网关直连（自动热同步当前工作空间已登记的 SSH 公钥）"
-                          : "Enable SSH gateway (auto-syncs workspace SSH public keys)"}
-                      </span>
-                    </label>
+                    <textarea
+                      className="mono"
+                      rows={2}
+                      value={sshPublicKeysText}
+                      placeholder="ssh-ed25519 AAAA... user@host"
+                      onChange={(e) => setSshPublicKeysText(e.target.value)}
+                    />
+                    <div className="field-hint">
+                      {zh
+                        ? "每行一个 OpenSSH 公钥，填入后启用容器内 SSH 并经网关接入；留空则不启用。"
+                        : "One OpenSSH public key per line enables in-container SSH via the gateway; leave empty to disable."}
+                    </div>
                   </div>
                 </div>
 
@@ -1160,19 +1206,6 @@ export function WorkloadCreatePage({
                 {showAdvanced ? (
                   <>
                     {poolAndQueueSelector}
-                    {envEditor}
-                    <div className="ve-form-row">
-                      <div className="ve-form-label">{zh ? "调度优先级" : "Priority Class"}</div>
-                      <div className="ve-form-control">
-                        <input
-                          type="text"
-                          className="ve-input-md"
-                          value={priority}
-                          placeholder={zh ? "可选，例如 devbox-normal" : "Optional PriorityClassName"}
-                          onChange={(e) => setPriority(e.target.value)}
-                        />
-                      </div>
-                    </div>
                     <div className="ve-form-row">
                       <div className="ve-form-label">{zh ? "创建后暂不启动" : "Start Suspended"}</div>
                       <div className="ve-form-control">

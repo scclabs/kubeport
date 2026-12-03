@@ -734,10 +734,15 @@ export function createKind(
   if (typeof payload.apiVersion === "string" && typeof payload.kind === "string") {
     body = payload;
   } else {
-    const { name, workspace: _ignored, ...spec } = payload;
+    const { name, workspace: _ignored, labels, ...spec } = payload;
     const metadata: Record<string, unknown> = { name: String(name ?? "") };
     if (def?.namespaced && workspace) {
       metadata.namespace = workspace;
+    }
+    // Some kinds (DevBox instance type, Kueue queue) are selected through
+    // labels rather than spec fields, so a flat payload may carry them.
+    if (labels && typeof labels === "object") {
+      metadata.labels = labels;
     }
     body = {
       apiVersion: def?.apiVersion,

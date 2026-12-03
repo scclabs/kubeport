@@ -26,7 +26,9 @@
 | --- | --- | --- |
 | `GET /v1/capabilities` | 认证调用方 | 返回集群已安装的 11 个算子模块（含 `datadock`）、特性开关与平台默认值 |
 | `GET /v1/overview` | 认证调用方（支持 `?namespace=`） | 集群级资源与工作负载计数摘要（纯 Informer 缓存读）；`namespaces` 总数仅集群管理员可见，带 `?namespace=` 时附带所属 `workspace` 只读摘要 |
-| `GET /v1/namespaces/{namespace}/overview` | 命名空间 | 单命名空间工作负载、活跃数据卷、Pod 计数与所属 `workspace`（`spec`/`status`，含配额、资源池、队列）只读摘要 |
+| `GET /v1/namespaces/{namespace}/overview` | 命名空间 | 单命名空间工作负载、活跃数据卷、Pod 计数与所属 `workspace`（`spec`/`status`，含配额、资源池、队列与镜像仓库 `status.registry`）只读摘要 |
+
+镜像仓库不再由网关代理：`/v1/images/public`、`/v1/namespaces/{namespace}/image-repositories` 与 `image-quota` 已移除。workspace 算子为每个 Workspace 管理同名 Harbor project，连接信息（`status.registry` 的 `phase`、`project`、`projectID`、`ociPrefix`、`consoleURL`、`apiURL`、`storageQuotaBytes`）经 overview 透传；拉取凭据 `workspace-registry-pull` 挂在命名空间 `default` ServiceAccount，推送凭据 `workspace-registry` 位于 `<ns>-build`。用户可直接用 Harbor 控制台或 Harbor v2 API 管理该 project。
 
 ## 3. 脱敏目录与计量聚合（只读）
 
@@ -41,18 +43,6 @@
 | `GET /v1/namespaces/{namespace}/storageclasses` | 命名空间 | 按 `Workspace.spec.storagePools` 过滤的脱敏存储目录 |
 | `GET /v1/namespaces/{namespace}/storageclasses/{name}` | 命名空间 | 命名空间可见的单个脱敏存储类详情 |
 | `GET /v1/namespaces/{namespace}/usage` | 命名空间 | 计量汇总；支持 `?from=`、`?to=`（RFC3339）与 `?groupBy=workload\|kind\|instanceType` |
-
-## 3.5 Harbor 镜像目录与工作空间私有仓库
-
-配置 `--harbor-url`（Helm `api.harbor.*`）后开启，`/v1/capabilities` 上报 `modules.harbor=true`、`features.images=true` 并在未显式设置 `--default-registry` 时自动推导 `defaults.registry`；未配置时返回 `503 CAPABILITY_DISABLED`。
-
-| 方法与路径 | 作用域 | 说明 |
-| --- | --- | --- |
-| `GET /v1/images/public` | 认证调用方 | 聚合 Harbor 公共项目镜像目录（进程内缓存 30s），解析 `image.scclabs.dev/*` 注解与 Trivy 扫描摘要；支持 `?category=`、`?framework=`、`?cuda=`、`?q=` 过滤 |
-| `GET /v1/namespaces/{namespace}/image-quota` | 命名空间 | 查询 `ws-{namespace}` 项目的 Harbor 存储与制品数配额/用量 |
-| `GET /v1/namespaces/{namespace}/image-repositories` | 命名空间 | 分页列出 `ws-{namespace}` 下的私有镜像仓库（`?page=`、`?pageSize=` 最大 100、`?q=` 子串搜索） |
-| `GET /v1/namespaces/{namespace}/image-repositories/{repository}/artifacts` | 命名空间 | 列出指定私有仓库（支持多级路径如 `alice/devbox`）的 OCI 制品、Tag、注解与 Trivy 扫描摘要 |
-| `GET \| DELETE /v1/namespaces/{namespace}/image-repositories/{repository}/artifacts/{reference}` | 命名空间 | 按合法 OCI Tag 或 `sha256:<64-hex>` Digest 查询或删除制品（删除记入网关审计日志；`repository` 与 `reference` 均严格校验 OCI 语法，拒绝路径穿越） |
 
 ## 4. 8 跳排障与数据面会话
 

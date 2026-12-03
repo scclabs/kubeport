@@ -62,9 +62,6 @@ type Routes struct {
 	InstanceTypes     http.HandlerFunc
 	StorageClasses    http.HandlerFunc
 	Usage             http.HandlerFunc
-	PublicImages      http.HandlerFunc
-	ImageRepositories http.HandlerFunc
-	ImageQuota        http.HandlerFunc
 	Volumes           http.HandlerFunc
 	DevBoxes          http.HandlerFunc
 	ImageBuilds       http.HandlerFunc
@@ -212,9 +209,6 @@ func (s *Server) router() http.Handler {
 			r.HandleFunc("/storageclasses", rt.StorageClasses)
 			r.HandleFunc("/storageclasses/{name}", rt.StorageClasses)
 		}
-		if rt.PublicImages != nil {
-			r.HandleFunc("/images/public", rt.PublicImages)
-		}
 
 		// Management & troubleshooting ops keyed by whitelisted plural resource.
 		opsByResource := map[string]http.HandlerFunc{
@@ -241,13 +235,6 @@ func (s *Server) router() http.Handler {
 			}
 			if rt.Usage != nil {
 				r.HandleFunc(prefix+"/usage", rt.Usage)
-			}
-			if rt.ImageQuota != nil {
-				r.HandleFunc(prefix+"/image-quota", rt.ImageQuota)
-			}
-			if rt.ImageRepositories != nil {
-				r.HandleFunc(prefix+"/image-repositories", rt.ImageRepositories)
-				r.HandleFunc(prefix+"/image-repositories/*", rt.ImageRepositories)
 			}
 			if rt.Volumes != nil {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)

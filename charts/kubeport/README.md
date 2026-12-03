@@ -8,14 +8,14 @@
 
 | 组件名称 | 分级 | 默认启用 | 默认版本 | API Group | 核心 CRD / 职责 | 开关参数 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `workspace` | 发布 | `true` | `0.13.1` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
+| `workspace` | 发布 | `true` | `0.14.0` | `workspace.scclabs.dev/v1alpha1` | `Workspace`、`ResourcePool`、`InstanceType` | `workspace.enabled` |
 | `sshgw` | 发布 | `true` | `0.6.0` | `sshgw.scclabs.dev/v1alpha1` | `SSHGatewayClass`、`SSHGateway`、`SSHRoute` | `sshgw.enabled` |
 | `voltrash` | 发布 | `true` | `0.4.0` | `voltrash.scclabs.dev` | PVC 回收站保留期安全延迟清理 | `voltrash.enabled` |
 | `devbox` | 发布 | `true` | `0.7.0` | `devbox.scclabs.dev/v1alpha1` | `DevBox`、`DevBoxCommit`、`DevBoxOperation`、`ImagePrewarm` | `devbox.enabled` |
 | `trainjob` | 发布 | `true` | `0.3.2` | `trainjob.scclabs.dev/v1alpha1` | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite` | `trainjob.enabled` |
 | `infersvc` | 发布 | `true` | `0.3.0` | `infer.scclabs.dev/v1alpha1` | `InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy` | `infersvc.enabled` |
 | `fileserver` | 实验性 | `false` | `0.6.0` | `fileserver.scclabs.dev/v1alpha1` | `FileServer` | `fileserver.enabled` |
-| `imgbuild` | 实验性 | `false` | `0.4.0` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
+| `imgbuild` | 实验性 | `false` | `0.4.1` | `imgbuild.scclabs.dev/v1alpha1` | `ImageBuild`（无根 BuildKit 构建） | `imgbuild.enabled` |
 | `modelhub` | 实验性 | `false` | `0.2.0` | `modelhub.scclabs.dev/v1alpha1` | `ClusterModelPool`、`ClusterModel`（全闪共享存储模型目录与只读投影） | `modelhub.enabled` |
 | `metering` | 实验性 | `false` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
 | `datadock` | 实验性 | `false` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
@@ -31,7 +31,7 @@ kubectl create namespace kubeport-system
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.4.3 \
+  --version 0.5.0 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -46,7 +46,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.4.3 \
+  --version 0.5.0 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \

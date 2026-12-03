@@ -73,98 +73,6 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 			map[string]any{"200": jsonResponse("Aggregated usage.", schemaRef("UsageQueryResponse"))}),
 	}
 
-	repoPathParam := map[string]any{
-		"name":        "repository",
-		"in":          "path",
-		"required":    true,
-		"description": "Relative OCI repository path inside the workspace Harbor project (supports nested paths like alice/devbox).",
-		"example":     "alice/devbox",
-		"schema":      map[string]any{"type": "string"},
-	}
-	refPathParam := map[string]any{
-		"name":        "reference",
-		"in":          "path",
-		"required":    true,
-		"description": "Artifact tag (e.g. v1.0) or immutable digest (sha256:<64-hex>).",
-		"example":     "v1",
-		"schema":      map[string]any{"type": "string"},
-	}
-	paths["/v1/images/public"] = map[string]any{
-		"get": operationWithDesc("Images", "list_public_images", "List public platform images",
-			"Aggregates and filters artifacts from the configured Harbor public project (cached for 30s).",
-			[]any{
-				queryParamEx("category", "filter by image.scclabs.dev/category", "training"),
-				queryParamEx("framework", "filter by image.scclabs.dev/framework", "pytorch"),
-				queryParamEx("cuda", "filter by image.scclabs.dev/cuda", "12.4"),
-				queryParam("q", "case-insensitive substring search across repository, tag, displayName, description, and framework"),
-			},
-			map[string]any{
-				"200": jsonResponse("Public image catalog.", schemaRef("PublicImageListResponse")),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-	}
-	paths["/v1/namespaces/{namespace}/image-quota"] = map[string]any{
-		"get": operationWithDesc("Images", "get_image_quota", "Get workspace Harbor storage and artifact quota",
-			"Returns Harbor project quota and current usage for ws-<namespace>.",
-			[]any{namespacePathParam()},
-			map[string]any{
-				"200": jsonResponse("Harbor project quota.", schemaRef("ImageQuotaResponse")),
-				"404": errorResponse("Workspace Harbor project not found."),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-	}
-	paths["/v1/namespaces/{namespace}/image-repositories"] = map[string]any{
-		"get": operationWithDesc("Images", "list_image_repositories", "List private Harbor image repositories in a workspace",
-			"Lists repositories under the workspace Harbor project (ws-<namespace>) with pagination and name substring filtering.",
-			[]any{
-				namespacePathParam(),
-				queryParamEx("page", "1-based page number (default 1)", "1"),
-				queryParamEx("pageSize", "items per page (default 20, max 100)", "20"),
-				queryParam("q", "substring filter matched against repository name"),
-			},
-			map[string]any{
-				"200": jsonResponse("Workspace image repositories.", schemaRef("ImageRepositoryListResponse")),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-	}
-	paths["/v1/namespaces/{namespace}/image-repositories/{repository}/artifacts"] = map[string]any{
-		"get": operationWithDesc("Images", "list_image_artifacts", "List OCI artifacts in a workspace Harbor repository",
-			"Lists tags, digests, labels, annotations, and Trivy scan summaries for a private repository.",
-			[]any{
-				namespacePathParam(),
-				repoPathParam,
-				queryParamEx("page", "1-based page number (default 1)", "1"),
-				queryParamEx("pageSize", "items per page (default 20, max 100)", "20"),
-				queryParam("q", "Harbor v2 query filter"),
-			},
-			map[string]any{
-				"200": jsonResponse("Repository OCI artifacts.", schemaRef("ImageArtifactListResponse")),
-				"400": errorResponse("Invalid OCI repository name."),
-				"404": errorResponse("Repository not found."),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-	}
-	paths["/v1/namespaces/{namespace}/image-repositories/{repository}/artifacts/{reference}"] = map[string]any{
-		"get": operationWithDesc("Images", "get_image_artifact", "Get one OCI artifact by tag or digest",
-			"Fetches artifact metadata, tags, annotations, and Trivy scan summary.",
-			[]any{namespacePathParam(), repoPathParam, refPathParam},
-			map[string]any{
-				"200": jsonResponse("OCI artifact details.", schemaRef("ImageArtifact")),
-				"400": errorResponse("Invalid repository name or artifact reference."),
-				"404": errorResponse("Artifact not found."),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-		"delete": operationWithDesc("Images", "delete_image_artifact", "Delete an OCI artifact by tag or digest",
-			"Deletes the artifact (and all tags pointing to its digest) from the workspace Harbor project.",
-			[]any{namespacePathParam(), repoPathParam, refPathParam},
-			map[string]any{
-				"200": jsonResponse("Deletion confirmation.", schemaRef("ImageArtifactDeleteResponse")),
-				"400": errorResponse("Invalid repository name or artifact reference."),
-				"404": errorResponse("Artifact not found."),
-				"503": errorResponse("Harbor image registry integration is not configured (CAPABILITY_DISABLED)."),
-			}),
-	}
-
 	paths["/v1/namespaces/{namespace}/volumes:file-session"] = map[string]any{
 		"post": operationWithDescAndExample("Troubleshooting", "Mint short-lived FileServer STS session",
 			"Wake existing FileServer/default and mint Ed25519 STS JWT.",
@@ -186,7 +94,6 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time GPU fragmentation-aware slot availability (GET) and admin CRD management (POST/PUT/PATCH/DELETE)", "x-scope": "Cluster or Namespace", "x-cli": "kpctl types", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes", "x-viewSchema": "InstanceTypeView", "x-createSchema": "InstanceType"},
 		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kpctl storageclass", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses", "x-viewSchema": "StorageClassView"},
 		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
-		map[string]any{"name": "Images", "description": "Harbor public image catalog, workspace private repositories, artifacts, and storage quota", "x-scope": "Cluster or Namespace", "x-feature": "images"},
 		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
 	)
 }

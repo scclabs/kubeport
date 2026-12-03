@@ -21,7 +21,6 @@ package apiserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -35,7 +34,6 @@ import (
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/handlers"
-	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
@@ -108,13 +106,6 @@ type Config struct {
 	SharedStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix reported by /v1/capabilities.
 	DefaultRegistry string
-	// HarborURL enables Harbor v2 image catalog and workspace repository endpoints when non-empty.
-	HarborURL           string
-	HarborUsername      string
-	HarborPassword      string
-	HarborInsecure      bool
-	HarborPublicProject string
-	HarborProjectPrefix string
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -209,26 +200,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
 	}
 
-	var harborClient *harbor.Client
-	if cfg.HarborURL != "" {
-		var hErr error
-		harborClient, hErr = harbor.NewClient(&harbor.Config{
-			URL:           cfg.HarborURL,
-			Username:      cfg.HarborUsername,
-			Password:      cfg.HarborPassword,
-			Insecure:      cfg.HarborInsecure,
-			PublicProject: cfg.HarborPublicProject,
-			ProjectPrefix: cfg.HarborProjectPrefix,
-		})
-		if hErr != nil {
-			return nil, fmt.Errorf("apiserver: harbor client: %w", hErr)
-		}
-	}
-	defaultRegistry := cfg.DefaultRegistry
-	if defaultRegistry == "" && harborClient != nil {
-		defaultRegistry = harborClient.RegistryHost()
-	}
-
 	dynClient, _ := dynamic.NewForConfig(localCfg)
 	csClient, _ := kubernetes.NewForConfig(localCfg)
 
@@ -237,8 +208,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		SystemNamespace:   cfg.SystemNamespace,
 		DefaultStorageCls: cfg.DefaultStorageClass,
 		SharedStorageCls:  cfg.SharedStorageClass,
-		DefaultRegistry:   defaultRegistry,
-		HarborEnabled:     harborClient != nil,
+		DefaultRegistry:   cfg.DefaultRegistry,
 		EnableVolTrash:    cfg.EnableVolTrash,
 		Kinds:             kindCat,
 		Dynamic:           dynClient,
@@ -258,12 +228,10 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		disc:     cfg.Discovery,
 	}
 	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
-
 	s.handlers = handlers.New(&handlers.Deps{
 		ClusterName:  cfg.ClusterName,
 		CLIBinary:    cfg.CLIBinary,
 		Cache:        cacheStore,
-		Harbor:       harborClient,
 		STS:          stsIssuer,
 		Log:          log,
 		Authenticate: s.authenticate,

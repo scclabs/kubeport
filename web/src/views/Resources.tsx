@@ -329,7 +329,10 @@ function ResourceManager({
     () => (tabGroup ? tabGroup.tabs.filter((id) => isResourceTabVisible(id, fleet.capabilities)) : []),
     [tabGroup, fleet.capabilities],
   );
-  const showSubTabs = visibleGroupTabs.length > 1;
+  // The compute group is reached through three dedicated sidebar links
+  // (DevBoxes, TrainTasks, InferenceServices), so an in-page tab bar would
+  // only duplicate the navigation.
+  const showSubTabs = visibleGroupTabs.length > 1 && tabGroup?.id !== "workloads";
   const pageTitle =
     showSubTabs && tabGroup ? t(`nav.group.${tabGroup.id}` as MessageKey) : resTitle;
 

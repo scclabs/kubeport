@@ -20,6 +20,8 @@
 | `metering` | 实验性 | `false` | `0.2.0` | `metering.scclabs.dev/v1alpha1` | `ResourceMeter`、`ResourceUsage` | `metering.enabled` |
 | `datadock` | 实验性 | `false` | `0.1.0` | `datadock.scclabs.dev/v1alpha1` | `ClusterDatasetPool`、`ClusterDataset`（公共数据集只读投影与 Pod 挂载注入） | `datadock.enabled` |
 
+`workspace` 默认开启 Pod 准入 Webhook（证书依赖 cert-manager，与 `trainjob` 相同），以及要求租户命名空间中的 `DevBox` 声明 `workspace.scclabs.dev/instance-type` 与 `kueue.x-k8s.io/queue-name` 的 `ValidatingAdmissionPolicy`（Kubernetes 1.30+）；不需要时分别设 `workspace.webhook.enabled=false`、`workspace.admissionPolicy.requireDevBoxInstanceTypeAndQueue=false`。
+
 ## 部署与调试指南
 
 ### 1. 默认部署（API 网关 + 6 个发布子项目算子）

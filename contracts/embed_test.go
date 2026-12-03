@@ -56,6 +56,16 @@ func TestLoadCRDsAndOpenAPI31Sanitization(t *testing.T) {
 	if ex["apiVersion"] != "devbox.scclabs.dev/v1alpha1" || ex["kind"] != "DevBox" {
 		t.Fatalf("unexpected example: %+v", ex)
 	}
+	// The example must pass the workspace DevBox admission policy.
+	labels, _ := ex["metadata"].(map[string]any)["labels"].(map[string]any)
+	for _, k := range []string{"workspace.scclabs.dev/instance-type", "kueue.x-k8s.io/queue-name"} {
+		if v, _ := labels[k].(string); v == "" {
+			t.Errorf("DevBox example metadata.labels[%q] is empty", k)
+		}
+	}
+	if _, ok := ex["spec"].(map[string]any)["resources"]; ok {
+		t.Errorf("DevBox example sets spec.resources; the InstanceType supplies them")
+	}
 }
 
 func TestResourcePolicyMatchesEmbeddedCRDs(t *testing.T) {

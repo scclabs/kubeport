@@ -21,6 +21,7 @@ import (
 
 type curatedCRDExample struct {
 	name      string
+	labels    map[string]any
 	spec      map[string]any
 	patchSpec map[string]any
 	jsonPatch []map[string]any
@@ -57,14 +58,18 @@ var curatedExamples = map[string]curatedCRDExample{
 	},
 	"devboxes": {
 		name: "pytorch-dev",
+		// Workspace namespaces admit a DevBox only with an InstanceType and a
+		// Kueue queue (workspace ValidatingAdmissionPolicy); the InstanceType
+		// supplies CPU, memory and GPU, so spec.resources stays unset.
+		labels: map[string]any{
+			"workspace.scclabs.dev/instance-type": "gpu-5090-1x",
+			"kueue.x-k8s.io/queue-name":           "ondemand",
+		},
 		spec: map[string]any{
 			"displayName":  "PyTorch Dev",
 			"image":        "nvcr.io/nvidia/pytorch:25.08-py3",
 			"desiredState": "Running",
-			"resources": map[string]any{
-				"limits": map[string]any{"cpu": "8", "memory": "32Gi", "nvidia.com/gpu": "1"},
-			},
-			"rootDisk": map[string]any{"size": "40Gi"},
+			"rootDisk":     map[string]any{"size": "40Gi"},
 		},
 		patchSpec: map[string]any{"desiredState": "Stopped"},
 		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},

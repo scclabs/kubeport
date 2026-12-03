@@ -262,9 +262,13 @@ func ExampleObject(c *CRDContract) map[string]any {
 	}
 	specSchema := crdSpecSchema(c)
 	spec := map[string]any{}
+	metadata := map[string]any{"name": name}
 	if cur, ok := curatedExamples[c.Plural]; ok {
 		if cur.name != "" {
-			name = cur.name
+			metadata["name"] = cur.name
+		}
+		if len(cur.labels) > 0 {
+			metadata["labels"] = cloneAnyMap(cur.labels)
 		}
 		if cur.spec != nil {
 			spec = pruneToSchema(cloneAnyMap(cur.spec), specSchema)
@@ -280,7 +284,7 @@ func ExampleObject(c *CRDContract) map[string]any {
 	return map[string]any{
 		"apiVersion": c.Group + "/" + c.Version,
 		"kind":       c.Kind,
-		"metadata":   map[string]any{"name": name},
+		"metadata":   metadata,
 		"spec":       spec,
 	}
 }

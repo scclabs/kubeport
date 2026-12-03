@@ -65,9 +65,6 @@ func baseTestRoutes() Routes {
 		Benchmarks:        okHandler,
 		InferenceServices: okHandler,
 		Usage:             okHandler,
-		PublicImages:      okHandler,
-		ImageRepositories: okHandler,
-		ImageQuota:        okHandler,
 		K8sProxy:          okHandler,
 		Aggregated:        okHandler,
 	}

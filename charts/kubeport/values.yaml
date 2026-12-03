@@ -47,15 +47,6 @@ api:
   defaultStorageClass: ""
   sharedStorageClass: ""
   defaultRegistry: ""
-  # 可选：Harbor 镜像仓库集成（/v1/images/public、/v1/namespaces/{ns}/image-repositories、image-quota）。
-  harbor:
-    url: ""
-    insecure: false
-    publicProject: "public"
-    projectPrefix: "ws-"
-    existingSecret: ""
-    usernameKey: "username"
-    passwordKey: "password"
   # 存储类目录（GET /v1/[namespaces/{ns}/]storageclasses）。为空时自动发现
   # 集群全部 StorageClass；非空时仅暴露此处声明的类，并可覆写展示名与访问模式。
   # storageClasses:

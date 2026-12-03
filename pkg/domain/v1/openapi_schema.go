@@ -33,15 +33,6 @@ func DomainComponentSchemas() map[string]any {
 		FileSessionResponse{},
 		UsageQueryResponse{},
 		DiagnoseResponse{},
-		ImageScanSummary{},
-		PublicImage{},
-		PublicImageListResponse{},
-		ImageRepository{},
-		ImageRepositoryListResponse{},
-		ImageArtifact{},
-		ImageArtifactListResponse{},
-		ImageArtifactDeleteResponse{},
-		ImageQuotaResponse{},
 	}
 	out := make(map[string]any, len(types))
 	seen := make(map[reflect.Type]bool, len(types))

@@ -60,12 +60,6 @@ func main() {
 		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass reported in catalogs")
 		sharedStorageClass  = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
 		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix reported by /v1/capabilities")
-		harborURL           = flag.String("harbor-url", envOr("KP_APISERVER_HARBOR_URL", ""), "Harbor base URL for public image catalog and workspace repository endpoints")
-		harborUsername      = flag.String("harbor-username", envOr("KP_APISERVER_HARBOR_USERNAME", ""), "Harbor robot/user name")
-		harborPassword      = flag.String("harbor-password", envOr("KP_APISERVER_HARBOR_PASSWORD", ""), "Harbor robot/user password")
-		harborInsecure      = flag.Bool("harbor-insecure", envBoolOr("KP_APISERVER_HARBOR_INSECURE", false), "skip TLS verification when connecting to Harbor")
-		harborPublicProject = flag.String("harbor-public-project", envOr("KP_APISERVER_HARBOR_PUBLIC_PROJECT", "public"), "Harbor project name serving public images")
-		harborProjectPrefix = flag.String("harbor-project-prefix", envOr("KP_APISERVER_HARBOR_PROJECT_PREFIX", "ws-"), "Harbor project prefix for workspace private repositories")
 		keysReload          = flag.Duration("keys-reload-interval", envDurationOr("KP_APISERVER_KEYS_RELOAD_INTERVAL", 5*time.Second), "how often --keys-file is re-read for hot key rotation (negative disables)")
 		callerQPS           = flag.Float64("caller-qps", envFloatOr("KP_APISERVER_CALLER_QPS", 0), "default per-caller sustained request rate (0 disables; keys may override via rateLimit)")
 		callerBurst         = flag.Int("caller-burst", int(envFloatOr("KP_APISERVER_CALLER_BURST", 0)), "default per-caller burst (0 derives 2x QPS)")
@@ -132,12 +126,6 @@ func main() {
 		DefaultStorageClass:  *defaultStorageClass,
 		SharedStorageClass:   *sharedStorageClass,
 		DefaultRegistry:      *defaultRegistry,
-		HarborURL:            *harborURL,
-		HarborUsername:       *harborUsername,
-		HarborPassword:       *harborPassword,
-		HarborInsecure:       *harborInsecure,
-		HarborPublicProject:  *harborPublicProject,
-		HarborProjectPrefix:  *harborProjectPrefix,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

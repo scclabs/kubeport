@@ -125,7 +125,7 @@ go run ./cmd/kp-apiserver \
 - **能力自适应**：`/v1/capabilities` 与 `/v1/openapi.json?installed=true` 决定可见模块、资源与操作；未在 `contracts/policy.go` 白名单中的 CRD 不会出现。
 - **三种登录**：静态 API Key、匿名（仅 `--allow-anonymous`）、无状态 OIDC Authorization Code + PKCE（浏览器直连 IdP，网关仅按 JWKS 验签）。
 - **无状态凭证**：凭证存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie；OIDC 访问令牌过期时用 refresh token 静默续期。
-- **构建**：`make web-install`、`make web-dev`、`make web-verify`、`make web-build`；`make build` 会先构建 bundle 再经 `go:embed` 打入二进制。`--console-dir` 可指向 `web/dist` 覆盖内嵌产物，`--enable-console=false` 关闭控制台。
+- **构建**：`make web-install`、`make web-dev`、`make web-verify`、`make web-test`、`make web-build`；`make build` 会先构建 bundle 再经 `go:embed` 打入二进制，`make test` 会先跑 `bun test`。`--console-dir` 可指向 `web/dist` 覆盖内嵌产物，`--enable-console=false` 关闭控制台。
 - **OIDC 配置**：`--oidc-issuer` / `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 secret）；后端验签仍需 `--trusted-jwks-url`，`iss` 默认继承 `--oidc-issuer`。
 
 ---

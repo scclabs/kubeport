@@ -12,6 +12,9 @@ import { saveAccount, type Account } from "./auth";
 
 const PENDING_KEY = "kp.oidc.pending";
 
+/** Where a failed callback parks its message for the login page to show. */
+export const OIDC_ERROR_KEY = "kp.oidc.error";
+
 interface PendingLogin {
   verifier: string;
   state: string;

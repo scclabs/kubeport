@@ -90,6 +90,10 @@ web-install: ## Install console dependencies from web/bun.lock.
 web-verify: web-install ## Type-check the console (tsc --noEmit).
 	cd $(WEB_DIR) && $(BUN) run verify
 
+.PHONY: web-test
+web-test: web-install ## Run console unit tests (bun test).
+	cd $(WEB_DIR) && $(BUN) test
+
 .PHONY: web-build
 web-build: web-install ## Build the console bundle embedded into kp-apiserver.
 	cd $(WEB_DIR) && $(BUN) run build
@@ -137,7 +141,7 @@ clean: ## Remove compiled binaries.
 ##@ Testing & Verification
 
 .PHONY: test
-test: ## Run unit and architectural boundary tests.
+test: web-test ## Run unit and architectural boundary tests.
 	$(GO) test ./...
 
 .PHONY: fmt

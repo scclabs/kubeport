@@ -1,0 +1,634 @@
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeftIcon } from "lucide-react";
+import {
+  createKind,
+  listFull,
+  v1CollectionPath,
+  type ApplyResult,
+  type ManagedCluster,
+  type ProjectedObject,
+} from "../api";
+import { useI18n } from "../i18n";
+import { translateDescription, translateFieldLabel } from "../fieldLabels";
+import { notify } from "../toast";
+import { Notice } from "../ui";
+import { errorLine, useMutation } from "../useMutation";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
+import { FormRow, FormSection } from "@/components/console/form";
+import {
+  Page,
+  PageBody,
+  PageFooterBar,
+  PageHeader,
+} from "@/components/console/page";
+import {
+  buildApiPayload,
+  getPath,
+  initialFormValues,
+  metaOf,
+  validateName,
+  type FieldDef,
+  type LookupSource,
+  type ResourceDef,
+} from "./definitions";
+
+interface LookupOption {
+  value: string;
+  label: string;
+}
+
+const CLUSTER_LOCAL_ASSET_KINDS = new Set([
+  "clouddisks",
+  "sharedvolumes",
+  "objectmounts",
+  "httpgateways",
+  "sshgateways",
+  "clusterimages",
+  "imageregistries",
+  "imagerepositories",
+  "imagebuilds",
+  "models",
+  "modelversions",
+  "datasets",
+  "datasetversions",
+]);
+
+export function ResourceCreatePage({
+  def,
+  workspace,
+  workspaces,
+  clusters,
+  initialCluster,
+  defaultValues,
+  lockedFields,
+  onCancel,
+  onCreated,
+}: {
+  def: ResourceDef;
+  workspace: string;
+  workspaces: string[];
+  clusters?: ManagedCluster[];
+  initialCluster?: string;
+  defaultValues?: Record<string, string | boolean>;
+  lockedFields?: string[];
+  onCancel: () => void;
+  onCreated: (created?: ProjectedObject | ApplyResult, targetCluster?: string) => void;
+}) {
+  const { t, tRes, locale } = useI18n();
+  const zh = locale === "zh";
+  const resTitle = tRes(def.id, def.kind);
+  const clusterOptions = useMemo(() => clusters ?? [], [clusters]);
+  const isMultiClusterWs = def.id === "workspaces" && clusterOptions.length > 1;
+  const [name, setName] = useState("");
+  const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
+  const [targetCluster, setTargetCluster] = useState(
+    () => initialCluster || clusterOptions[0]?.name || "",
+  );
+  const [selectedClusters, setSelectedClusters] = useState<string[]>(() =>
+    initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name),
+  );
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => ({
+    ...initialFormValues(def),
+    ...(defaultValues ?? {}),
+  }));
+  const [formError, setFormError] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
+  const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
+  const [loadingLookups, setLoadingLookups] = useState(false);
+  const defaultsKey = JSON.stringify(defaultValues ?? {});
+
+  useEffect(() => {
+    setName("");
+    setTargetWs(workspace || workspaces[0] || "");
+    setTargetCluster(initialCluster || clusterOptions[0]?.name || "");
+    setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
+    setValues({
+      ...initialFormValues(def),
+      ...(defaultValues ?? {}),
+    });
+    setFormError("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def.id, workspace, workspaces, initialCluster, defaultsKey]);
+
+  useEffect(() => {
+    if (!targetCluster && clusterOptions.length > 0) {
+      setTargetCluster(initialCluster || clusterOptions[0].name);
+    }
+    if (def.id === "workspaces" && clusterOptions.length > 1 && selectedClusters.length === 0) {
+      setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
+    }
+  }, [clusterOptions, initialCluster, targetCluster, def.id, selectedClusters.length]);
+
+  const effectiveCluster = (isMultiClusterWs ? selectedClusters[0] : targetCluster)?.trim() || undefined;
+
+  const neededLookups = useMemo(() => {
+    const set = new Set<LookupSource>();
+    for (const f of def.fields) {
+      if (f.lookup) set.add(f.lookup);
+    }
+    return [...set];
+  }, [def]);
+
+  useEffect(() => {
+    if (neededLookups.length === 0) {
+      setLookups({});
+      setLoadingLookups(false);
+      return;
+    }
+    let live = true;
+    setLoadingLookups(true);
+    // Every lookup source (workspaces, resourcepools, instancetypes) is a
+    // cluster-scoped kind on this gateway, so no namespace scoping is needed.
+    Promise.all(
+      neededLookups.map(async (src): Promise<[LookupSource, Array<Record<string, unknown>>]> => {
+        try {
+          const items = await listFull(src, undefined, undefined, effectiveCluster);
+          return [src, items];
+        } catch {
+          return [src, []];
+        }
+      }),
+    )
+      .then((entries) => {
+        if (!live) return;
+        const next: Partial<Record<LookupSource, LookupOption[]>> = {};
+        for (const [src, rawItems] of entries) {
+          next[src] = rawItems.map((item) => {
+            const m = metaOf(item);
+            const disp = getPath(item, "spec.displayName");
+            return {
+              value: m.name,
+              label: disp ? `${m.name} · ${String(disp)}` : m.name,
+            };
+          });
+        }
+        setLookups(next);
+      })
+      .finally(() => {
+        if (live) setLoadingLookups(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [neededLookups, effectiveCluster]);
+
+  const submitForm = useMutation(
+    async (payload: { body: Record<string, unknown>; ws?: string; clusters: string[] }) => {
+      if (isMultiClusterWs && payload.clusters.length > 0) {
+        const results = await Promise.allSettled(
+          payload.clusters.map((cl) => createKind(def.id, payload.body, undefined, cl)),
+        );
+        let firstCreated: (ProjectedObject & Record<string, unknown>) | undefined;
+        let firstCluster: string | undefined;
+        const failures: string[] = [];
+        results.forEach((res, idx) => {
+          const cl = payload.clusters[idx];
+          if (res.status === "fulfilled") {
+            if (!firstCreated) {
+              firstCreated = res.value;
+              firstCluster = cl;
+            }
+          } else {
+            failures.push(`${cl}: ${errorLine(res.reason)}`);
+          }
+        });
+        if (!firstCreated) {
+          throw new Error(failures.join(" · ") || "Workspace creation failed");
+        }
+        return { created: firstCreated, targetCluster: firstCluster, failures };
+      }
+      const cl = payload.clusters[0] || undefined;
+      const created = await createKind(def.id, payload.body, payload.ws, cl);
+      return { created, targetCluster: cl, failures: [] as string[] };
+    },
+    (res) => {
+      if (res.failures.length > 0) {
+        setFormError(
+          zh
+            ? `部分集群创建失败：${res.failures.join(" · ")}`
+            : `Failed on some clusters: ${res.failures.join(" · ")}`,
+        );
+        notify(
+          zh ? `已创建于部分集群 (${name.trim()})` : `Partially created ${def.kind} ${name.trim()}`,
+          "info",
+        );
+        onCreated(res.created, res.targetCluster);
+        return;
+      }
+      notify(t("drawer.createdToast", { kind: def.kind, name: name.trim() }), "success");
+      onCreated(res.created, res.targetCluster);
+      onCancel();
+    },
+  );
+
+  const nameError = nameTouched ? validateName(name, locale) : undefined;
+  const endpointPath = v1CollectionPath(
+    def.id,
+    def.namespaced ? targetWs.trim() || "{workspace}" : undefined,
+  );
+
+  const handleSubmit = () => {
+    setFormError("");
+    setNameTouched(true);
+    if (isMultiClusterWs && selectedClusters.length === 0) {
+      setFormError(zh ? "请至少选择一个目标集群。" : "Select at least one target cluster.");
+      return;
+    }
+    if (!isMultiClusterWs && clusterOptions.length > 0 && !targetCluster.trim()) {
+      setFormError(zh ? "请选择目标集群。" : "Target cluster is required.");
+      return;
+    }
+    if (def.id === "imagebuilds") {
+      const mode = String(values.mode ?? "BuildKit");
+      if (mode === "BuildKit" && !String(values["buildContext.gitURL"] ?? "").trim()) {
+        setFormError(
+          zh ? "BuildKit 构建需要填写构建上下文 Git URL。" : "Context Git URL is required in BuildKit mode.",
+        );
+        return;
+      }
+      if (mode === "BaseImageScript") {
+        if (!String(values.baseImage ?? "").trim() || !String(values.buildScript ?? "").trim()) {
+          setFormError(
+            zh
+              ? "BaseImageScript 模式需要同时填写基础镜像与构建脚本。"
+              : "Base image and Build script are required in BaseImageScript mode.",
+          );
+          return;
+        }
+      }
+      if (mode === "Import" && !String(values.baseImage ?? "").trim()) {
+        setFormError(zh ? "Import 模式需要填写外部源镜像。" : "Base image is required in Import mode.");
+        return;
+      }
+      if ((mode === "Commit" || mode === "Snapshot") && !String(values.sourceRef ?? "").trim()) {
+        setFormError(zh ? `${mode} 模式需要填写源开发机名称。` : `Source ref is required in ${mode} mode.`);
+        return;
+      }
+    }
+    const ws = def.namespaced ? targetWs.trim() : undefined;
+    const { payload, error } = buildApiPayload(def, name, ws ?? "", values, locale);
+    if (error || !payload) {
+      setFormError(error ?? (zh ? "表单配置无效" : "Invalid form"));
+      return;
+    }
+    const targetClusters = isMultiClusterWs
+      ? selectedClusters
+      : targetCluster.trim()
+        ? [targetCluster.trim()]
+        : [];
+    submitForm.run(`created ${name.trim()}`, { body: payload, ws, clusters: targetClusters });
+  };
+
+  const busy = submitForm.pending;
+  const apiErr = submitForm.error;
+
+  const visibleFields = def.fields.filter((f) => !f.showWhen || f.showWhen(values));
+  const displayNameField = visibleFields.find((f) => f.path === "displayName");
+  const configFields = visibleFields.filter((f) => f.path !== "displayName");
+
+  const renderFieldRow = (field: FieldDef) => {
+    const val = values[field.path];
+    const locked = Boolean(lockedFields?.includes(field.path));
+    const opts = field.lookup ? lookups[field.lookup] ?? [] : [];
+    const labelText = translateFieldLabel(locale, field.label);
+    const isRequired =
+      field.required ||
+      ((def.id === "sshgateways" || def.id === "httpgateways") &&
+        field.path === "workspace" &&
+        values.tenancyMode === "Dedicated");
+    const setVal = (next: string | boolean) =>
+      setValues((prev) => ({ ...prev, [field.path]: next }));
+
+    return (
+      <FormRow
+        key={field.path}
+        label={labelText}
+        required={isRequired}
+        hint={
+          field.type === "lookup" && opts.length === 0
+            ? field.help
+              ? `${t("drawer.lookupEmpty")} · ${field.help}`
+              : t("drawer.lookupEmpty")
+            : field.type !== "boolean"
+              ? field.help
+              : undefined
+        }
+      >
+        {field.type === "boolean" ? (
+          <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+            <Checkbox
+              checked={Boolean(val)}
+              disabled={busy || locked}
+              onCheckedChange={(checked) => setVal(Boolean(checked))}
+            />
+            <span>{field.help ?? labelText}</span>
+          </label>
+        ) : field.type === "select" ? (
+          (field.options?.length ?? 0) > 0 && (field.options?.length ?? 0) <= 4 ? (
+            <div className="ve-pill-group">
+              {(field.options ?? []).map((opt) => (
+                <button
+                  key={opt || "__empty"}
+                  type="button"
+                  disabled={busy || locked}
+                  className={`ve-pill-btn ${String(val ?? "") === opt ? "active" : ""}`.trim()}
+                  onClick={() => setVal(opt)}
+                >
+                  <span>{opt || t("drawer.optionNone")}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <NativeSelect
+              aria-label={labelText}
+              className="w-full max-w-[420px]"
+              value={String(val ?? "")}
+              disabled={busy || locked}
+              onChange={(ev) => setVal(ev.target.value)}
+            >
+              {!field.required && !(field.options ?? []).includes("") ? (
+                <option value="">{t("drawer.optionNone")}</option>
+              ) : null}
+              {(field.options ?? []).map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt || t("drawer.optionNone")}
+                </option>
+              ))}
+            </NativeSelect>
+          )
+        ) : field.type === "lookup" ? (
+          opts.length > 0 ? (
+            <NativeSelect
+              aria-label={labelText}
+              className="w-full max-w-[420px]"
+              value={String(val ?? "")}
+              disabled={busy || locked}
+              onChange={(ev) => setVal(ev.target.value)}
+            >
+              <option value="">
+                {field.required ? t("drawer.optionSelect") : t("drawer.optionNone")}
+              </option>
+              {opts.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+              {String(val ?? "") && !opts.some((o) => o.value === String(val)) ? (
+                <option value={String(val)}>{String(val)}</option>
+              ) : null}
+            </NativeSelect>
+          ) : (
+            <Input
+              aria-label={labelText}
+              className="max-w-[420px] font-mono"
+              value={String(val ?? "")}
+              placeholder={field.placeholder ?? ""}
+              disabled={busy || locked}
+              onChange={(ev) => setVal(ev.target.value)}
+            />
+          )
+        ) : field.type === "textarea" ? (
+          <Textarea
+            aria-label={labelText}
+            className="max-w-[560px] font-mono text-xs"
+            rows={4}
+            value={String(val ?? "")}
+            placeholder={field.placeholder ?? ""}
+            disabled={busy || locked}
+            onChange={(ev) => setVal(ev.target.value)}
+          />
+        ) : (
+          <Input
+            aria-label={labelText}
+            type={field.type === "number" ? "number" : "text"}
+            className={field.type === "number" ? "max-w-[200px]" : "max-w-[420px]"}
+            min={field.type === "number" ? field.min : undefined}
+            max={field.type === "number" ? field.max : undefined}
+            step={field.type === "number" && field.integer ? 1 : undefined}
+            value={String(val ?? "")}
+            placeholder={field.placeholder ?? ""}
+            disabled={busy || locked}
+            onChange={(ev) => setVal(ev.target.value)}
+          />
+        )}
+      </FormRow>
+    );
+  };
+
+  return (
+    <Page>
+      <PageHeader
+        breadcrumb={
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ChevronLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{resTitle}</span>
+          </button>
+        }
+        title={t("cluster.newResource", { label: resTitle, kind: def.kind })}
+        badges={
+          <>
+            <Badge variant="outline" className="font-mono text-[11px]">
+              POST {endpointPath}
+              {effectiveCluster ? ` · cluster=${effectiveCluster}` : ""}
+            </Badge>
+            {loadingLookups ? (
+              <span className="text-xs text-muted-foreground">
+                {zh ? "正在同步集群选项…" : "Loading cluster options…"}
+              </span>
+            ) : null}
+          </>
+        }
+      />
+
+      <PageBody className="mx-auto w-full max-w-5xl">
+        <Notice
+          kind="info"
+          message={translateDescription(locale, def.id, def.description)}
+        />
+        {formError ? <Notice kind="error" message={formError} /> : null}
+        {apiErr ? (
+          <Notice
+            kind="error"
+            message={t("drawer.createFailed", { kind: def.kind })}
+            hint={errorLine(apiErr)}
+          />
+        ) : null}
+
+        <FormSection title={t("drawer.basicInfo")}>
+          {clusterOptions.length > 0 ? (
+            <FormRow
+              label={
+                isMultiClusterWs
+                  ? zh
+                    ? "开通集群"
+                    : "Target Clusters"
+                  : zh
+                    ? "目标集群"
+                    : "Target Cluster"
+              }
+              required
+              hint={
+                isMultiClusterWs
+                  ? zh
+                    ? "工作空间为全局租户概念，将同时开通至所选集群的 Kubernetes 命名空间。"
+                    : "Workspaces will be provisioned onto every selected cluster."
+                  : CLUSTER_LOCAL_ASSET_KINDS.has(def.id)
+                    ? zh
+                      ? "该资源创建于所选集群，仅可被同一集群的工作负载引用或挂载。"
+                      : "Created on the selected cluster; only workloads in the same cluster can reference or mount it."
+                    : undefined
+              }
+            >
+              {isMultiClusterWs ? (
+                <div className="flex flex-wrap gap-2">
+                  {clusterOptions.map((c) => {
+                    const checked = selectedClusters.includes(c.name);
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        disabled={busy}
+                        className={`ve-pill-btn ${checked ? "active" : ""}`.trim()}
+                        onClick={() =>
+                          setSelectedClusters((prev) =>
+                            prev.includes(c.name)
+                              ? prev.filter((x) => x !== c.name)
+                              : [...prev, c.name],
+                          )
+                        }
+                      >
+                        <span>
+                          {c.region ? `[${c.region}] ` : ""}
+                          {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : clusterOptions.length > 1 ? (
+                <NativeSelect
+                  aria-label={zh ? "目标集群" : "Target Cluster"}
+                  className="w-full max-w-[420px]"
+                  value={targetCluster}
+                  disabled={busy}
+                  onChange={(ev) => setTargetCluster(ev.target.value)}
+                >
+                  {!targetCluster ? <option value="">{t("drawer.optionSelect")}</option> : null}
+                  {clusterOptions.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.region ? `[${c.region}] ` : ""}
+                      {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <div>
+                  <Badge variant="secondary" className="font-mono">
+                    {clusterOptions[0].region ? `[${clusterOptions[0].region}] ` : ""}
+                    {clusterOptions[0].displayName
+                      ? `${clusterOptions[0].displayName} (${clusterOptions[0].name})`
+                      : clusterOptions[0].name}
+                  </Badge>
+                </div>
+              )}
+            </FormRow>
+          ) : null}
+
+          <FormRow
+            label={t("common.name")}
+            required
+            htmlFor="res-create-name"
+            error={nameError}
+            hint={t("drawer.nameInvalid")}
+          >
+            <Input
+              id="res-create-name"
+              className="max-w-[420px] font-mono"
+              placeholder={`my-${def.singular}`}
+              value={name}
+              disabled={busy}
+              onChange={(ev) => {
+                setName(ev.target.value);
+                if (!nameTouched) setNameTouched(true);
+              }}
+            />
+          </FormRow>
+
+          {def.namespaced ? (
+            <FormRow label={t("common.namespace")} required htmlFor="res-create-ns">
+              {workspaces.length > 0 ? (
+                <NativeSelect
+                  id="res-create-ns"
+                  className="w-full max-w-[420px]"
+                  value={targetWs}
+                  disabled={busy}
+                  onChange={(ev) => setTargetWs(ev.target.value)}
+                >
+                  {!targetWs ? <option value="">{t("drawer.optionSelect")}</option> : null}
+                  {workspaces.map((ws) => (
+                    <option key={ws} value={ws}>
+                      {ws}
+                    </option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <Input
+                  id="res-create-ns"
+                  className="max-w-[260px] font-mono"
+                  placeholder="demo"
+                  value={targetWs}
+                  disabled={busy}
+                  onChange={(ev) => setTargetWs(ev.target.value)}
+                />
+              )}
+            </FormRow>
+          ) : null}
+
+          {displayNameField ? renderFieldRow(displayNameField) : null}
+        </FormSection>
+
+        {configFields.length > 0 ? (
+          <FormSection title={t("drawer.configInfo")}>
+            {configFields.map(renderFieldRow)}
+          </FormSection>
+        ) : null}
+      </PageBody>
+
+      <PageFooterBar>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge variant="secondary" className="font-normal">
+            <strong className="font-medium text-foreground">{zh ? "资源类型：" : "Resource: "}</strong>
+            {resTitle} ({def.kind})
+          </Badge>
+          <Badge variant="secondary" className="font-mono font-normal">
+            <strong className="font-sans font-medium text-foreground">{zh ? "作用域：" : "Scope: "}</strong>
+            {def.namespaced ? targetWs || "—" : t("cluster.scopeCluster")}
+          </Badge>
+          {(isMultiClusterWs ? selectedClusters.length > 0 : Boolean(effectiveCluster)) ? (
+            <Badge variant="secondary" className="font-mono font-normal">
+              <strong className="font-sans font-medium text-foreground">{zh ? "集群：" : "Cluster: "}</strong>
+              {isMultiClusterWs ? selectedClusters.join(", ") : effectiveCluster}
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2.5">
+          <Button variant="outline" disabled={busy} onClick={onCancel}>
+            {t("common.cancel")}
+          </Button>
+          <Button disabled={busy} onClick={handleSubmit}>
+            {busy ? t("drawer.submitting") : t("drawer.submitCreate")}
+          </Button>
+        </div>
+      </PageFooterBar>
+    </Page>
+  );
+}

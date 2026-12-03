@@ -1,523 +1,1467 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Outlet, Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
-  ActivityIcon,
-  BoxesIcon,
-  ChevronDownIcon,
-  DatabaseIcon,
-  GaugeIcon,
-  HardDriveIcon,
-  LanguagesIcon,
-  LayoutDashboardIcon,
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  ChevronsUpDownIcon,
   LogOutIcon,
-  MenuIcon,
-  MonitorIcon,
-  MoonIcon,
-  NetworkIcon,
-  PanelLeftCloseIcon,
-  PanelLeftOpenIcon,
-  ServerIcon,
+  PauseIcon as LucidePauseIcon,
+  PlayIcon as LucidePlayIcon,
+  PlusIcon as LucidePlusIcon,
+  SearchIcon as LucideSearchIcon,
   SettingsIcon,
-  SunIcon,
-  UsersIcon,
-  XIcon,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import {
+  APIError,
+  authMethods,
+  getOverview,
+  isSession,
+  listClusters,
+  listFleetKind,
+  listFleetResourcePools,
+  logout,
+  serverVersion,
+  storeKey,
+  storedKey,
+  subscribeKey,
+  verifyToken,
+  whoami as fetchWhoami,
+  type Cluster,
+  type ClusterOverviewItem,
+  type ManagedCluster,
+  type VersionInfo,
+  type Whoami,
+} from "./api";
+import {
+  isAccountExpired,
+  markAccountInvalid,
+  removeAccount,
+  upsertAccount,
+  useSavedAccounts,
+  type SavedAccount,
+} from "./accounts";
+import { href, navigate, type Route } from "./router";
+import {
+  storedWorkspace,
+  storeWorkspace,
+  subscribeWorkspace,
+} from "./workspace";
+import { CommandPalette } from "./CommandPalette";
+import { ToastHost, notify } from "./toast";
+import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
+import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
+import { defaultClusterTab, getRoleCapabilities, isResourceTabVisible } from "./rbac";
+import { Notice } from "./ui";
+import { MobileNavProvider } from "./components/console/page";
+import { Avatar, AvatarFallback } from "./components/ui/avatar";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { Card } from "./components/ui/card";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
-import { useI18n, type Lang } from "@/i18n";
-import { useTheme, type ThemeMode } from "@/theme";
+} from "./components/ui/dropdown-menu";
+import { Input } from "./components/ui/input";
 import {
-  accountLabel,
-  currentAccount,
-  listAccounts,
-  removeAccount,
-  setActiveAccount,
-  subscribeAccounts,
-} from "@/auth";
-import { UNAUTHORIZED_EVENT } from "@/api";
-import { buildNav, namespaceChoices, type ResourceMeta } from "@/catalog";
-import { useAuthConfig, useCapabilities, useOpenAPI, useVersion, useWhoami, useWorkspaces } from "@/queries";
-import { SessionContext, type SessionValue } from "@/session";
-import { LoginPage } from "@/views/Login";
-import { cn } from "@/lib/utils";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./components/ui/select";
+import { ControlledSheet } from "./components/ui/sheet";
+import { Skeleton } from "./components/ui/skeleton";
+import { SimpleTooltip } from "./components/ui/tooltip";
+import type { Fleet, Telemetry, WorkspaceSummary } from "./viewprops";
+import { OverviewView } from "./views/Overview";
+import { ResourceView } from "./views/Resources";
+import { LoginPanel, SettingsView } from "./views/Settings";
+import {
+  RESOURCE_TAB_GROUPS,
+  getPath,
+  poolMetrics,
+  type ResourceCategory,
+} from "./resources/definitions";
+import {
+  CloseIcon,
+  KubePortLogo,
+  MonitorIcon,
+  MoonIcon,
+  NavBadge,
+  ScopeDiamondIcon,
+  SidebarCollapseIcon,
+  SunIcon,
+  resourceVisual,
+} from "./icons";
 
-const WORKSPACE_STORAGE = "kp.workspace";
+const MeteringView = lazy(() =>
+  import("./views/Metering").then((m) => ({ default: m.MeteringView })),
+);
 
-function storedWorkspace(): string | undefined {
-  try {
-    return localStorage.getItem(WORKSPACE_STORAGE) || undefined;
-  } catch {
-    return undefined;
-  }
-}
+export type { Fleet, ViewProps } from "./viewprops";
 
-function useAccountsVersion(): number {
-  const [version, setVersion] = useState(0);
-  useEffect(() => subscribeAccounts(() => setVersion((value) => value + 1)), []);
-  return version;
-}
+const REFRESH_MS = 30_000;
+const ALL_WORKSPACES_VALUE = "__all_workspaces__";
 
-export function AppShell() {
-  const { t } = useI18n();
-  const search = useSearch({ strict: false }) as { workspace?: string };
-  const navigate = useNavigate();
-  const location = useRouterState({ select: (state) => state.location });
-  const queryClient = useQueryClient();
-  const accountsVersion = useAccountsVersion();
-  const account = useMemo(() => currentAccount(), [accountsVersion]);
-  const [authRejected, setAuthRejected] = useState(false);
-  const [collapse, setCollapse] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
+class ViewErrorBoundary extends Component<
+  {
+    resetKey: string;
+    errorTitle: string;
+    retryLabel: string;
+    homeLabel: string;
+    onGoHome: () => void;
+    children: ReactNode;
+  },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
 
-  const authConfig = useAuthConfig();
-  const version = useVersion();
-  const whoami = useWhoami(true);
-  const authenticated = Boolean(whoami.data) && !authRejected;
-
-  useEffect(() => {
-    const onUnauthorized = () => setAuthRejected(true);
-    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-  }, []);
-
-  const capabilities = useCapabilities(authenticated);
-  const openapi = useOpenAPI(authenticated);
-  const workspaces = useWorkspaces(authenticated && Boolean(whoami.data?.isClusterAdmin));
-
-  const namespaces = useMemo(
-    () => namespaceChoices(whoami.data, workspaces.data?.items ?? []),
-    [whoami.data, workspaces.data],
-  );
-  const workspace = search.workspace ?? storedWorkspace();
-
-  // A restricted identity always needs a namespace. Adopt the first permitted
-  // one when the URL or localStorage does not already carry a valid choice.
-  // Cluster admins may stay on "all namespaces", so never override that.
-  useEffect(() => {
-    if (!whoami.data || whoami.data.isClusterAdmin || workspace) {
-      return;
-    }
-    const fallback = namespaces[0];
-    if (fallback) {
-      try {
-        localStorage.setItem(WORKSPACE_STORAGE, fallback);
-      } catch {
-        /* ignore */
-      }
-      void navigate({ to: location.pathname, search: { workspace: fallback }, replace: true });
-    }
-  }, [whoami.data, workspace, namespaces, navigate, location.pathname]);
-
-  const setWorkspace = useCallback(
-    (namespace: string | undefined) => {
-      try {
-        if (namespace) {
-          localStorage.setItem(WORKSPACE_STORAGE, namespace);
-        } else {
-          localStorage.removeItem(WORKSPACE_STORAGE);
-        }
-      } catch {
-        /* ignore */
-      }
-      void navigate({ to: location.pathname, search: { workspace: namespace }, replace: true });
-    },
-    [navigate, location.pathname],
-  );
-
-  const reloadIdentity = useCallback(() => {
-    setAuthRejected(false);
-    void queryClient.invalidateQueries({ queryKey: ["whoami"] });
-    void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
-    void queryClient.invalidateQueries({ queryKey: ["openapi"] });
-    void queryClient.invalidateQueries({ queryKey: ["resource-list"] });
-  }, [queryClient]);
-
-  if (!authenticated) {
-    if (whoami.isLoading && !whoami.error && !authRejected) {
-      return <Splash />;
-    }
-    return (
-      <LoginPage
-        config={authConfig.data}
-        version={version.data}
-        initialError={authRejected ? t("login.invalidKey") : undefined}
-        onSignedIn={() => {
-          setAuthRejected(false);
-          reloadIdentity();
-        }}
-      />
-    );
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
   }
 
-  const session: SessionValue = {
-    whoami: whoami.data!,
-    account,
-    capabilities: capabilities.data,
-    openapi: openapi.data,
-    workspaces: workspaces.data,
-    namespaces,
-    workspace,
-    setWorkspace,
-    version: version.data,
-    reloadIdentity,
-  };
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
 
-  const nav = buildNav(openapi.data, capabilities.data, whoami.data);
-  const navSections = nav.filter((section) => section.id !== "governance");
-
-  return (
-    <SessionContext value={session}>
-      <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-        {mobileOpen ? (
-          <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={() => setMobileOpen(false)} aria-hidden="true" />
-        ) : null}
-        <aside
-          className={cn(
-            "z-50 flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150",
-            collapse ? "w-[64px]" : "w-[248px]",
-            "max-md:fixed max-md:left-0 max-md:top-0 max-md:w-[268px] max-md:shadow-xl",
-            mobileOpen ? "max-md:flex" : "max-md:hidden",
-          )}
-        >
-          <div className={cn("flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border px-3", collapse && "justify-center px-2")}>
-            <Link to="/" search={{ workspace }} className="flex min-w-0 items-center gap-2">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <BoxesIcon className="h-4 w-4" aria-hidden="true" />
-              </span>
-              {!collapse ? (
-                <span className="flex min-w-0 flex-col leading-tight">
-                  <span className="truncate text-[13.5px] font-semibold tracking-tight">{session.version?.brand || "KubePort"}</span>
-                  <span className="truncate text-[10.5px] text-muted-foreground">{t("app.subtitle")}</span>
-                </span>
-              ) : null}
-            </Link>
-            {!collapse ? (
-              <Button variant="ghost" size="icon-sm" className="ml-auto text-muted-foreground max-md:hidden" onClick={() => setCollapse(true)} aria-label={t("nav.collapse")}>
-                <PanelLeftCloseIcon className="h-4 w-4" />
-              </Button>
-            ) : null}
-            <Button variant="ghost" size="icon-sm" className="ml-auto text-muted-foreground md:hidden" onClick={() => setMobileOpen(false)} aria-label={t("common.close")}>
-              <XIcon className="h-4 w-4" />
-            </Button>
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-3">
-            <SidebarLink
-              to="/"
-              search={{ workspace }}
-              icon={<LayoutDashboardIcon className="h-4 w-4" />}
-              label={t("nav.overview")}
-              collapsed={collapse}
-              active={location.pathname === "/"}
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="pane-scroll">
+          <div className="ve-page-body stack">
+            <Notice
+              kind="error"
+              message={this.props.errorTitle}
+              hint={this.state.error.message}
             />
-
-            {navSections.map((section) => (
-              <div key={section.id} className="mt-3 flex flex-col gap-0.5">
-                {!collapse ? (
-                  <span className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                    {t(section.labelKey)}
-                  </span>
-                ) : (
-                  <span className="mx-2 mb-1 h-px bg-sidebar-border" aria-hidden="true" />
-                )}
-                {section.items.map((meta) => (
-                  <ResourceLink
-                    key={meta.plural}
-                    meta={meta}
-                    workspace={workspace}
-                    collapsed={collapse}
-                    active={location.pathname.startsWith(`/r/${meta.plural}`)}
-                  />
-                ))}
-              </div>
-            ))}
-
-            <div className="mt-3 flex flex-col gap-0.5">
-              {!collapse ? (
-                <span className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                  {t("nav.governance")}
-                </span>
-              ) : (
-                <span className="mx-2 mb-1 h-px bg-sidebar-border" aria-hidden="true" />
-              )}
-              <SidebarLink to="/instance-types" search={{ workspace }} icon={<GaugeIcon className="h-4 w-4" />} label={t("nav.instancetypes")} collapsed={collapse} active={location.pathname === "/instance-types"} />
-              <SidebarLink to="/storage" search={{ workspace }} icon={<DatabaseIcon className="h-4 w-4" />} label={t("nav.storageclasses")} collapsed={collapse} active={location.pathname === "/storage"} />
-              <SidebarLink to="/metering" search={{ workspace }} icon={<ActivityIcon className="h-4 w-4" />} label={t("nav.metering")} collapsed={collapse} active={location.pathname === "/metering"} />
-              {whoami.data?.isClusterAdmin ? (
-                <SidebarLink to="/r/$plural" params={{ plural: "workspaces" }} search={{ workspace }} icon={<UsersIcon className="h-4 w-4" />} label={t("nav.workspaces")} collapsed={collapse} active={location.pathname.startsWith("/r/workspaces")} />
-              ) : null}
+            <div className="flex items-center gap-2">
+              <Button onClick={() => this.setState({ error: null })}>
+                {this.props.retryLabel}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onGoHome();
+                }}
+              >
+                {this.props.homeLabel}
+              </Button>
             </div>
           </div>
-
-          <div className="flex shrink-0 flex-col gap-0.5 border-t border-sidebar-border p-2">
-            <SidebarLink to="/settings" search={{ workspace }} icon={<SettingsIcon className="h-4 w-4" />} label={t("nav.settings")} collapsed={collapse} active={location.pathname === "/settings"} />
-            {collapse ? (
-              <Button variant="ghost" size="icon-sm" className="mt-1 text-muted-foreground" onClick={() => setCollapse(false)} aria-label={t("nav.expand")}>
-                <PanelLeftOpenIcon className="h-4 w-4" />
-              </Button>
-            ) : null}
-          </div>
-        </aside>
-
-        <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar
-            session={session}
-            onMenu={() => setMobileOpen(true)}
-            onSwitch={() => reloadIdentity()}
-          />
-          <main className="min-h-0 flex-1 overflow-hidden">
-            <Outlet />
-          </main>
         </div>
-      </div>
-    </SessionContext>
-  );
+      );
+    }
+    return this.props.children;
+  }
 }
 
-function Splash() {
+function ViewLoadingFallback() {
   return (
-    <div className="flex h-dvh items-center justify-center bg-background">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <BoxesIcon className="h-4 w-4 animate-pulse" />
-        …
+    <div className="flex flex-1 flex-col gap-4 bg-background px-6 py-5 max-md:px-4">
+      <Skeleton className="h-8 w-48" />
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-24 w-full rounded-xl" />
       </div>
+      <Skeleton className="h-64 w-full rounded-xl" />
     </div>
   );
 }
 
-function SidebarLink({
-  to,
-  params,
-  search,
-  icon,
-  label,
-  collapsed,
-  active,
-}: {
-  to: string;
-  params?: Record<string, string>;
-  search: { workspace?: string };
-  icon: ReactNode;
-  label: string;
-  collapsed: boolean;
-  active: boolean;
-}) {
+export function App({ route }: { route: Route }) {
+  const { t, tRole, langMode, locale, setLangMode } = useI18n();
+  const [cluster, setCluster] = useState<Cluster | undefined>(undefined);
+  const [clusters, setClusters] = useState<ManagedCluster[]>([]);
+  const [overviewClusters, setOverviewClusters] = useState<ClusterOverviewItem[]>([]);
+  const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
+  const [identity, setIdentity] = useState<Whoami | undefined>(undefined);
+  const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [authRejected, setAuthRejected] = useState<boolean>(false);
+  const [anonymousAuth, setAnonymousAuth] = useState<boolean>(false);
+  const [initialized, setInitialized] = useState<boolean>(false);
+  const [hasKey, setHasKey] = useState<boolean>(() => Boolean(storedKey()));
+  const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [reloginPrompt, setReloginPrompt] = useState<{ user?: string; notice?: string } | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [, setStatusText] = useState("");
+  const [theme, setTheme] = useTheme();
+  const [telemetryData, setTelemetryData] = useState<
+    Omit<Telemetry, "paused" | "togglePause">
+  >({});
+
+  const capabilities = useMemo(() => getRoleCapabilities(identity), [identity]);
+
+  const clusterName = cluster?.name ?? version?.cluster;
+
+  const noKey = !hasKey;
+  const blocked = !cluster && (Boolean(error) || (noKey && !anonymousAuth));
+  const brandName = version?.brand?.trim() || "KubePort";
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [route.view, route.tab, route.workspace, route.inspect, route.action, route.cluster]);
+
+  useEffect(() => {
+    if (blocked) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [blocked]);
+
+  const loadTelemetry = useCallback(async () => {
+    const [ovRes, poolsRes] = await Promise.allSettled([
+      getOverview(),
+      listFleetResourcePools({ workspace: workspace || undefined }),
+    ]);
+    let podsRunning: number | undefined;
+    let podsTotal: number | undefined;
+    if (ovRes.status === "fulfilled" && ovRes.value.pods) {
+      podsRunning = ovRes.value.pods.running;
+      podsTotal = ovRes.value.pods.total;
+    }
+    let gpusUsed = 0;
+    let gpusTotal = 0;
+    let nodes = 0;
+    let poolCount: number | undefined;
+    if (poolsRes.status === "fulfilled") {
+      const pools = (poolsRes.value.items ?? []).map((it) => it.object);
+      poolCount = pools.length;
+      for (const p of pools) {
+        const pm = poolMetrics(p);
+        gpusTotal += pm.totalGPU;
+        gpusUsed += pm.allocatedGPU;
+        nodes += pm.totalNodes;
+      }
+    }
+    setTelemetryData({
+      podsRunning,
+      podsTotal,
+      gpusUsed: poolCount !== undefined ? gpusUsed : undefined,
+      gpusTotal: poolCount !== undefined ? gpusTotal : undefined,
+      nodes: poolCount !== undefined ? nodes : undefined,
+      poolCount,
+    });
+  }, [workspace]);
+
+  const load = useCallback(async () => {
+    const hadKey = Boolean(storedKey());
+    try {
+      const [versionRes, whoRes, authRes] = await Promise.allSettled([
+        serverVersion(),
+        fetchWhoami(),
+        authMethods(),
+      ]);
+      const resolvedVersion = versionRes.status === "fulfilled" ? versionRes.value : undefined;
+      if (resolvedVersion) {
+        setVersion(resolvedVersion);
+      }
+      const who = whoRes.status === "fulfilled" ? whoRes.value : undefined;
+      setIdentity(who);
+      const auth = authRes.status === "fulfilled" ? authRes.value : undefined;
+      setAnonymousAuth(Boolean(auth?.anonymous));
+
+      // `/v1/overview` without a namespace is cluster-admin only, so a
+      // workspace-scoped caller reads its own namespace's snapshot instead.
+      let scope = storedWorkspace();
+      if (!scope && who && !who.platformAdmin) {
+        scope = who.workspaces?.[0] ?? "";
+        if (scope) {
+          storeWorkspace(scope);
+        }
+      }
+      let overviewRes = (await Promise.allSettled([getOverview(scope || undefined)]))[0];
+      if (overviewRes.status === "rejected") {
+        const firstErr = overviewRes.reason;
+        if (scope && firstErr instanceof APIError && (firstErr.status === 400 || firstErr.status === 403)) {
+          overviewRes = (await Promise.allSettled([getOverview()]))[0];
+        }
+      }
+      const activeToken = storedKey();
+      if (who && activeToken) {
+        const whoPrincipal = who.principal || who.user;
+        if (whoPrincipal) {
+          upsertAccount({
+            principal: whoPrincipal,
+            token: activeToken,
+            kind: isSession() ? "session" : "apikey",
+            role: who.platformAdmin ? "platform_admin" : "user",
+            workspaces: who.workspaces,
+            invalid: false,
+          });
+        }
+      }
+
+      if (overviewRes.status === "fulfilled") {
+        const currentCluster = overviewRes.value.cluster;
+        setCluster(currentCluster);
+        setOverviewClusters(overviewRes.value.clusters ?? []);
+        setError(undefined);
+        setAuthRejected(false);
+
+        const [wsRes, clRes] = await Promise.allSettled([
+          listFleetKind("workspaces"),
+          listClusters(),
+        ]);
+        if (clRes.status === "fulfilled") {
+          const clItems = (clRes.value.items ?? []).filter((c) => c.enabled !== false);
+          setClusters(clItems);
+        }
+
+        let wsList: WorkspaceSummary[] = [];
+        if (wsRes.status === "fulfilled") {
+          const byName = new Map<
+            string,
+            {
+              name: string;
+              displayName?: string;
+              allSuspended: boolean;
+              clusters: Set<string>;
+            }
+          >();
+          for (const entry of wsRes.value.items ?? []) {
+            const obj = entry.object;
+            const name = String(getPath(obj, "metadata.name") ?? "");
+            if (!name) continue;
+            const displayName = getPath(obj, "spec.displayName");
+            const suspended = Boolean(getPath(obj, "spec.suspend"));
+            const cur = byName.get(name);
+            if (!cur) {
+              byName.set(name, {
+                name,
+                displayName: typeof displayName === "string" ? displayName : undefined,
+                allSuspended: suspended,
+                clusters: new Set(entry.cluster ? [entry.cluster] : []),
+              });
+            } else {
+              if (!cur.displayName && typeof displayName === "string") {
+                cur.displayName = displayName;
+              }
+              cur.allSuspended = cur.allSuspended && suspended;
+              if (entry.cluster) {
+                cur.clusters.add(entry.cluster);
+              }
+            }
+          }
+          wsList = [...byName.values()]
+            .map((w) => ({
+              name: w.name,
+              displayName: w.displayName,
+              suspended: w.allSuspended,
+              clusters: [...w.clusters].sort(),
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        } else {
+          const scoped = who?.workspaces ?? [];
+          wsList = [...scoped]
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b))
+            .map((name) => ({ name }));
+        }
+        setAllWorkspaces(wsList);
+      } else {
+        const err = overviewRes.reason;
+        if (err instanceof APIError && err.status === 401) {
+          setCluster(undefined);
+          setOverviewClusters([]);
+          setAuthRejected(hadKey);
+          if (hadKey && activeToken) {
+            markAccountInvalid(activeToken);
+          }
+        } else {
+          setAuthRejected(false);
+        }
+        setError(err instanceof Error ? err.message : String(err));
+        setAllWorkspaces([]);
+      }
+    } finally {
+      setInitialized(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const unsubKey = subscribeKey(() => {
+      setHasKey(Boolean(storedKey()));
+      void load();
+    });
+    return () => {
+      unsubKey();
+    };
+  }, [load]);
+
+  useEffect(() => {
+    if (paused) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void load();
+      if (cluster) {
+        void loadTelemetry();
+      }
+    }, REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [paused, load, loadTelemetry, cluster]);
+
+  useEffect(() => {
+    if (cluster) {
+      void loadTelemetry();
+    }
+  }, [cluster, loadTelemetry]);
+
+  useEffect(() => subscribeWorkspace(setWorkspaceState), []);
+
+  // A deep link carries ?workspace=; adopt it so the sidebar selector and the
+  // views agree with the URL instead of the last remembered choice.
+  useEffect(() => {
+    if (route.workspace && route.workspace !== storedWorkspace()) {
+      storeWorkspace(route.workspace);
+    }
+  }, [route.workspace]);
+
+  const workspaces = useMemo(() => allWorkspaces.map((w) => w.name), [allWorkspaces]);
+
+  useEffect(() => {
+    if (!initialized || !identity) return;
+    if (!capabilities.canViewAllScopes) {
+      if (workspaces.length > 0 && (!workspace || !workspaces.includes(workspace))) {
+        storeWorkspace(workspaces[0]);
+      } else if (workspaces.length === 0 && workspace) {
+        storeWorkspace("");
+      }
+    }
+  }, [initialized, identity, capabilities.canViewAllScopes, workspaces, workspace]);
+
+  const setWorkspace = useCallback(
+    (next: string) => {
+      const trimmed = next.trim();
+      storeWorkspace(trimmed);
+      if (route.view !== "settings") {
+        navigate({ ...route, workspace: trimmed || undefined });
+      }
+    },
+    [route],
+  );
+
+  const togglePause = useCallback(() => setPaused((p) => !p), []);
+  const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
+  // Interactive WebSocket PTY is deferred; the gateway exposes non-interactive
+  // :exec through the resource panel instead.
+  const openTerminal = useCallback(() => {
+    setMobileNavOpen(false);
+  }, []);
+  const openCommandPalette = useCallback(() => {
+    setMobileNavOpen(false);
+    setPaletteOpen(true);
+  }, []);
+  const openAddAccount = useCallback(() => {
+    setMobileNavOpen(false);
+    setReloginPrompt(null);
+    setAddAccountOpen(true);
+  }, []);
+
+  const switchAccount = useCallback(
+    (account: SavedAccount) => {
+      const promptForRelogin = () => {
+        markAccountInvalid(account.id);
+        setReloginPrompt({
+          user: account.loginName || account.principal,
+          notice:
+            account.kind === "apikey"
+              ? t("auth.apiKeyInvalidPrompt", { principal: account.principal })
+              : t("auth.sessionInvalidPrompt", { principal: account.principal }),
+        });
+        setAddAccountOpen(true);
+      };
+
+      if (account.invalid || isAccountExpired(account)) {
+        promptForRelogin();
+        return;
+      }
+
+      void verifyToken(account.token).then((verified) => {
+        if (!verified) {
+          promptForRelogin();
+          return;
+        }
+        const resolvedRole = verified.platformAdmin ? "platform_admin" : "user";
+        upsertAccount({
+          ...account,
+          principal: verified.principal || verified.user || account.principal,
+          role: resolvedRole,
+          workspaces: verified.workspaces,
+          invalid: false,
+        });
+        if (resolvedRole !== "platform_admin") {
+          storeWorkspace(verified.workspaces?.[0] ?? "");
+        }
+        storeKey(account.token);
+        notify(t("auth.switchedToast", { principal: account.principal }), "info");
+        if (route.workspace) {
+          navigate({ ...route, workspace: undefined });
+        }
+      }).catch(promptForRelogin);
+    },
+    [route, t],
+  );
+
+  const fleet: Fleet = useMemo(
+    () => ({
+      cluster,
+      clusters,
+      overviewClusters,
+      version,
+      whoami: identity,
+      capabilities,
+      allWorkspaces,
+      workspaces,
+      error,
+      authRejected,
+      telemetry: {
+        ...telemetryData,
+        paused,
+        togglePause,
+      },
+      shell: {
+        sidebarOpen,
+        toggleSidebar,
+        openTerminal,
+        openCommandPalette,
+        setStatusText,
+      },
+      reload: () => {
+        void load();
+        if (cluster) {
+          void loadTelemetry();
+        }
+      },
+    }),
+    [
+      cluster,
+      clusters,
+      overviewClusters,
+      version,
+      identity,
+      capabilities,
+      allWorkspaces,
+      workspaces,
+      error,
+      authRejected,
+      telemetryData,
+      paused,
+      togglePause,
+      sidebarOpen,
+      toggleSidebar,
+      openTerminal,
+      openCommandPalette,
+      load,
+      loadTelemetry,
+    ],
+  );
+
+  const cycleTheme = () => {
+    const next = nextThemeMode(theme);
+    setTheme(next);
+    const label =
+      next === "system" ? t("theme.system") : next === "dark" ? t("theme.dark") : t("theme.light");
+    notify(t("theme.toast", { mode: label }), "info");
+  };
+
+  const cycleLang = () => {
+    const next = nextLangMode(langMode);
+    setLangMode(next);
+    const label =
+      next === "auto" ? t("lang.autoLong") : next === "zh" ? t("lang.zh") : t("lang.en");
+    notify(t("lang.toast", { mode: label }), "info");
+  };
+
+  if (!initialized && hasKey && !cluster) {
+    return (
+      <div className="console-app">
+        <div className="login-page">
+          <div className="login-shell">
+            <div className="login-brand">
+              <KubePortLogo size={46} />
+              <h1>{clusterName ? t("shell.connectingTo", { name: clusterName }) : t("shell.connecting")}</h1>
+              <p className="muted">{t("shell.connectingSub")}</p>
+            </div>
+            <Card className="p-5 shadow-sm">
+              <Skeleton className="mb-2.5 h-3.5 w-1/2" />
+              <Skeleton className="h-3.5 w-4/5" />
+            </Card>
+          </div>
+        </div>
+        <ToastHost />
+      </div>
+    );
+  }
+
+  if (blocked) {
+    return (
+      <div className="console-app">
+        <div className="login-page">
+          <div className="login-top-tools">
+            <ThemeToggleButton theme={theme} onClick={cycleTheme} />
+            <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
+          </div>
+          <div className="login-shell">
+            <div className="login-brand">
+              <KubePortLogo size={46} />
+              <h1>{brandName}</h1>
+              <p className="muted">
+                {t("auth.ledeStandalone", { cluster: clusterName ?? "local" })}
+              </p>
+            </div>
+            {authRejected ? (
+              <Notice
+                kind="error"
+                message={t("auth.rejectedMsg")}
+                hint={t("auth.rejectedHint")}
+              />
+            ) : null}
+            <LoginPanel fleet={fleet} />
+          </div>
+        </div>
+        <ToastHost />
+      </div>
+    );
+  }
+
+  const renderBody = () => {
+    const props = { route, fleet, workspace, setWorkspace };
+    switch (route.view) {
+      case "resource":
+        return <ResourceView {...props} />;
+      case "metering":
+        return <MeteringView {...props} />;
+      case "settings":
+        return <SettingsView {...props} />;
+      default:
+        return <OverviewView {...props} />;
+    }
+  };
+
+  const sidebarSharedProps = {
+    route,
+    fleet,
+    workspace,
+    setWorkspace,
+    theme,
+    onCycleTheme: cycleTheme,
+    langMode,
+    locale,
+    onCycleLang: cycleLang,
+    roleLabel: identity ? tRole(capabilities.role) : undefined,
+    onSwitchAccount: switchAccount,
+    onAddAccount: openAddAccount,
+  };
+
   return (
-    <Link
-      // The route table is registered dynamically; `to` is intentionally loose.
-      to={to as never}
-      params={params as never}
-      search={search as never}
-      title={collapsed ? label : undefined}
-      className={cn(
-        "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[12.5px] font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-        active && "bg-sidebar-accent text-sidebar-primary",
-        collapsed && "justify-center px-0",
-      )}
-    >
-      <span className={cn("shrink-0", active ? "text-primary" : "text-muted-foreground")}>{icon}</span>
-      {!collapsed ? <span className="truncate">{label}</span> : null}
-    </Link>
+    <div className="console-app">
+      <div className={`shell ${sidebarOpen ? "" : "sidebar-collapsed"}`.trim()}>
+        <Sidebar {...sidebarSharedProps} collapsed={!sidebarOpen} />
+        <main className="workspace-pane">
+          <MobileNavProvider openMobileSidebar={() => setMobileNavOpen(true)}>
+            <ViewErrorBoundary
+              resetKey={`${route.view}:${route.tab ?? ""}:${route.workspace ?? ""}`}
+              errorTitle={t("shell.viewErrorTitle")}
+              retryLabel={t("shell.retry")}
+              homeLabel={t("shell.backOverview")}
+              onGoHome={() => navigate({ view: "overview", workspace: workspace || undefined })}
+            >
+              <Suspense fallback={<ViewLoadingFallback />}>{renderBody()}</Suspense>
+            </ViewErrorBoundary>
+          </MobileNavProvider>
+        </main>
+      </div>
+
+      <ControlledSheet
+        side="left"
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        ariaLabel="Navigation menu"
+        className="p-0"
+      >
+        <Sidebar
+          {...sidebarSharedProps}
+          collapsed={false}
+          isMobileDrawer
+          onCloseMobileDrawer={() => setMobileNavOpen(false)}
+        />
+      </ControlledSheet>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        fleet={fleet}
+        workspace={workspace}
+        setWorkspace={setWorkspace}
+        onSwitchAccount={switchAccount}
+        onAddAccount={openAddAccount}
+      />
+      <AddAccountModal
+        open={addAccountOpen}
+        onClose={() => {
+          setAddAccountOpen(false);
+          setReloginPrompt(null);
+        }}
+        fleet={fleet}
+        initialUser={reloginPrompt?.user}
+        noticeMessage={reloginPrompt?.notice}
+      />
+      <ToastHost />
+    </div>
   );
 }
 
-function ResourceLink({
-  meta,
-  workspace,
-  collapsed,
-  active,
+function formatVersionLabel(v?: string): string | undefined {
+  if (!v) return undefined;
+  return v.startsWith("v") ? v : `v${v}`;
+}
+
+function ThemeToggleButton({
+  theme,
+  onClick,
+  tooltipSide = "top",
 }: {
-  meta: ResourceMeta;
-  workspace?: string;
-  collapsed: boolean;
-  active: boolean;
+  theme: ThemeMode;
+  onClick: () => void;
+  tooltipSide?: "top" | "right" | "bottom" | "left";
 }) {
   const { t } = useI18n();
-  const label = meta.labelKey ? t(meta.labelKey) : meta.kind;
-  const icon = iconFor(meta.plural);
+  const title =
+    theme === "dark"
+      ? t("theme.tip.dark")
+      : theme === "light"
+        ? t("theme.tip.light")
+        : t("theme.tip.system");
   return (
-    <Link
-      to="/r/$plural"
-      params={{ plural: meta.plural }}
-      search={{ workspace }}
-      title={collapsed ? label : undefined}
-      className={cn(
-        "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[12.5px] font-medium text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-        active && "bg-sidebar-accent text-sidebar-primary",
-        collapsed && "justify-center px-0",
-      )}
-    >
-      <span className={cn("shrink-0", active ? "text-primary" : "text-muted-foreground")}>{icon}</span>
-      {!collapsed ? <span className="truncate">{label}</span> : null}
-      {!collapsed && !meta.namespaced ? (
-        <Badge variant="outline" className="ml-auto h-4 px-1 text-[9.5px] text-muted-foreground">
-          C
-        </Badge>
-      ) : null}
-    </Link>
+    <SimpleTooltip content={title} side={tooltipSide}>
+      <button
+        type="button"
+        className="sidebar-tool-btn"
+        onClick={onClick}
+        aria-label={title}
+      >
+        {theme === "dark" ? <MoonIcon /> : theme === "light" ? <SunIcon /> : <MonitorIcon />}
+      </button>
+    </SimpleTooltip>
   );
 }
 
-function iconFor(plural: string) {
-  switch (plural) {
-    case "devboxes":
-      return <MonitorIcon className="h-4 w-4" />;
-    case "traintasks":
-    case "traintaskgroups":
-    case "benchmarksuites":
-      return <ActivityIcon className="h-4 w-4" />;
-    case "inferenceservices":
-      return <ServerIcon className="h-4 w-4" />;
-    case "imagebuilds":
-    case "imageprewarms":
-      return <BoxesIcon className="h-4 w-4" />;
-    case "persistentvolumeclaims":
-    case "fileservers":
-      return <HardDriveIcon className="h-4 w-4" />;
-    case "clustermodels":
-    case "clustermodelpools":
-    case "clusterdatasets":
-    case "clusterdatasetpools":
-      return <DatabaseIcon className="h-4 w-4" />;
-    case "sshroutes":
-    case "sshgateways":
-    case "sshgatewayclasses":
-      return <NetworkIcon className="h-4 w-4" />;
-    case "workspaces":
-    case "resourcepools":
-    case "instancetypes":
-      return <UsersIcon className="h-4 w-4" />;
-    default:
-      return <BoxesIcon className="h-4 w-4" />;
-  }
+function LangToggleButton({
+  langMode,
+  locale,
+  onClick,
+  tooltipSide = "top",
+}: {
+  langMode: LangMode;
+  locale: "zh" | "en";
+  onClick: () => void;
+  tooltipSide?: "top" | "right" | "bottom" | "left";
+}) {
+  const { t } = useI18n();
+  const title =
+    langMode === "auto"
+      ? t("lang.tip.auto")
+      : langMode === "zh"
+        ? t("lang.tip.zh")
+        : t("lang.tip.en");
+  const shortLabel = locale === "zh" ? "中" : "EN";
+  return (
+    <SimpleTooltip content={title} side={tooltipSide}>
+      <button
+        type="button"
+        className={`sidebar-tool-btn sidebar-lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
+        onClick={onClick}
+        aria-label={title}
+      >
+        <span>{shortLabel}</span>
+      </button>
+    </SimpleTooltip>
+  );
 }
 
-function TopBar({
-  session,
-  onMenu,
-  onSwitch,
+function Sidebar({
+  route,
+  fleet,
+  workspace,
+  setWorkspace,
+  collapsed,
+  theme,
+  onCycleTheme,
+  langMode,
+  locale,
+  onCycleLang,
+  roleLabel,
+  onSwitchAccount,
+  onAddAccount,
+  isMobileDrawer = false,
+  onCloseMobileDrawer,
 }: {
-  session: SessionValue;
-  onMenu: () => void;
-  onSwitch: () => void;
+  route: Route;
+  fleet: Fleet;
+  workspace: string;
+  setWorkspace: (workspace: string) => void;
+  collapsed: boolean;
+  theme: ThemeMode;
+  onCycleTheme: () => void;
+  langMode: LangMode;
+  locale: "zh" | "en";
+  onCycleLang: () => void;
+  roleLabel?: string;
+  onSwitchAccount: (account: SavedAccount) => void;
+  onAddAccount: () => void;
+  isMobileDrawer?: boolean;
+  onCloseMobileDrawer?: () => void;
 }) {
-  const { t, lang, setLang } = useI18n();
-  const [theme, setTheme] = useTheme();
-  const accounts = listAccounts();
-  const account = currentAccount();
+  const { t, tCat, tRes } = useI18n();
+  const caps = fleet.capabilities;
 
-  const scopeOptions = session.namespaces;
-  const workspaceValue = session.workspace ?? "__all__";
+  const isResourceSurface = route.view === "resource";
+  const activeTab = isResourceSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
+  const scopedWs = workspace || undefined;
+  const brandName = fleet.version?.brand?.trim() || "KubePort";
+  const soleCluster = fleet.cluster;
+  const clusterCount = fleet.clusters?.length ?? 0;
+  const clusterDisplay =
+    clusterCount > 1
+      ? locale === "zh"
+        ? `${clusterCount} 个集群`
+        : `${clusterCount} clusters`
+      : soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
+  const principal = fleet.whoami?.user || fleet.whoami?.principal || "";
+  const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "K").toUpperCase();
+
+  const [wsDraft, setWsDraft] = useState(workspace);
+  useEffect(() => setWsDraft(workspace), [workspace]);
+
+  const applyWorkspace = (value: string) => {
+    setWorkspace(value);
+  };
+
+  const wsSelectItems = useMemo(() => {
+    const out: Array<{ value: string; label: string }> = [];
+    if (caps.canViewAllScopes) {
+      out.push({
+        value: ALL_WORKSPACES_VALUE,
+        label: t("shell.allWorkspaces", { n: fleet.workspaces.length }),
+      });
+    }
+    for (const ws of fleet.workspaces) {
+      out.push({ value: ws, label: ws });
+    }
+    if (workspace && !fleet.workspaces.includes(workspace)) {
+      out.push({ value: workspace, label: workspace });
+    }
+    return out;
+  }, [caps.canViewAllScopes, fleet.workspaces, workspace, t]);
+
+  const selectedWsValue = workspace || (caps.canViewAllScopes ? ALL_WORKSPACES_VALUE : "");
+
+  const tabUrl = (tab: string) =>
+    href({
+      view: "resource",
+      tab,
+      workspace: scopedWs,
+    });
+
+  const groupLink = (groupId: string, badge?: string, tag?: string) => {
+    const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
+    if (!group || !soleCluster) return null;
+    const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
+    if (visibleTabs.length === 0) return null;
+    const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
+    const isSingleFallback = visibleTabs.length === 1;
+    const label = isSingleFallback
+      ? tRes(firstTab, firstTab)
+      : t(`nav.group.${group.id}` as MessageKey);
+    const visualId = isSingleFallback ? firstTab : group.visualId;
+    const isActive = Boolean(activeTab && visibleTabs.includes(activeTab));
+    return (
+      <SidebarLink
+        key={group.id}
+        id={visualId}
+        label={label}
+        hrefUrl={tabUrl(firstTab)}
+        active={isActive}
+        badge={badge}
+        tag={tag}
+        collapsed={collapsed}
+      />
+    );
+  };
+
+  const renderGroupTitle = (catId: ResourceCategory, experimentalTag?: boolean) => {
+    if (collapsed) {
+      return <div className="nav-rail-divider" aria-hidden="true" />;
+    }
+    return (
+      <div className="nav-group-label">
+        <span className="font-medium tracking-tight text-muted-foreground">{tCat(catId)}</span>
+        {experimentalTag ? <span className="nav-experimental-tag">{t("nav.experimental")}</span> : null}
+      </div>
+    );
+  };
+
+  const verLabel = formatVersionLabel(fleet.version?.version);
+  const tipSide = collapsed ? "right" : "top";
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border/80 bg-card/85 px-4 backdrop-blur-md">
-      <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onMenu} aria-label={t("nav.expand")}>
-        <MenuIcon className="h-4 w-4" />
-      </Button>
-
-      {scopeOptions.length > 0 ? (
-        <div className="flex items-center gap-2">
-          <span className="hidden text-[11.5px] text-muted-foreground sm:inline">{t("common.workspace")}</span>
-          <Select
-            value={workspaceValue}
-            onValueChange={(value) => session.setWorkspace(!value || value === "__all__" ? undefined : value)}
-          >
-            <SelectTrigger className="h-8 w-[190px] text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {session.whoami.isClusterAdmin ? <SelectItem value="__all__">{t("common.allNamespaces")}</SelectItem> : null}
-              {scopeOptions.map((namespace) => (
-                <SelectItem key={namespace} value={namespace}>
-                  {namespace}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ) : null}
-
-      <div className="ml-auto flex items-center gap-1">
-        {session.whoami.isClusterAdmin ? <Badge variant="info" className="hidden sm:inline-flex">admin</Badge> : null}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground"
-          onClick={() => setLang(lang === "zh" ? "en" : "zh")}
-          title={t("settings.language")}
-          aria-label={t("settings.language")}
+    <aside
+      className={`sidebar ${collapsed ? "is-rail" : ""} ${isMobileDrawer ? "is-mobile-drawer" : ""}`.trim()}
+      aria-label="Product sidebar"
+    >
+      <div className="sidebar-head">
+        <a
+          className="brand"
+          href={href({ view: "overview", workspace: scopedWs })}
+          title={clusterDisplay ? `${brandName} · ${clusterDisplay}` : brandName}
         >
-          <LanguagesIcon className="h-4 w-4" />
-        </Button>
-        <ThemeButton theme={theme} setTheme={setTheme} />
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            className="ml-1 flex items-center gap-2 rounded-md border border-border/70 bg-background px-2 py-1 text-[12px] hover:bg-accent"
-          >
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
-              {(account ? accountLabel(account) : "?").slice(0, 1).toUpperCase()}
+          <KubePortLogo size={26} />
+          {!collapsed ? (
+            <span className="brand-copy">
+              <span className="brand-name">{brandName}</span>
+              {clusterDisplay ? <span className="brand-sub">{clusterDisplay}</span> : null}
             </span>
-            <span className="max-w-[140px] truncate">{account ? accountLabel(account) : session.whoami.user}</span>
-            <ChevronDownIcon className="h-3 w-3 text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-[260px]">
-            <DropdownMenuLabel>{t("login.chooseAccount")}</DropdownMenuLabel>
-            {accounts.items.map((item) => (
-              <DropdownMenuItem
-                key={item.id}
-                onClick={() => {
-                  setActiveAccount(item.id);
-                  onSwitch();
+          ) : null}
+        </a>
+        {isMobileDrawer && onCloseMobileDrawer ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onCloseMobileDrawer}
+            aria-label={t("common.close")}
+          >
+            <CloseIcon />
+          </Button>
+        ) : !collapsed ? (
+          <SimpleTooltip content={t("shell.hideSidebar")} side="right">
+            <button
+              type="button"
+              className="sidebar-collapse-btn"
+              onClick={fleet.shell.toggleSidebar}
+              aria-label={t("shell.hideSidebar")}
+            >
+              <SidebarCollapseIcon collapsed={false} />
+            </button>
+          </SimpleTooltip>
+        ) : null}
+      </div>
+
+      <div className="sidebar-controls">
+        {collapsed ? (
+          <>
+            <SimpleTooltip
+              content={`${t("shell.workspaceFull")}: ${workspace || t("shell.allWorkspacesPlaceholder")}`}
+              side="right"
+            >
+              <button
+                type="button"
+                className="sidebar-rail-btn"
+                onClick={fleet.shell.toggleSidebar}
+                aria-label={t("shell.workspaceFull")}
+              >
+                <ScopeDiamondIcon />
+              </button>
+            </SimpleTooltip>
+            <SimpleTooltip content={t("shell.quickJumpTitle")} side="right">
+              <button
+                type="button"
+                className="sidebar-rail-btn"
+                onClick={fleet.shell.openCommandPalette}
+                aria-label={t("shell.quickJumpTitle")}
+              >
+                <LucideSearchIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </SimpleTooltip>
+          </>
+        ) : (
+          <>
+            {fleet.workspaces.length > 0 ? (
+              <Select
+                items={wsSelectItems}
+                value={selectedWsValue}
+                onValueChange={(next) => {
+                  if (!next) return;
+                  applyWorkspace(next === ALL_WORKSPACES_VALUE ? "" : next);
                 }}
               >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[12.5px]">{accountLabel(item)}</span>
-                  <span className="truncate text-[10.5px] text-muted-foreground">
-                    {t(`login.accountKind.${item.kind}`)}
+                <SelectTrigger
+                  aria-label={t("shell.workspaceFull")}
+                  className="h-8 bg-background/60 px-2.5 text-xs font-medium"
+                >
+                  <span className="flex min-w-0 items-center gap-2 truncate">
+                    <span className="inline-flex shrink-0 text-primary">
+                      <ScopeDiamondIcon />
+                    </span>
+                    <SelectValue />
                   </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {wsSelectItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : caps.canViewAllScopes ? (
+              <div className="flex h-8 items-center gap-1.5 rounded-md border border-input bg-background/60 px-2.5 shadow-2xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+                <span className="inline-flex shrink-0 text-primary">
+                  <ScopeDiamondIcon />
                 </span>
-                {item.id === accounts.activeId ? <span className="text-primary">✓</span> : null}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={() => {
-                if (account) {
-                  removeAccount(account.id);
-                  onSwitch();
-                }
-              }}
+                <Input
+                  type="text"
+                  aria-label={t("shell.workspaceFull")}
+                  placeholder={t("shell.allWorkspacesPlaceholder")}
+                  value={wsDraft}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onValueChange={setWsDraft}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter") {
+                      applyWorkspace(wsDraft);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (wsDraft.trim() !== workspace) {
+                      applyWorkspace(wsDraft);
+                    }
+                  }}
+                  className="h-6 border-0 bg-transparent px-0 text-xs font-medium shadow-none focus-visible:ring-0"
+                />
+              </div>
+            ) : (
+              <div className="flex h-8 items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 text-xs text-muted-foreground">
+                <span className="inline-flex shrink-0 text-muted-foreground">
+                  <ScopeDiamondIcon />
+                </span>
+                <span className="truncate">{t("shell.noWorkspacesAvailable")}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={fleet.shell.openCommandPalette}
+              aria-label={t("shell.quickJumpTitle")}
+              className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent/60 hover:text-foreground"
             >
-              <LogOutIcon className="h-3.5 w-3.5" />
-              {t("login.signOut")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <LucideSearchIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="flex-1 truncate text-left">{t("shell.quickJump")}</span>
+              <kbd className="kbd">⌘K</kbd>
+            </button>
+          </>
+        )}
       </div>
-    </header>
+
+      <nav className="nav" aria-label="Platform navigation">
+        <SidebarLink
+          id="overview"
+          label={t("nav.overviewL1")}
+          hrefUrl={href({ view: "overview", workspace: scopedWs })}
+          active={route.view === "overview"}
+          collapsed={collapsed}
+        />
+
+        {soleCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("compute")}
+            <div className="nav-group-items">
+              {groupLink("workloads")}
+            </div>
+          </div>
+        ) : null}
+
+        {soleCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("assets")}
+            <div className="nav-group-items">
+              {groupLink("builds")}
+              {groupLink("models_data")}
+              {groupLink("storage")}
+            </div>
+          </div>
+        ) : null}
+
+        {soleCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("resources")}
+            <div className="nav-group-items">{groupLink("resources")}</div>
+          </div>
+        ) : null}
+
+        {soleCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("network")}
+            <div className="nav-group-items">
+              {groupLink("network")}
+              {groupLink("routing")}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="nav-group">
+          {renderGroupTitle("management")}
+          <div className="nav-group-items">
+            {groupLink("management")}
+            <SidebarLink
+              id="metering"
+              label={t("nav.metering")}
+              hrefUrl={href({ view: "metering", workspace: scopedWs })}
+              active={route.view === "metering" || activeTab === "resourceusages"}
+              collapsed={collapsed}
+            />
+            <SidebarLink
+              id="settings"
+              label={t("nav.globalConfig")}
+              hrefUrl={href({ view: "settings" })}
+              active={route.view === "settings"}
+              collapsed={collapsed}
+            />
+          </div>
+        </div>
+      </nav>
+
+      <div className="sidebar-footer">
+        <div className="sidebar-tools">
+          <SimpleTooltip
+            content={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+            side={tipSide}
+          >
+            <button
+              type="button"
+              className={`sidebar-tool-btn ${fleet.telemetry.paused ? "is-paused" : ""}`.trim()}
+              onClick={fleet.telemetry.togglePause}
+              aria-label={
+                fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")
+              }
+            >
+              {fleet.telemetry.paused ? (
+                <LucidePlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <LucidePauseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </SimpleTooltip>
+
+          <ThemeToggleButton theme={theme} onClick={onCycleTheme} tooltipSide={tipSide} />
+          <LangToggleButton
+            langMode={langMode}
+            locale={locale}
+            onClick={onCycleLang}
+            tooltipSide={tipSide}
+          />
+
+          {collapsed && !isMobileDrawer ? (
+            <SimpleTooltip content={t("shell.showSidebar")} side="right">
+              <button
+                type="button"
+                className="sidebar-tool-btn"
+                onClick={fleet.shell.toggleSidebar}
+                aria-label={t("shell.showSidebar")}
+              >
+                <SidebarCollapseIcon collapsed />
+              </button>
+            </SimpleTooltip>
+          ) : null}
+        </div>
+
+        <AccountSwitcherMenu
+          principal={principal}
+          avatarChar={avatarChar}
+          roleLabel={roleLabel}
+          role={caps.role}
+          isRegularUser={caps.isRegularUser}
+          verLabel={verLabel}
+          collapsed={collapsed}
+          onSwitchAccount={onSwitchAccount}
+          onAddAccount={onAddAccount}
+        />
+      </div>
+    </aside>
   );
 }
 
-function ThemeButton({ theme, setTheme }: { theme: ThemeMode; setTheme: (mode: ThemeMode) => void }) {
-  const next: ThemeMode = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
-  const icon =
-    theme === "dark" ? <MoonIcon className="h-4 w-4" /> : theme === "light" ? <SunIcon className="h-4 w-4" /> : <MonitorIcon className="h-4 w-4" />;
+function AccountSwitcherMenu({
+  principal,
+  avatarChar,
+  roleLabel,
+  role,
+  isRegularUser,
+  verLabel,
+  collapsed,
+  onSwitchAccount,
+  onAddAccount,
+}: {
+  principal: string;
+  avatarChar: string;
+  roleLabel?: string;
+  role: "platform_admin" | "user";
+  isRegularUser: boolean;
+  verLabel?: string;
+  collapsed: boolean;
+  onSwitchAccount: (account: SavedAccount) => void;
+  onAddAccount: () => void;
+}) {
+  const { t, tRole } = useI18n();
+  const savedAccounts = useSavedAccounts();
+  const [open, setOpen] = useState(false);
+
+  const currentKey = storedKey();
+  const otherAccounts = savedAccounts.filter(
+    (a) => a.token !== currentKey && a.principal.toLowerCase() !== principal.toLowerCase(),
+  );
+
   return (
-    <Button variant="ghost" size="icon-sm" className="text-muted-foreground" onClick={() => setTheme(next)} title={theme}>
-      {icon}
-    </Button>
+    <div className="sidebar-account-wrap">
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger
+          className={`sidebar-account ${open ? "active" : ""}`.trim()}
+          title={
+            principal
+              ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""} (${t("auth.switchAccount")})`
+              : t("shell.notSignedIn")
+          }
+        >
+          <Avatar className="h-7 w-7">
+            <AvatarFallback>{avatarChar}</AvatarFallback>
+          </Avatar>
+          {!collapsed ? (
+            <>
+              <span className="sidebar-account-meta">
+                <span className="sidebar-account-name">{principal || t("shell.notSignedIn")}</span>
+                <span className="sidebar-account-sub">
+                  {roleLabel && !isRegularUser ? (
+                    <Badge variant="info" className="h-4 px-1.5 text-[10px]">
+                      {roleLabel}
+                    </Badge>
+                  ) : (
+                    <span>{roleLabel ?? verLabel ?? t("layer.l1Short")}</span>
+                  )}
+                </span>
+              </span>
+              <ChevronsUpDownIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </>
+          ) : null}
+        </DropdownMenuTrigger>
+
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          aria-label={t("auth.switchAccount")}
+          className="w-[252px] p-1.5"
+        >
+          <div className="px-2 py-1.5">
+            <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+              {t("auth.currentAccount")}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <Avatar className="h-7 w-7">
+                <AvatarFallback>{avatarChar}</AvatarFallback>
+              </Avatar>
+              <span className="account-item-copy">
+                <span className="account-item-name">{principal || t("shell.notSignedIn")}</span>
+                {roleLabel ? (
+                  <span className="account-item-meta">
+                    <Badge
+                      variant={role === "platform_admin" ? "info" : "secondary"}
+                      className="h-4 px-1.5 text-[10px]"
+                    >
+                      {roleLabel}
+                    </Badge>
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          </div>
+
+          {otherAccounts.length > 0 ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t("auth.switchAccount")}</DropdownMenuLabel>
+                {otherAccounts.map((acc) => {
+                  const needsRelogin = acc.invalid || isAccountExpired(acc);
+                  return (
+                    <div key={acc.id} className="flex items-center gap-1">
+                      <DropdownMenuItem
+                        className="flex-1 py-1.5"
+                        onSelect={() => onSwitchAccount(acc)}
+                      >
+                        <Avatar className="h-6 w-6">
+                          <AvatarFallback className="text-[11px]">
+                            {(acc.principal.charAt(0) || "K").toUpperCase()}
+                          </AvatarFallback>
+                        </Avatar>
+                        <span className="account-item-copy">
+                          <span className="account-item-name">{acc.principal}</span>
+                          <span className="account-item-meta">
+                            {acc.role ? (
+                              <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
+                            ) : null}
+                            {needsRelogin ? (
+                              <span className="account-expired-tag">{t("auth.expiredShort")}</span>
+                            ) : null}
+                          </span>
+                        </span>
+                      </DropdownMenuItem>
+                      <button
+                        type="button"
+                        className="account-remove-btn"
+                        title={t("auth.removeSaved")}
+                        aria-label={t("auth.removeSaved")}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          removeAccount(acc.id);
+                          notify(t("auth.removedToast", { principal: acc.principal }), "info");
+                        }}
+                      >
+                        <CloseIcon />
+                      </button>
+                    </div>
+                  );
+                })}
+              </DropdownMenuGroup>
+            </>
+          ) : null}
+
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => onAddAccount()}>
+            <LucidePlusIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>{t("auth.addAccount")}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem render={<a href={href({ view: "settings" })} />}>
+            <SettingsIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>{t("nav.globalConfig")}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem destructive onSelect={() => void logout()}>
+            <LogOutIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("auth.signOutCurrent")}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
-export type { QueryClient };
-export type ConsoleLang = Lang;
+function AddAccountModal({
+  open,
+  onClose,
+  fleet,
+  initialUser,
+  noticeMessage,
+}: {
+  open: boolean;
+  onClose: () => void;
+  fleet: Fleet;
+  initialUser?: string;
+  noticeMessage?: string;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <DialogBackdrop />
+      <DialogContent className="w-[min(460px,calc(100vw-2rem))] p-5">
+        <DialogHeader>
+          <DialogTitle>{t("auth.addAccountTitle")}</DialogTitle>
+          <DialogDescription>{t("auth.addAccountSub")}</DialogDescription>
+        </DialogHeader>
+        <LoginPanel
+          fleet={fleet}
+          showSavedAccounts={false}
+          initialApiKey=""
+          initialUser={initialUser}
+          noticeMessage={noticeMessage}
+          onAuthenticated={onClose}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SidebarLink({
+  id,
+  label,
+  hrefUrl,
+  active,
+  badge,
+  tag,
+  dot,
+  collapsed,
+}: {
+  id: string;
+  label: string;
+  hrefUrl: string;
+  active: boolean;
+  badge?: string;
+  tag?: string;
+  dot?: boolean;
+  collapsed?: boolean;
+}) {
+  const { color, glyph } = resourceVisual(id);
+  const link = (
+    <a
+      className={`nav-item ${active ? "active" : ""} ${collapsed ? "is-rail" : ""}`.trim()}
+      href={hrefUrl}
+      aria-label={collapsed ? label : undefined}
+    >
+      <span className="nav-item-left">
+        <NavBadge color={color} active={active}>
+          {glyph}
+        </NavBadge>
+        {!collapsed ? (
+          <span className="nav-item-label">
+            <span>{label}</span>
+            {dot ? <span className="nav-feature-dot" aria-hidden="true" /> : null}
+          </span>
+        ) : null}
+      </span>
+      {!collapsed && tag ? <span className="nav-item-exp-tag">{tag}</span> : null}
+      {!collapsed && !tag && badge ? <span className="nav-badge">{badge}</span> : null}
+    </a>
+  );
+
+  if (collapsed) {
+    return (
+      <SimpleTooltip content={tag ? `${label} (${tag})` : label} side="right">
+        {link}
+      </SimpleTooltip>
+    );
+  }
+  return link;
+}

@@ -15,17 +15,40 @@
 package apiserver
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
+	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
 // authVerify validates a caller's API key, trusted delegated JWT, or Ed25519 STS JWT
 // for edge Gateway API ext-authz / SecurityPolicy callbacks.
+//
+// Optional query/header constraints:
+//   - audience / X-Kubeport-Expected-Audience: required aud claim for STS tokens.
+//   - scope / X-Kubeport-Required-Scope: required scope (e.g. "metrics:read").
+//   - require_namespace / X-Kubeport-Require-Namespace: when true, rejects
+//     requests that do not resolve a non-empty authorized namespace.
 func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	reqNS := resolveRequestedNamespace(r)
+	expectedAud, err := verifyConstraint(r, "X-Kubeport-Expected-Audience", "audience")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	requiredScope, err := verifyConstraint(r, "X-Kubeport-Required-Scope", "scope")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// Either channel may turn the namespace requirement on; neither can turn it off.
+	requireNS := parseBoolParam(r.Header.Get("X-Kubeport-Require-Namespace")) ||
+		parseBoolParam(r.URL.Query().Get("require_namespace"))
 
 	token := auth.Bearer(r)
 	if token == "" {
@@ -34,13 +57,21 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 
 	// Fast path for 3-part Ed25519 STS JWTs minted by /v1/sts/token.
 	if s.sts != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
-		claims, err := s.sts.Verify(token)
+		claims, err := s.sts.VerifyWithAudience(token, expectedAud)
 		if err != nil {
+			if errors.Is(err, sts.ErrAudienceMismatch) {
+				writeErr(w, api.Forbidden(err.Error(), "mint an STS token with matching audience via POST /v1/sts/token"))
+				return
+			}
 			writeErr(w, api.Unauthenticated("invalid STS token: "+err.Error(), "mint a fresh token via POST /v1/sts/token"))
 			return
 		}
 		if claims.Cluster != "" && claims.Cluster != s.cfg.ClusterName {
 			writeErr(w, api.Forbidden("STS token cluster "+claims.Cluster+" does not match "+s.cfg.ClusterName, ""))
+			return
+		}
+		if requiredScope != "" && !stsScopeAllows(claims.Scope, requiredScope) {
+			writeErr(w, api.Forbidden("STS token scope "+claims.Scope+" does not allow "+requiredScope, ""))
 			return
 		}
 		claimNS := strings.TrimSpace(claims.Namespace)
@@ -68,12 +99,19 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Auth-Request-Namespace", ns)
 		w.Header().Set("X-Kubeport-Workspace", ns)
 		w.Header().Set("X-Kubeport-Role", "sts")
+		if claims.Audience != "" {
+			w.Header().Set("X-Kubeport-Audience", claims.Audience)
+		}
+		if claims.Scope != "" {
+			w.Header().Set("X-Kubeport-Scope", claims.Scope)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": true,
 			"kind":          "sts-jwt",
 			"user":          claims.Subject,
 			"namespace":     ns,
 			"workspace":     ns,
+			"audience":      claims.Audience,
 			"scope":         claims.Scope,
 		})
 		return
@@ -91,6 +129,21 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, trusted JWT, or STS JWT"))
 		return
 	}
+	if requiredScope != "" {
+		if !p.AllowsScope(requiredScope) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed for scope "+requiredScope, ""))
+			return
+		}
+	} else if p.HasRestrictedScopes() {
+		// Fail closed: a scope-restricted credential (e.g. metrics:read) must not
+		// pass an /v1/auth/verify callback that did not explicitly request a scope.
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is restricted to scopes ["+strings.Join(p.Scopes, ",")+"]", "specify ?scope= on /v1/auth/verify"))
+		return
+	}
+	if requireNS && reqNS == "" {
+		writeErr(w, api.BadRequest("namespace is required for /v1/auth/verify", "pass ?namespace= or X-Kubeport-Namespace"))
+		return
+	}
 	if reqNS != "" {
 		if !p.AllowsNamespace(reqNS) {
 			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+reqNS, ""))
@@ -105,11 +158,57 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Kubeport-Namespace", reqNS)
 	w.Header().Set("X-Auth-Request-Namespace", reqNS)
 	w.Header().Set("X-Kubeport-Workspace", reqNS)
-	writeJSON(w, http.StatusOK, map[string]any{
+	if len(p.Scopes) > 0 {
+		w.Header().Set("X-Kubeport-Scopes", strings.Join(p.Scopes, ","))
+	}
+	out := map[string]any{
 		"authenticated": true,
 		"kind":          "credential",
 		"user":          p.QualifiedUser(),
 		"namespace":     reqNS,
 		"workspace":     reqNS,
-	})
+	}
+	if len(p.Scopes) > 0 {
+		out["scopes"] = p.Scopes
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// verifyConstraint reads an ext-authz constraint from the gateway-set header,
+// falling back to the query string. Envoy forwards the client's original query
+// to the auth service, so a query value that disagrees with the header is a
+// client trying to swap the constraint and is rejected.
+func verifyConstraint(r *http.Request, header, query string) (string, error) {
+	h := strings.TrimSpace(r.Header.Get(header))
+	q := strings.TrimSpace(r.URL.Query().Get(query))
+	if h != "" && q != "" && h != q {
+		return "", api.BadRequest(header+" conflicts with ?"+query+"=", "")
+	}
+	if h != "" {
+		return h, nil
+	}
+	return q, nil
+}
+
+func parseBoolParam(v string) bool {
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
+}
+
+func stsScopeAllows(granted, required string) bool {
+	required = strings.TrimSpace(required)
+	if required == "" {
+		return true
+	}
+	for _, field := range strings.FieldsFunc(granted, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	}) {
+		if identity.MatchPattern(strings.TrimSpace(field), required) {
+			return true
+		}
+	}
+	return false
 }

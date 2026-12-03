@@ -77,6 +77,39 @@ func TestKeygenSnippetLoadsIntoStore(t *testing.T) {
 	}
 }
 
+func TestKeygenWithScopesLoadsIntoStore(t *testing.T) {
+	r, w, _ := os.Pipe()
+	stdout := os.Stdout
+	os.Stdout = w
+	root := newAuthKeygen(&ui.Attributes{Output: "json"})
+	root.SetArgs([]string{"--user", "acme-metrics", "--namespaces", "ext-acme", "--scopes", "metrics:read"})
+	err := root.Execute()
+	_ = w.Close()
+	os.Stdout = stdout
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, 1<<16)
+	n, _ := r.Read(raw)
+	out := string(raw[:n])
+
+	key := between(out, `"apiKey": "`, `"`)
+	snippet := strings.ReplaceAll(between(out, `"yaml": "`, `"`+"\n"), `\n`, "\n")
+	snippet = strings.ReplaceAll(snippet, `\"`, `"`)
+	path := filepath.Join(t.TempDir(), "keys.yaml")
+	if err := os.WriteFile(path, []byte("keys:\n"+indent(snippet)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := identity.Load(path)
+	if err != nil {
+		t.Fatalf("load scoped key: %v", err)
+	}
+	p, err := st.Authenticate(key)
+	if err != nil || !p.HasRestrictedScopes() || !p.AllowsScope("metrics:read") || p.AllowsScope("files:rw") {
+		t.Fatalf("scoped principal = %+v %v", p, err)
+	}
+}
+
 func between(s, start, end string) string {
 	i := strings.Index(s, start)
 	if i < 0 {

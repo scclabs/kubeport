@@ -45,6 +45,12 @@ type Principal struct {
 	// scopes it to those namespaces ("team-*" matches a name prefix). A missing
 	// or empty list grants nothing (fail-closed); key files reject it outright.
 	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
+	// Scopes optionally restricts a credential to specific data-plane/edge
+	// capabilities (for example ["metrics:read"]). Empty means a normal
+	// control-plane caller; non-empty credentials are rejected by control-plane
+	// routes and only admitted via /v1/auth/verify when the requested scope
+	// matches.
+	Scopes []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
 	// RateLimit optionally overrides the gateway's per-caller request budget.
 	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
 }
@@ -119,9 +125,35 @@ func normalizeKeys(keys []Key) error {
 		if err != nil {
 			return errors.New("identity: key for " + user + ": " + err.Error())
 		}
-		keys[i].User, keys[i].Hash, keys[i].Namespaces = user, h, ns
+		scopes, err := NormalizeScopes(keys[i].Scopes)
+		if err != nil {
+			return errors.New("identity: key for " + user + ": " + err.Error())
+		}
+		keys[i].User, keys[i].Hash, keys[i].Namespaces, keys[i].Scopes = user, h, ns, scopes
 	}
 	return nil
+}
+
+// NormalizeScopes trims and deduplicates optional credential scopes. An empty
+// slice is allowed and denotes an unrestricted control-plane credential.
+func NormalizeScopes(list []string) ([]string, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, errors.New("scopes must not contain empty entries")
+		}
+		if strings.ContainsAny(v, " \t\r\n,") {
+			return nil, fmt.Errorf("scope %q must not contain whitespace or commas", v)
+		}
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 // NormalizeNamespaces validates a credential's namespace grant and returns it
@@ -297,9 +329,39 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 	return false
 }
 
-// IsClusterAdmin reports whether p holds cluster-wide wildcard permissions.
+// IsClusterAdmin reports whether p holds unrestricted cluster-wide wildcard
+// permissions. Scope-restricted credentials (for example metrics:read) are
+// never cluster admins.
 func (p *Principal) IsClusterAdmin() bool {
-	return p != nil && slices.Contains(p.Namespaces, "*")
+	return p != nil && !p.HasRestrictedScopes() && slices.Contains(p.Namespaces, "*")
+}
+
+// HasRestrictedScopes reports whether p is pinned to explicit data-plane scopes
+// rather than general control-plane API access.
+func (p *Principal) HasRestrictedScopes() bool {
+	return p != nil && len(p.Scopes) > 0
+}
+
+// AllowsScope reports whether p is permitted to exercise the given scope
+// (for example "metrics:read"). Unrestricted control-plane principals allow any
+// non-empty scope; scope-restricted principals match against p.Scopes.
+func (p *Principal) AllowsScope(scope string) bool {
+	if p == nil {
+		return false
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return false
+	}
+	if len(p.Scopes) == 0 {
+		return true
+	}
+	for _, pat := range p.Scopes {
+		if MatchPattern(pat, scope) {
+			return true
+		}
+	}
+	return false
 }
 
 // MatchPattern matches name against an exact value, "*" (everything), or a

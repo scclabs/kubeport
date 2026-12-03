@@ -115,6 +115,13 @@ func (g *guard) Middleware(next http.Handler) http.Handler {
 		defer func() { g.audit(r, p, sw.status, stream, start) }()
 
 		if p != nil {
+			if p.HasRestrictedScopes() && !isScopedKeyAllowedPath(r.URL.Path) {
+				writeErr(sw, api.Forbidden(
+					"caller "+p.QualifiedUser()+" is restricted to scopes ["+strings.Join(p.Scopes, ",")+"] and cannot access control-plane API",
+					"use an unrestricted control-plane key or target a data-plane gateway",
+				))
+				return
+			}
 			release, apiErr := g.admit(p, stream)
 			if apiErr != nil {
 				writeErr(sw, apiErr)
@@ -248,6 +255,17 @@ func namespaceFromPath(r *http.Request) string {
 
 func hasCredential(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+// isScopedKeyAllowedPath lists the only /v1 paths a scope-restricted data-plane
+// key (e.g. scopes: ["metrics:read"]) may call on kp-apiserver.
+func isScopedKeyAllowedPath(path string) bool {
+	switch path {
+	case "/v1/auth/verify", "/v1/whoami", "/v1/version", "/v1/.well-known/jwks.json":
+		return true
+	default:
+		return false
+	}
 }
 
 // isStreamRequest reports long-lived watch, log-follow, and exec requests.

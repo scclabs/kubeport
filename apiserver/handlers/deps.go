@@ -74,6 +74,13 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (*identity.Prin
 		h.writeErr(w, api.Unauthenticated(err.Error(), "run `"+cli+" auth login`"))
 		return nil, false
 	}
+	if p.HasRestrictedScopes() {
+		h.writeErr(w, api.Forbidden(
+			"caller "+p.QualifiedUser()+" is restricted to scopes ["+strings.Join(p.Scopes, ",")+"] and cannot access control-plane API",
+			"use an unrestricted control-plane key or target a data-plane gateway",
+		))
+		return nil, false
+	}
 	if cluster := firstNonEmpty(r.Header.Get(api.HeaderCluster), r.URL.Query().Get("cluster")); cluster != "" && h.deps.ClusterName != "" && cluster != h.deps.ClusterName {
 		h.writeErr(w, api.NotFound("cluster "+cluster+" not found", "omit ?cluster or target "+h.deps.ClusterName))
 		return nil, false

@@ -144,3 +144,32 @@ func TestQualifiedUser(t *testing.T) {
 		t.Fatalf("got %q, want alice", got)
 	}
 }
+
+func TestScopesRestriction(t *testing.T) {
+	unrestricted := &Principal{User: "admin", Namespaces: []string{"*"}}
+	if unrestricted.HasRestrictedScopes() || !unrestricted.IsClusterAdmin() || !unrestricted.AllowsScope("metrics:read") {
+		t.Fatalf("unrestricted principal behaved unexpectedly: %+v", unrestricted)
+	}
+
+	scoped := &Principal{User: "acme-metrics", Namespaces: []string{"*"}, Scopes: []string{"metrics:read"}}
+	if !scoped.HasRestrictedScopes() {
+		t.Fatal("scoped principal must report HasRestrictedScopes=true")
+	}
+	if scoped.IsClusterAdmin() {
+		t.Fatal("scope-restricted principal must never be treated as cluster admin")
+	}
+	if !scoped.AllowsScope("metrics:read") || scoped.AllowsScope("files:rw") || scoped.AllowsScope("") {
+		t.Fatalf("scoped principal scope matching failed: %+v", scoped)
+	}
+
+	if _, err := NormalizeScopes([]string{"metrics:read", ""}); err == nil {
+		t.Fatal("empty scope entry must fail validation")
+	}
+	if _, err := NormalizeScopes([]string{"metrics:read,files:rw"}); err == nil {
+		t.Fatal("comma inside scope entry must fail validation")
+	}
+	got, err := NormalizeScopes([]string{" metrics:read ", "metrics:read", "logs:read"})
+	if err != nil || len(got) != 2 || got[0] != "metrics:read" || got[1] != "logs:read" {
+		t.Fatalf("NormalizeScopes = %v, %v", got, err)
+	}
+}

@@ -52,6 +52,13 @@ func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Princ
 		writeErr(w, api.Unauthenticated(err.Error(), "run `"+s.cliBinary()+" auth login`"))
 		return nil, false
 	}
+	if p.HasRestrictedScopes() {
+		writeErr(w, api.Forbidden(
+			"caller "+p.QualifiedUser()+" is restricted to scopes ["+strings.Join(p.Scopes, ",")+"] and cannot access control-plane API",
+			"use an unrestricted control-plane key or target a data-plane gateway",
+		))
+		return nil, false
+	}
 	cluster := r.Header.Get(api.HeaderCluster)
 	if cluster == "" {
 		cluster = r.URL.Query().Get("cluster")
@@ -76,6 +83,9 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(p.Namespaces) > 0 {
 		out["namespaces"] = p.Namespaces
+	}
+	if len(p.Scopes) > 0 {
+		out["scopes"] = p.Scopes
 	}
 	out["isClusterAdmin"] = p.IsClusterAdmin()
 	writeJSON(w, http.StatusOK, out)

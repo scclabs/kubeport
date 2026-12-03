@@ -18,9 +18,10 @@ Go Module 路径为 `github.com/scclabs/kubeport`（Go 1.26）。
 
 - `pkg/` — 无状态公共基础库（`wellknown`、`identity`、`kinds`、`version`、`domain/v1`、`domain/compiler`）。**严禁**导入 `apiserver/` 或 `cli/`；其中 `pkg/domain/...` 为零 IO 纯计算包（仅含槽位计算、存储目录脱敏、用量聚合、诊断汇总与 PVC 只读分类），额外**严禁**导入 `k8s.io/client-go`、`net/http`、`os/exec`。
 - `apiserver/` — 无状态单集群管理/鉴权/聚合 REST 网关、仅用于能力探测的 CRD Discovery、SharedInformer 只读缓存、白名单 Kubernetes 透传（`k8sproxy/`）、Ed25519 STS、工作负载 `:logs`/`:exec`/`:diagnose` 与内嵌 Inspector。**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`；不得重新引入 `reconciler/`、`ssa/`、`deprecation/` 或业务领域 CRUD 翻译层。
+- `vmgw/` — 独立无状态 VictoriaMetrics 租户只读查询网关（本地 JWKS 验签 STS、`/v1/auth/verify` 回调校验 Key、强制 `extra_label=namespace=`、查询护栏）。生产代码**严禁**导入 `apiserver/` 或 `cli/`，仅经 HTTP 访问 `kp-apiserver`（测试可导入 `apiserver/sts` 验证互通）。
 - `cli/` — `kpctl` 运维/排障 CLI 与能力自适应 STDIO MCP 服务（`ui`、`apiclient`、`cmd`、`mcp`）。
-- `cmd/` — 薄二进制入口（`kp-apiserver`、`kpctl`），通过链接器注入 `pkg/version.{Version,Commit,BuildDate}`。
-- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `tenant-rbac` Impersonation RBAC 及 11 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`ClusterRole` 严禁包含 `secrets`、`rbac.authorization.k8s.io` 或 `leases`。
+- `cmd/` — 薄二进制入口（`kp-apiserver`、`kpctl`、`vmgw`），通过链接器注入 `pkg/version.{Version,Commit,BuildDate}`。
+- `charts/kubeport/` — 伞状 Helm Chart：部署无状态 `kp-apiserver`、可选 `vmgw`（`vmgw.enabled`）、可选 `tenant-rbac` Impersonation RBAC 及 11 个独立可开关（`<subchart>.enabled`）的算子 Subchart；`ClusterRole` 严禁包含 `secrets`、`rbac.authorization.k8s.io` 或 `leases`。
 
 ## 目录结构
 
@@ -45,7 +46,8 @@ cli/
   apiclient/           REST / 流式 / FileServer STS WebDAV 客户端
   cmd/                 Cobra 运维子命令（auth、config、cluster、capabilities、types、storageclass、usage、diagnose、logs、exec、volume session/ls/cp/diagnose、version）
   mcp/                 STDIO MCP 服务（7 个按 /v1/capabilities 自适应过滤的管理/排障工具）
-cmd/                   kp-apiserver 与 kpctl 入口
+vmgw/                  VictoriaMetrics 命名空间隔离只读查询网关（鉴权缓存、端点白名单、extra_label 注入、范围/点数/并发护栏）
+cmd/                   kp-apiserver、kpctl 与 vmgw 入口
 charts/kubeport/       伞状 Helm Chart（kp-apiserver + tenant-rbac + 11 个 OCI Subchart）
 contracts/             embed.go + crds/：make sync-crds 从锁定子 Chart 提取的原生 CRD 快照，供 OpenAPI 3.1 自动生成与白名单契约校验
 test/

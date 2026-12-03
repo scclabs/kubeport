@@ -65,11 +65,14 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 		}
 	}
 
-	checkTree := func(dir string, forbiddenPrefixes []string) {
+	checkTreeOpts := func(dir string, forbiddenPrefixes []string, skipTests bool) {
 		fset := token.NewFileSet()
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 				return err
+			}
+			if skipTests && strings.HasSuffix(path, "_test.go") {
+				return nil
 			}
 			f, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 			if parseErr != nil {
@@ -91,6 +94,8 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 		}
 	}
 
+	checkTree := func(dir string, forbiddenPrefixes []string) { checkTreeOpts(dir, forbiddenPrefixes, false) }
+
 	checkTree("pkg", []string{modulePath + "/apiserver", modulePath + "/cli"})
 	checkTree("contracts", []string{modulePath + "/apiserver", modulePath + "/cli"})
 	checkTree("pkg/domain", []string{
@@ -100,7 +105,9 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 		modulePath + "/apiserver",
 		modulePath + "/cli",
 	})
-	checkTree("apiserver", []string{modulePath + "/cli"})
+	checkTree("apiserver", []string{modulePath + "/cli", modulePath + "/vmgw"})
+	// vmgw tests may import apiserver/sts to prove token interop; production code may not.
+	checkTreeOpts("vmgw", []string{modulePath + "/apiserver", modulePath + "/cli"}, true)
 }
 
 // TestManagementOnlySurface ensures the gateway stays free of legacy primitive

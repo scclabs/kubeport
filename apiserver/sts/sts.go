@@ -190,8 +190,20 @@ func (i *Issuer) Issue(req *TokenRequest) (*TokenResponse, error) {
 	}, nil
 }
 
-// Verify validates a compact JWS EdDSA token signed by this issuer.
+// ErrAudienceMismatch reports a validly signed token minted for another audience.
+var ErrAudienceMismatch = errors.New("sts: unexpected audience")
+
+// Verify validates a compact JWS EdDSA token signed by this issuer without
+// constraining its audience. Data-plane verifiers should prefer
+// VerifyWithAudience to prevent cross-service token replay.
 func (i *Issuer) Verify(token string) (*Claims, error) {
+	return i.VerifyWithAudience(token, "")
+}
+
+// VerifyWithAudience validates a compact JWS EdDSA token signed by this issuer
+// and, when expectedAudience is non-empty, requires claims.Audience to match
+// exactly.
+func (i *Issuer) VerifyWithAudience(token, expectedAudience string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("sts: malformed jwt")
@@ -236,6 +248,9 @@ func (i *Issuer) Verify(token string) (*Claims, error) {
 	}
 	if i.now().UTC().Unix() >= claims.ExpiresAt {
 		return nil, errors.New("sts: token expired")
+	}
+	if wantAud := strings.TrimSpace(expectedAudience); wantAud != "" && claims.Audience != wantAud {
+		return nil, fmt.Errorf("%w %q (want %q)", ErrAudienceMismatch, claims.Audience, wantAud)
 	}
 	return &claims, nil
 }

@@ -156,6 +156,118 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	if got := respSpoof.Header.Values("X-Kubeport-Namespace"); len(got) == 0 || got[0] != "" {
 		t.Fatalf("/v1/auth/verify without namespace must clear header, got %v", got)
 	}
+
+	// 5. require_namespace=true rejects missing namespace.
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?require_namespace=true", testSecret); st != http.StatusBadRequest {
+		t.Fatalf("/v1/auth/verify?require_namespace=true without namespace = %d, want 400", st)
+	}
+
+	// 6. STS audience and scope enforcement prevent cross-service token replay.
+	st, body = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
+		"namespace": "team-a",
+		"audience":  "grafana",
+		"scope":     "metrics:read",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("mint grafana STS token = %d %s", st, body)
+	}
+	var grafanaTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &grafanaTok); err != nil || grafanaTok.AccessToken == "" {
+		t.Fatalf("decode grafana STS token: %v (%s)", err, body)
+	}
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=grafana&scope=metrics:read", grafanaTok.AccessToken); st != http.StatusOK {
+		t.Fatalf("STS matching audience+scope = %d, want 200", st)
+	}
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=fileserver", grafanaTok.AccessToken); st != http.StatusForbidden {
+		t.Fatalf("STS mismatched audience = %d, want 403", st)
+	}
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=grafana&scope=files:rw", grafanaTok.AccessToken); st != http.StatusForbidden {
+		t.Fatalf("STS mismatched scope = %d, want 403", st)
+	}
+
+	// 7. A query value cannot override the gateway-set constraint header.
+	reqSwap, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		srv.URL+"/v1/auth/verify?namespace=team-a&audience=grafana", http.NoBody)
+	reqSwap.Header.Set("Authorization", "Bearer "+grafanaTok.AccessToken)
+	reqSwap.Header.Set("X-Kubeport-Expected-Audience", "fileserver")
+	respSwap, err := http.DefaultClient.Do(reqSwap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respSwap.Body.Close()
+	if respSwap.StatusCode != http.StatusBadRequest {
+		t.Fatalf("conflicting audience header/query = %d, want 400", respSwap.StatusCode)
+	}
+	// 8. ?require_namespace=false cannot switch off the gateway header.
+	reqNS, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		srv.URL+"/v1/auth/verify?require_namespace=false", http.NoBody)
+	reqNS.Header.Set("Authorization", "Bearer "+testSecret)
+	reqNS.Header.Set("X-Kubeport-Require-Namespace", "true")
+	respNS, err := http.DefaultClient.Do(reqNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNS.Body.Close()
+	if respNS.StatusCode != http.StatusBadRequest {
+		t.Fatalf("require_namespace override = %d, want 400", respNS.StatusCode)
+	}
+}
+
+func TestScopedMetricsKeyCannotAccessControlPlane(t *testing.T) {
+	const metricsKey = "kp_sk_metrics_readonly_test_key"
+	k8sSrv := newFakeLocalAPIServer(t)
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{
+			Principal: identity.Principal{
+				User:       "acme-metrics",
+				KeyID:      "team-a",
+				Namespaces: []string{"team-a"},
+				Scopes:     []string{"metrics:read"},
+			},
+			Hash: identity.HashToken(metricsKey),
+		},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv := newTestHTTPServer(t, s)
+
+	// Control-plane endpoints must reject scope-restricted keys with 403.
+	for _, p := range []string{
+		"/v1/namespaces/team-a/overview",
+		"/v1/namespaces/team-a/devboxes",
+		"/v1/capabilities",
+	} {
+		if st, body := getStatus(t, srv, p, metricsKey); st != http.StatusForbidden {
+			t.Fatalf("GET %s with metrics:read key = %d (%s), want 403", p, st, body)
+		}
+	}
+	if st, body := postJSONStatus(t, srv, "/v1/sts/token", metricsKey, map[string]any{"namespace": "team-a"}); st != http.StatusForbidden {
+		t.Fatalf("POST /v1/sts/token with metrics:read key = %d (%s), want 403", st, body)
+	}
+
+	// /v1/whoami remains readable and reports scopes.
+	st, body := getStatus(t, srv, "/v1/whoami", metricsKey)
+	if st != http.StatusOK || !strings.Contains(string(body), `"metrics:read"`) {
+		t.Fatalf("GET /v1/whoami with metrics:read key = %d %s", st, body)
+	}
+
+	// /v1/auth/verify without ?scope= must fail closed for scope-restricted keys.
+	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", metricsKey); st != http.StatusForbidden {
+		t.Fatalf("/v1/auth/verify without scope = %d (%s), want 403", st, body)
+	}
+	// /v1/auth/verify with mismatched scope must return 403.
+	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&scope=files:rw&require_namespace=true", metricsKey); st != http.StatusForbidden {
+		t.Fatalf("/v1/auth/verify mismatched scope = %d (%s), want 403", st, body)
+	}
+	// /v1/auth/verify with wrong namespace must return 403.
+	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-b&scope=metrics:read&require_namespace=true", metricsKey); st != http.StatusForbidden {
+		t.Fatalf("/v1/auth/verify wrong namespace = %d (%s), want 403", st, body)
+	}
+	// /v1/auth/verify with matching scope and namespace succeeds.
+	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&scope=metrics:read&require_namespace=true", metricsKey); st != http.StatusOK {
+		t.Fatalf("/v1/auth/verify matching scope+namespace = %d (%s), want 200", st, body)
+	}
 }
 
 func TestStreamLogsGenericPodResolution(t *testing.T) {

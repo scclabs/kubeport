@@ -37,7 +37,7 @@ const keyPrefix = "kp_sk_"
 func newAuthKeygen(a *ui.Attributes) *cobra.Command {
 	var (
 		user, keyID, expires string
-		namespaces           []string
+		namespaces, scopes   []string
 		qps                  float64
 		burst, maxStreams    int
 	)
@@ -52,6 +52,10 @@ Examples:
   # External company: one namespace, expires with the contract, rate limited
   kpctl auth keygen --user acme-platform --key-id acme --namespaces ext-acme \
     --expires-at 2027-12-31T00:00:00Z --qps 10 --max-streams 10
+
+  # Read-only metrics datasource key (for external Grafana -> vmgw)
+  kpctl auth keygen --user acme-metrics --key-id acme --namespaces ext-acme \
+    --scopes metrics:read --expires-at 2027-12-31T00:00:00Z
 
   # Cluster admin
   kpctl auth keygen --user platform-admin --namespaces '*'
@@ -70,10 +74,15 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 					Hint:    "pass the tenant namespace(s), or '*' for a cluster admin",
 				}
 			}
+			normScopes, err := identity.NormalizeScopes(scopes)
+			if err != nil {
+				return &ui.Error{Code: "BAD_ARGS", Message: "invalid --scopes: " + err.Error()}
+			}
 			entry := identity.Key{Principal: identity.Principal{
 				User:       user,
 				KeyID:      keyID,
 				Namespaces: namespaces,
+				Scopes:     normScopes,
 			}}
 			if qps > 0 || burst > 0 || maxStreams > 0 {
 				entry.RateLimit = &identity.RateLimit{QPS: qps, Burst: burst, MaxStreams: maxStreams}
@@ -107,6 +116,7 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 	f.StringVar(&user, "user", "", "principal user recorded in audit annotations and logs")
 	f.StringVar(&keyID, "key-id", "", "optional key/tenant tag appended as user@key-id")
 	f.StringSliceVar(&namespaces, "namespaces", nil, "allowed namespaces (exact, 'prefix-*', or '*'); required")
+	f.StringSliceVar(&scopes, "scopes", nil, "optional data-plane scope restrictions (e.g. metrics:read); blocks control-plane API access")
 	f.StringVar(&expires, "expires-at", "", "expiry as RFC 3339 time or duration from now (e.g. 8760h)")
 	f.Float64Var(&qps, "qps", 0, "per-key sustained request rate (0 uses the gateway default)")
 	f.IntVar(&burst, "burst", 0, "per-key burst (0 uses the gateway default)")

@@ -110,3 +110,32 @@ func TestReloadFromPKCS8PEM(t *testing.T) {
 		t.Fatalf("replica B failed to verify token signed by replica A: %v", err)
 	}
 }
+
+func TestVerifyWithAudience(t *testing.T) {
+	iss, err := NewIssuer("https://apiserver.example.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := iss.Issue(&TokenRequest{
+		Subject:   "alice@acme",
+		Audience:  "grafana",
+		Namespace: "ext-acme",
+		Scope:     "metrics:read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iss.VerifyWithAudience(tok.AccessToken, "grafana"); err != nil {
+		t.Fatalf("matching audience rejected: %v", err)
+	}
+	if _, err := iss.VerifyWithAudience(tok.AccessToken, "fileserver"); err == nil {
+		t.Fatal("mismatched audience must be rejected to prevent cross-service replay")
+	}
+	noAudTok, err := iss.Issue(&TokenRequest{Subject: "alice@acme", Namespace: "ext-acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iss.VerifyWithAudience(noAudTok.AccessToken, "metrics"); err == nil {
+		t.Fatal("empty audience token must be rejected when expectedAudience is specified")
+	}
+}

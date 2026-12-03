@@ -20,6 +20,10 @@
 kpctl auth keygen --user acme-platform --key-id acme --namespaces ext-acme \
   --expires-at 2027-12-31T00:00:00Z --qps 10 --burst 20 --max-streams 10
 
+# 外部公司只读监控 Key（供自建 Grafana 接入 vmgw，严禁访问控制面 API）
+kpctl auth keygen --user acme-metrics --key-id acme --namespaces ext-acme \
+  --scopes metrics:read --expires-at 2027-12-31T00:00:00Z
+
 # 集群管理员
 kpctl auth keygen --user platform-admin --namespaces '*'
 ```
@@ -104,3 +108,24 @@ spec:
 
 - 每个 Key 都必须写 `namespaces`，超管写 `["*"]`。`keys.yaml` 严格解析，拼错字段会让整个文件加载失败（热加载时保留旧 Key）。
 - 委派 JWT 必须带非空 `namespaces` claim，否则 `401`。JWT 默认不能签出 `namespaces: ["*"]`，需显式开启 `api.trustedJwtAllowAdmin`。
+
+## 7. 监控指标接入（`vmgw`）
+
+`vmgw` 是独立的无状态数据面网关，按命名空间隔离只读查询 VictoriaMetrics。监控流量不经过 `kp-apiserver`，网关只回调它做鉴权。开启方式：Chart 设置 `vmgw.enabled=true` 与 `vmgw.upstreamURL`。
+
+| 调用方 | 凭据 | 校验方式 |
+| --- | --- | --- |
+| 用户自建 Grafana | 专用只读 Key：`kpctl auth keygen --namespaces ext-acme --scopes metrics:read` | `vmgw` 调 `/v1/auth/verify?namespace=&scope=metrics:read&require_namespace=true`，通过缓存 30s，拒绝缓存 5s |
+| 控制台 / 脚本 | `POST /v1/sts/token`，`audience: metrics`、`scope: metrics:read` | `vmgw` 用 `/.well-known/jwks.json` 本地验签，校验 `aud`、`scope`、`namespace` |
+
+Grafana 新建 Prometheus 数据源：URL 填 `https://<metrics-host>/ns/ext-acme/prometheus`，HTTP Header 填 `Authorization: Bearer <metrics key>`。
+
+- 带 `scopes` 的 Key 调用控制面 API 一律 `403`，只能用于 `/v1/auth/verify`、`/v1/whoami`、`/v1/version`。泄露后不能创建负载或 `:exec`。
+- `vmgw` 删除客户端带的所有 `extra_*` 参数，再强制追加 `extra_label=namespace=<已验证命名空间>`。
+- 只开放 `query`、`query_range`、`series`、`labels`、`label/<name>/values`、`query_exemplars`、`status/buildinfo`。`/api/v1/metadata` 不受 `extra_label` 约束，因此不开放；`admin`、`export`、`import`、`write`、`federate`、`graphite` 也不开放。
+- 查询护栏：`query_range` 最大跨度 `vmgw.maxRange`（默认 14 天，缺省 `end` 按当前时间计算）、最大点数 `vmgw.maxPoints`，以及单命名空间并发上限 `vmgw.maxConcurrentPerNamespace`。
+- 隔离依赖指标上的 `namespace` 标签，采集侧必须满足：
+  - 抓取用户 Pod 时设置 `honor_labels: false`，并用 relabel 把 `namespace` 强制设为 `__meta_kubernetes_namespace`；
+  - `dcgm-exporter` 先删除自身的 `namespace` 标签，再把 `exported_namespace` 改名为 `namespace`。
+- 托管 Grafana 需要按 Workspace 拆分 Org，每个 Org 配一个只读数据源。Grafana 的 JWT 登录不会把用户 token 转发给数据源。
+- `kp-apiserver` 是否开放到公网，与 `vmgw` 无关。`vmgw` 通过集群内 Service 回调 `kp-apiserver`。

@@ -147,5 +147,14 @@ Grafana 新建 Prometheus 数据源：URL 填 `https://<metrics-host>/ns/acme/pr
 - 隔离依赖指标上的 `namespace` 标签，采集侧必须满足：
   - 抓取用户 Pod 时设置 `honor_labels: false`，并用 relabel 把 `namespace` 强制设为 `__meta_kubernetes_namespace`；
   - `dcgm-exporter` 先删除自身的 `namespace` 标签，再把 `exported_namespace` 改名为 `namespace`。
-- 托管 Grafana 需要按 Workspace 拆分 Org，每个 Org 配一个只读数据源。Grafana 的 JWT 登录不会把用户 token 转发给数据源。
+- `Workspace` 的 `status.observability` 直接给出该命名空间的地址：`metricsURL`（等同上面的 `<metrics-host>/ns/<ns>/prometheus`）与 `grafanaURL`。由 workspace 算子的平台配置 `observability.metricsGatewayURL` / `observability.grafanaURL` 下发，每次调谐重算；只放 URL，不放凭据。
+
+### 托管 Grafana 的多租户方案
+
+托管 Grafana 需要按 Workspace 拆分 Org，每个 Org 配一个只读数据源，数据源 Header 里的 Key 只签该 Workspace 的命名空间。
+
+- **登录**：Grafana 侧用 OIDC/JWT 登录，`org_mapping` 把用户映射到其 Workspace 对应 Org。Grafana 不会把用户 token 转发给数据源，所以数据源必须持有独立的 `metrics:read` Key。
+- **Org 与数据源**：每个 Workspace 一个 Org、一个 Prometheus 数据源，URL 取 `status.observability.metricsURL`。新增 Workspace 时由 provisioning 自动创建，不要手工复制。
+- **Grafana 自身的租户边界**：Grafana Org 只是 UI 隔离，真正的数据隔离在 `vmgw`。即使 Org 配置出错，越权查询也会被 `extra_label` 限制在该 Workspace 命名空间内。
+- **Dashboard 分发**：公共 Dashboard 放在共享 folder，按 Org 只读发布；用户自建 Dashboard 留在本 Org。
 - `kp-apiserver` 是否开放到公网，与 `vmgw` 无关。`vmgw` 通过集群内 Service 回调 `kp-apiserver`。

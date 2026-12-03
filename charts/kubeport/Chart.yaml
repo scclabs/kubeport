@@ -20,8 +20,8 @@ description: |
   Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
   modelhub、metering、trainjob、infersvc、datadock）。
 type: application
-version: 0.5.1
-appVersion: "0.5.1"
+version: 0.5.3
+appVersion: "0.5.3"
 keywords:
   - kubernetes
   - apiserver
@@ -70,7 +70,7 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: metering.enabled
   - name: trainjob
-    version: "0.3.2"
+    version: "0.3.3"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: trainjob.enabled
   - name: infersvc

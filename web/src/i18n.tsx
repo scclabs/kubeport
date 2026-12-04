@@ -836,8 +836,8 @@ const MESSAGES = {
   "settings.capRow6": { zh: "无头 REST API 与 kpctl CLI / MCP 接入，业务逻辑保持在各 Operator 子项目", en: "Headless REST API with kpctl CLI / MCP; business logic stays in the Operator subprojects" },
   "settings.signInCard": { zh: "当前身份与认证", en: "Identity & Authentication" },
   "settings.signInHelp": {
-    zh: "kubeport 只接受 API Key 或企业 OIDC 单点登录，不存在用户名密码账号体系。",
-    en: "kubeport accepts only an API key or enterprise OIDC SSO; there are no username/password accounts.",
+    zh: "支持用户名 + 密码（由集群管理员在「用户管理」中开通）、API Key 与企业 OIDC 单点登录；密码会话默认 12 小时有效，改密或删除用户后立即失效。",
+    en: "Sign in with a username and password (provisioned by a cluster admin under Users), an API key, or enterprise OIDC SSO. Password sessions last 12 hours by default and end immediately when the password is reset or the user is deleted.",
   },
   "settings.apiKeyCard": { zh: "API 访问密钥 (Bearer Token)", en: "API Access Key (Bearer Token)" },
   "settings.apiKeyLabel": { zh: "API Key 令牌", en: "API key" },

@@ -46,6 +46,7 @@ func main() {
 		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
 		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
 		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		usersConfigMap     = flag.String("users-configmap", envOr("KP_APISERVER_USERS_CONFIGMAP", ""), "namespace/name ConfigMap backing the cluster-admin user registry (empty disables /v1/admin/users)")
 		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
 		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
 		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
@@ -123,6 +124,7 @@ func main() {
 		DisableConsole:     !*enableConsole,
 		KeysFile:           *keysFile,
 		KeysReloadInterval: *keysReload,
+		UsersConfigMap:     *usersConfigMap,
 		RateLimit: apiserver.RateLimitDefaults{
 			QPS:        *callerQPS,
 			Burst:      *callerBurst,

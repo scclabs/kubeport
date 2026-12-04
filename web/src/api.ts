@@ -297,6 +297,31 @@ export interface Whoami {
   workspaces?: string[];
   isClusterAdmin?: boolean;
   namespaces?: string[];
+  role?: PlatformRole;
+  canManageUsers?: boolean;
+  usersManagedHere?: boolean;
+}
+
+/** PlatformRole is the gateway's three-tier caller role. */
+export type PlatformRole = "cluster-admin" | "workspace-admin" | "workspace-member";
+
+/** ManagedUser is one entry in the API-managed user registry. */
+export interface ManagedUser {
+  user: string;
+  keyID?: string;
+  role: PlatformRole;
+  namespaces: string[];
+  scopes?: string[];
+  expiresAt?: string;
+  createdAt?: string;
+}
+
+export interface ManagedUserInput {
+  user?: string;
+  keyID?: string;
+  role?: PlatformRole;
+  namespaces?: string[];
+  expiresAt?: string | null;
 }
 
 /** Cluster is the single cluster this gateway serves. */
@@ -950,7 +975,52 @@ function normalizeWhoami(raw: Whoami): Whoami {
     groups: raw.groups ?? [],
     workspaces,
     namespaces: workspaces,
+    role: raw.role ?? (admin ? "cluster-admin" : "workspace-member"),
+    canManageUsers: raw.canManageUsers === true,
+    usersManagedHere: raw.usersManagedHere === true,
   };
+}
+
+// ---------------------------------------------------------------------------
+// User registry (cluster admins only)
+// ---------------------------------------------------------------------------
+
+export async function listUsers(): Promise<ManagedUser[]> {
+  const raw = await request<{ users?: ManagedUser[] }>("/v1/admin/users");
+  return raw.users ?? [];
+}
+
+export function createUser(
+  input: Required<Pick<ManagedUserInput, "user" | "role" | "namespaces">> & ManagedUserInput,
+): Promise<{ user: ManagedUser; apiKey: string }> {
+  return requestJSON<{ user: ManagedUser; apiKey: string }>("/v1/admin/users", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updateUser(
+  user: string,
+  input: ManagedUserInput,
+): Promise<{ user: ManagedUser }> {
+  return requestJSON<{ user: ManagedUser }>(`/v1/admin/users/${encodeURIComponent(user)}`, {
+    method: "PATCH",
+    body: input,
+  });
+}
+
+export function deleteUser(user: string): Promise<{ deleted: boolean; user: string }> {
+  return requestJSON<{ deleted: boolean; user: string }>(
+    `/v1/admin/users/${encodeURIComponent(user)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function rotateUser(user: string): Promise<{ user: ManagedUser; apiKey: string }> {
+  return requestJSON<{ user: ManagedUser; apiKey: string }>(
+    `/v1/admin/users/${encodeURIComponent(user)}/rotate`,
+    { method: "POST" },
+  );
 }
 
 /**

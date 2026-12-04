@@ -139,6 +139,23 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	return s.keys.Authenticate(token)
 }
 
+// SetManagedKeys replaces the API-managed key overlay (the users registry).
+// Bootstrap keys from the mounted key file are unaffected.
+func (s *Store) SetManagedKeys(keys []identity.Key) error {
+	if s == nil || s.keys == nil {
+		return nil
+	}
+	return s.keys.SetManagedKeys(keys)
+}
+
+// ManagedKeys returns the API-managed key overlay.
+func (s *Store) ManagedKeys() []identity.Key {
+	if s == nil || s.keys == nil {
+		return nil
+	}
+	return s.keys.ManagedKeys()
+}
+
 // WatchKeys polls the key file every interval (default 5s) until ctx ends and
 // hot-swaps the key set when it changes, so issuing, rotating, expiring, or
 // revoking an API key only requires editing the mounted Secret. Failed reloads

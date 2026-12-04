@@ -15,8 +15,6 @@
 package cmd
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"strings"
 	"time"
 
@@ -26,10 +24,6 @@ import (
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
-
-// keyPrefix marks kubeport static API keys so the gateway never mistakes
-// them for JWTs.
-const keyPrefix = "kp_sk_"
 
 // newAuthKeygen generates a fresh API key offline and prints the keys.yaml
 // entry (hash only) an admin appends to the kp-apiserver keys Secret. The
@@ -94,11 +88,10 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 				}
 				entry.ExpiresAt = &at
 			}
-			buf := make([]byte, 24)
-			if _, err := rand.Read(buf); err != nil {
+			secret, err := identity.NewKeySecret()
+			if err != nil {
 				return err
 			}
-			secret := keyPrefix + hex.EncodeToString(buf)
 			entry.Hash = identity.HashToken(secret)
 
 			snippet, err := yaml.Marshal([]identity.Key{entry})

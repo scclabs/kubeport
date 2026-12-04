@@ -58,6 +58,9 @@ type Routes struct {
 	AuthConfig   http.HandlerFunc
 	AuthVerify   http.HandlerFunc
 
+	// Users is the cluster-admin API-key registry (/v1/admin/users).
+	Users http.HandlerFunc
+
 	// Single-cluster and namespace overview views.
 	Overview          http.HandlerFunc
 	NamespaceOverview http.HandlerFunc
@@ -188,6 +191,13 @@ func (s *Server) router() http.Handler {
 		if rt.AuthVerify != nil {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
+		}
+		if rt.Users != nil {
+			r.Get("/admin/users", rt.Users)
+			r.Post("/admin/users", rt.Users)
+			r.Patch("/admin/users/{user}", rt.Users)
+			r.Delete("/admin/users/{user}", rt.Users)
+			r.Post("/admin/users/{user}/rotate", rt.Users)
 		}
 		if rt.K8sProxy != nil {
 			// Whitelisted native Kubernetes passthrough (zero field translation).

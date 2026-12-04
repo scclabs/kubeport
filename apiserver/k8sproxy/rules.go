@@ -251,8 +251,8 @@ func checkMethod(info *PathInfo, rule *Rule, method string, p *identity.Principa
 	if !rule.Writes {
 		return api.Forbidden(info.Resource+" is read-only through the Kubernetes passthrough", "")
 	}
-	if rule.AdminWriteOnly && !p.IsClusterAdmin() {
-		return api.Forbidden("caller "+p.QualifiedUser()+" cannot modify "+info.Resource, "cluster-admin scope is required")
+	if rule.AdminWriteOnly && !p.IsWorkspaceAdmin(info.Namespace) {
+		return api.Forbidden("caller "+p.QualifiedUser()+" cannot modify "+info.Resource, "workspace-admin scope is required")
 	}
 	if info.Subresource != "" {
 		return api.Forbidden("writes to subresources are not exposed", "write the resource's spec instead")

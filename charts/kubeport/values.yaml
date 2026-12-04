@@ -121,6 +121,13 @@ api:
   keysSecret: ""
   keysSecretKey: keys.yaml
   keysReloadInterval: 5s
+  # 控制台「用户管理」：集群管理员创建的 API Key 存放在本命名空间的 ConfigMap
+  # （仅 SHA-256 哈希，绝不保存明文），kp-apiserver 通过 /v1/admin/users 读写。
+  # 引导用的 keysSecret 不受影响，即使注册表写入失败也不会锁死管理员。
+  users:
+    enabled: true
+    # 留空自动命名为 <release>-kp-users。
+    configMap: ""
   # 按调用方（Principal）内存令牌桶限流与并发 watch/logs/exec 流上限；0 表示不限。
   # keys.yaml 中单个 Key 的 rateLimit 优先于此默认值（推荐给外部公司 Key 单独设置）。
   rateLimit:

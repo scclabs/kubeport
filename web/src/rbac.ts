@@ -1,13 +1,17 @@
 /**
  * Role-based access capabilities for the KubePort console.
  *
- * Mirrors the gateway's two-tier authorization model (`pkg/identity/identity.go`):
- *   - `platform_admin`: cluster-wide authority; manages all Workspaces, cluster
- *     infrastructure CRDs, and can switch across any Workspace.
- *   - `user`: workspace-scoped user; manages regular workloads and namespaced
- *     resources (DevBoxes, TrainJobs, InferServices, Sandboxes, Storage,
- *     Models/Datasets, Images, SSH Keys/Routes, Metering) and switches across
- *     permitted Workspaces.
+ * Mirrors the gateway's three-tier authorization model (`pkg/identity/identity.go`):
+ *   - `platform_admin` (cluster-admin): cluster-wide authority; manages all
+ *     Workspaces, cluster infrastructure CRDs, users, and can switch across any
+ *     Workspace.
+ *   - `workspace_admin` (workspace-admin): within its permitted Workspaces it
+ *     may also manage the admin-writable namespaced kinds (FileServers,
+ *     SSHGateways, TokenRateLimitPolicies) that members cannot touch.
+ *   - `user` (workspace-member): workspace-scoped user; manages regular workloads
+ *     and namespaced resources (DevBoxes, TrainJobs, InferServices, Sandboxes,
+ *     Storage, Models/Datasets, Images, Metering) and switches across permitted
+ *     Workspaces.
  *
  * All enforcement still lives server-side in `kp-apiserver` and Kubernetes RBAC; this
  * module shapes navigation, scope switchers, and mutation controls so each
@@ -17,15 +21,16 @@
 import type { Whoami } from "./api";
 import type { ResourceDef } from "./resources/definitions";
 
-export type UserRole = "platform_admin" | "user";
+export type UserRole = "platform_admin" | "workspace_admin" | "user";
 
 export interface RoleCapabilities {
   role: UserRole;
   isPlatformAdmin: boolean;
+  isWorkspaceAdmin: boolean;
   isRegularUser: boolean;
   /** Platform Admin: create, edit policy, suspend/resume, and delete Workspaces. */
   canManageWorkspaces: boolean;
-  /** Platform Admin: manage user accounts, roles, and workspace assignments. */
+  /** Cluster admin: manage API keys, roles, and workspace grants in the registry. */
   canManageUsers: boolean;
   /** Platform Admin: register, configure, enable/disable, and delete managed clusters. */
   canManageClusters: boolean;
@@ -43,13 +48,10 @@ export interface RoleCapabilities {
   canViewAllScopes: boolean;
 }
 
-/** Platform-admin-only cluster infrastructure kinds hidden from regular user sidebars. */
+/** Cluster-scoped infrastructure kinds hidden from every non-cluster-admin sidebar. */
 const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageprewarms",
-  "fileservers",
-  "sshgateways",
   "sshgatewayclasses",
-  "tokenratelimitpolicies",
   "workspaces",
   "resourcepools",
   "instancetypes",
@@ -59,19 +61,31 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "clusterdatasetpools",
 ]);
 
+/** Admin-writable namespaced kinds: visible to workspace admins, not members. */
+const WORKSPACE_ADMIN_NAV = new Set(["fileservers", "sshgateways", "tokenratelimitpolicies"]);
+
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
 const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools", "instancetypes"]);
 
 export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
   const isPlatformAdmin = whoami?.platformAdmin === true;
-  const role: UserRole = isPlatformAdmin ? "platform_admin" : "user";
+  const role: UserRole =
+    whoami?.role === "cluster-admin" || isPlatformAdmin
+      ? "platform_admin"
+      : whoami?.role === "workspace-admin"
+        ? "workspace_admin"
+        : "user";
+  const isWorkspaceAdmin = role === "workspace_admin";
 
   return {
     role,
     isPlatformAdmin,
+    isWorkspaceAdmin,
     isRegularUser: role === "user",
     canManageWorkspaces: isPlatformAdmin,
-    canManageUsers: isPlatformAdmin,
+    // The gateway decides whether the registry is usable here; a platform admin
+    // with the registry disabled still gets `false`.
+    canManageUsers: whoami?.canManageUsers ?? isPlatformAdmin,
     canManageClusters: isPlatformAdmin,
     canManagePricing: isPlatformAdmin,
     canFundWallets: isPlatformAdmin,
@@ -93,7 +107,12 @@ export function canMutateResource(
     return false;
   }
   if (def.adminOnly) {
-    return caps.canManageClusterInfra;
+    if (!def.namespaced) {
+      return caps.canManageClusterInfra;
+    }
+    // Admin-writable namespaced kinds (FileServer, SSHGateway, rate limits):
+    // a workspace admin owns them inside its workspaces, never cluster-wide.
+    return caps.isPlatformAdmin || (caps.isWorkspaceAdmin && Boolean(workspace));
   }
   if (!def.namespaced) {
     return caps.canManageClusterInfra;
@@ -123,7 +142,13 @@ export function isResourceTabVisible(resourceId: string, caps: RoleCapabilities)
   if (caps.isPlatformAdmin) {
     return true;
   }
-  return !PLATFORM_ADMIN_ONLY_NAV.has(resourceId);
+  if (PLATFORM_ADMIN_ONLY_NAV.has(resourceId)) {
+    return false;
+  }
+  if (WORKSPACE_ADMIN_NAV.has(resourceId)) {
+    return caps.isWorkspaceAdmin;
+  }
+  return true;
 }
 
 /** Default cluster tab when entering a cluster surface without an explicit tab. */

@@ -159,6 +159,7 @@ func TestParseAggregatedPathAndUpstreamPath(t *testing.T) {
 func TestValidateScopesAndVerbs(t *testing.T) {
 	admin := &identity.Principal{User: "platform", Namespaces: []string{"*"}}
 	scoped := &identity.Principal{User: "team-a", Namespaces: []string{"team-a"}}
+	wsAdmin := &identity.Principal{User: "team-a-admin", Role: identity.RoleWorkspaceAdmin, Namespaces: []string{"team-a"}}
 
 	devbox := PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespace: "team-a", Name: "box"}
 	collection := devbox
@@ -198,17 +199,30 @@ func TestValidateScopesAndVerbs(t *testing.T) {
 		t.Fatalf("admin item read without namespace = %v, want 400", e)
 	}
 
-	// AdminWriteOnly namespaced resource (sshgateways): scoped tenant can read in
-	// its namespace, only cluster admin can write.
+	// AdminWriteOnly namespaced resource (sshgateways): any tenant member can
+	// read in its namespace, only a workspace admin there may write.
 	gw := PathInfo{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Namespace: "team-a", Name: "gw1"}
 	if e := Validate(&gw, http.MethodGet, scoped); e != nil {
 		t.Fatalf("scoped read sshgateway: %v", e)
 	}
 	if e := Validate(&gw, http.MethodPatch, scoped); e == nil || e.Status != http.StatusForbidden {
-		t.Fatalf("scoped write sshgateway = %v, want 403", e)
+		t.Fatalf("member write sshgateway = %v, want 403", e)
 	}
 	if e := Validate(&gw, http.MethodPatch, admin); e != nil {
 		t.Fatalf("admin write sshgateway: %v", e)
+	}
+	if e := Validate(&gw, http.MethodPatch, wsAdmin); e != nil {
+		t.Fatalf("workspace admin write sshgateway in its namespace: %v", e)
+	}
+	otherGW := gw
+	otherGW.Namespace = "team-b"
+	if e := Validate(&otherGW, http.MethodPatch, wsAdmin); e == nil || e.Status != http.StatusForbidden {
+		t.Fatalf("workspace admin write sshgateway in another namespace = %v, want 403", e)
+	}
+	// Cluster-scoped admin-only kinds stay cluster-admin only.
+	pool := PathInfo{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Name: "gpu"}
+	if e := Validate(&pool, http.MethodPatch, wsAdmin); e == nil || e.Status != http.StatusForbidden {
+		t.Fatalf("workspace admin write resourcepool = %v, want 403", e)
 	}
 
 	// Namespaced PVC writes are allowed within the caller's namespace.

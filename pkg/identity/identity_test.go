@@ -173,3 +173,83 @@ func TestScopesRestriction(t *testing.T) {
 		t.Fatalf("NormalizeScopes = %v, %v", got, err)
 	}
 }
+
+func TestRoleDerivationAndScope(t *testing.T) {
+	// Keys written before roles existed keep working: the wildcard implies a
+	// cluster admin, a named grant implies a member.
+	admin := &Principal{User: "root", Namespaces: []string{"*"}}
+	if got := admin.EffectiveRole(); got != RoleClusterAdmin {
+		t.Fatalf("wildcard role = %q, want %q", got, RoleClusterAdmin)
+	}
+	member := &Principal{User: "bob", Namespaces: []string{"team-a"}}
+	if got := member.EffectiveRole(); got != RoleWorkspaceMember {
+		t.Fatalf("named role = %q, want %q", got, RoleWorkspaceMember)
+	}
+	if member.IsWorkspaceAdmin("team-a") {
+		t.Fatal("member must not administer its namespace")
+	}
+	wsAdmin := &Principal{User: "alice", Role: RoleWorkspaceAdmin, Namespaces: []string{"team-a"}}
+	if !wsAdmin.IsWorkspaceAdmin("team-a") {
+		t.Fatal("workspace admin should administer team-a")
+	}
+	if wsAdmin.IsWorkspaceAdmin("team-b") {
+		t.Fatal("workspace admin must not administer team-b")
+	}
+	if !admin.IsWorkspaceAdmin("anything") {
+		t.Fatal("cluster admin should administer every namespace")
+	}
+	if !admin.CanManageUsers() || wsAdmin.CanManageUsers() {
+		t.Fatal("only a cluster admin may manage users")
+	}
+}
+
+func TestNormalizePrincipalRejectsInconsistentRoles(t *testing.T) {
+	cases := []Principal{
+		{User: "x", Role: RoleClusterAdmin, Namespaces: []string{"team-a"}},
+		{User: "x", Role: RoleWorkspaceAdmin, Namespaces: []string{"*"}},
+		{User: "x", Role: RoleWorkspaceMember, Namespaces: []string{"*"}},
+		{User: "x", Role: "owner", Namespaces: []string{"team-a"}},
+		{User: "", Namespaces: []string{"team-a"}},
+		{User: "x", Namespaces: nil},
+	}
+	for i := range cases {
+		if err := NormalizePrincipal(&cases[i]); err == nil {
+			t.Fatalf("case %d (%+v): want error", i, cases[i])
+		}
+	}
+	ok := Principal{User: " alice ", Role: RoleWorkspaceAdmin, Namespaces: []string{" team-a "}}
+	if err := NormalizePrincipal(&ok); err != nil {
+		t.Fatalf("valid principal: %v", err)
+	}
+	if ok.User != "alice" || ok.Namespaces[0] != "team-a" {
+		t.Fatalf("principal not normalized: %+v", ok)
+	}
+}
+
+func TestManagedKeysOverlay(t *testing.T) {
+	s := store(t, Key{Principal: Principal{User: "root", Namespaces: []string{"*"}}})
+	secret, err := NewKeySecret()
+	if err != nil {
+		t.Fatalf("NewKeySecret: %v", err)
+	}
+	if err := s.SetManagedKeys([]Key{{
+		Principal: Principal{User: "alice", Role: RoleWorkspaceMember, Namespaces: []string{"team-a"}},
+		Hash:      HashToken(secret),
+	}}); err != nil {
+		t.Fatalf("SetManagedKeys: %v", err)
+	}
+	p, err := s.Authenticate(secret)
+	if err != nil {
+		t.Fatalf("authenticate managed key: %v", err)
+	}
+	if p.User != "alice" || p.EffectiveRole() != RoleWorkspaceMember {
+		t.Fatalf("managed principal = %+v", p)
+	}
+	// The bootstrap key remains valid regardless of the overlay.
+	if _, err := s.Authenticate("secret-root"); err != nil {
+		t.Fatalf("bootstrap key stopped working: %v", err)
+	}
+	if len(s.ManagedKeys()) != 1 || s.Len() != 2 {
+		t.Fatalf("managed=%d total=%d", len(s.ManagedKeys()), s.Len())
+	}
+}

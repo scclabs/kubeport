@@ -56,7 +56,12 @@ import { CommandPalette } from "./CommandPalette";
 import { ToastHost, notify } from "./toast";
 import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
 import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
-import { defaultClusterTab, getRoleCapabilities, isResourceTabVisible } from "./rbac";
+import {
+  defaultClusterTab,
+  getRoleCapabilities,
+  isResourceTabVisible,
+  type UserRole,
+} from "./rbac";
 import { Notice } from "./ui";
 import { MobileNavProvider } from "./components/console/page";
 import { Avatar, AvatarFallback } from "./components/ui/avatar";
@@ -115,6 +120,10 @@ import {
 
 const MeteringView = lazy(() =>
   import("./views/Metering").then((m) => ({ default: m.MeteringView })),
+);
+
+const UsersView = lazy(() =>
+  import("./views/Users").then((m) => ({ default: m.UsersView })),
 );
 
 export type { Fleet, ViewProps } from "./viewprops";
@@ -669,6 +678,8 @@ export function App({ route }: { route: Route }) {
         return <MeteringView {...props} />;
       case "settings":
         return <SettingsView {...props} />;
+      case "users":
+        return <UsersView {...props} />;
       default:
         return <OverviewView {...props} />;
     }
@@ -1154,6 +1165,15 @@ function Sidebar({
               active={route.view === "metering" || activeTab === "resourceusages"}
               collapsed={collapsed}
             />
+            {caps.canManageUsers ? (
+              <SidebarLink
+                id="users"
+                label={t("nav.users")}
+                hrefUrl={href({ view: "users" })}
+                active={route.view === "users"}
+                collapsed={collapsed}
+              />
+            ) : null}
             <SidebarLink
               id="settings"
               label={t("nav.globalConfig")}
@@ -1239,7 +1259,7 @@ function AccountSwitcherMenu({
   principal: string;
   avatarChar: string;
   roleLabel?: string;
-  role: "platform_admin" | "user";
+  role: UserRole;
   isRegularUser: boolean;
   verLabel?: string;
   collapsed: boolean;

@@ -203,6 +203,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.rbac.writeAPIGroups` / `writeResources` / `readOnlyAPIGroups` | 见 `values.yaml` | `ClusterRole` 权限白名单（严禁 `secrets`/RBAC/`leases`） |
 | `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名 |
 | `api.keysReloadInterval` | `5s` | Key 热加载轮询间隔 |
+| `api.users.enabled` / `api.users.configMap` | `true` / `""` | 控制台「用户管理」注册表 ConfigMap（仅存 SHA-256）；空名自动为 `<release>-kp-users` |
 | `api.rateLimit.qps` / `burst` / `maxStreams` | `0` / `0` / `0` | 按调用方默认限流（`0` 不限），Key 级 `rateLimit` 优先 |
 | `api.trustedJwksUrl` / `api.trustedJwtIssuer` | `""` / `""` | 委派 JWT 的 JWKS URL 与 `iss` |
 | `api.trustedJwtAllowAdmin` | `false` | 是否允许 JWT 获得超管 |
@@ -236,8 +237,13 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 | 角色 | `keys.yaml` | 边界 |
 | --- | --- | --- |
-| 内部平台 / 集群管理员 | `namespaces: ["*"]` | 管理 `Workspace`、`ResourcePool`、`InstanceType`、`FileServer`、`TokenRateLimitPolicy` 与跨命名空间列表/Watch |
-| 外部单空间客户 | `namespaces: ["acme"]` + `rateLimit` + `expiresAt` | 严格锁定单命名空间；跨命名空间与集群级治理读写一律 `403` |
+| 集群管理员 `cluster-admin` | `namespaces: ["*"]` | 管理 `Workspace`、`ResourcePool`、`InstanceType`、`FileServer`、`TokenRateLimitPolicy`、跨命名空间列表/Watch，以及 `/v1/admin/users` 用户注册表 |
+| 空间管理员 `workspace-admin` | `namespaces: ["acme"]`（可多空间或 `acme-*` 前缀） | 所属空间内全部读写，含本空间治理对象（`fileservers`、`tokenratelimitpolicies`、`sshgateways`）；无集群级资源与用户管理 |
+| 空间成员 `workspace-member` | `namespaces: ["acme"]` + 可选 `rateLimit`/`expiresAt` | 所属空间内普通工作负载、存储与排障；本空间治理对象只读 |
+
+省略 `role` 时按 `namespaces` 推导（`["*"]` → `cluster-admin`，其余 → `workspace-member`），旧 `keys.yaml` 无需改动。
+
+**控制台用户管理**：集群管理员在控制台「管理 → 用户管理」创建用户、下发一次性 API Key、轮换或删除；数据保存在 `<release>-kp-users` ConfigMap 的 `keys.yaml` 键中（只存 SHA-256，绝无明文）。`kp-apiserver` 每 10s 轮询该 ConfigMap，`kubectl edit` 同样生效；引导用的 `--keys-file` 始终叠加生效，注册表损坏或不可写也不会锁死管理员。对应 API 为 `GET/POST /v1/admin/users`、`PATCH/DELETE /v1/admin/users/{user}`、`POST /v1/admin/users/{user}/rotate`，仅 `cluster-admin` 可调用。
 
 **外部客户（`acme`）可访问**：
 

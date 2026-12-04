@@ -45,6 +45,7 @@ func (s *Server) Routes() server.Routes {
 		Whoami:       s.whoami,
 		AuthConfig:   s.authConfig,
 		AuthVerify:   s.authVerify,
+		Users:        s.users,
 
 		Overview:          s.overview,
 		NamespaceOverview: s.namespaceOverview,

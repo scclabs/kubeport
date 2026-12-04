@@ -111,11 +111,16 @@ const MESSAGES = {
   "shell.backOverview": { zh: "返回概览", en: "Back to Overview" },
 
   // Roles
-  "role.platform_admin": { zh: "超级管理员", en: "Super Admin" },
-  "role.user": { zh: "普通用户", en: "Member" },
+  "role.platform_admin": { zh: "集群管理员", en: "Cluster Admin" },
+  "role.workspace_admin": { zh: "空间管理员", en: "Workspace Admin" },
+  "role.user": { zh: "空间成员", en: "Workspace Member" },
   "role.platform_admin.desc": {
     zh: "拥有平台全局权限，可管理所有工作空间、用户、规格定价及集群基础设施",
     en: "Platform-wide authority across workspaces, users, spec pricing, and cluster infrastructure",
+  },
+  "role.workspace_admin.desc": {
+    zh: "在所属工作空间内拥有全部权限，含网络接入、文件服务与限流策略",
+    en: "Full authority inside assigned workspaces, including gateways, file services, and rate limits",
   },
   "role.user.desc": {
     zh: "普通平台账号，加入工作空间后可按空间角色管理计算、存储、模型与镜像负载",

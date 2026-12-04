@@ -31,6 +31,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/apiserver"
+	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/version"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
@@ -46,6 +47,7 @@ func main() {
 		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
 		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
 		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		sessionTTL         = flag.Duration("session-ttl", envDurationOr("KP_APISERVER_SESSION_TTL", sts.DefaultSessionTTL), "console password-login token lifetime (max 24h)")
 		usersConfigMap     = flag.String("users-configmap", envOr("KP_APISERVER_USERS_CONFIGMAP", ""), "namespace/name ConfigMap backing the cluster-admin user registry (empty disables /v1/admin/users)")
 		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
 		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
@@ -125,6 +127,7 @@ func main() {
 		KeysFile:           *keysFile,
 		KeysReloadInterval: *keysReload,
 		UsersConfigMap:     *usersConfigMap,
+		SessionTTL:         *sessionTTL,
 		RateLimit: apiserver.RateLimitDefaults{
 			QPS:        *callerQPS,
 			Burst:      *callerBurst,

@@ -56,7 +56,9 @@ type Routes struct {
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthConfig   http.HandlerFunc
-	AuthVerify   http.HandlerFunc
+	// Login mints a console session token from username + password.
+	Login      http.HandlerFunc
+	AuthVerify http.HandlerFunc
 
 	// Users is the cluster-admin API-key registry (/v1/admin/users).
 	Users http.HandlerFunc
@@ -181,6 +183,9 @@ func (s *Server) router() http.Handler {
 		r.Get("/whoami", rt.Whoami)
 		if rt.AuthConfig != nil {
 			r.Get("/auth/config", rt.AuthConfig)
+		}
+		if rt.Login != nil {
+			r.Post("/auth/login", rt.Login)
 		}
 		if rt.JWKS != nil {
 			r.Get("/.well-known/jwks.json", rt.JWKS)

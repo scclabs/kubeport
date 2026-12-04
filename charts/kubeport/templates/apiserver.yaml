@@ -183,6 +183,7 @@ spec:
             {{- end }}
             {{- if $usersEnabled }}
             - --users-configmap={{ .Release.Namespace }}/{{ $usersName }}
+            - --session-ttl={{ .Values.api.sessionTtl | default "12h" }}
             {{- end }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}

@@ -104,10 +104,12 @@ interface UserForm {
   namespaces: string;
   keyID: string;
   expiresAt: string;
+  /** Initial password (create) or a reset (edit); blank leaves it unchanged. */
+  password: string;
 }
 
 function emptyForm(): UserForm {
-  return { user: "", role: "workspace-member", namespaces: "", keyID: "", expiresAt: "" };
+  return { user: "", role: "workspace-member", namespaces: "", keyID: "", expiresAt: "", password: "" };
 }
 
 function formFrom(user: ManagedUser): UserForm {
@@ -117,6 +119,7 @@ function formFrom(user: ManagedUser): UserForm {
     namespaces: user.namespaces.filter((ns) => ns !== "*").join(", "),
     keyID: user.keyID ?? "",
     expiresAt: user.expiresAt ? user.expiresAt.slice(0, 10) : "",
+    password: "",
   };
 }
 
@@ -141,6 +144,7 @@ export function UsersView({ fleet }: ViewProps) {
           role: draft.role,
           namespaces: draft.role === "cluster-admin" ? ["*"] : splitNamespaces(draft.namespaces),
           ...(draft.keyID ? { keyID: draft.keyID } : {}),
+          ...(draft.password ? { password: draft.password } : {}),
           expiresAt: draft.expiresAt ? `${draft.expiresAt}T00:00:00Z` : null,
         });
         return { kind: "updated" as const, user: result.user };
@@ -151,6 +155,7 @@ export function UsersView({ fleet }: ViewProps) {
         namespaces: draft.role === "cluster-admin" ? ["*"] : splitNamespaces(draft.namespaces),
         ...(draft.keyID ? { keyID: draft.keyID } : {}),
         ...(draft.expiresAt ? { expiresAt: `${draft.expiresAt}T00:00:00Z` } : {}),
+        ...(draft.password ? { password: draft.password } : {}),
       });
       return { kind: "created" as const, user: result.user, apiKey: result.apiKey };
     },
@@ -325,6 +330,25 @@ export function UsersView({ fleet }: ViewProps) {
                 </div>
               ) : null}
               <div className="flex flex-col gap-1">
+                <Label htmlFor="kp-user-password">
+                  {users.data?.some((item) => item.user === form.user)
+                    ? zh
+                      ? "重置密码（可选）"
+                      : "Reset password (optional)"
+                    : zh
+                      ? "登录密码（可选）"
+                      : "Password (optional)"}
+                </Label>
+                <Input
+                  id="kp-user-password"
+                  type="password"
+                  value={form.password}
+                  autoComplete="new-password"
+                  placeholder={zh ? "至少 8 位，留空则暂不启用密码登录" : "8+ characters; blank keeps password login off"}
+                  onChange={(event) => setForm({ ...form, password: event.target.value })}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
                 <Label htmlFor="kp-user-keyid">{zh ? "密钥 ID（可选）" : "Key ID (optional)"}</Label>
                 <Input
                   id="kp-user-keyid"
@@ -399,6 +423,11 @@ export function UsersView({ fleet }: ViewProps) {
                   <TableRow key={user.user}>
                     <TableCell className="font-medium">
                       {user.user}
+                      {user.hasPassword ? (
+                        <Badge variant="outline" className="ml-2">
+                          {zh ? "可密码登录" : "Password sign-in"}
+                        </Badge>
+                      ) : null}
                       {user.scopes?.length ? (
                         <span className="ml-2 text-[11px] text-muted-foreground">{user.scopes.join(", ")}</span>
                       ) : null}

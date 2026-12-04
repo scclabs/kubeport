@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/scclabs/kubeport/apiserver/auth"
+	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
@@ -44,7 +46,11 @@ func newUsersTestServer(t *testing.T) (*httptest.Server, *auth.Store, *fake.Clie
 		{Principal: identity.Principal{User: "root", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
 		{Principal: identity.Principal{User: "member", Role: identity.RoleWorkspaceMember, Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 	})
-	keys, err := auth.New(&auth.Options{KeysFile: keysPath})
+	sessionIssuer, err := sts.NewIssuer("test-issuer", nil)
+	if err != nil {
+		t.Fatalf("sts.NewIssuer: %v", err)
+	}
+	keys, err := auth.New(&auth.Options{KeysFile: keysPath, SessionIssuer: sessionIssuer})
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
@@ -57,10 +63,12 @@ func newUsersTestServer(t *testing.T) (*httptest.Server, *auth.Store, *fake.Clie
 		t.Fatalf("newUserRegistry: %v", err)
 	}
 	s := &Server{
-		cfg:      Config{ClusterName: "test"},
-		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		keys:     keys,
-		usersReg: reg,
+		cfg:        Config{ClusterName: "test", SessionTTL: time.Hour},
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		keys:       keys,
+		usersReg:   reg,
+		sts:        sessionIssuer,
+		loginGuard: newLoginGuard(time.Minute, 3),
 	}
 	r := chi.NewRouter()
 	r.Get("/admin/users", s.users)
@@ -68,6 +76,7 @@ func newUsersTestServer(t *testing.T) (*httptest.Server, *auth.Store, *fake.Clie
 	r.Patch("/admin/users/{user}", s.users)
 	r.Delete("/admin/users/{user}", s.users)
 	r.Post("/admin/users/{user}/rotate", s.users)
+	r.Post("/auth/login", s.login)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	return srv, keys, cs

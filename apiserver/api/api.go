@@ -97,6 +97,11 @@ func MethodNotAllowed(method string) *Error {
 		Message: method + " is not supported here"}
 }
 
+// TooManyRequests reports a caller that exceeded a rate limit.
+func TooManyRequests(message, hint string) *Error {
+	return &Error{Status: http.StatusTooManyRequests, Code: CodeClusterBusy, Message: message, Hint: hint, Retryable: true}
+}
+
 // WriteJSON writes one JSON document with the API server's content type.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

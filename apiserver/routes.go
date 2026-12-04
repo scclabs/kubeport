@@ -81,6 +81,10 @@ func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
 	out := map[string]any{
 		"mode":      mode,
 		"anonymous": s.cfg.AllowAnonymous,
+		"key":       true,
+		// Password login needs the user registry; without it only API keys and
+		// (optionally) OIDC are offered.
+		"password": s.usersReg != nil,
 	}
 	if s.cfg.OIDCIssuer != "" && s.cfg.OIDCClientID != "" {
 		scopes := s.cfg.OIDCScopes

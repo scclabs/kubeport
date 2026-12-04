@@ -279,7 +279,7 @@ export interface AuthConfig {
   mode: string;
   anonymous: boolean;
   oidc?: OIDCConfig;
-  /** kubeport never accepts a username+password form. */
+  /** Username + password login is available (user registry enabled). */
   password?: boolean;
   /** Static API keys are the default credential for every deployment. */
   key?: boolean;
@@ -314,6 +314,7 @@ export interface ManagedUser {
   scopes?: string[];
   expiresAt?: string;
   createdAt?: string;
+  hasPassword?: boolean;
 }
 
 export interface ManagedUserInput {
@@ -322,6 +323,8 @@ export interface ManagedUserInput {
   role?: PlatformRole;
   namespaces?: string[];
   expiresAt?: string | null;
+  /** Sets (create) or resets (update) the console password; never returned. */
+  password?: string;
 }
 
 /** Cluster is the single cluster this gateway serves. */
@@ -1048,15 +1051,33 @@ export async function authMethods(): Promise<AuthMethods> {
   return requestJSON<AuthMethods>("/v1/auth/config");
 }
 
-/** login is not a kubeport flow; kept so legacy call sites fail loudly. */
-export function login(_user?: string, _password?: string): Promise<{ expiresAt: string; principal: string }> {
-  return Promise.reject(
-    new APIError(501, {
-      code: "NOT_SUPPORTED",
-      message: "kubeport has no password login",
-      hint: "use an API key or OIDC",
-    }),
-  );
+export interface LoginResult {
+  accessToken: string;
+  tokenType: string;
+  expiresAt: string;
+  user: Pick<ManagedUser, "user" | "role" | "namespaces" | "hasPassword">;
+}
+
+/**
+ * login exchanges a registry username + password for a console session token.
+ * The token is stored exactly like an API key (Bearer in localStorage), so
+ * every other call is unchanged.
+ */
+export async function login(user: string, password: string): Promise<LoginResult> {
+  const result = await requestJSON<LoginResult>("/v1/auth/login", {
+    method: "POST",
+    body: { user: user.trim(), password },
+  });
+  saveAccount({
+    id: keyAccountId(result.accessToken),
+    label: result.user?.role ? `session: ${result.user.user}` : "session",
+    kind: "session",
+    token: result.accessToken,
+    user: result.user?.user ?? user.trim(),
+    expiresAt: result.expiresAt ? Date.parse(result.expiresAt) : undefined,
+  });
+  window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
+  return result;
 }
 
 /** logout forgets the active credential locally, in both the credential and switcher stores. */

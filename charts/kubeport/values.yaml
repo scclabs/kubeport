@@ -128,6 +128,9 @@ api:
     enabled: true
     # 留空自动命名为 <release>-kp-users。
     configMap: ""
+  # 控制台用户名 + 密码登录签发的 Ed25519 会话令牌有效期（最大 24h）。
+  # 令牌由 --sts-signing-key 签发；多副本必须共享该密钥，否则各副本无法互认。
+  sessionTtl: 12h
   # 按调用方（Principal）内存令牌桶限流与并发 watch/logs/exec 流上限；0 表示不限。
   # keys.yaml 中单个 Key 的 rateLimit 优先于此默认值（推荐给外部公司 Key 单独设置）。
   rateLimit:

@@ -104,6 +104,9 @@ type Key struct {
 	Principal `yaml:",inline"`
 	// Hash is the SHA-256 of the secret, hex encoded.
 	Hash string `json:"hash" yaml:"hash"`
+	// PasswordHash is the encoded console password verifier (PBKDF2-HMAC-
+	// SHA-256). Absent means the user signs in with the API key only.
+	PasswordHash string `json:"passwordHash,omitempty" yaml:"passwordHash,omitempty"`
 	// ExpiresAt optionally retires the key at a fixed instant (RFC 3339).
 	ExpiresAt *time.Time `json:"expiresAt,omitempty" yaml:"expiresAt,omitempty"`
 	// CreatedAt records when the user registry minted the key (optional).
@@ -187,6 +190,11 @@ func normalizeKeys(keys []Key) error {
 		seen[h] = user
 		if err := NormalizePrincipal(&keys[i].Principal); err != nil {
 			return err
+		}
+		if keys[i].PasswordHash != "" {
+			if _, _, _, err := parsePasswordHash(keys[i].PasswordHash); err != nil {
+				return errors.New("identity: key for " + user + " has a malformed passwordHash")
+			}
 		}
 		keys[i].Hash = h
 	}
@@ -364,6 +372,44 @@ func (s *Store) ManagedKeys() []Key {
 
 // SetNow overrides the clock used for expiresAt checks (tests only).
 func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
+
+// ManagedKeyByUser returns a copy of the registry entry for user. Bootstrap
+// keys from the key file are not part of the registry and never match.
+func (s *Store) ManagedKeyByUser(user string) (Key, bool) {
+	if s == nil {
+		return Key{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.managed {
+		if s.managed[i].User == user {
+			return s.managed[i], true
+		}
+	}
+	return Key{}, false
+}
+
+// PrincipalForManagedUser resolves a console session user against the live
+// registry, so a deleted user or an expired grant stops authenticating even
+// while old session tokens are still within their TTL.
+func (s *Store) PrincipalForManagedUser(user string) (*Principal, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.managed {
+		if s.managed[i].User != user {
+			continue
+		}
+		if exp := s.managed[i].ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
+			return nil, false
+		}
+		p := s.managed[i].Principal
+		return &p, true
+	}
+	return nil, false
+}
 
 // Authenticate resolves a bearer token to a principal.
 func (s *Store) Authenticate(token string) (*Principal, error) {

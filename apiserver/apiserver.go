@@ -71,6 +71,8 @@ type Config struct {
 	// UsersConfigMap enables the cluster-admin user registry stored in this
 	// "namespace/name" ConfigMap. Empty leaves /v1/admin/users unavailable.
 	UsersConfigMap string
+	// SessionTTL bounds console password-login tokens (default 12h, max 24h).
+	SessionTTL time.Duration
 	// RateLimit is the default per-caller request budget (zero disables);
 	// API keys may override it with their own rateLimit block.
 	RateLimit RateLimitDefaults
@@ -140,6 +142,7 @@ type Server struct {
 	log        *slog.Logger
 	keys       *auth.Store
 	usersReg   *userRegistry
+	loginGuard *loginGuard
 	sts        *sts.Issuer
 	kinds      *kinds.Catalog
 	cache      *cache.Store
@@ -203,6 +206,11 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		cfg.TrustedJWTIssuer = cfg.OIDCIssuer
 	}
 
+	stsIssuer, err := sts.NewIssuer(cfg.ConsoleURL, cfg.STSSigningKey)
+	if err != nil {
+		return nil, err
+	}
+
 	keys, err := auth.New(&auth.Options{
 		KeysFile:                  cfg.KeysFile,
 		AllowAnonymous:            cfg.AllowAnonymous,
@@ -213,12 +221,8 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		TrustedJWTGroupsClaim:     cfg.TrustedJWTGroupsClaim,
 		TrustedJWTNamespacePrefix: cfg.TrustedJWTNamespacePrefix,
 		TrustedJWTAdminGroup:      cfg.TrustedJWTAdminGroup,
+		SessionIssuer:             stsIssuer,
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	stsIssuer, err := sts.NewIssuer(cfg.ConsoleURL, cfg.STSSigningKey)
 	if err != nil {
 		return nil, err
 	}
@@ -256,16 +260,17 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	})
 
 	s := &Server{
-		cfg:      cfg,
-		log:      log,
-		keys:     keys,
-		usersReg: usersReg,
-		sts:      stsIssuer,
-		kinds:    kindCat,
-		cache:    cacheStore,
-		localCfg: localCfg,
-		localDyn: dynClient,
-		disc:     cfg.Discovery,
+		cfg:        cfg,
+		log:        log,
+		keys:       keys,
+		usersReg:   usersReg,
+		loginGuard: newLoginGuard(time.Minute, 10),
+		sts:        stsIssuer,
+		kinds:      kindCat,
+		cache:      cacheStore,
+		localCfg:   localCfg,
+		localDyn:   dynClient,
+		disc:       cfg.Discovery,
 	}
 	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
 	s.handlers = handlers.New(&handlers.Deps{

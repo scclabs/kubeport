@@ -41,6 +41,10 @@ import (
 // far more identities than a Secret) is an acceptable store.
 const usersConfigMapKey = "keys.yaml"
 
+// errEmptyPassword rejects a PATCH that would blank an existing password;
+// omit the field to leave it unchanged.
+var errEmptyPassword = errors.New("password must not be empty")
+
 // userRegistry manages the API-managed key overlay in a ConfigMap. The
 // bootstrap keys file stays untouched, so a broken registry write can never
 // lock the last cluster admin out.
@@ -185,24 +189,26 @@ func (u *userRegistry) mutate(ctx context.Context, fn func([]identity.Key) ([]id
 }
 
 type userView struct {
-	User       string        `json:"user"`
-	KeyID      string        `json:"keyID,omitempty"`
-	Role       identity.Role `json:"role"`
-	Namespaces []string      `json:"namespaces"`
-	Scopes     []string      `json:"scopes,omitempty"`
-	ExpiresAt  *time.Time    `json:"expiresAt,omitempty"`
-	CreatedAt  *time.Time    `json:"createdAt,omitempty"`
+	User        string        `json:"user"`
+	KeyID       string        `json:"keyID,omitempty"`
+	Role        identity.Role `json:"role"`
+	Namespaces  []string      `json:"namespaces"`
+	Scopes      []string      `json:"scopes,omitempty"`
+	ExpiresAt   *time.Time    `json:"expiresAt,omitempty"`
+	CreatedAt   *time.Time    `json:"createdAt,omitempty"`
+	HasPassword bool          `json:"hasPassword"`
 }
 
 func viewOf(k *identity.Key) userView {
 	return userView{
-		User:       k.User,
-		KeyID:      k.KeyID,
-		Role:       k.EffectiveRole(),
-		Namespaces: k.Namespaces,
-		Scopes:     k.Scopes,
-		ExpiresAt:  k.ExpiresAt,
-		CreatedAt:  k.CreatedAt,
+		User:        k.User,
+		KeyID:       k.KeyID,
+		Role:        k.EffectiveRole(),
+		Namespaces:  k.Namespaces,
+		Scopes:      k.Scopes,
+		ExpiresAt:   k.ExpiresAt,
+		CreatedAt:   k.CreatedAt,
+		HasPassword: k.PasswordHash != "",
 	}
 }
 
@@ -213,6 +219,9 @@ type userWriteRequest struct {
 	Namespaces []string      `json:"namespaces"`
 	Scopes     []string      `json:"scopes"`
 	ExpiresAt  *time.Time    `json:"expiresAt"`
+	// Password sets (create) or resets (PATCH) the console password. Omitted
+	// leaves the existing verifier untouched; it is never echoed back.
+	Password *string `json:"password"`
 }
 
 // users is the cluster-admin-only user registry endpoint. It serves
@@ -292,6 +301,14 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest(err.Error(), ""))
 		return
 	}
+	if req.Password != nil && *req.Password != "" {
+		hash, err := identity.HashPassword(*req.Password)
+		if err != nil {
+			writeErr(w, api.BadRequest(err.Error(), ""))
+			return
+		}
+		key.PasswordHash = hash
+	}
 	_, err = s.usersReg.mutate(r.Context(), func(keys []identity.Key) ([]identity.Key, error) {
 		if identity.FindKeyByUser(keys, key.User) >= 0 {
 			return nil, identity.ErrUserExists
@@ -330,6 +347,16 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, target strin
 		}
 		if req.Scopes != nil {
 			keys[i].Scopes = req.Scopes
+		}
+		if req.Password != nil {
+			if *req.Password == "" {
+				return nil, errEmptyPassword
+			}
+			hash, err := identity.HashPassword(*req.Password)
+			if err != nil {
+				return nil, err
+			}
+			keys[i].PasswordHash = hash
 		}
 		keys[i].ExpiresAt = req.ExpiresAt
 		if err := identity.NormalizePrincipal(&keys[i].Principal); err != nil {
@@ -394,6 +421,8 @@ func (s *Server) writeRegistryErr(w http.ResponseWriter, err error) {
 	switch {
 	case apierrors.IsNotFound(err):
 		writeErr(w, api.NotFound("user not found", ""))
+	case errors.Is(err, errEmptyPassword):
+		writeErr(w, api.BadRequest(err.Error(), "omit password to keep the current one"))
 	case errors.Is(err, identity.ErrUserExists):
 		writeErr(w, api.BadRequest("a user with this name already exists", "use PATCH to change the existing user"))
 	default:

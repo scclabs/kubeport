@@ -123,7 +123,7 @@ go run ./cmd/kp-apiserver \
 `kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），`/docs` 保留 OpenAPI Inspector。控制台不引入数据库、会话或业务逻辑，只消费本文档描述的 REST API：
 
 - **能力自适应**：`/v1/capabilities` 与 `/v1/openapi.json?installed=true` 决定可见模块、资源与操作；未在 `contracts/policy.go` 白名单中的 CRD 不会出现。
-- **三种登录**：静态 API Key、匿名（仅 `--allow-anonymous`）、无状态 OIDC Authorization Code + PKCE（浏览器直连 IdP，网关仅按 JWKS 验签）。
+- **四种登录**：静态 API Key、用户名 + 密码（用户注册表中的账号，`POST /v1/auth/login` 换取 Ed25519 会话令牌）、匿名（仅 `--allow-anonymous`）、无状态 OIDC Authorization Code + PKCE（浏览器直连 IdP，网关仅按 JWKS 验签）。密码以 PBKDF2-HMAC-SHA256 加盐存储，令牌默认 12h（`api.sessionTtl`），改密或删除用户会立即使旧令牌失效。
 - **无状态凭证**：凭证存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie；OIDC 访问令牌过期时用 refresh token 静默续期。
 - **构建**：`make web-install`、`make web-dev`、`make web-verify`、`make web-test`、`make web-build`；`make build` 会先构建 bundle 再经 `go:embed` 打入二进制，`make test` 会先跑 `bun test`。`--console-dir` 可指向 `web/dist` 覆盖内嵌产物，`--enable-console=false` 关闭控制台。
 - **OIDC 配置**：`--oidc-issuer` / `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 secret）；后端验签仍需 `--trusted-jwks-url`，`iss` 默认继承 `--oidc-issuer`。
@@ -203,7 +203,8 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.rbac.writeAPIGroups` / `writeResources` / `readOnlyAPIGroups` | 见 `values.yaml` | `ClusterRole` 权限白名单（严禁 `secrets`/RBAC/`leases`） |
 | `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名 |
 | `api.keysReloadInterval` | `5s` | Key 热加载轮询间隔 |
-| `api.users.enabled` / `api.users.configMap` | `true` / `""` | 控制台「用户管理」注册表 ConfigMap（仅存 SHA-256）；空名自动为 `<release>-kp-users` |
+| `api.users.enabled` / `api.users.configMap` | `true` / `""` | 控制台「用户管理」注册表 ConfigMap（仅存 API Key 的 SHA-256 与密码哈希）；空名自动为 `<release>-kp-users` |
+| `api.sessionTtl` | `12h` | 用户名 + 密码登录签发的会话令牌有效期（最大 24h，需共享 `api.sts.signingKeySecret`） |
 | `api.rateLimit.qps` / `burst` / `maxStreams` | `0` / `0` / `0` | 按调用方默认限流（`0` 不限），Key 级 `rateLimit` 优先 |
 | `api.trustedJwksUrl` / `api.trustedJwtIssuer` | `""` / `""` | 委派 JWT 的 JWKS URL 与 `iss` |
 | `api.trustedJwtAllowAdmin` | `false` | 是否允许 JWT 获得超管 |
@@ -243,7 +244,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 省略 `role` 时按 `namespaces` 推导（`["*"]` → `cluster-admin`，其余 → `workspace-member`），旧 `keys.yaml` 无需改动。
 
-**控制台用户管理**：集群管理员在控制台「管理 → 用户管理」创建用户、下发一次性 API Key、轮换或删除；数据保存在 `<release>-kp-users` ConfigMap 的 `keys.yaml` 键中（只存 SHA-256，绝无明文）。`kp-apiserver` 每 10s 轮询该 ConfigMap，`kubectl edit` 同样生效；引导用的 `--keys-file` 始终叠加生效，注册表损坏或不可写也不会锁死管理员。对应 API 为 `GET/POST /v1/admin/users`、`PATCH/DELETE /v1/admin/users/{user}`、`POST /v1/admin/users/{user}/rotate`，仅 `cluster-admin` 可调用。
+**控制台用户管理**：集群管理员在控制台「管理 → 用户管理」创建用户、设置初始密码、下发一次性 API Key、轮换密钥或删除；数据保存在 `<release>-kp-users` ConfigMap 的 `keys.yaml` 键中（API Key 只存 SHA-256，密码只存 PBKDF2 加盐哈希，绝无明文）。密码登录成功后由网关签发 Ed25519 会话令牌（`aud=kubeport-console`），每次请求仍以注册表为准，改密、删除、到期即时失效。`kp-apiserver` 每 10s 轮询该 ConfigMap，`kubectl edit` 同样生效；引导用的 `--keys-file` 始终叠加生效，注册表损坏或不可写也不会锁死管理员。对应 API 为 `GET/POST /v1/admin/users`、`PATCH/DELETE /v1/admin/users/{user}`、`POST /v1/admin/users/{user}/rotate`，仅 `cluster-admin` 可调用。
 
 **外部客户（`acme`）可访问**：
 

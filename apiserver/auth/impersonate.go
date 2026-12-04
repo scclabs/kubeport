@@ -34,5 +34,11 @@ func ForPrincipal(base *rest.Config, p *identity.Principal, ns string, enabled b
 		UserName: "kubeport:" + p.QualifiedUser(),
 		Groups:   []string{"kubeport:ns:" + strings.TrimSpace(ns)},
 	}
+	// A workspace admin also joins the admin group of the same namespace, so
+	// kubeport:namespace-admin (tenant-rbac-admin.yaml) grants the write verbs
+	// on admin-writable namespaced kinds that kubeport:namespace-member omits.
+	if p.IsWorkspaceAdmin(strings.TrimSpace(ns)) {
+		cfg.Impersonate.Groups = append(cfg.Impersonate.Groups, "kubeport:ns-admin:"+strings.TrimSpace(ns))
+	}
 	return cfg
 }

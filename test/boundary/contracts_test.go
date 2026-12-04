@@ -438,3 +438,69 @@ func TestTenantRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestTenantAdminRBACMatchesResourcePolicy keeps the impersonated
+// workspace-admin ClusterRole (charts/kubeport/templates/tenant-rbac-admin.yaml)
+// limited to exactly the AdminWriteOnly namespaced resources of
+// contracts/policy.go: the extra grant on top of kubeport:namespace-member must
+// never widen to tenant-writable or cluster-scoped kinds.
+func TestTenantAdminRBACMatchesResourcePolicy(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "tenant-rbac-admin.yaml"))
+	if err != nil {
+		t.Fatalf("read tenant-rbac-admin.yaml: %v", err)
+	}
+	var body []string
+	inRules := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(line, "rules:"):
+			inRules = true
+		case inRules && strings.HasPrefix(strings.TrimSpace(line), "{{"):
+			inRules = false
+		case inRules:
+			body = append(body, line)
+		}
+	}
+	var rules []struct {
+		APIGroups []string `json:"apiGroups"`
+		Resources []string `json:"resources"`
+		Verbs     []string `json:"verbs"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(body, "\n")), &rules); err != nil {
+		t.Fatalf("parse tenant-rbac-admin.yaml rules: %v", err)
+	}
+
+	writeVerbs := []string{"create", "delete", "get", "list", "patch", "update", "watch"}
+	sort.Strings(writeVerbs)
+	got := map[string]string{}
+	for _, r := range rules {
+		verbs := append([]string(nil), r.Verbs...)
+		sort.Strings(verbs)
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				if g == "*" || res == "*" {
+					t.Errorf("tenant-rbac-admin.yaml must not use wildcards (group %q resource %q)", g, res)
+				}
+				got[g+"/"+res] = strings.Join(verbs, ",")
+			}
+		}
+	}
+
+	want := map[string]string{}
+	for _, p := range contracts.Resources() {
+		if p.Namespaced && p.Writes && p.AdminWriteOnly {
+			want[p.Group+"/"+p.Resource] = strings.Join(writeVerbs, ",")
+		}
+	}
+	for key, verbs := range want {
+		if got[key] != verbs {
+			t.Errorf("tenant-rbac-admin.yaml %s verbs = %q, want %q (contracts/policy.go)", key, got[key], verbs)
+		}
+	}
+	for key := range got {
+		if _, ok := want[key]; !ok {
+			t.Errorf("tenant-rbac-admin.yaml grants %s, which is not an admin-writable namespaced kind in contracts/policy.go", key)
+		}
+	}
+}

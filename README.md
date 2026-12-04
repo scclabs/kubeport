@@ -223,7 +223,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 1. **Fail-Closed 认证**（`apiserver/auth`）：未提供 `--keys-file`、`--trusted-jwks-url` 或 `--allow-anonymous` 时拒绝启动。每个凭据必须显式声明非空 `namespaces`：`["*"]`（只能单独出现）即集群管理员，其余为限定命名空间；缺失或为空直接拒绝加载。委派 JWT 在无 `namespaces` 声明时可按 IdP 组映射（`--oidc-namespace-prefix`）或由 `--oidc-admin-group` 显式授予超管，映射结果为空同样拒绝。`keys.yaml` 严格解析，拼错字段（`namespace:`、`workspace:`）、缺 `user`、重复 `hash` 均导致加载失败；解析失败时热加载保留旧 Key 集合。静态 Key 支持 `expiresAt`。
 2. **命名空间 AuthZ**：受限 Principal 的任何跨命名空间访问返回 `403`；集群级资源与跨命名空间列表/Watch 仅 `IsClusterAdmin()` 放行；非管理员访问 `GET /v1/overview` 必须带 `?namespace=`，且不返回全集群命名空间总数；`?cluster=` 不匹配立即 `404`。
-3. **可选 Kubernetes Impersonation**：开启后注入 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}`，配合 `tenant-rbac.yaml` 中的 `kubeport:namespace-member` `ClusterRole` 做二次 RBAC 隔离（集群管理员不注入）。该 `ClusterRole` 与 `contracts/policy.go` 逐资源一一对应，由 `test/boundary` 强制。
+3. **可选 Kubernetes Impersonation**：开启后注入 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}`，配合 `tenant-rbac.yaml` 中的 `kubeport:namespace-member` `ClusterRole` 做二次 RBAC 隔离（集群管理员不注入）；空间管理员额外加入 `kubeport:ns-admin:{namespace}`，由 `tenant-rbac-admin.yaml` 的 `kubeport:namespace-admin` 授予本空间 `fileservers`/`sshgateways`/`tokenratelimitpolicies` 写权限。两个 `ClusterRole` 均与 `contracts/policy.go` 逐资源一一对应，由 `test/boundary` 强制。
 4. **白名单透传**：仅转发显式登记的 GVR 与动词；`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及全部 RBAC/准入/证书 API 永不登记；`status` 子资源只读，`exec`/`logs`/`scale` 等原生子资源不暴露。
 5. **无裸 Pod 写入**：网关不存在创建、Patch 或删除裸 `Pod` 的路径；排障统一走工作负载的 `:logs`/`:exec`/`:diagnose`（支持 `?pod=`/`?rank=`/`?replica=`）。
 6. **敏感资源隔离**：能力探测跳过核心 v1 Group 与 RBAC/准入/认证/证书/协调/扩展等管理 API；`StorageClass.parameters` 永不返回；Helm `ClusterRole` 严禁 `secrets`、`rbac.authorization.k8s.io`、`leases`、`coordination.k8s.io`。
@@ -319,6 +319,9 @@ spec:
 ```bash
 kubectl -n acme create rolebinding kubeport-tenant \
   --clusterrole=kubeport:namespace-member --group=kubeport:ns:acme
+# 空间管理员（workspace-admin）额外绑定；成员不绑。
+kubectl -n acme create rolebinding kubeport-tenant-admin \
+  --clusterrole=kubeport:namespace-admin --group=kubeport:ns-admin:acme
 ```
 
 公网入口只转发 `/v1/...` 与 `/.well-known/jwks.json`，不要暴露 `/`、`/docs`（或设置 `api.enableConsole=false`）。

@@ -26,6 +26,7 @@ func TestForPrincipalImpersonation(t *testing.T) {
 	base := &rest.Config{Host: "https://k8s.local:6443"}
 	admin := &identity.Principal{User: "alice", KeyID: "ops", Namespaces: []string{"*"}}
 	tenant := &identity.Principal{User: "bob", KeyID: "acme", Namespaces: []string{"team-a"}}
+	wsAdmin := &identity.Principal{User: "carol", KeyID: "acme", Role: identity.RoleWorkspaceAdmin, Namespaces: []string{"team-a"}}
 
 	// Disabled keeps base untouched.
 	cfgOff := ForPrincipal(base, tenant, "team-a", false)
@@ -46,5 +47,19 @@ func TestForPrincipalImpersonation(t *testing.T) {
 	}
 	if len(cfgTenant.Impersonate.Groups) != 1 || cfgTenant.Impersonate.Groups[0] != "kubeport:ns:team-a" {
 		t.Fatalf("Impersonate.Groups = %v, want [kubeport:ns:team-a]", cfgTenant.Impersonate.Groups)
+	}
+
+	// A workspace admin joins the namespace-admin group too, inside its grant
+	// only; the same principal in another namespace stays a member.
+	cfgAdminNs := ForPrincipal(base, wsAdmin, "team-a", true)
+	want := []string{"kubeport:ns:team-a", "kubeport:ns-admin:team-a"}
+	if len(cfgAdminNs.Impersonate.Groups) != len(want) ||
+		cfgAdminNs.Impersonate.Groups[0] != want[0] ||
+		cfgAdminNs.Impersonate.Groups[1] != want[1] {
+		t.Fatalf("workspace-admin Impersonate.Groups = %v, want %v", cfgAdminNs.Impersonate.Groups, want)
+	}
+	cfgOtherNs := ForPrincipal(base, wsAdmin, "team-b", true)
+	if len(cfgOtherNs.Impersonate.Groups) != 1 || cfgOtherNs.Impersonate.Groups[0] != "kubeport:ns:team-b" {
+		t.Fatalf("workspace-admin outside grant Impersonate.Groups = %v, want [kubeport:ns:team-b]", cfgOtherNs.Impersonate.Groups)
 	}
 }

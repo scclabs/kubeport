@@ -1,0 +1,115 @@
+# 部署指南（Helm 与启动参数）
+
+伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，聚合无状态 `kp-apiserver`、可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin`）、可选 `vmgw` 与 11 个 OCI Subchart。全部 Subchart 均来自 `oci://ghcr.io/scclabs/charts`。
+
+## 1. 准备 Key
+
+```bash
+# 生成密钥与 keys.yaml 条目（只含 SHA-256，明文只交付一次）
+kpctl auth keygen --user internal-platform --namespaces '*'
+kpctl auth keygen --user acme-platform --key-id acme --namespaces acme \
+  --expires-at 2027-12-31T00:00:00Z --qps 10 --burst 20 --max-streams 10
+
+kubectl create namespace kubeport-system
+kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
+```
+
+## 2. 默认部署（网关 + 6 个发布子项目）
+
+```bash
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.7.0 \
+  --namespace kubeport-system \
+  --set api.clusterName=prod-cluster \
+  --set api.keysSecret=kp-api-keys \
+  --wait --timeout 10m
+```
+
+## 3. 仅网关模式
+
+集群已单独维护 Operator 时，关闭默认开启的 6 个发布子项目：
+
+```bash
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.7.0 \
+  --namespace kubeport-system \
+  --set api.clusterName=prod-cluster \
+  --set api.keysSecret=kp-api-keys \
+  --set workspace.enabled=false --set sshgw.enabled=false \
+  --set voltrash.enabled=false --set devbox.enabled=false \
+  --set trainjob.enabled=false --set infersvc.enabled=false
+```
+
+## 4. 本地渲染校验
+
+```bash
+helm dependency build charts/kubeport && helm lint charts/kubeport \
+  && helm template kp charts/kubeport -n kubeport-system >/dev/null
+```
+
+## 5. Helm 配置项
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `image.repository` / `image.tag` | `ghcr.io/scclabs/kubeport` / `""` | 镜像仓库与标签（空则跟随 `.Chart.AppVersion`） |
+| `image.pullPolicy` | `IfNotPresent` | 拉取策略 |
+| `api.enabled` | `true` | 是否部署 `kp-apiserver` |
+| `api.imageTag` | `""` | 覆盖镜像标签 |
+| `api.replicas` | `1` | 副本数；无状态可水平扩展，`> 1` 时必须提供 `api.sts.signingKeySecret`（否则渲染失败，避免各副本各自生成临时签名键） |
+| `api.listenAddr` | `:8080` | 监听地址 |
+| `api.clusterName` | `""` | 集群名（默认 `.Release.Name`） |
+| `api.displayName` / `api.region` | `""` | 展示名与区域标签 |
+| `api.externalURL` | `""` | 对外 URL，写入 OpenAPI `servers` 与 STS `iss` |
+| `api.enableConsole` | `true` | 是否启用 `/` 控制台与 `/docs` Inspector |
+| `api.oidc.issuer` / `clientId` / `scopes` / `redirectUri` | `""` / `""` / `[openid, profile, email]` / `""` | 控制台 OIDC 登录；`issuer` 与 `clientId` 同时非空才启用 |
+| `api.oidc.groupsClaim` / `namespacePrefix` / `adminGroup` | `groups` / `""` / `""` | JWT 组声明与命名空间/超管映射 |
+| `api.trustedJwtAudience` | `""` | 委派 JWT `aud` 校验 |
+| `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml` 与 `tenant-rbac-admin.yaml` |
+| `api.k8sProxy.enabled` | `true` | 白名单 CRD 聚合与 `/v1/k8s/...` 透传 |
+| `api.defaultStorageClass` / `api.sharedStorageClass` / `api.defaultRegistry` | `""` | 默认存储类、共享 RWX 存储类与镜像仓库前缀 |
+| `api.storageClasses` | `[]` | 存储目录白名单（`name`/`displayName`/`accessModes`）；空则暴露全部并脱敏 |
+| `api.rbac.writeAPIGroups` / `writeResources` / `readOnlyAPIGroups` | 见 `values.yaml` | `ClusterRole` 权限白名单（严禁 `secrets`/RBAC/`leases`） |
+| `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名 |
+| `api.keysReloadInterval` | `5s` | Key 热加载轮询间隔 |
+| `api.users.enabled` / `api.users.configMap` | `true` / `""` | 控制台「用户管理」注册表 ConfigMap（仅存 API Key 的 SHA-256 与密码哈希）；空名自动为 `<release>-kp-users` |
+| `api.sessionTtl` | `12h` | 用户名 + 密码登录签发的会话令牌有效期（最大 24h，多副本须共享 `api.sts.signingKeySecret`） |
+| `api.rateLimit.qps` / `burst` / `maxStreams` | `0` / `0` / `0` | 按调用方默认限流（`0` 不限），Key 级 `rateLimit` 优先 |
+| `api.trustedJwksUrl` / `api.trustedJwtIssuer` | `""` / `""` | 委派 JWT 的 JWKS URL 与 `iss` |
+| `api.trustedJwtAllowAdmin` | `false` | 是否允许 JWT 获得超管 |
+| `api.allowAnonymous` | `false` | 仅限本地调试 |
+| `api.sts.signingKeySecret` / `signingKeySecretKey` | `""` / `sts.key` | Ed25519 私钥 Secret |
+| `api.service.type` / `api.service.port` | `ClusterIP` / `80` | Service |
+| `api.gateway.enabled` 等 | `false` | 生成 `gateway.networking.k8s.io/v1` `HTTPRoute`（`parentName`/`parentNamespace`/`sectionName`/`host`/`annotations`） |
+| `api.resources` | `100m/128Mi` → `1/512Mi` | 资源请求与上限 |
+| `vmgw.*` | 见 [`vmgw.md`](./vmgw.md) | 指标网关（默认 `vmgw.enabled=false`） |
+| `<subchart>.enabled` | 发布 `true` / 实验性 `false` | 子项目总开关 |
+
+不开启 `api.k8sProxy.enabled` 时，`ClusterRole` 自动回收所有 CRD/PVC 写权限，仅保留 `fileservers` 心跳 `patch` 与 `pods/exec`。
+
+## 6. `kp-apiserver` 启动参数
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--cluster-name` | `local` | 集群名；请求的 `?cluster=`/`X-Kubeport-Cluster` 必须匹配 |
+| `--cluster-display-name` / `--cluster-region` | 空 | 控制台展示名与区域标签 |
+| `--listen-addr` | `:8080` | 监听地址 |
+| `--enable-console` | `true` | 内嵌运维控制台（`/`）与 OpenAPI Inspector（`/docs`）；`false` 为纯 API 模式 |
+| `--console-dir` | 空 | 从磁盘目录提供控制台 bundle（前端开发用，优先于内嵌产物） |
+| `--inspector-file` | 空 | 磁盘 `inspector.html`，用于热加载调试 |
+| `--keys-file` | 空 | 静态 API Key 存储（YAML） |
+| `--keys-reload-interval` | `5s` | Key 热加载间隔（负数关闭） |
+| `--users-configmap` | 空 | 托管用户注册表 ConfigMap 名称（配合 `--system-namespace` 启用 `/v1/admin/users` 与 `/v1/auth/login`） |
+| `--session-ttl` | `12h` | 密码登录签发会话令牌 TTL（上限 `24h`） |
+| `--trusted-jwks-url` / `--trusted-jwt-issuer` / `--trusted-jwt-audience` | 空 | 委派 JWT 验签；JWT 必须携带非空 `namespaces` 或可映射的组声明 |
+| `--trusted-jwt-allow-admin` | `false` | 允许 JWT 以 `namespaces: ["*"]` 获得超管 |
+| `--oidc-groups-claim` / `--oidc-namespace-prefix` / `--oidc-admin-group` | `groups` / 空 / 空 | 无 `namespaces` 声明时按 IdP 组映射命名空间（如 `kp-ns-team-a` → `team-a`），指定组获得超管 |
+| `--oidc-issuer` / `--oidc-client-id` / `--oidc-scopes` / `--oidc-redirect-uri` | 空 / 空 / `openid,profile,email` / 空 | 控制台无状态 OIDC 登录（Authorization Code + PKCE，无 client secret）；公开于 `GET /v1/auth/config` |
+| `--enable-impersonation` | `false` | 为受限调用方转发 K8s User Impersonation |
+| `--enable-k8s-proxy` | `true` | 白名单原生 CRD 聚合与 `/v1/k8s/...` 透传 |
+| `--system-namespace` | `kubeport-system` | 平台 ConfigMap 所在命名空间 |
+| `--sts-signing-key` | 空 | Ed25519 PKCS#8 私钥（文件路径或内联 PEM） |
+| `--external-url` | 空 | 对外 URL，作为 STS `iss` 与 OpenAPI `servers` |
+| `--caller-qps` / `--caller-burst` / `--caller-max-streams` | `0`（不限） | 按调用方限流与并发流上限 |
+| `--default-storage-class` / `--shared-storage-class` / `--default-registry` | 空 | 覆盖目录中报告的默认存储/镜像仓库 |
+| `--brand-name` / `--cli-binary` | `kubeport` / `kpctl` | 品牌名与错误提示中引用的 CLI 名 |
+| `--allow-anonymous` / `--debug` | `false` | 仅限本地调试 |

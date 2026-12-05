@@ -1,0 +1,44 @@
+# 架构与边界
+
+KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无状态、零外部数据库、零业务逻辑**管理网关。所有业务编排、默认值与控制器逻辑下沉到 11 个独立自治的 `*.scclabs.dev` Operator 中。
+
+```
+                         ┌──────────────────────────────┐
+内部平台 / 外部客户 ───▶ │ kp-apiserver                 │
+边缘网关 (ExtAuthz) ───▶ │  auth → ns scope → router    │
+                        │   ├── /v1 management & ops   │──▶ kube-apiserver (透传)
+                        │   ├── /v1 CRD 聚合 (k8sproxy)│──▶ kube-apiserver (透传)
+                        │   └── informer 只读缓存      │──▶ 本地计算 (pkg/domain)
+                        └──────────────┬───────────────┘
+                                       │  :logs / :exec / volumes:file-session
+用户 Grafana ───▶ vmgw ── /v1/auth/verify ──▶ kp-apiserver
+                  └─▶ VictoriaMetrics（强制 extra_label=namespace）
+```
+
+## 1. 职责划分
+
+| 维度 | `kubeport`（本仓库） | 下游 Operator / 上游平台 |
+| --- | --- | --- |
+| 认证与授权 | 静态 API Key、托管用户注册表与密码登录、JWKS JWT、三档角色、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / `X-Kubeport-*` 头 |
+| CRD 聚合与 OpenAPI 3.1 | 编译期嵌入 `contracts/crds/` 自动生成强类型契约（并支持集群实时 Schema 覆写）；简洁路径 `/v1/[namespaces/{ns}/]{plural}` 与 `/v1/k8s/...` 零翻译透传 | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
+| 业务编排与默认值 | **不参与**（无编译器、无 SSA 编排、无 Reconciler、无 Lease） | 各算子原生实现实例规格、路由投影、预热、挂载、卷护栏与生命周期 |
+| 只读聚合与脱敏目录 | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass`、碎片感知 `InstanceType` 槽位、`ResourceUsage` 聚合 | 提供底层 CR / Node / Pod / StorageClass 状态 |
+| 跨多级拓扑排障 | 8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose` | 维护标准 `ownerReferences`、标签与状态条件 |
+| 数据面 STS | `volumes:file-session`（唤醒 `FileServer/default` 并签发 WebDAV JWT） | `fileserver` 维护 `FileServer` 生命周期与 RWX PVC 发现 |
+
+## 2. 请求处理链路
+
+1. **认证与作用域**（`apiserver/auth`、`apiserver/namespace_scope.go`）：解析 Bearer API Key、会话令牌或可信 JWKS JWT 得到 `identity.Principal`；校验 `?cluster=`/`X-Kubeport-Cluster` 与 `--cluster-name` 一致；命名空间路由强制 `Principal.AllowsNamespace(ns)` 且目标 `Namespace` 存在；集群级路由仅 `IsClusterAdmin()` 可访问；开启 Impersonation 时为受限租户注入 `Impersonate-User`/`Impersonate-Group`。
+2. **白名单零翻译聚合与透传**（`apiserver/k8sproxy` + `contracts/`）：按显式 GVR/动词表转发，校验作用域、`AdminWriteOnly`（`workspace-admin` 可写本空间治理对象，`workspace-member` 仅只读）、`status` 只读与 body 中 `metadata.name`/`metadata.namespace` 一致性；支持 JSON、SSA（`apply-patch+yaml`）、Merge/JSON/Strategic Merge Patch；仅 `POST` 注入 `kubeport.scclabs.dev/created-by`，`PUT`/`PATCH` 保留原创建者。
+3. **只读 Informer 缓存 + 纯函数计算核**（`apiserver/cache`、`pkg/domain/compiler`）：只读订阅非敏感核心资源（`Namespace`、`Pod`、`Service`、`PVC`、`Event`、`Node`、`ConfigMap`、`StorageClass`）与已发现的白名单算子资源；`pkg/domain/compiler` 为零 IO 纯函数，仅负责 `InstanceType` 槽位计算、`StorageClass` 脱敏、用量聚合、诊断汇总与 PVC 消费方识别。
+4. **8 跳 Owner 拓扑**（`apiserver/cache/ownergraph.go`）：沿 `ownerReferences` 最多展开 8 跳（覆盖 `TrainTask→TrainJob→JobSet→Job→Pod`、`InferenceService→LWS/Deployment→…→Pod`、`DevBox→Pod`、`ImageBuild→Job→Pod`），结合 `kubeport.scclabs.dev/{job,service,role,rank,replica}` 标签定位 Pod 执行排障。
+
+## 3. 包边界（`test/boundary` + `depguard` 强制）
+
+- `pkg/` — 无状态公共库；**严禁**导入 `apiserver/` 或 `cli/`；`pkg/domain/...` 为纯计算包，**严禁**导入 `k8s.io/client-go`、`net/http`、`os/exec`。
+- `contracts/` — CRD 快照嵌入与策略表；**严禁**导入 `apiserver/` 或 `cli/`。
+- `apiserver/` — 网关；**严禁**导入 `cli/`、`vmgw/` 或 `sigs.k8s.io/controller-runtime`；`reconciler/`、`ssa/`、`deprecation/` 永久不得重建。
+- `vmgw/` — 独立网关，生产代码**严禁**导入 `apiserver/` 或 `cli/`，仅通过 HTTP 访问 `kp-apiserver`。
+- `cli/` — `kpctl` 与 MCP。
+- `cmd/` — 三个二进制入口；版本号经 `-ldflags` 注入 `pkg/version`。
+- `go.mod` 不依赖任何算子仓库的 Go API 模块。

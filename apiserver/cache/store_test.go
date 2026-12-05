@@ -203,6 +203,7 @@ func TestShouldCacheGroupAllowlist(t *testing.T) {
 		"trainjob.scclabs.dev",
 		"infer.scclabs.dev",
 		"metering.scclabs.dev",
+		"voltrash.scclabs.dev",
 		"apps",
 		"batch",
 		"kueue.x-k8s.io",

@@ -33,6 +33,7 @@ var crdFeatureBySubchart = map[string]string{
 	"modelhub":   "models",
 	"sshgw":      "sshGateways",
 	"trainjob":   "trainTasks",
+	"voltrash":   "volumeTrash",
 	"workspace":  "workspaces",
 }
 
@@ -49,7 +50,7 @@ type tagGroupSpec struct {
 var gatewayTagGroups = []tagGroupSpec{
 	{
 		name: "Platform & Auth", labelZh: "平台与鉴权", shortEn: "Platform", shortZh: "平台",
-		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace"},
+		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceObservability"},
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
@@ -57,15 +58,15 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",
-		tags: []string{"StorageClasses", "PersistentVolumeClaim", "FileServer", "ClusterDataset", "ClusterDatasetPool"},
+		tags: []string{"StorageClasses", "PersistentVolumeClaim", "TrashedVolume", "FileServer", "ClusterDataset", "ClusterDatasetPool"},
 	},
 	{
 		name: "Artifacts & Models", labelZh: "镜像与模型", shortEn: "Models", shortZh: "模型",
-		tags: []string{"ImageBuild", "ImagePrewarm", "ClusterModelPool", "ClusterModel", "LoRABinding"},
+		tags: []string{"ImageBuild", "ImagePrewarm", "NamespaceRegistry", "ClusterModelPool", "ClusterModel", "LoRABinding"},
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
-		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
+		tags: []string{"NamespaceNetwork", "SSHGatewayClass", "SSHGateway", "SSHRoute", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",

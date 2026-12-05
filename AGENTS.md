@@ -1,6 +1,6 @@
 # AGENTS.md — kubeport 研发红线
 
-完整架构、API、部署与开发指南见 [README.md](./README.md)。本文件只列出必须无条件遵守的红线与常用命令，`test/boundary` 与 `depguard` 会强制校验。
+完整架构、API、部署与开发指南见 [README.md](./README.md) 与 [docs/](./docs/)。本文件只列出必须无条件遵守的红线与常用命令，`test/boundary` 与 `depguard` 会强制校验。
 
 ## 定位
 
@@ -11,7 +11,7 @@
 - `pkg/` — 严禁导入 `apiserver/`、`cli/`；`pkg/domain/...` 严禁导入 `k8s.io/client-go`、`net/http`、`os/exec`。
 - `apiserver/` — 严禁导入 `cli/`、`sigs.k8s.io/controller-runtime`；不得重建 `reconciler/`、`ssa/`、`deprecation/`。
 - `vmgw/` — 生产代码严禁导入 `apiserver/`、`cli/`，仅经 HTTP 访问 `kp-apiserver`。
-- `cli/`、`cmd/`、`charts/`、`contracts/`、`test/` — 见 README。
+- `cli/`、`cmd/`、`charts/`、`contracts/`、`test/` — 见 [docs/development.md](./docs/development.md)。
 
 ## 不可协商的规则
 

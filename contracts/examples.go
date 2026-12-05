@@ -282,6 +282,21 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"desiredState": "Stopped"},
 	},
+	"trashedvolumes": {
+		name: "pvc-12345678",
+		spec: map[string]any{
+			"accessModes":      []any{"ReadWriteOnce"},
+			"capacity":         "100Gi",
+			"claimName":        "datasets",
+			"expireAt":         "2026-12-06T00:00:00Z",
+			"restore":          false,
+			"storageClassName": "block-nvme",
+			"trashedAt":        "2026-12-05T00:00:00Z",
+			"volumeName":       "pvc-12345678",
+		},
+		patchSpec: map[string]any{"restore": true},
+		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/restore", "value": true}},
+	},
 	"instancetypes": {
 		name: "gpu-5090-1x",
 		spec: map[string]any{
@@ -293,6 +308,50 @@ var curatedExamples = map[string]curatedCRDExample{
 			"rdma":        true,
 		},
 		patchSpec: map[string]any{"displayName": "RTX 5090 1x (RDMA)"},
+	},
+	"namespaceaccesses": {
+		name: "team-a",
+		spec: map[string]any{
+			"subjects": []any{
+				map[string]any{"name": "alice", "role": "edit"},
+			},
+		},
+		patchSpec: map[string]any{"delegateIssuance": true},
+	},
+	"namespacenetworks": {
+		name: "team-a",
+		spec: map[string]any{
+			"isolateCrossWorkspace": true,
+			"egressMode":            "AllowAll",
+		},
+		patchSpec: map[string]any{
+			"egressMode":         "Allowlist",
+			"egressAllowDomains": []any{"*.huggingface.co"},
+		},
+	},
+	"namespaceobservabilities": {
+		name: "default",
+		spec: map[string]any{},
+	},
+	"namespacequotas": {
+		name: "team-a",
+		spec: map[string]any{
+			"quota": map[string]any{
+				"maxCPU":     "64",
+				"maxMemory":  "256Gi",
+				"maxStorage": "1Ti",
+			},
+		},
+		patchSpec: map[string]any{"suspend": true},
+	},
+	"namespaceregistries": {
+		name: "default",
+		spec: map[string]any{
+			"attachToDefaultSA": true,
+			"deletionPolicy":    "Retain",
+			"pushSecret":        "None",
+		},
+		patchSpec: map[string]any{"pushSecret": "SameNamespace"},
 	},
 	"resourcepools": {
 		name: "pool-5090",

@@ -144,6 +144,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Refresh the managed key overlay before verifying credentials so a login
+	// landing on a peer replica right after create/reset/delete never sees stale
+	// state. Transient K8s errors fall back to the cached overlay.
+	if _, err := s.usersReg.Reload(r.Context()); err != nil {
+		s.log.Debug("apiserver: login registry refresh failed; using cached keys", "err", err.Error())
+	}
 	entry, found := s.keys.ManagedKeyByUser(user)
 	encoded := entry.PasswordHash
 	check := encoded

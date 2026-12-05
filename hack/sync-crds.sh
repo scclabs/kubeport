@@ -54,16 +54,20 @@ while read -r name version repository _rest; do
   chart_dir="$TMP/charts/$name"
   mkdir -p "$TMP/charts"
 
-  pull_args=(pull "$name" --version "$version" --untar --untardir "$TMP/charts")
-  case "$repository" in
-    oci://*) pull_args=(pull "${repository%/}/$name" --version "$version" --untar --untardir "$TMP/charts") ;;
-    "") ;;
-    *) pull_args=(pull "$name" --repo "$repository" --version "$version" --untar --untardir "$TMP/charts") ;;
-  esac
-  if ! helm "${pull_args[@]}" >/dev/null 2>"$TMP/$name.pull.log"; then
-    echo "sync-crds: failed to pull $name $version" >&2
-    cat "$TMP/$name.pull.log" >&2
-    exit 1
+  if [ -n "${LOCAL_CHARTS_ROOT:-}" ] && [ -d "${LOCAL_CHARTS_ROOT}/${name}/charts/${name}" ]; then
+    chart_dir="${LOCAL_CHARTS_ROOT}/${name}/charts/${name}"
+  else
+    pull_args=(pull "$name" --version "$version" --untar --untardir "$TMP/charts")
+    case "$repository" in
+      oci://*) pull_args=(pull "${repository%/}/$name" --version "$version" --untar --untardir "$TMP/charts") ;;
+      "") ;;
+      *) pull_args=(pull "$name" --repo "$repository" --version "$version" --untar --untardir "$TMP/charts") ;;
+    esac
+    if ! helm "${pull_args[@]}" >/dev/null 2>"$TMP/$name.pull.log"; then
+      echo "sync-crds: failed to pull $name $version" >&2
+      cat "$TMP/$name.pull.log" >&2
+      exit 1
+    fi
   fi
 
   # Render with every CRD install switch enabled so the extraction does not

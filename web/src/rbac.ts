@@ -53,6 +53,9 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageprewarms",
   "sshgatewayclasses",
   "workspaces",
+  "namespacenetworks",
+  "namespacequotas",
+  "namespaceaccesses",
   "resourcepools",
   "instancetypes",
   "clustermodels",
@@ -62,7 +65,13 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
 ]);
 
 /** Admin-writable namespaced kinds: visible to workspace admins, not members. */
-const WORKSPACE_ADMIN_NAV = new Set(["fileservers", "sshgateways", "tokenratelimitpolicies"]);
+const WORKSPACE_ADMIN_NAV = new Set([
+  "fileservers",
+  "sshgateways",
+  "tokenratelimitpolicies",
+  "namespaceregistries",
+  "namespaceobservabilities",
+]);
 
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
 const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools", "instancetypes"]);

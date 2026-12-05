@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
 type loginResponse struct {
@@ -150,5 +152,43 @@ func TestLoginWithoutPasswordIsRejected(t *testing.T) {
 	}
 	if st, _ := usersCall(t, srv, http.MethodPost, "/auth/login", "", map[string]any{"user": "erin", "password": "s3cret-passphrase"}); st != http.StatusUnauthorized {
 		t.Fatalf("key-only user login = %d, want 401", st)
+	}
+}
+
+func TestPasswordLoginSyncsAcrossReplicas(t *testing.T) {
+	srv, _, cs := newUsersTestServer(t)
+
+	// Simulate Replica A writing a new user directly into the shared ConfigMap
+	// while Replica B (srv) still has an empty in-memory managed key overlay.
+	const password = "cross-replica-passphrase"
+	hash, err := identity.HashPassword(password)
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	encoded, err := identity.MarshalKeys([]identity.Key{{
+		Principal: identity.Principal{
+			User:       "frank",
+			Role:       identity.RoleWorkspaceMember,
+			Namespaces: []string{"team-a"},
+		},
+		Hash:         identity.HashToken("kp_sk_frank_dummy"),
+		PasswordHash: hash,
+	}})
+	if err != nil {
+		t.Fatalf("MarshalKeys: %v", err)
+	}
+	cm, err := cs.CoreV1().ConfigMaps("kubeport-system").Get(t.Context(), "kp-users", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get cm: %v", err)
+	}
+	cm.Data[usersConfigMapKey] = string(encoded)
+	if _, err := cs.CoreV1().ConfigMaps("kubeport-system").Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update cm: %v", err)
+	}
+
+	// Replica B must refresh from the ConfigMap on login instead of returning 401.
+	st, body := usersCall(t, srv, http.MethodPost, "/auth/login", "", map[string]any{"user": "frank", "password": password})
+	if st != http.StatusOK {
+		t.Fatalf("cross-replica login = %d (%s), want 200", st, body)
 	}
 }

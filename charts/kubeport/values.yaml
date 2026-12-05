@@ -71,10 +71,16 @@ api:
       - modelhub.scclabs.dev
       - trainjob.scclabs.dev
       - infer.scclabs.dev
+      - voltrash.scclabs.dev
     writeResources:
       - workspaces
       - instancetypes
       - resourcepools
+      - namespacenetworks
+      - namespacequotas
+      - namespaceaccesses
+      - namespaceregistries
+      - namespaceobservabilities
       - clusterdatasets
       - clusterdatasetpools
       - devboxes
@@ -96,6 +102,7 @@ api:
       - tokenratelimitpolicies
       - lorabindings
       - rolloutchannels
+      - trashedvolumes
     readOnlyAPIGroups:
       - workspace.scclabs.dev
       - datadock.scclabs.dev
@@ -107,6 +114,7 @@ api:
       - trainjob.scclabs.dev
       - infer.scclabs.dev
       - metering.scclabs.dev
+      - voltrash.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io

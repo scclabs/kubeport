@@ -20,8 +20,8 @@ description: |
   Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
   modelhub、metering、trainjob、infersvc、datadock）。
 type: application
-version: 0.6.1
-appVersion: "0.6.1"
+version: 0.7.0
+appVersion: "0.7.0"
 keywords:
   - kubernetes
   - apiserver
@@ -38,46 +38,46 @@ annotations:
   org.opencontainers.image.source: https://github.com/scclabs/kubeport
 dependencies:
   - name: workspace
-    version: "0.20.2"
+    version: "0.21.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox
-    version: "0.8.1"
+    version: "0.8.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: devbox.enabled
   - name: sshgw
-    version: "0.6.0"
+    version: "0.6.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: sshgw.enabled
   - name: fileserver
-    version: "0.6.1"
+    version: "0.6.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: fileserver.enabled
   - name: voltrash
-    version: "0.4.0"
+    version: "0.5.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: voltrash.enabled
   - name: imgbuild
-    version: "0.4.2"
+    version: "0.4.3"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: imgbuild.enabled
   - name: modelhub
-    version: "0.2.0"
+    version: "0.2.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: modelhub.enabled
   - name: metering
-    version: "0.2.0"
+    version: "0.2.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: metering.enabled
   - name: trainjob
-    version: "0.3.4"
+    version: "0.3.5"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: trainjob.enabled
   - name: infersvc
-    version: "0.3.1"
+    version: "0.3.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: infersvc.enabled
   - name: datadock
-    version: "0.1.0"
+    version: "0.1.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: datadock.enabled

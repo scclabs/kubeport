@@ -218,6 +218,7 @@ func shouldCacheGroup(group string) bool {
 		"trainjob.scclabs.dev",
 		"infer.scclabs.dev",
 		"metering.scclabs.dev",
+		"voltrash.scclabs.dev",
 		"apps",
 		"batch",
 		"kueue.x-k8s.io",
@@ -511,6 +512,9 @@ func (s *Store) StorageClasses(ctx context.Context) []domainv1.StorageClassView 
 func (s *Store) detectVolTrash(ctx context.Context, sysNS string) bool {
 	if s.cfg.EnableVolTrash != nil {
 		return *s.cfg.EnableVolTrash
+	}
+	if s.HasKind("voltrash.scclabs.dev", "trashedvolumes") {
+		return true
 	}
 	if sysNS == "" {
 		sysNS = s.cfg.SystemNamespace

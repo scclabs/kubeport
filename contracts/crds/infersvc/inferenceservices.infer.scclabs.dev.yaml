@@ -4,10 +4,10 @@ kind: CustomResourceDefinition
 metadata:
   name: inferenceservices.infer.scclabs.dev
   labels:
-    helm.sh/chart: infersvc-0.3.1
+    helm.sh/chart: infersvc-0.3.2
     app.kubernetes.io/name: infersvc
     app.kubernetes.io/instance: kp
-    app.kubernetes.io/version: "0.3.1"
+    app.kubernetes.io/version: "0.3.2"
     app.kubernetes.io/managed-by: Helm
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
@@ -668,10 +668,27 @@ spec:
                           memory:
                             default: 32Gi
                             type: string
+                          rdmaAnnotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              RDMAAnnotations are Pod annotations the Multus CNI needs, inherited from
+                              the flavor's rdma.annotations. They only apply when RDMAMode is Multus.
+                            type: object
                           rdmaHCA:
                             format: int32
                             minimum: 0
                             type: integer
+                          rdmaMode:
+                            description: |-
+                              RDMAMode selects how the RDMA fabric reaches worker Pods: HostNetwork
+                              (default when empty), Multus, or IB. spec.instanceTypeRef fills it from
+                              the flavor's rdma.mode when unset.
+                            enum:
+                            - HostNetwork
+                            - Multus
+                            - IB
+                            type: string
                           shmRatio:
                             description: ShmRatio sets /dev/shm size relative to Memory
                               (default "0.5").
@@ -733,10 +750,27 @@ spec:
                           memory:
                             default: 32Gi
                             type: string
+                          rdmaAnnotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              RDMAAnnotations are Pod annotations the Multus CNI needs, inherited from
+                              the flavor's rdma.annotations. They only apply when RDMAMode is Multus.
+                            type: object
                           rdmaHCA:
                             format: int32
                             minimum: 0
                             type: integer
+                          rdmaMode:
+                            description: |-
+                              RDMAMode selects how the RDMA fabric reaches worker Pods: HostNetwork
+                              (default when empty), Multus, or IB. spec.instanceTypeRef fills it from
+                              the flavor's rdma.mode when unset.
+                            enum:
+                            - HostNetwork
+                            - Multus
+                            - IB
+                            type: string
                           shmRatio:
                             description: ShmRatio sets /dev/shm size relative to Memory
                               (default "0.5").
@@ -770,10 +804,27 @@ spec:
                       memory:
                         default: 32Gi
                         type: string
+                      rdmaAnnotations:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          RDMAAnnotations are Pod annotations the Multus CNI needs, inherited from
+                          the flavor's rdma.annotations. They only apply when RDMAMode is Multus.
+                        type: object
                       rdmaHCA:
                         format: int32
                         minimum: 0
                         type: integer
+                      rdmaMode:
+                        description: |-
+                          RDMAMode selects how the RDMA fabric reaches worker Pods: HostNetwork
+                          (default when empty), Multus, or IB. spec.instanceTypeRef fills it from
+                          the flavor's rdma.mode when unset.
+                        enum:
+                        - HostNetwork
+                        - Multus
+                        - IB
+                        type: string
                       shmRatio:
                         description: ShmRatio sets /dev/shm size relative to Memory
                           (default "0.5").
@@ -818,6 +869,25 @@ spec:
                 type: integer
               activeModelDigest:
                 type: string
+              billingTotals:
+                description: |-
+                  BillingTotals accumulates the segments trimmed from Segments by the
+                  64-segment cap, so no billed time is lost from the CR.
+                properties:
+                  droppedSegments:
+                    description: DroppedSegments is the number of segments dropped
+                      from status.segments.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  replicaSeconds:
+                    description: |-
+                      ReplicaSeconds is the sum of (endTime - startTime) * replicaCount, in
+                      whole seconds, over every segment dropped from status.segments.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                type: object
               boundModelCache:
                 type: string
               canaryRevision:

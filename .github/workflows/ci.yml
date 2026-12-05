@@ -25,10 +25,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
       - name: install make
         run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       - name: verify
-        run: make verify
+        run: make verify && make web-verify
       - name: build
         run: make build
       - name: unit and boundary tests

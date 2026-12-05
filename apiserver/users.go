@@ -23,11 +23,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
@@ -54,6 +57,7 @@ type userRegistry struct {
 	name   string
 	keys   storeSetter
 	log    *slog.Logger
+	mu     sync.Mutex
 	digest [32]byte
 }
 
@@ -109,7 +113,13 @@ func (u *userRegistry) Reload(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return u.applyKeys(keys, raw)
+}
+
+func (u *userRegistry) applyKeys(keys []identity.Key, raw []byte) (bool, error) {
 	sum := sha256.Sum256(raw)
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	if u.digest == sum {
 		return false, nil
 	}
@@ -120,26 +130,82 @@ func (u *userRegistry) Reload(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// Watch polls the ConfigMap until ctx ends, so kubectl edits take effect too.
+// Watch tracks changes to the users ConfigMap via a Kubernetes Watch stream
+// with periodic poll fallback, so multi-replica creations, password resets,
+// rotations, deletions, and kubectl edits propagate immediately across pods.
 func (u *userRegistry) Watch(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	t := time.NewTicker(interval)
+	selector := fields.OneTermEqualSelector("metadata.name", u.name).String()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		u.watchOnce(ctx, selector, interval)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+			u.logReload(ctx)
+		}
+	}
+}
+
+func (u *userRegistry) watchOnce(ctx context.Context, selector string, fallbackInterval time.Duration) {
+	w, err := u.cs.CoreV1().ConfigMaps(u.ns).Watch(ctx, metav1.ListOptions{
+		FieldSelector: selector,
+	})
+	if err != nil {
+		u.log.Debug("users: configmap watch unavailable; falling back to polling", "err", err.Error())
+		return
+	}
+	defer w.Stop()
+	// Catch any write that landed between the previous load and watch start.
+	u.logReload(ctx)
+	t := time.NewTicker(fallbackInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			changed, err := u.Reload(ctx)
-			switch {
-			case err != nil:
-				u.log.Warn("users: registry reload failed; keeping previous keys", "err", err.Error())
-			case changed:
-				u.log.Info("users: registry reloaded", "users", len(u.keys.ManagedKeys()))
+		case ev, ok := <-w.ResultChan():
+			if !ok {
+				return
 			}
+			cm, ok := ev.Object.(*corev1.ConfigMap)
+			if !ok || cm == nil || cm.Name != u.name {
+				continue
+			}
+			raw := []byte(cm.Data[usersConfigMapKey])
+			var keys []identity.Key
+			if strings.TrimSpace(string(raw)) != "" {
+				parsed, _, perr := identity.ParseKeys(raw)
+				if perr != nil {
+					u.log.Warn("users: registry watch parse failed; keeping previous keys", "err", perr.Error())
+					continue
+				}
+				keys = parsed
+			}
+			changed, aerr := u.applyKeys(keys, raw)
+			if aerr != nil {
+				u.log.Warn("users: registry watch apply failed; keeping previous keys", "err", aerr.Error())
+			} else if changed {
+				u.log.Info("users: registry reloaded", "users", len(keys))
+			}
+		case <-t.C:
+			u.logReload(ctx)
 		}
+	}
+}
+
+func (u *userRegistry) logReload(ctx context.Context) {
+	changed, err := u.Reload(ctx)
+	switch {
+	case err != nil:
+		u.log.Warn("users: registry reload failed; keeping previous keys", "err", err.Error())
+	case changed:
+		u.log.Info("users: registry reloaded", "users", len(u.keys.ManagedKeys()))
 	}
 }
 
@@ -147,6 +213,7 @@ func (u *userRegistry) Watch(ctx context.Context, interval time.Duration) {
 // concurrent ConfigMap writes.
 func (u *userRegistry) mutate(ctx context.Context, fn func([]identity.Key) ([]identity.Key, error)) ([]identity.Key, error) {
 	var out []identity.Key
+	var outRaw []byte
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm, err := u.cs.CoreV1().ConfigMaps(u.ns).Get(ctx, u.name, metav1.GetOptions{})
 		if err != nil {
@@ -177,12 +244,13 @@ func (u *userRegistry) mutate(ctx context.Context, fn func([]identity.Key) ([]id
 			return err
 		}
 		out = next
+		outRaw = encoded
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := u.keys.SetManagedKeys(out); err != nil {
+	if _, err := u.applyKeys(out, outRaw); err != nil {
 		return nil, err
 	}
 	return out, nil

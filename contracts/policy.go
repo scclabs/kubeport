@@ -90,8 +90,17 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups", Kind: "TrainTaskGroup", Namespaced: true, Writes: true, Actions: workloadActions},
 	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Kind: "TrainTask", Namespaced: true, Writes: true, Actions: workloadActions},
 
-	// workspace.scclabs.dev — cluster-scoped (admin-only).
+	// voltrash.scclabs.dev — tenant-visible and restorable trashed volume records.
+	{Group: "voltrash.scclabs.dev", Version: "v1alpha1", Resource: "trashedvolumes", Kind: "TrashedVolume", Namespaced: true, Writes: true},
+
+	// workspace.scclabs.dev — cluster-scoped governance (cluster-admin only) and
+	// namespace-scoped self-service addons (workspace-admin writable, member read-only).
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes", Kind: "InstanceType", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceaccesses", Kind: "NamespaceAccess", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacenetworks", Kind: "NamespaceNetwork", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceobservabilities", Kind: "NamespaceObservability", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequotas", Kind: "NamespaceQuota", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceregistries", Kind: "NamespaceRegistry", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Kind: "ResourcePool", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Kind: "Workspace", Writes: true, AdminWriteOnly: true},
 }

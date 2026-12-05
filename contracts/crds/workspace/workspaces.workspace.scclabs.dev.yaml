@@ -3,6 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
+    "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: v0.22.0
   name: workspaces.workspace.scclabs.dev
 spec:
@@ -61,10 +62,33 @@ spec:
           spec:
             description: spec defines the desired state of Workspace
             properties:
+              adoptExistingNamespace:
+                description: |-
+                  adoptExistingNamespace explicitly permits adopting a pre-existing Namespace
+                  that does not carry workspace.scclabs.dev/name. Adopted namespaces preserve
+                  their existing default ServiceAccount and PodSecurity labels, and are always
+                  retained when the Workspace is deleted (regardless of deletionPolicy).
+                  Immutable once set.
+                type: boolean
               compute:
                 description: 'compute groups Kueue queue configuration: guarantees,
                   spot, and subQueues.'
                 properties:
+                  defaultInstanceType:
+                    description: |-
+                      defaultInstanceType optionally names a fallback InstanceType injected when a
+                      workload omits workspace.scclabs.dev/instance-type. Empty (default) requires
+                      every workload to declare an InstanceType explicitly when instanceTypePolicy is Strict.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                    type: string
+                  defaultQueue:
+                    description: |-
+                      defaultQueue selects the LocalQueue automatically injected onto workloads
+                      that omit kueue.x-k8s.io/queue-name. Defaults to "ondemand".
+                    maxLength: 40
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
                   guarantees:
                     description: |-
                       guarantees declares per-accelerator logical guaranteed GPUs, borrowing limits,
@@ -108,6 +132,15 @@ spec:
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: atomic
+                  instanceTypePolicy:
+                    description: |-
+                      instanceTypePolicy controls whether workloads in this workspace must resolve an
+                      InstanceType ("Strict") or may declare native Kubernetes resources ("Optional").
+                      Empty inherits platform config instanceTypes.defaultPolicy (which defaults to "Strict").
+                    enum:
+                    - Strict
+                    - Optional
+                    type: string
                   spot:
                     description: spot configures opportunistic Spot queue caps and
                       overflow tiers (ondemand/tidal/iaas-spot).
@@ -176,6 +209,13 @@ spec:
                     names ondemand or spot
                   rule: '!has(self.subQueues) || self.subQueues.all(q, q.name != ''ondemand''
                     && q.name != ''spot'')'
+                - message: spec.compute.defaultQueue must be ondemand, an enabled
+                    spot queue, or one of spec.compute.subQueues
+                  rule: '!has(self.defaultQueue) || size(self.defaultQueue) == 0 ||
+                    self.defaultQueue == ''ondemand'' || (self.defaultQueue == ''spot''
+                    && (!has(self.spot) || !has(self.spot.enabled) || self.spot.enabled))
+                    || (has(self.subQueues) && self.subQueues.exists(q, q.name ==
+                    self.defaultQueue))'
               deletionPolicy:
                 default: Retain
                 description: deletionPolicy defaults to Retain.
@@ -197,6 +237,8 @@ spec:
                 x-kubernetes-validations:
                 - message: spec.namespace is immutable
                   rule: self == oldSelf
+                - message: spec.namespace must not end with reserved '-build' suffix
+                  rule: '!self.endsWith(''-build'')'
               network:
                 description: network configures isolation, egress, and gateway access.
                 properties:
@@ -250,6 +292,32 @@ spec:
                 description: quota caps non-Kueue namespace resources (pods, storage,
                   PVC count).
                 properties:
+                  maxCPU:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      maxCPU optionally caps total CPU requests across the workspace namespace.
+                      Recommended when spec.compute.instanceTypePolicy is Optional or Kueue is disabled.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  maxGPUs:
+                    description: |-
+                      maxGPUs optionally caps total GPU requests (requests.nvidia.com/gpu) across
+                      the workspace namespace via native ResourceQuota. Leave nil when Kueue manages
+                      GPU quotas; set 0 to forbid GPU requests or a positive integer to cap them.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      maxMemory optionally caps total memory requests across the workspace namespace.
+                      Recommended when spec.compute.instanceTypePolicy is Optional or Kueue is disabled.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                   maxPods:
                     description: maxPods caps simultaneously running pods in the workspace
                       namespace (0 means unlimited).
@@ -298,6 +366,11 @@ spec:
                     - storageClassName
                     x-kubernetes-list-type: map
                 type: object
+                x-kubernetes-validations:
+                - message: quota.maxCPU must be greater than zero
+                  rule: '!has(self.maxCPU) || quantity(string(self.maxCPU)).isGreaterThan(quantity(''0''))'
+                - message: quota.maxMemory must be greater than zero
+                  rule: '!has(self.maxMemory) || quantity(string(self.maxMemory)).isGreaterThan(quantity(''0''))'
               registry:
                 description: registry configures Harbor project provisioning, storage
                   quota, and ownership policy.
@@ -380,9 +453,12 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: spec.registry.project is immutable
-              rule: '(has(oldSelf.registry) && has(oldSelf.registry.project) ? oldSelf.registry.project
-                : '''') == (has(self.registry) && has(self.registry.project) ? self.registry.project
-                : '''')'
+              rule: (!has(oldSelf.registry) || !has(oldSelf.registry.project)) ==
+                (!has(self.registry) || !has(self.registry.project)) && (!has(self.registry)
+                || !has(self.registry.project) || oldSelf.registry.project == self.registry.project)
+            - message: spec.adoptExistingNamespace is immutable
+              rule: '(!has(oldSelf.adoptExistingNamespace) ? false : oldSelf.adoptExistingNamespace)
+                == (!has(self.adoptExistingNamespace) ? false : self.adoptExistingNamespace)'
           status:
             description: status defines the observed state of Workspace
             properties:
@@ -564,9 +640,10 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: workspace name must be a DNS label of at most 40 characters
+        - message: workspace name must be a DNS label of at most 40 characters and
+            must not end with '-build'
           rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && size(self.metadata.name)
-            <= 40
+            <= 40 && !self.metadata.name.endsWith('-build')
     served: true
     storage: true
     subresources:

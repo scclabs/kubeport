@@ -1,10 +1,10 @@
 dependencies:
 - name: workspace
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.14.2
+  version: 0.20.2
 - name: devbox
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.7.0
+  version: 0.8.1
 - name: sshgw
   repository: oci://ghcr.io/scclabs/charts
   version: 0.6.0
@@ -16,7 +16,7 @@ dependencies:
   version: 0.4.0
 - name: imgbuild
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.4.1
+  version: 0.4.2
 - name: modelhub
   repository: oci://ghcr.io/scclabs/charts
   version: 0.2.0
@@ -32,5 +32,5 @@ dependencies:
 - name: datadock
   repository: oci://ghcr.io/scclabs/charts
   version: 0.1.0
-digest: sha256:82190ef5add683daedaa169daaee1da4d5a01e7b3fbb88bf47c4a4b7d152862f
-generated: "2026-12-03T16:23:24.867999+08:00"
+digest: sha256:8c900672e136cc1f42c3710100ec4cdda03de816073d3523f4909780e392b7ba
+generated: "2026-12-05T16:50:50.822332+08:00"

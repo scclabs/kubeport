@@ -38,11 +38,11 @@ annotations:
   org.opencontainers.image.source: https://github.com/scclabs/kubeport
 dependencies:
   - name: workspace
-    version: "0.14.2"
+    version: "0.20.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox
-    version: "0.7.0"
+    version: "0.8.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: devbox.enabled
   - name: sshgw
@@ -58,7 +58,7 @@ dependencies:
     repository: "oci://ghcr.io/scclabs/charts"
     condition: voltrash.enabled
   - name: imgbuild
-    version: "0.4.1"
+    version: "0.4.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: imgbuild.enabled
   - name: modelhub

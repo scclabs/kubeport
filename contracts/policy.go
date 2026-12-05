@@ -80,6 +80,9 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodelpools", Kind: "ClusterModelPool", Writes: true, AdminWriteOnly: true},
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels", Kind: "ClusterModel", Writes: true, AdminWriteOnly: true},
 
+	// obs.scclabs.dev — per-namespace MetricsTenant singleton (workspace-admin writable, member read-only).
+	{Group: "obs.scclabs.dev", Version: "v1alpha1", Resource: "metricstenants", Kind: "MetricsTenant", Namespaced: true, Writes: true, AdminWriteOnly: true},
+
 	// sshgw.scclabs.dev — gateway infrastructure is admin-writable; routes are namespace-writable.
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses", Kind: "SSHGatewayClass", Writes: true, AdminWriteOnly: true},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Kind: "SSHGateway", Namespaced: true, Writes: true, AdminWriteOnly: true},

@@ -45,7 +45,7 @@ LDFLAGS := -s -w \
 	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
 	-X $(MODULE)/apiserver.Version=$(VERSION)
 
-BINARIES := kpctl kp-apiserver vmgw
+BINARIES := kpctl kp-apiserver
 
 LISTEN_ADDR    ?= 127.0.0.1:8080
 CLUSTER_NAME   ?= $(or $(shell kubectl config current-context 2>/dev/null),local)

@@ -1,4 +1,4 @@
-# Publish kp-apiserver and vmgw container images, kpctl release binaries, and Helm chart.
+# Publish kp-apiserver container image, kpctl release binaries, and Helm chart.
 name: release
 
 on:
@@ -26,8 +26,6 @@ jobs:
         include:
           - bin: kp-apiserver
             image: ${{ github.repository }}
-          - bin: vmgw
-            image: ${{ github.repository_owner }}/vmgw
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

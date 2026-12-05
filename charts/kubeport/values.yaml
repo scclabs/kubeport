@@ -72,6 +72,7 @@ api:
       - trainjob.scclabs.dev
       - infer.scclabs.dev
       - voltrash.scclabs.dev
+      - obs.scclabs.dev
     writeResources:
       - workspaces
       - instancetypes
@@ -81,6 +82,7 @@ api:
       - namespaceaccesses
       - namespaceregistries
       - namespaceobservabilities
+      - metricstenants
       - clusterdatasets
       - clusterdatasetpools
       - devboxes
@@ -115,6 +117,7 @@ api:
       - infer.scclabs.dev
       - metering.scclabs.dev
       - voltrash.scclabs.dev
+      - obs.scclabs.dev
       - kueue.x-k8s.io
       - trainer.kubeflow.org
       - jobset.x-k8s.io
@@ -195,47 +198,6 @@ api:
       cpu: "1"
       memory: 512Mi
 
-# 无状态 VictoriaMetrics 租户查询数据面网关（vmgw）：
-# 本地 JWKS 验签 STS JWT + TTL 缓存调用 kp-apiserver /v1/auth/verify 校验 scoped API Key，
-# 强制注入 extra_label=namespace=<ns>，白名单只读 Prometheus/MetricsQL API 并施加查询护栏。
-vmgw:
-  enabled: false
-  image:
-    repository: ghcr.io/scclabs/vmgw
-    tag: ""
-    pullPolicy: IfNotPresent
-  replicas: 1
-  listenAddr: ":8081"
-  # 后端 VictoriaMetrics 查询基址（例如 http://vmsingle-vmc-vmstack.mon.svc:8428 或 http://vmselect.mon.svc:8481/select/0/prometheus）
-  upstreamURL: ""
-  # 可选：覆写 kp-apiserver 基址（默认自动使用同 Release 的 kubeport.apiserverURL）
-  kubeportURL: ""
-  expectedAudience: "metrics"
-  requiredScope: "metrics:read"
-  authCacheTTL: "30s"
-  maxRange: "336h"
-  maxPoints: 11000
-  maxConcurrentPerNamespace: 8
-  upstreamTimeout: "30s"
-  service:
-    type: ClusterIP
-    port: 80
-  ingress:
-    enabled: false
-    className: ""
-    host: metrics.example.com
-    annotations: {}
-    tls: []
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 500m
-      memory: 256Mi
-  nodeSelector: {}
-  tolerations: []
-
 podAnnotations: {}
 nodeSelector: {}
 tolerations:
@@ -302,3 +264,15 @@ metering:
 # 11. 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
 datadock:
   enabled: false
+
+# 12. 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
+observability:
+  enabled: false
+  gateway:
+    upstreamURL: ""
+    externalURL: ""
+    auth:
+      kubeport:
+        autoDiscoverSameRelease: true
+  grafana:
+    enabled: false

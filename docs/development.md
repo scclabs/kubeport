@@ -6,7 +6,7 @@
 make fmt          # gofmt 全仓库
 make verify       # 校验 gofmt + go vet
 make web-verify   # 前端 TypeScript 类型检查
-make build        # 构建 web bundle 并产出 bin/kpctl、bin/kp-apiserver、bin/vmgw
+make build        # 构建 web bundle 并产出 bin/kpctl、bin/kp-apiserver
 make test         # 前端单测 + Go 单元/边界/集成测试
 make lint         # golangci-lint（含 depguard 边界规则）
 ```
@@ -66,9 +66,8 @@ cli/
   apiclient/           REST/流式/WebDAV 客户端
   cmd/                 Cobra 子命令
   mcp/                 STDIO MCP 服务
-vmgw/                  VictoriaMetrics 隔离查询网关
 web/                   React 19 + Vite 运维控制台（构建产物经 go:embed 打入 kp-apiserver）
-cmd/                   三个二进制入口
+cmd/                   两个二进制入口（kp-apiserver、kpctl）
 charts/kubeport/       伞状 Helm Chart
 contracts/             embed.go、policy.go、examples.go、crds/：CRD 快照与读写策略
 test/

@@ -7,10 +7,11 @@ charts:
   infersvc: "0.3.2"
   metering: "0.2.1"
   modelhub: "0.2.1"
+  observability: "0.1.0"
   sshgw: "0.6.1"
   trainjob: "0.3.5"
   voltrash: "0.5.1"
-  workspace: "0.21.0"
+  workspace: "0.22.0"
 crds:
   datadock:
     - clusterdatasetpools.datadock.scclabs.dev
@@ -36,6 +37,8 @@ crds:
   modelhub:
     - clustermodelpools.modelhub.scclabs.dev
     - clustermodels.modelhub.scclabs.dev
+  observability:
+    - metricstenants.obs.scclabs.dev
   sshgw:
     - sshgatewayclasses.sshgw.scclabs.dev
     - sshgateways.sshgw.scclabs.dev

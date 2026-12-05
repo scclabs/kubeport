@@ -4,13 +4,12 @@
 
 ## 定位
 
-`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的管理/鉴权/聚合网关（`kp-apiserver`）、运维 CLI 与 MCP（`kpctl`）、指标查询网关（`vmgw`）。业务逻辑属于 11 个 `*.scclabs.dev` Operator 子项目。
+`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的管理/鉴权/聚合网关（`kp-apiserver`）与运维 CLI / MCP（`kpctl`）。业务逻辑属于 12 个 `*.scclabs.dev` Operator 子项目。
 
 ## 分层边界
 
 - `pkg/` — 严禁导入 `apiserver/`、`cli/`；`pkg/domain/...` 严禁导入 `k8s.io/client-go`、`net/http`、`os/exec`。
 - `apiserver/` — 严禁导入 `cli/`、`sigs.k8s.io/controller-runtime`；不得重建 `reconciler/`、`ssa/`、`deprecation/`。
-- `vmgw/` — 生产代码严禁导入 `apiserver/`、`cli/`，仅经 HTTP 访问 `kp-apiserver`。
 - `cli/`、`cmd/`、`charts/`、`contracts/`、`test/` — 见 [docs/development.md](./docs/development.md)。
 
 ## 不可协商的规则

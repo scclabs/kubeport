@@ -71,6 +71,7 @@ const WORKSPACE_ADMIN_NAV = new Set([
   "tokenratelimitpolicies",
   "namespaceregistries",
   "namespaceobservabilities",
+  "metricstenants",
 ]);
 
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */

@@ -1,6 +1,6 @@
 # 生态子项目
 
-KubePort 生态由 11 个独立自治的 `*.scclabs.dev` Operator（作为 OCI Subchart 聚合于 `charts/kubeport`）与 2 个节点/存储基础设施项目组成。`kp-apiserver` 在编译期与全部算子 Go API 解耦，运行时通过 Kubernetes Discovery 探测已安装能力。
+KubePort 生态由 12 个独立自治的 `*.scclabs.dev` Operator（作为 OCI Subchart 聚合于 `charts/kubeport`）与 2 个节点/存储基础设施项目组成。`kp-apiserver` 在编译期与全部算子 Go API 解耦，运行时通过 Kubernetes Discovery 探测已安装能力。
 
 ## 1. 发布子项目（Umbrella Chart 默认开启）
 
@@ -22,6 +22,7 @@ KubePort 生态由 11 个独立自治的 `*.scclabs.dev` Operator（作为 OCI S
 | [`modelhub`](https://github.com/scclabs/modelhub) | `modelhub.scclabs.dev/v1alpha1`（`ClusterModelPool`、`ClusterModel`） | 共享全闪存储与 Harbor（OCI v1.1 / ModelPack）模型资产注册与只读投影 |
 | [`metering`](https://github.com/scclabs/metering) | `metering.scclabs.dev/v1alpha1`（`ResourceMeter`、`ResourceUsage`） | UTC 小时窗口计量 CPU、内存、GPU、RDMA 与 PVC 用量 |
 | [`datadock`](https://github.com/scclabs/datadock) | `datadock.scclabs.dev/v1alpha1`（`ClusterDatasetPool`、`ClusterDataset`） | 公共数据集只读 Shadow PV/PVC 与 Pod 挂载注入 |
+| [`observability`](https://github.com/scclabs/observability) | `obs.scclabs.dev/v1alpha1`（`MetricsTenant`） | 命名空间级指标凭据签发、无状态 VictoriaMetrics 隔离查询网关与多租户 Grafana Org/数据源编排 |
 
 ## 3. 独立基础设施子项目
 

@@ -1,5 +1,5 @@
 # Multi-stage pure-Go build for kubeport stateless gateway & CLI binaries:
-#   kp-apiserver | kpctl | vmgw
+#   kp-apiserver | kpctl
 # kp-apiserver embeds the console bundle built in the first stage; the other
 # binaries simply compile against the same (unused) embedded assets.
 # Example: docker build --build-arg BIN=kp-apiserver -t ghcr.io/scclabs/kubeport:latest .

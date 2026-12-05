@@ -16,12 +16,12 @@ apiVersion: v2
 name: kubeport
 description: |
   KubePort 单集群伞状 Helm Chart：包含无状态 REST API 网关（kp-apiserver）与
-  内嵌运维控制台与 OpenAPI 3.1 Inspector，并聚合全套 11 个可独立开关的云原生 AI 算力生态
+  内嵌运维控制台与 OpenAPI 3.1 Inspector，并聚合全套 12 个可独立开关的云原生 AI 算力生态
   Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
-  modelhub、metering、trainjob、infersvc、datadock）。
+  modelhub、metering、trainjob、infersvc、datadock、observability）。
 type: application
-version: 0.7.0
-appVersion: "0.7.0"
+version: 0.8.0
+appVersion: "0.8.0"
 keywords:
   - kubernetes
   - apiserver
@@ -38,7 +38,7 @@ annotations:
   org.opencontainers.image.source: https://github.com/scclabs/kubeport
 dependencies:
   - name: workspace
-    version: "0.21.0"
+    version: "0.22.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox
@@ -81,3 +81,7 @@ dependencies:
     version: "0.1.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: datadock.enabled
+  - name: observability
+    version: "0.1.0"
+    repository: "oci://ghcr.io/scclabs/charts"
+    condition: observability.enabled

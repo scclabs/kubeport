@@ -20,20 +20,23 @@
 // ServiceAccount rather than per-caller RBAC impersonation; fine-grained multi-user
 // authorization can be enforced by an upstream identity provider issuing namespace-scoped JWTs.
 //
-// Two credentials resolve here: a static API key (kp_sk_...) from the
-// operator's key file, and a short-lived delegated Bearer JWT verified against
-// a trusted JWKS endpoint. Both become the same
+// Three credentials resolve here: a static API key (kp_sk_...) from the
+// operator's key file, a console session token minted by /v1/auth/login for a
+// registry user, and a short-lived delegated Bearer JWT verified against a
+// trusted JWKS endpoint. All become the same
 // *identity.Principal, so nothing downstream knows which one a caller used.
 package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
@@ -71,12 +74,16 @@ type Options struct {
 	// AllowAnonymous admits requests with no token. Only for a private
 	// network or behind an authenticating ingress.
 	AllowAnonymous bool
+	// SessionIssuer verifies console login tokens minted by
+	// POST /v1/auth/login. When nil, password sessions are not accepted.
+	SessionIssuer *sts.Issuer
 }
 
 // Store resolves bearer tokens to principals.
 type Store struct {
-	keys *identity.Store
-	jwt  *jwksVerifier
+	keys    *identity.Store
+	jwt     *jwksVerifier
+	session *sts.Issuer
 }
 
 // New builds the authenticator, failing closed.
@@ -85,7 +92,7 @@ func New(opts *Options) (*Store, error) {
 		opts = &Options{}
 	}
 
-	st := &Store{}
+	st := &Store{session: opts.SessionIssuer}
 	if strings.TrimSpace(opts.TrustedJWKSURL) != "" {
 		jv, err := newJWKSVerifier(&TrustedJWTOptions{
 			JWKSURL:         opts.TrustedJWKSURL,
@@ -133,10 +140,68 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 		return identity.Anonymous(), nil
 	}
 	token := Bearer(r)
-	if s.jwt != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
-		return s.jwt.Verify(r.Context(), token)
+	if strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
+		if s.session != nil {
+			p, err := s.sessionPrincipal(token)
+			if err == nil {
+				return p, nil
+			}
+		}
+		if s.jwt != nil {
+			return s.jwt.Verify(r.Context(), token)
+		}
+		return nil, identity.ErrUnauthenticated
 	}
 	return s.keys.Authenticate(token)
+}
+
+// sessionPrincipal resolves a console session token against the live user
+// registry. The token proves the password check happened; the registry remains
+// the authority for role, namespace grant, and revocation.
+func (s *Store) sessionPrincipal(token string) (*identity.Principal, error) {
+	claims, err := s.session.VerifySession(token)
+	if err != nil {
+		return nil, err
+	}
+	key, ok := s.keys.ManagedKeyByUser(claims.Subject)
+	if !ok {
+		return nil, identity.ErrUnauthenticated
+	}
+	want := identity.PasswordFingerprint(key.PasswordHash)
+	if want == "" || subtle.ConstantTimeCompare([]byte(want), []byte(claims.Fingerprint)) != 1 {
+		return nil, identity.ErrUnauthenticated
+	}
+	p, ok := s.keys.PrincipalForManagedUser(claims.Subject)
+	if !ok {
+		return nil, identity.ErrKeyExpired
+	}
+	return p, nil
+}
+
+// SetManagedKeys replaces the API-managed key overlay (the users registry).
+// Bootstrap keys from the mounted key file are unaffected.
+func (s *Store) SetManagedKeys(keys []identity.Key) error {
+	if s == nil || s.keys == nil {
+		return nil
+	}
+	return s.keys.SetManagedKeys(keys)
+}
+
+// ManagedKeys returns the API-managed key overlay.
+func (s *Store) ManagedKeys() []identity.Key {
+	if s == nil || s.keys == nil {
+		return nil
+	}
+	return s.keys.ManagedKeys()
+}
+
+// ManagedKeyByUser returns the live registry entry for user, including its
+// password verifier. Bootstrap key-file entries never match.
+func (s *Store) ManagedKeyByUser(user string) (identity.Key, bool) {
+	if s == nil || s.keys == nil {
+		return identity.Key{}, false
+	}
+	return s.keys.ManagedKeyByUser(user)
 }
 
 // WatchKeys polls the key file every interval (default 5s) until ctx ends and

@@ -11,7 +11,7 @@
  * platform-admin key and a workspace-scoped key without retyping it.
  */
 
-export type AccountKind = "key" | "oidc" | "anonymous";
+export type AccountKind = "key" | "session" | "oidc" | "anonymous";
 
 export interface Account {
   id: string;
@@ -23,7 +23,7 @@ export interface Account {
   issuer?: string;
   clientId?: string;
   scope?: string;
-  /** Epoch milliseconds; OIDC access tokens only. */
+  /** Epoch milliseconds; OIDC tokens and password-login sessions. */
   expiresAt?: number;
 }
 
@@ -150,7 +150,7 @@ export function patchAccount(id: string, patch: Partial<Account>): void {
 }
 
 export function isExpired(account: Account | undefined, skewMs = 30_000): boolean {
-  if (!account || account.kind !== "oidc" || !account.expiresAt) {
+  if (!account || (account.kind !== "oidc" && account.kind !== "session") || !account.expiresAt) {
     return false;
   }
   return Date.now() + skewMs >= account.expiresAt;

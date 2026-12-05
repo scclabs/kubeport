@@ -4,6 +4,11 @@ Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
 {{- if .Values.api.enabled }}
 {{- $apiName := printf "%s-kp-apiserver" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $usersEnabled := and .Values.api.users .Values.api.users.enabled }}
+{{- $usersName := "" }}
+{{- if $usersEnabled }}
+{{- $usersName = .Values.api.users.configMap | default (printf "%s-kp-users" .Release.Name | trunc 63 | trimSuffix "-") }}
+{{- end }}
 {{- $k8sProxyEnabled := true }}
 {{- if and .Values.api.k8sProxy (hasKey .Values.api.k8sProxy "enabled") }}
 {{- $k8sProxyEnabled = .Values.api.k8sProxy.enabled }}
@@ -176,6 +181,10 @@ spec:
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             - --keys-reload-interval={{ .Values.api.keysReloadInterval | default "5s" }}
             {{- end }}
+            {{- if $usersEnabled }}
+            - --users-configmap={{ .Release.Namespace }}/{{ $usersName }}
+            - --session-ttl={{ .Values.api.sessionTtl | default "12h" }}
+            {{- end }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}
             {{- end }}
@@ -316,5 +325,53 @@ spec:
       backendRefs:
         - name: {{ $apiName }}
           port: {{ .Values.api.service.port }}
+{{- end }}
+{{- if $usersEnabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $usersName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+# Managed by kp-apiserver's /v1/admin/users (cluster admins only). The document
+# holds SHA-256 key hashes, never plaintext keys. The chart deliberately omits
+# `data` so `helm upgrade` never resets the registry; the gateway creates and
+# maintains the keys.yaml entry itself.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $usersName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  # Read is already granted by the ClusterRole; this Role only lets the gateway
+  # persist user changes in its own registry ConfigMap.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["{{ $usersName }}"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $usersName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $usersName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- end }}

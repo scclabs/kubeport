@@ -1,0 +1,36 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+
+kubeport:namespace-admin is the extra grant a workspace admin gets once
+kp-apiserver impersonates it (api.impersonation.enabled=true). It mirrors the
+AdminWriteOnly namespaced resources of contracts/policy.go, which
+kubeport:namespace-member keeps read-only; the member role is bound alongside,
+so the union is "everything a member can do, plus writing the namespace's
+gateways, file services and rate-limit policies".
+
+Bind it per tenant namespace to group kubeport:ns-admin:<namespace> with a
+RoleBinding, next to the kubeport:ns:<namespace> member binding. test/boundary
+enforces this mirror.
+*/ -}}
+{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeport:namespace-admin
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  # AdminWriteOnly namespaced kinds: writable by a workspace admin, read-only
+  # for members (kubeport:namespace-member already grants get/list/watch).
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["tokenratelimitpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshgateways"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- end }}

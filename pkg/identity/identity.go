@@ -33,6 +33,35 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Role is the caller's platform role. Namespaces still bound where a caller
+// may act; the role decides what it may do there.
+//
+//   - cluster-admin: every namespace, cluster-scoped resources, user management.
+//   - workspace-admin: its namespaces, including admin-writable namespaced
+//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy) but not cluster-scoped
+//     resources or user management.
+//   - workspace-member: its namespaces, read plus writes to ordinary workload
+//     kinds; admin-writable namespaced kinds stay off-limits.
+type Role string
+
+const (
+	RoleClusterAdmin    Role = "cluster-admin"
+	RoleWorkspaceAdmin  Role = "workspace-admin"
+	RoleWorkspaceMember Role = "workspace-member"
+)
+
+// ParseRole validates a role string; an empty value defers to DefaultRole.
+func ParseRole(raw string) (Role, error) {
+	switch Role(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember:
+		return Role(strings.TrimSpace(raw)), nil
+	default:
+		return "", fmt.Errorf("role %q must be one of %s, %s, %s", raw, RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember)
+	}
+}
+
 // Principal is one authenticated caller.
 type Principal struct {
 	// User is the caller identifier, e.g. "alice@corp".
@@ -40,6 +69,9 @@ type Principal struct {
 	// KeyID is an optional key tenant/group tag qualified onto User in
 	// QualifiedUser() when User does not already carry "@".
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
+	// Role is the caller's platform role; empty derives from Namespaces
+	// (["*"] → cluster-admin, anything else → workspace-member).
+	Role Role `json:"role,omitempty" yaml:"role,omitempty"`
 	// Namespaces lists the Kubernetes namespaces the caller may access. It is
 	// required: ["*"] (alone) makes the caller a cluster admin, any other list
 	// scopes it to those namespaces ("team-*" matches a name prefix). A missing
@@ -72,8 +104,13 @@ type Key struct {
 	Principal `yaml:",inline"`
 	// Hash is the SHA-256 of the secret, hex encoded.
 	Hash string `json:"hash" yaml:"hash"`
+	// PasswordHash is the encoded console password verifier (PBKDF2-HMAC-
+	// SHA-256). Absent means the user signs in with the API key only.
+	PasswordHash string `json:"passwordHash,omitempty" yaml:"passwordHash,omitempty"`
 	// ExpiresAt optionally retires the key at a fixed instant (RFC 3339).
 	ExpiresAt *time.Time `json:"expiresAt,omitempty" yaml:"expiresAt,omitempty"`
+	// CreatedAt records when the user registry minted the key (optional).
+	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
 }
 
 // Store validates cluster-level bearer API keys. It is safe for concurrent
@@ -81,6 +118,7 @@ type Key struct {
 type Store struct {
 	mu        sync.RWMutex
 	keys      []Key
+	managed   []Key
 	anonymous bool
 
 	path    string
@@ -106,6 +144,35 @@ func NewStore(keys []Key, anonymous bool) (*Store, error) {
 	return &Store{keys: keys, anonymous: anonymous, nowFunc: time.Now}, nil
 }
 
+// NormalizePrincipal validates and canonicalizes the principal fields a user
+// registry writes: user, namespace grant, role and scopes.
+func NormalizePrincipal(p *Principal) error {
+	user := strings.TrimSpace(p.User)
+	if user == "" {
+		return errors.New("identity: user is required")
+	}
+	ns, err := NormalizeNamespaces(p.Namespaces)
+	if err != nil {
+		return errors.New("identity: user " + user + ": " + err.Error())
+	}
+	role, err := ParseRole(string(p.Role))
+	if err != nil {
+		return errors.New("identity: user " + user + ": " + err.Error())
+	}
+	if err := validateRoleScope(role, ns); err != nil {
+		return errors.New("identity: user " + user + ": " + err.Error())
+	}
+	scopes, err := NormalizeScopes(p.Scopes)
+	if err != nil {
+		return errors.New("identity: user " + user + ": " + err.Error())
+	}
+	p.User, p.Namespaces, p.Role, p.Scopes = user, ns, role, scopes
+	if p.KeyID != "" {
+		p.KeyID = strings.TrimSpace(p.KeyID)
+	}
+	return nil
+}
+
 func normalizeKeys(keys []Key) error {
 	seen := make(map[string]string, len(keys))
 	for i := range keys {
@@ -121,17 +188,40 @@ func normalizeKeys(keys []Key) error {
 			return errors.New("identity: keys for " + prev + " and " + user + " share the same hash")
 		}
 		seen[h] = user
-		ns, err := NormalizeNamespaces(keys[i].Namespaces)
-		if err != nil {
-			return errors.New("identity: key for " + user + ": " + err.Error())
+		if err := NormalizePrincipal(&keys[i].Principal); err != nil {
+			return err
 		}
-		scopes, err := NormalizeScopes(keys[i].Scopes)
-		if err != nil {
-			return errors.New("identity: key for " + user + ": " + err.Error())
+		if keys[i].PasswordHash != "" {
+			if _, _, _, err := parsePasswordHash(keys[i].PasswordHash); err != nil {
+				return errors.New("identity: key for " + user + " has a malformed passwordHash")
+			}
 		}
-		keys[i].User, keys[i].Hash, keys[i].Namespaces, keys[i].Scopes = user, h, ns, scopes
+		keys[i].Hash = h
 	}
 	return nil
+}
+
+// validateRoleScope keeps a role consistent with its namespace grant: only a
+// cluster admin may hold the wildcard, and every other role must stay inside
+// named/prefix namespaces. An empty role is derived later from the grant.
+func validateRoleScope(role Role, namespaces []string) error {
+	universal := slices.Contains(namespaces, "*")
+	switch role {
+	case "":
+		return nil
+	case RoleClusterAdmin:
+		if !universal {
+			return errors.New(`role "cluster-admin" requires namespaces ["*"]`)
+		}
+		return nil
+	case RoleWorkspaceAdmin, RoleWorkspaceMember:
+		if universal {
+			return fmt.Errorf(`role %q must list tenant namespaces, not "*"`, role)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown role %q", role)
+	}
 }
 
 // NormalizeScopes trims and deduplicates optional credential scopes. An empty
@@ -253,11 +343,73 @@ func (s *Store) Len() int {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.keys)
+	return len(s.keys) + len(s.managed)
+}
+
+// SetManagedKeys replaces the API-managed key overlay, typically the users
+// ConfigMap. Bootstrap keys from the mounted key file are untouched, so a bad
+// registry update can never lock the cluster admin out.
+func (s *Store) SetManagedKeys(keys []Key) error {
+	cp := slices.Clone(keys)
+	if err := normalizeKeys(cp); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.managed = cp
+	s.mu.Unlock()
+	return nil
+}
+
+// ManagedKeys returns a copy of the API-managed key overlay.
+func (s *Store) ManagedKeys() []Key {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.managed)
 }
 
 // SetNow overrides the clock used for expiresAt checks (tests only).
 func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
+
+// ManagedKeyByUser returns a copy of the registry entry for user. Bootstrap
+// keys from the key file are not part of the registry and never match.
+func (s *Store) ManagedKeyByUser(user string) (Key, bool) {
+	if s == nil {
+		return Key{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.managed {
+		if s.managed[i].User == user {
+			return s.managed[i], true
+		}
+	}
+	return Key{}, false
+}
+
+// PrincipalForManagedUser resolves a console session user against the live
+// registry, so a deleted user or an expired grant stops authenticating even
+// while old session tokens are still within their TTL.
+func (s *Store) PrincipalForManagedUser(user string) (*Principal, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.managed {
+		if s.managed[i].User != user {
+			continue
+		}
+		if exp := s.managed[i].ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
+			return nil, false
+		}
+		p := s.managed[i].Principal
+		return &p, true
+	}
+	return nil, false
+}
 
 // Authenticate resolves a bearer token to a principal.
 func (s *Store) Authenticate(token string) (*Principal, error) {
@@ -276,14 +428,24 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	for i := range s.keys {
 		// Constant-time comparison keeps a timing oracle out of the key check.
 		if subtle.ConstantTimeCompare([]byte(s.keys[i].Hash), []byte(sum)) == 1 {
-			if exp := s.keys[i].ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
-				return nil, ErrKeyExpired
-			}
-			p := s.keys[i].Principal
-			return &p, nil
+			return s.principalForLocked(&s.keys[i])
+		}
+	}
+	for i := range s.managed {
+		if subtle.ConstantTimeCompare([]byte(s.managed[i].Hash), []byte(sum)) == 1 {
+			return s.principalForLocked(&s.managed[i])
 		}
 	}
 	return nil, ErrUnauthenticated
+}
+
+// principalForLocked applies expiry and returns a copy of the key's principal.
+func (s *Store) principalForLocked(key *Key) (*Principal, error) {
+	if exp := key.ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
+		return nil, ErrKeyExpired
+	}
+	p := key.Principal
+	return &p, nil
 }
 
 // Anonymous returns the principal used in --allow-anonymous dev mode: a
@@ -334,6 +496,40 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 // never cluster admins.
 func (p *Principal) IsClusterAdmin() bool {
 	return p != nil && !p.HasRestrictedScopes() && slices.Contains(p.Namespaces, "*")
+}
+
+// EffectiveRole returns the explicit role, or the role implied by the
+// namespace grant for keys written before roles existed.
+func (p *Principal) EffectiveRole() Role {
+	if p == nil {
+		return RoleWorkspaceMember
+	}
+	if p.Role != "" {
+		return p.Role
+	}
+	if slices.Contains(p.Namespaces, "*") {
+		return RoleClusterAdmin
+	}
+	return RoleWorkspaceMember
+}
+
+// IsWorkspaceAdmin reports whether p may administer namespace ns, including
+// its admin-writable namespaced kinds. A cluster admin administers every
+// namespace; a workspace admin only those in its grant.
+func (p *Principal) IsWorkspaceAdmin(ns string) bool {
+	if p == nil || p.HasRestrictedScopes() {
+		return false
+	}
+	if p.IsClusterAdmin() {
+		return true
+	}
+	return p.EffectiveRole() == RoleWorkspaceAdmin && p.AllowsNamespace(ns)
+}
+
+// CanManageUsers reports whether p may read and mutate the API-key registry.
+// Only a cluster admin can create or revoke other callers' credentials.
+func (p *Principal) CanManageUsers() bool {
+	return p.IsClusterAdmin()
 }
 
 // HasRestrictedScopes reports whether p is pinned to explicit data-plane scopes

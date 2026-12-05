@@ -111,11 +111,16 @@ const MESSAGES = {
   "shell.backOverview": { zh: "返回概览", en: "Back to Overview" },
 
   // Roles
-  "role.platform_admin": { zh: "超级管理员", en: "Super Admin" },
-  "role.user": { zh: "普通用户", en: "Member" },
+  "role.platform_admin": { zh: "集群管理员", en: "Cluster Admin" },
+  "role.workspace_admin": { zh: "空间管理员", en: "Workspace Admin" },
+  "role.user": { zh: "空间成员", en: "Workspace Member" },
   "role.platform_admin.desc": {
     zh: "拥有平台全局权限，可管理所有工作空间、用户、规格定价及集群基础设施",
     en: "Platform-wide authority across workspaces, users, spec pricing, and cluster infrastructure",
+  },
+  "role.workspace_admin.desc": {
+    zh: "在所属工作空间内拥有全部权限，含网络接入、文件服务与限流策略",
+    en: "Full authority inside assigned workspaces, including gateways, file services, and rate limits",
   },
   "role.user.desc": {
     zh: "普通平台账号，加入工作空间后可按空间角色管理计算、存储、模型与镜像负载",
@@ -831,8 +836,8 @@ const MESSAGES = {
   "settings.capRow6": { zh: "无头 REST API 与 kpctl CLI / MCP 接入，业务逻辑保持在各 Operator 子项目", en: "Headless REST API with kpctl CLI / MCP; business logic stays in the Operator subprojects" },
   "settings.signInCard": { zh: "当前身份与认证", en: "Identity & Authentication" },
   "settings.signInHelp": {
-    zh: "kubeport 只接受 API Key 或企业 OIDC 单点登录，不存在用户名密码账号体系。",
-    en: "kubeport accepts only an API key or enterprise OIDC SSO; there are no username/password accounts.",
+    zh: "支持用户名 + 密码（由集群管理员在「用户管理」中开通）、API Key 与企业 OIDC 单点登录；密码会话默认 12 小时有效，改密或删除用户后立即失效。",
+    en: "Sign in with a username and password (provisioned by a cluster admin under Users), an API key, or enterprise OIDC SSO. Password sessions last 12 hours by default and end immediately when the password is reset or the user is deleted.",
   },
   "settings.apiKeyCard": { zh: "API 访问密钥 (Bearer Token)", en: "API Access Key (Bearer Token)" },
   "settings.apiKeyLabel": { zh: "API Key 令牌", en: "API key" },

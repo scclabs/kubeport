@@ -11,7 +11,7 @@
  */
 
 export interface Route {
-  view: "overview" | "resource" | "metering" | "settings";
+  view: "overview" | "resource" | "metering" | "settings" | "users";
   workspace?: string;
   tab?: string;
   inspect?: string;
@@ -46,6 +46,9 @@ export function parseRoute(hash: string): Route {
       };
     case "settings":
       return { view: "settings" };
+    case "users":
+      // Cluster-admin-only API key registry.
+      return { view: "users" };
     default:
       return {
         view: "resource",
@@ -74,6 +77,8 @@ export function href(route: Route): string {
       return (route.tab ? `#/metering/${encodeURIComponent(route.tab)}` : "#/metering") + scope;
     case "settings":
       return "#/settings";
+    case "users":
+      return "#/users";
     default:
       return "#/" + scope;
   }

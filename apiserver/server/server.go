@@ -56,7 +56,12 @@ type Routes struct {
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthConfig   http.HandlerFunc
-	AuthVerify   http.HandlerFunc
+	// Login mints a console session token from username + password.
+	Login      http.HandlerFunc
+	AuthVerify http.HandlerFunc
+
+	// Users is the cluster-admin API-key registry (/v1/admin/users).
+	Users http.HandlerFunc
 
 	// Single-cluster and namespace overview views.
 	Overview          http.HandlerFunc
@@ -179,6 +184,9 @@ func (s *Server) router() http.Handler {
 		if rt.AuthConfig != nil {
 			r.Get("/auth/config", rt.AuthConfig)
 		}
+		if rt.Login != nil {
+			r.Post("/auth/login", rt.Login)
+		}
 		if rt.JWKS != nil {
 			r.Get("/.well-known/jwks.json", rt.JWKS)
 		}
@@ -188,6 +196,13 @@ func (s *Server) router() http.Handler {
 		if rt.AuthVerify != nil {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
+		}
+		if rt.Users != nil {
+			r.Get("/admin/users", rt.Users)
+			r.Post("/admin/users", rt.Users)
+			r.Patch("/admin/users/{user}", rt.Users)
+			r.Delete("/admin/users/{user}", rt.Users)
+			r.Post("/admin/users/{user}/rotate", rt.Users)
 		}
 		if rt.K8sProxy != nil {
 			// Whitelisted native Kubernetes passthrough (zero field translation).

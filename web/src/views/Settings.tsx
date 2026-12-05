@@ -91,9 +91,9 @@ export function LoginPanel({
     void authMethods().then((m) => {
       if (live) {
         setMethods(m);
-        if (m && !m.password) {
-          setMode("apikey");
-        }
+        // Password login is the primary path once the gateway offers it; API
+        // keys stay available for bootstrap accounts and scripts.
+        setMode(m?.password ? "account" : "apikey");
       }
     });
     try {

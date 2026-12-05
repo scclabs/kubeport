@@ -279,7 +279,7 @@ export interface AuthConfig {
   mode: string;
   anonymous: boolean;
   oidc?: OIDCConfig;
-  /** kubeport never accepts a username+password form. */
+  /** Username + password login is available (user registry enabled). */
   password?: boolean;
   /** Static API keys are the default credential for every deployment. */
   key?: boolean;
@@ -297,6 +297,34 @@ export interface Whoami {
   workspaces?: string[];
   isClusterAdmin?: boolean;
   namespaces?: string[];
+  role?: PlatformRole;
+  canManageUsers?: boolean;
+  usersManagedHere?: boolean;
+}
+
+/** PlatformRole is the gateway's three-tier caller role. */
+export type PlatformRole = "cluster-admin" | "workspace-admin" | "workspace-member";
+
+/** ManagedUser is one entry in the API-managed user registry. */
+export interface ManagedUser {
+  user: string;
+  keyID?: string;
+  role: PlatformRole;
+  namespaces: string[];
+  scopes?: string[];
+  expiresAt?: string;
+  createdAt?: string;
+  hasPassword?: boolean;
+}
+
+export interface ManagedUserInput {
+  user?: string;
+  keyID?: string;
+  role?: PlatformRole;
+  namespaces?: string[];
+  expiresAt?: string | null;
+  /** Sets (create) or resets (update) the console password; never returned. */
+  password?: string;
 }
 
 /** Cluster is the single cluster this gateway serves. */
@@ -950,7 +978,52 @@ function normalizeWhoami(raw: Whoami): Whoami {
     groups: raw.groups ?? [],
     workspaces,
     namespaces: workspaces,
+    role: raw.role ?? (admin ? "cluster-admin" : "workspace-member"),
+    canManageUsers: raw.canManageUsers === true,
+    usersManagedHere: raw.usersManagedHere === true,
   };
+}
+
+// ---------------------------------------------------------------------------
+// User registry (cluster admins only)
+// ---------------------------------------------------------------------------
+
+export async function listUsers(): Promise<ManagedUser[]> {
+  const raw = await request<{ users?: ManagedUser[] }>("/v1/admin/users");
+  return raw.users ?? [];
+}
+
+export function createUser(
+  input: Required<Pick<ManagedUserInput, "user" | "role" | "namespaces">> & ManagedUserInput,
+): Promise<{ user: ManagedUser; apiKey: string }> {
+  return requestJSON<{ user: ManagedUser; apiKey: string }>("/v1/admin/users", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updateUser(
+  user: string,
+  input: ManagedUserInput,
+): Promise<{ user: ManagedUser }> {
+  return requestJSON<{ user: ManagedUser }>(`/v1/admin/users/${encodeURIComponent(user)}`, {
+    method: "PATCH",
+    body: input,
+  });
+}
+
+export function deleteUser(user: string): Promise<{ deleted: boolean; user: string }> {
+  return requestJSON<{ deleted: boolean; user: string }>(
+    `/v1/admin/users/${encodeURIComponent(user)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function rotateUser(user: string): Promise<{ user: ManagedUser; apiKey: string }> {
+  return requestJSON<{ user: ManagedUser; apiKey: string }>(
+    `/v1/admin/users/${encodeURIComponent(user)}/rotate`,
+    { method: "POST" },
+  );
 }
 
 /**
@@ -978,15 +1051,33 @@ export async function authMethods(): Promise<AuthMethods> {
   return requestJSON<AuthMethods>("/v1/auth/config");
 }
 
-/** login is not a kubeport flow; kept so legacy call sites fail loudly. */
-export function login(_user?: string, _password?: string): Promise<{ expiresAt: string; principal: string }> {
-  return Promise.reject(
-    new APIError(501, {
-      code: "NOT_SUPPORTED",
-      message: "kubeport has no password login",
-      hint: "use an API key or OIDC",
-    }),
-  );
+export interface LoginResult {
+  accessToken: string;
+  tokenType: string;
+  expiresAt: string;
+  user: Pick<ManagedUser, "user" | "role" | "namespaces" | "hasPassword">;
+}
+
+/**
+ * login exchanges a registry username + password for a console session token.
+ * The token is stored exactly like an API key (Bearer in localStorage), so
+ * every other call is unchanged.
+ */
+export async function login(user: string, password: string): Promise<LoginResult> {
+  const result = await requestJSON<LoginResult>("/v1/auth/login", {
+    method: "POST",
+    body: { user: user.trim(), password },
+  });
+  saveAccount({
+    id: keyAccountId(result.accessToken),
+    label: result.user?.role ? `session: ${result.user.user}` : "session",
+    kind: "session",
+    token: result.accessToken,
+    user: result.user?.user ?? user.trim(),
+    expiresAt: result.expiresAt ? Date.parse(result.expiresAt) : undefined,
+  });
+  window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
+  return result;
 }
 
 /** logout forgets the active credential locally, in both the credential and switcher stores. */

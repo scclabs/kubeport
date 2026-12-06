@@ -359,6 +359,26 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"suspend": true},
 	},
+	"namespacequeues": {
+		name: "team-a",
+		spec: map[string]any{
+			"defaultQueue":        "ondemand",
+			"defaultInstanceType": "gpu-5090-1x",
+			"instanceTypePolicy":  "Optional",
+			"resourcePools":       []any{"pool-5090"},
+			"guarantees": []any{
+				map[string]any{
+					"gpuModel":         "5090",
+					"rdma":             true,
+					"guaranteedGPUs":   4,
+					"borrowLimitGPUs":  4,
+					"lendingLimitGPUs": 4,
+				},
+			},
+			"spot": map[string]any{"enabled": true},
+		},
+		patchSpec: map[string]any{"suspend": true},
+	},
 	"namespaceregistries": {
 		name: "default",
 		spec: map[string]any{

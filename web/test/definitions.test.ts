@@ -362,8 +362,8 @@ describe("categories, tab groups and RBAC", () => {
     }
   });
 
-  it("ships all 34 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(34);
+  it("ships all 35 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(35);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();

@@ -80,6 +80,7 @@ api:
       - resourcepools
       - namespacenetworks
       - namespacequotas
+      - namespacequeues
       - namespaceaccesses
       - namespaceregistries
       - namespaceobservabilities

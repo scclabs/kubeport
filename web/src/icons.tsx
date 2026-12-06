@@ -96,6 +96,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "green", glyph: <PriceTagGlyph /> };
     case "workspaces":
     case "namespacequotas":
+    case "namespacequeues":
       return { color: "blue", glyph: <FolderGlyph /> };
     case "namespaceaccesses":
       return { color: "blue", glyph: <UsersGlyph /> };

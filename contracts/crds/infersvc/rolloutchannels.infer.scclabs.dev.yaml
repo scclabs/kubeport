@@ -4,10 +4,10 @@ kind: CustomResourceDefinition
 metadata:
   name: rolloutchannels.infer.scclabs.dev
   labels:
-    helm.sh/chart: infersvc-0.3.2
+    helm.sh/chart: infersvc-0.3.3
     app.kubernetes.io/name: infersvc
     app.kubernetes.io/instance: kp
-    app.kubernetes.io/version: "0.3.2"
+    app.kubernetes.io/version: "0.3.3"
     app.kubernetes.io/managed-by: Helm
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
@@ -104,6 +104,7 @@ spec:
                   drainTimeoutSeconds:
                     default: 30
                     format: int32
+                    minimum: 0
                     type: integer
                   flushEPPAndEngineKVCache:
                     default: true

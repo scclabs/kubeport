@@ -428,7 +428,8 @@ export function ResourceDetailPage({
               def.id === "traintaskgroups" ||
               def.id === "benchmarksuites" ||
               def.id === "workspaces" ||
-              def.id === "namespacequotas") ? (
+              def.id === "namespacequotas" ||
+              def.id === "namespacequeues") ? (
               <Button
                 variant="outline"
                 size="sm"

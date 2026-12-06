@@ -1,6 +1,6 @@
 # REST API 参考
 
-所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **33 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪）。
+所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **34 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪）。
 
 ## 1. 探针、认证与数据面 STS
 
@@ -47,7 +47,7 @@
 | --- | --- |
 | 命名空间可读写（成员与管理员） | `persistentvolumeclaims`、`trashedvolumes`、`devboxes`、`devboxcommits`、`devboxoperations`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks` |
 | 管理员可写（命名空间级：`workspace-admin` / `cluster-admin` 可写，`workspace-member` 只读） | `fileservers`、`tokenratelimitpolicies`、`sshgateways`、`namespaceregistries`、`namespaceobservabilities`、`metricstenants` |
-| 管理员可写（集群级：仅 `cluster-admin`） | `workspaces`、`instancetypes`、`resourcepools`、`namespacenetworks`、`namespacequotas`、`namespaceaccesses`、`clustermodels`、`clustermodelpools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses` |
+| 管理员可写（集群级：仅 `cluster-admin`） | `workspaces`、`instancetypes`、`resourcepools`、`namespacenetworks`、`namespacequotas`、`namespacequeues`、`namespaceaccesses`、`clustermodels`、`clustermodelpools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses` |
 | 严格只读 | `resourcemeters`、`resourceusages` |
 | 永久禁止 | `secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 与全部 RBAC/准入/证书 API |
 

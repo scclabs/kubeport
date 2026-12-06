@@ -20,7 +20,7 @@ observability:
     adminSecretName: "grafana-admin"
 ```
 
-伞状 Chart 默认开启 `observability.gateway.auth.kubeport.autoDiscoverSameRelease=true`，`observability-gateway` 自动发现同 Release 的 `kp-apiserver`。
+伞状 Chart 默认开启 `observability.gateway.auth.kubeport.autoDiscoverSameRelease=true`；若同时启用了可选的 `kp-apiserver`（`api.enabled=true`），`observability-gateway` 会自动发现同 Release 的网关。
 
 ## 2. 双栈凭据与 Grafana 接入
 

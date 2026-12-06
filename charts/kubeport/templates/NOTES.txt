@@ -1,0 +1,25 @@
+KubePort ({{ .Chart.Version }}) 已部署至命名空间 {{ .Release.Namespace }}。
+
+{{- if and .Values.devbox .Values.devbox.enabled }}
+
+[节点底座提示 - DevBox]
+  DevBox 无特权根盘持久化依赖 kube-system 中的独立 L0 Release overlay-nri（若尚未安装请执行）：
+    helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri --version 0.1.1 -n kube-system
+  如需在 DevBox 内使用无特权容器沙箱 Docker Engine，可按需安装 docker-nri：
+    helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri --version 0.2.3 -n kube-system
+{{- end }}
+{{- if and .Values.trainjob .Values.trainjob.enabled }}
+
+[节点底座提示 - TrainJob]
+  如需开启 GPU/RDMA 节点故障主动体检与自动隔离，可按需独立安装 L0 nodehealth：
+    helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth --version 0.3.5 -n nodehealth-system --create-namespace
+{{- end }}
+{{- if .Values.api.enabled }}
+
+[可选管理网关与控制台]
+  kp-apiserver 已启用：{{ include "kubeport.apiserverURL" . }}
+{{- else }}
+
+[可选管理网关与控制台]
+  默认未启用 kp-apiserver 与内嵌 Web 控制台（api.enabled=false）；如需开启可添加 --set api.enabled=true。
+{{- end }}

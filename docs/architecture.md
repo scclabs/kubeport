@@ -1,6 +1,6 @@
 # 架构与边界
 
-KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无状态、零外部数据库、零业务逻辑**管理网关。所有业务编排、默认值与控制器逻辑下沉到 12 个独立自治的 `*.scclabs.dev` Operator 中。
+KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与成熟度见 [`ecosystem.md`](./ecosystem.md)）。本仓库除通过伞状 Chart 统一锁定 33 个 CRD 契约外，还提供**按需可选开启（默认 `api.enabled=false`）**的纯无状态、零外部数据库、零业务逻辑管理网关 `kp-apiserver`（含内嵌 Web 控制台）与运维 CLI `kpctl`。
 
 ```
                          ┌──────────────────────────────┐
@@ -19,7 +19,7 @@ KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无�
 
 | 维度 | `kubeport`（本仓库） | 下游 Operator / 上游平台 |
 | --- | --- | --- |
-| 认证与授权 | 静态 API Key、托管用户注册表与密码登录、JWKS JWT、三档角色、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / `X-Kubeport-*` 头 |
+| 认证与授权 | 原生 `workspace` ServiceAccount `TokenReview`、静态 API Key、OIDC JWKS JWT、四档角色、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / `X-Kubeport-*` 头 |
 | CRD 聚合与 OpenAPI 3.1 | 编译期嵌入 `contracts/crds/` 自动生成强类型契约（并支持集群实时 Schema 覆写）；简洁路径 `/v1/[namespaces/{ns}/]{plural}` 与 `/v1/k8s/...` 零翻译透传 | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
 | 业务编排与默认值 | **不参与**（无编译器、无 SSA 编排、无 Reconciler、无 Lease） | 各算子原生实现实例规格、路由投影、预热、挂载、卷护栏与生命周期 |
 | 只读聚合与脱敏目录 | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass`、碎片感知 `InstanceType` 槽位、`ResourceUsage` 聚合 | 提供底层 CR / Node / Pod / StorageClass 状态 |

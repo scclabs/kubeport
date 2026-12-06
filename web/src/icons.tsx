@@ -74,24 +74,14 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "blue", glyph: <TicketGlyph /> };
     case "sandboxes":
       return { color: "indigo", glyph: <CubeGlyph /> };
-    case "models":
-    case "modelversions":
     case "models_data":
       return { color: "purple", glyph: <ModelHubGlyph /> };
     case "datasets":
-    case "datasetversions":
-    case "publicdatasets":
-    case "publicdata":
       return { color: "teal", glyph: <DatabaseGlyph /> };
-    case "clusterimages":
-    case "imageregistries":
-    case "imagerepositories":
     case "imagebuilds":
     case "images":
+    case "builds":
       return { color: "orange", glyph: <ContainerShipGlyph /> };
-    case "sharedvolumes":
-    case "clouddisks":
-    case "objectmounts":
     case "storage":
       return { color: "amber", glyph: <DriveGlyph /> };
     case "tenants":
@@ -105,7 +95,44 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "billing":
       return { color: "green", glyph: <PriceTagGlyph /> };
     case "workspaces":
+    case "namespacequotas":
       return { color: "blue", glyph: <FolderGlyph /> };
+    case "namespaceaccesses":
+      return { color: "blue", glyph: <UsersGlyph /> };
+    case "namespacenetworks":
+      return { color: "blue", glyph: <ShieldCheckGlyph /> };
+    case "namespaceregistries":
+    case "imageprewarms":
+      return { color: "orange", glyph: <ContainerShipGlyph /> };
+    case "namespaceobservabilities":
+    case "metricstenants":
+    case "resourceusages":
+    case "resourcemeters":
+      return { color: "amber", glyph: <MonitorWaveGlyph /> };
+    case "trashedvolumes":
+    case "persistentvolumeclaims":
+    case "fileservers":
+      return { color: "amber", glyph: <DriveGlyph /> };
+    case "clustermodels":
+    case "clustermodelpools":
+      return { color: "purple", glyph: <ModelHubGlyph /> };
+    case "clusterdatasets":
+    case "clusterdatasetpools":
+      return { color: "teal", glyph: <DatabaseGlyph /> };
+    case "traintasks":
+      return { color: "indigo", glyph: <TargetRingGlyph /> };
+    case "traintaskgroups":
+      return { color: "indigo", glyph: <ElasticHexGlyph /> };
+    case "devboxcommits":
+    case "devboxoperations":
+      return { color: "blue", glyph: <CodeBoxGlyph /> };
+    case "modelroutes":
+    case "lorabindings":
+    case "rolloutchannels":
+    case "tokenratelimitpolicies":
+      return { color: "purple", glyph: <RouteSplitGlyph /> };
+    case "sshgatewayclasses":
+      return { color: "teal", glyph: <GlobeGlyph /> };
     case "resourcegroups":
       return { color: "green", glyph: <CloudNodeGlyph /> };
     case "instancetypes":

@@ -4,11 +4,6 @@ Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
 {{- if .Values.api.enabled }}
 {{- $apiName := printf "%s-kp-apiserver" .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- $usersEnabled := and .Values.api.users .Values.api.users.enabled }}
-{{- $usersName := "" }}
-{{- if $usersEnabled }}
-{{- $usersName = .Values.api.users.configMap | default (printf "%s-kp-users" .Release.Name | trunc 63 | trimSuffix "-") }}
-{{- end }}
 {{- $k8sProxyEnabled := true }}
 {{- if and .Values.api.k8sProxy (hasKey .Values.api.k8sProxy "enabled") }}
 {{- $k8sProxyEnabled = .Values.api.k8sProxy.enabled }}
@@ -75,7 +70,11 @@ rules:
       - resourcequotas
       - nodes
       - configmaps
+      - serviceaccounts
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]
@@ -181,9 +180,13 @@ spec:
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             - --keys-reload-interval={{ .Values.api.keysReloadInterval | default "5s" }}
             {{- end }}
-            {{- if $usersEnabled }}
-            - --users-configmap={{ .Release.Namespace }}/{{ $usersName }}
-            - --session-ttl={{ .Values.api.sessionTtl | default "12h" }}
+            {{- with .Values.api.workspaceIdentity }}
+            {{- if .accountsNamespace }}
+            - --workspace-accounts-namespace={{ .accountsNamespace }}
+            {{- end }}
+            {{- if .managersNamespace }}
+            - --workspace-managers-namespace={{ .managersNamespace }}
+            {{- end }}
             {{- end }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}
@@ -220,8 +223,8 @@ spec:
             {{- if .Values.api.trustedJwtAllowAdmin }}
             - --trusted-jwt-allow-admin=true
             {{- end }}
-            {{- if and (not .Values.api.keysSecret) (not .Values.api.trustedJwksUrl) }}
-            - --allow-anonymous={{ .Values.api.allowAnonymous }}
+            {{- if .Values.api.allowAnonymous }}
+            - --allow-anonymous=true
             {{- end }}
           {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
           env:
@@ -325,53 +328,5 @@ spec:
       backendRefs:
         - name: {{ $apiName }}
           port: {{ .Values.api.service.port }}
-{{- end }}
-{{- if $usersEnabled }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $usersName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "kubeport.labels" . | nindent 4 }}
-    app.kubernetes.io/component: apiserver
-# Managed by kp-apiserver's /v1/admin/users (cluster admins only). The document
-# holds SHA-256 key hashes, never plaintext keys. The chart deliberately omits
-# `data` so `helm upgrade` never resets the registry; the gateway creates and
-# maintains the keys.yaml entry itself.
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $usersName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "kubeport.labels" . | nindent 4 }}
-    app.kubernetes.io/component: apiserver
-rules:
-  # Read is already granted by the ClusterRole; this Role only lets the gateway
-  # persist user changes in its own registry ConfigMap.
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: ["{{ $usersName }}"]
-    verbs: ["get", "update", "patch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $usersName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "kubeport.labels" . | nindent 4 }}
-    app.kubernetes.io/component: apiserver
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $usersName }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $apiName }}
-    namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- end }}

@@ -46,6 +46,7 @@ import {
   useSavedAccounts,
   type SavedAccount,
 } from "./accounts";
+import { storedAccountKind } from "./auth";
 import { href, navigate, type Route } from "./router";
 import {
   storedWorkspace,
@@ -323,11 +324,13 @@ export function App({ route }: { route: Route }) {
       if (who && activeToken) {
         const whoPrincipal = who.principal || who.user;
         if (whoPrincipal) {
+          const whoCaps = getRoleCapabilities(who);
+          const acctKind = storedAccountKind();
           upsertAccount({
             principal: whoPrincipal,
             token: activeToken,
-            kind: isSession() ? "session" : "apikey",
-            role: who.platformAdmin ? "platform_admin" : "user",
+            kind: acctKind === "workspace" ? "workspace" : isSession() ? "session" : "apikey",
+            role: whoCaps.role,
             workspaces: who.workspaces,
             invalid: false,
           });
@@ -526,15 +529,15 @@ export function App({ route }: { route: Route }) {
           promptForRelogin();
           return;
         }
-        const resolvedRole = verified.platformAdmin ? "platform_admin" : "user";
+        const verifiedCaps = getRoleCapabilities(verified);
         upsertAccount({
           ...account,
           principal: verified.principal || verified.user || account.principal,
-          role: resolvedRole,
+          role: verifiedCaps.role,
           workspaces: verified.workspaces,
           invalid: false,
         });
-        if (resolvedRole !== "platform_admin") {
+        if (!verifiedCaps.canViewAllScopes) {
           storeWorkspace(verified.workspaces?.[0] ?? "");
         }
         storeKey(account.token);
@@ -1112,16 +1115,9 @@ function Sidebar({
           <div className="nav-group">
             {renderGroupTitle("compute")}
             <div className="nav-group-items">
-              {["devboxes", "traintasks", "inferenceservices"].map((id) => (
-                <SidebarLink
-                  key={id}
-                  id={id}
-                  label={tRes(id, id)}
-                  hrefUrl={tabUrl(id)}
-                  active={activeTab === id}
-                  collapsed={collapsed}
-                />
-              ))}
+              {groupLink("devbox_suite")}
+              {groupLink("training")}
+              {groupLink("serving")}
             </div>
           </div>
         ) : null}

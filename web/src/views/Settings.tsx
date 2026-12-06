@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { UploadIcon } from "lucide-react";
 import {
   authMethods,
   describe,
-  login,
   logout,
   storeKey,
   storedKey,
@@ -11,7 +11,14 @@ import {
   type AuthMethods,
   type VersionInfo,
 } from "../api";
+import {
+  decodeJwtClaims,
+  extractCredentialFromInput,
+  storedAccountKind,
+} from "../auth";
+import { getRoleCapabilities } from "../rbac";
 import { navigate } from "../router";
+import { storeWorkspace } from "../workspace";
 import type { ViewProps } from "../viewprops";
 import { Notice, PageHeader, Pill, SegmentedControl } from "../ui";
 import { DetailGrid, DetailItem } from "@/components/console/detail";
@@ -20,9 +27,8 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
 import { useI18n, type LangMode } from "../i18n";
 import {
@@ -41,12 +47,24 @@ function landingRoute(_version?: VersionInfo) {
   return { view: "overview" as const };
 }
 
+function formatEpoch(expSeconds: number | undefined, locale: string): string | undefined {
+  if (!expSeconds || !Number.isFinite(expSeconds)) return undefined;
+  const date = new Date(expSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toLocaleString(locale === "zh" ? "zh-CN" : undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function LoginPanel({
   fleet,
   onAuthenticated,
   showSavedAccounts = true,
   initialApiKey,
-  initialUser,
   noticeMessage,
 }: {
   fleet: ViewProps["fleet"];
@@ -57,28 +75,19 @@ export function LoginPanel({
   noticeMessage?: string;
 }) {
   const { t, tRole, locale } = useI18n();
-  const zhLabel = locale === "zh";
+  const zh = locale === "zh";
   const savedAccounts = useSavedAccounts();
-  const [mode, setMode] = useState<"account" | "apikey">("apikey");
-  const [user, setUser] = useState(initialUser ?? "");
-  const [password, setPassword] = useState("");
-  const [apiKey, setApiKey] = useState(() => (initialApiKey !== undefined ? initialApiKey : storedKey()));
+  const [credentialInput, setCredentialInput] = useState(() =>
+    initialApiKey !== undefined ? initialApiKey : storedKey(),
+  );
   const [error, setError] = useState("");
   const [infoNote, setInfoNote] = useState(noticeMessage ?? "");
   const [busy, setBusy] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
   const [oidcBusy, setOidcBusy] = useState(false);
-  const passwordInputRef = useRef<HTMLInputElement | null>(null);
-  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (initialUser) {
-      setUser(initialUser);
-      setMode("account");
-      window.setTimeout(() => passwordInputRef.current?.focus(), 0);
-    }
-  }, [initialUser]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (noticeMessage) {
@@ -91,9 +100,6 @@ export function LoginPanel({
     void authMethods().then((m) => {
       if (live) {
         setMethods(m);
-        // Password login is the primary path once the gateway offers it; API
-        // keys stay available for bootstrap accounts and scripts.
-        setMode(m?.password ? "account" : "apikey");
       }
     });
     try {
@@ -110,8 +116,18 @@ export function LoginPanel({
     };
   }, []);
 
-  const submitAccount = async () => {
-    if (!user.trim() || !password) {
+  const parsedPreview = useMemo(() => {
+    if (!credentialInput.trim()) return null;
+    try {
+      return extractCredentialFromInput(credentialInput);
+    } catch {
+      return null;
+    }
+  }, [credentialInput]);
+
+  const submitCredential = async (rawOverride?: string) => {
+    const raw = (rawOverride ?? credentialInput).trim();
+    if (!raw) {
       setError(t("auth.enterAccountErr"));
       return;
     }
@@ -119,8 +135,46 @@ export function LoginPanel({
     setError("");
     setInfoNote("");
     try {
-      await login(user.trim(), password);
-      setPassword("");
+      const extracted = extractCredentialFromInput(raw);
+      if (!extracted) {
+        setError(t("auth.enterAccountErr"));
+        setBusy(false);
+        return;
+      }
+      const verified = await verifyToken(extracted.token);
+      if (!verified) {
+        setError(
+          zh
+            ? "网关启用了匿名模式或未识别该凭证，请确认已配置鉴权。"
+            : "The gateway did not authenticate this credential.",
+        );
+        setBusy(false);
+        return;
+      }
+      const caps = getRoleCapabilities(verified);
+      const principal = verified.principal || verified.user || extracted.claims?.saName || "authenticated";
+      const expiresAt =
+        extracted.claims?.exp && Number.isFinite(extracted.claims.exp)
+          ? new Date(extracted.claims.exp * 1000).toISOString()
+          : undefined;
+      upsertAccount({
+        principal,
+        token: extracted.token,
+        kind: extracted.kind === "workspace" ? "workspace" : "apikey",
+        role: caps.role,
+        workspaces: verified.workspaces,
+        expiresAt,
+        invalid: false,
+      });
+      if (!caps.canViewAllScopes) {
+        const preferredNs =
+          extracted.namespace && verified.workspaces?.includes(extracted.namespace)
+            ? extracted.namespace
+            : verified.workspaces?.[0] ?? "";
+        storeWorkspace(preferredNs);
+      }
+      storeKey(extracted.token);
+      setBusy(false);
       if (onAuthenticated) {
         onAuthenticated();
       } else {
@@ -129,51 +183,31 @@ export function LoginPanel({
     } catch (err) {
       const d = describe(err);
       setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
-    } finally {
       setBusy(false);
     }
   };
 
-  const submitApiKey = async () => {
-    const trimmed = apiKey.trim();
-    if (!trimmed) {
-      return;
-    }
-    setBusy(true);
-    setError("");
-    setInfoNote("");
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return;
     try {
-      await verifyToken(trimmed);
+      const text = await file.text();
+      setCredentialInput(text);
+      await submitCredential(text);
     } catch (err) {
-      const d = describe(err);
-      setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
-      setBusy(false);
-      return;
-    }
-    storeKey(trimmed);
-    setBusy(false);
-    if (onAuthenticated) {
-      onAuthenticated();
-    } else {
-      navigate(landingRoute(fleet.version));
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const promptRelogin = (account: SavedAccount) => {
     markAccountInvalid(account.id);
     setError("");
-    if (account.kind === "apikey") {
-      setMode("apikey");
-      setApiKey("");
-      setInfoNote(t("auth.apiKeyInvalidPrompt", { principal: account.principal }));
-      window.setTimeout(() => apiKeyInputRef.current?.focus(), 0);
-      return;
-    }
-    setMode("account");
-    setUser(account.loginName || account.principal);
-    setPassword("");
-    setInfoNote(t("auth.sessionInvalidPrompt", { principal: account.principal }));
-    window.setTimeout(() => passwordInputRef.current?.focus(), 0);
+    setCredentialInput("");
+    setInfoNote(
+      account.kind === "apikey"
+        ? t("auth.apiKeyInvalidPrompt", { principal: account.principal })
+        : t("auth.sessionInvalidPrompt", { principal: account.principal }),
+    );
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
   const pickSaved = async (account: SavedAccount) => {
@@ -191,13 +225,17 @@ export function LoginPanel({
         promptRelogin(account);
         return;
       }
+      const caps = getRoleCapabilities(verified);
       upsertAccount({
         ...account,
         principal: verified.principal || verified.user || account.principal,
-        role: verified.platformAdmin ? "platform_admin" : "user",
+        role: caps.role,
         workspaces: verified.workspaces,
         invalid: false,
       });
+      if (!caps.canViewAllScopes) {
+        storeWorkspace(verified.workspaces?.[0] ?? "");
+      }
       storeKey(account.token);
       notify(t("auth.switchedToast", { principal: account.principal }), "info");
       if (onAuthenticated) {
@@ -212,139 +250,149 @@ export function LoginPanel({
     }
   };
 
+  const accountsNs = methods?.workspace?.accountsNamespace || "workspace-accounts";
+  const cliExample = `kubectl ws access kubeconfig -n <workspace> <subject>\n# ${
+    zh ? "或直接签发短期 Token：" : "or mint a bound token directly:"
+  }\nkubectl -n ${accountsNs} create token wsn-<workspace>-<subject> --duration=12h`;
+
   return (
     <Card className="overflow-hidden rounded-xl border-border/80 bg-card shadow-md">
-      <Tabs
-        value={mode}
-        onValueChange={(next) => {
-          if (next === "account" || next === "apikey") {
-            setMode(next);
-            setError("");
-          }
-        }}
-      >
-        {methods?.password === true ? (
-          <TabsList className="grid w-full grid-cols-2 rounded-none border-b border-border bg-muted/50 p-1">
-            <TabsTrigger value="account" className="w-full">
-              {t("auth.tabAccount")}
-            </TabsTrigger>
-            <TabsTrigger value="apikey" className="w-full">
-              {t("auth.tabApiKey")}
-            </TabsTrigger>
-          </TabsList>
-        ) : null}
-      </Tabs>
-
       <div className="flex flex-col gap-3.5 p-6">
         {infoNote ? <Notice kind="warning" message={infoNote} /> : null}
         {error ? <Notice kind="error" message={error} /> : null}
 
-        {mode === "account" ? (
-          <>
-            {methods && !methods.password ? null : (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="login-page-user">{t("auth.account")}</Label>
-                  <Input
-                    id="login-page-user"
-                    type="text"
-                    placeholder="alice"
-                    autoComplete="username"
-                    spellCheck={false}
-                    autoFocus
-                    value={user}
-                    onValueChange={setUser}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="login-page-password">{t("auth.password")}</Label>
-                  <Input
-                    ref={passwordInputRef}
-                    id="login-page-password"
-                    type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onValueChange={setPassword}
-                    onKeyDown={(ev) => {
-                      if (ev.key === "Enter") {
-                        void submitAccount();
-                      }
-                    }}
-                  />
-                </div>
-                <Button
-                  className="mt-1 h-9 w-full font-medium"
-                  disabled={busy}
-                  onClick={() => void submitAccount()}
-                >
-                  {busy ? t("auth.signingIn") : t("auth.signIn")}
-                </Button>
-              </div>
-            )}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="login-page-credential">{t("settings.apiKeyLabel")}</Label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".kubeconfig,.yaml,.yml,.json,.txt,.token,*"
+              className="hidden"
+              onChange={(ev) => {
+                const file = ev.target.files?.[0];
+                ev.target.value = "";
+                void handleFileUpload(file);
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <UploadIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{zh ? "上传 Kubeconfig" : "Upload kubeconfig"}</span>
+            </Button>
+          </div>
 
-            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-              {t("settings.signInHelp")}
-            </p>
-          </>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="login-page-apikey">{t("settings.apiKeyLabel")}</Label>
-              <Input
-                ref={apiKeyInputRef}
-                id="login-page-apikey"
-                type="password"
-                placeholder="kp_sk_…"
-                autoComplete="off"
-                spellCheck={false}
-                autoFocus
-                value={apiKey}
-                onValueChange={setApiKey}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter") {
-                    void submitApiKey();
+          <Textarea
+            ref={textareaRef}
+            id="login-page-credential"
+            rows={4}
+            className="font-mono text-xs"
+            placeholder={
+              zh
+                ? "粘贴 kubectl ws 导出的 kubeconfig YAML/JSON、ServiceAccount Token (eyJhbG...) 或静态 API Key (kp_sk_...)"
+                : "Paste a kubeconfig YAML/JSON from `kubectl ws`, a ServiceAccount JWT (eyJhbG...), or an API key (kp_sk_...)"
+            }
+            autoComplete="off"
+            spellCheck={false}
+            autoFocus
+            value={credentialInput}
+            onChange={(ev) => setCredentialInput(ev.target.value)}
+            onKeyDown={(ev) => {
+              if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+                ev.preventDefault();
+                void submitCredential();
+              }
+            }}
+          />
+
+          {parsedPreview ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+              <Badge variant="secondary">
+                {parsedPreview.source === "kubeconfig"
+                  ? "Kubeconfig"
+                  : parsedPreview.kind === "workspace"
+                    ? "Workspace JWT"
+                    : "Bearer Token"}
+              </Badge>
+              {parsedPreview.claims?.saNamespace && parsedPreview.claims?.saName ? (
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+                  {parsedPreview.claims.saNamespace}/{parsedPreview.claims.saName}
+                </code>
+              ) : null}
+              {parsedPreview.namespace ? (
+                <span>
+                  {zh ? "默认空间" : "Namespace"}: <code>{parsedPreview.namespace}</code>
+                </span>
+              ) : null}
+              {parsedPreview.claims?.exp ? (
+                <span>
+                  {zh ? "到期" : "Expires"}: {formatEpoch(parsedPreview.claims.exp, locale)}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <Button
+            className="mt-0.5 h-9 w-full font-medium"
+            disabled={!credentialInput.trim() || busy}
+            onClick={() => void submitCredential()}
+          >
+            {busy ? t("auth.signingIn") : t("auth.signIn")}
+          </Button>
+
+          {methods?.oidc?.enabled && methods.oidc.issuer && methods.oidc.clientId ? (
+            <>
+              <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                <span className="h-px flex-1 bg-border" />
+                <span>{zh ? "或" : "or"}</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
+              <Button
+                variant="outline"
+                className="h-9 w-full font-medium"
+                disabled={oidcBusy || busy}
+                onClick={async () => {
+                  setError("");
+                  setOidcBusy(true);
+                  try {
+                    await startOIDCLogin(methods.oidc!);
+                  } catch (err) {
+                    setError(`${t("auth.oidcError")}: ${err instanceof Error ? err.message : String(err)}`);
+                    setOidcBusy(false);
                   }
                 }}
-              />
+              >
+                {t("auth.ssoBtn")}
+              </Button>
+            </>
+          ) : null}
+
+          <div className="rounded-lg border border-border/70 bg-muted/30 p-2.5">
+            <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+              <span>{zh ? "通过 workspace 获取登录凭证" : "Obtain a credential via workspace"}</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                onClick={() => void copyText(cliExample, zh ? "已复制命令" : "Copied command")}
+              >
+                <CopyIcon />
+                <span>{t("common.copy")}</span>
+              </button>
             </div>
-            <Button
-              className="mt-1 h-9 w-full font-medium"
-              disabled={!apiKey.trim() || busy}
-              onClick={() => void submitApiKey()}
-            >
-              {t("auth.signIn")}
-            </Button>
-            {methods?.oidc?.enabled && methods.oidc.issuer && methods.oidc.clientId ? (
-              <>
-                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                  <span className="h-px flex-1 bg-border" />
-                  <span>{zhLabel ? "或" : "or"}</span>
-                  <span className="h-px flex-1 bg-border" />
-                </div>
-                <Button
-                  variant="outline"
-                  className="h-9 w-full font-medium"
-                  disabled={oidcBusy || busy}
-                  onClick={async () => {
-                    setError("");
-                    setOidcBusy(true);
-                    try {
-                      await startOIDCLogin(methods.oidc!);
-                    } catch (err) {
-                      setError(`${t("auth.oidcError")}: ${err instanceof Error ? err.message : String(err)}`);
-                      setOidcBusy(false);
-                    }
-                  }}
-                >
-                  {t("auth.ssoBtn")}
-                </Button>
-              </>
-            ) : null}
-            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-              {t("settings.apiKeyHelp")}
-            </p>
+            <pre className="m-0 overflow-x-auto font-mono text-[11px] leading-relaxed text-muted-foreground">
+              {cliExample}
+            </pre>
           </div>
-        )}
+
+          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+            {t("settings.signInHelp")}
+          </p>
+        </div>
 
         {showSavedAccounts && savedAccounts.length > 0 ? (
           <div className="flex flex-col gap-1.5 border-t border-border/70 pt-3.5">
@@ -440,7 +488,7 @@ export function SettingsView({ fleet, embedded }: ViewProps & { embedded?: boole
   const anchors = [
     { id: "cfg-signin", label: t("settings.signInCard") },
     { id: "cfg-apikey", label: t("settings.apiKeyCard") },
-        { id: "cfg-prefs", label: t("settings.prefsCard") },
+    { id: "cfg-prefs", label: t("settings.prefsCard") },
     { id: "cfg-gateway", label: t("settings.gatewayCard") },
     { id: "cfg-caps", label: t("settings.capCard") },
     { id: "cfg-cli", label: t("settings.cliCard") },
@@ -623,14 +671,23 @@ function IdentityCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) 
 
   const who = fleet.whoami;
   const signedIn = Boolean(who?.principal || who?.user);
-  const credentialMode =
-    methods?.oidc?.enabled
-      ? "OIDC / API Key"
-      : methods?.anonymous
-        ? zh
-          ? "匿名（未开启鉴权）"
-          : "Anonymous"
-        : "API Key";
+  const activeKind = storedAccountKind();
+  const activeClaims = decodeJwtClaims(storedKey());
+
+  const supportedModes: string[] = [];
+  if (methods?.workspace?.enabled !== false) {
+    supportedModes.push("Workspace TokenReview");
+  }
+  if (methods?.oidc?.enabled) {
+    supportedModes.push("OIDC SSO");
+  }
+  if (methods?.key !== false) {
+    supportedModes.push("API Key");
+  }
+  if (methods?.anonymous) {
+    supportedModes.push(zh ? "匿名" : "Anonymous");
+  }
+  const credentialMode = supportedModes.join(" · ") || "Workspace TokenReview";
 
   const signOut = async () => {
     setBusy(true);
@@ -646,7 +703,7 @@ function IdentityCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) 
   return (
     <ConfigSection
       id={id}
-      visualId="tenants"
+      visualId="users"
       title={t("settings.signInCard")}
       configured={signedIn}
       actions={
@@ -664,7 +721,22 @@ function IdentityCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) 
           value={who?.principal || who?.user || "—"}
         />
         <DetailItem label={zh ? "角色" : "Role"} value={who ? tRole(fleet.capabilities.role) : "—"} />
-        <DetailItem label={zh ? "网关认证方式" : "Gateway auth"} value={credentialMode} />
+        <DetailItem
+          label={zh ? "当前凭证类型" : "Active credential"}
+          mono
+          value={
+            activeClaims?.saNamespace && activeClaims?.saName
+              ? `${activeClaims.saNamespace}/${activeClaims.saName}`
+              : activeKind === "oidc"
+                ? "OIDC JWT"
+                : storedKey()
+                  ? "API Key / Bearer"
+                  : methods?.anonymous
+                    ? "anonymous"
+                    : "—"
+          }
+        />
+        <DetailItem label={zh ? "网关认证通道" : "Gateway auth"} value={credentialMode} />
         <DetailItem
           label={zh ? "工作空间范围" : "Workspace scope"}
           mono
@@ -676,20 +748,30 @@ function IdentityCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) 
               : (who?.workspaces ?? []).join(", ") || "—"
           }
         />
+        {activeClaims?.exp ? (
+          <DetailItem
+            label={zh ? "Token 到期时间" : "Token expires"}
+            mono
+            value={formatEpoch(activeClaims.exp, locale) ?? "—"}
+          />
+        ) : null}
       </DetailGrid>
       <p className="m-0 text-xs leading-relaxed text-muted-foreground">
         {zh
-          ? "kubeport 是无状态网关：凭据只保存在当前浏览器，并以 Authorization: Bearer 发送；不存在服务端会话或 Cookie。"
-          : "kubeport is stateless: the credential lives only in this browser and is sent as Authorization: Bearer. There are no server sessions or cookies."}
+          ? "kubeport 是纯无状态网关：不自建用户库或会话表，直接通过 Kubernetes TokenReview + ServiceAccount UID 实时校验 workspace 子项目签发的 Tier-1/Tier-2 身份令牌。"
+          : "kubeport is strictly stateless: it maintains no user database or session store, verifying workspace Tier-1/Tier-2 ServiceAccount tokens directly via Kubernetes TokenReview and live SA UID checks."}
       </p>
     </ConfigSection>
   );
 }
 
 function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
+  const [error, setError] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(
     () =>
@@ -699,17 +781,32 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
     [],
   );
 
-  const save = (next: string) => {
-    const trimmed = next.trim();
-    setValue(trimmed);
-    storeKey(trimmed);
-    setSaved(trimmed ? "stored" : "cleared");
-    if (trimmed) {
+  const save = (raw: string) => {
+    setError("");
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setValue("");
+      storeKey("");
+      setSaved("cleared");
+      return;
+    }
+    try {
+      const extracted = extractCredentialFromInput(trimmed);
+      if (!extracted) {
+        setError(t("auth.enterAccountErr"));
+        return;
+      }
+      setValue(extracted.token);
+      storeKey(extracted.token);
+      setSaved("stored");
       navigate(landingRoute(fleet.version));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const clear = async () => {
+    setError("");
     setValue("");
     await logout();
     setSaved("cleared");
@@ -718,11 +815,28 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   return (
     <ConfigSection
       id={id}
-      visualId="sshkeys"
+      visualId="namespaceaccesses"
       title={t("settings.apiKeyCard")}
       configured={Boolean(value)}
       actions={
         <>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".kubeconfig,.yaml,.yml,.json,.txt,.token,*"
+            className="hidden"
+            onChange={async (ev) => {
+              const file = ev.target.files?.[0];
+              ev.target.value = "";
+              if (!file) return;
+              const text = await file.text();
+              save(text);
+            }}
+          />
+          <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
+            <UploadIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{zh ? "导入 Kubeconfig" : "Import kubeconfig"}</span>
+          </Button>
           {value ? (
             <Button variant="outline" size="sm" onClick={() => void clear()}>
               {t("common.clear")}
@@ -735,22 +849,19 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
       }
     >
       <div className="flex flex-col gap-2.5">
-        <div className="flex max-w-[520px] flex-col gap-1.5">
+        {error ? <Notice kind="error" message={error} /> : null}
+        <div className="flex max-w-[640px] flex-col gap-1.5">
           <Label htmlFor="api-key">{t("settings.apiKeyLabel")}</Label>
-          <Input
+          <Textarea
             id="api-key"
-            type="password"
-            placeholder="kp_sk_…"
+            rows={3}
+            className="font-mono text-xs"
+            placeholder="eyJhbGciOi... / apiVersion: v1 (kubeconfig) / kp_sk_…"
             aria-label={t("settings.apiKeyLabel")}
             value={value}
             autoComplete="off"
             spellCheck={false}
-            onValueChange={setValue}
-            onKeyDown={(ev) => {
-              if (ev.key === "Enter") {
-                save(value);
-              }
-            }}
+            onChange={(ev) => setValue(ev.target.value)}
           />
         </div>
         {saved === "stored" ? (
@@ -895,9 +1006,14 @@ function CLICard({ id }: { id: string }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
   const snippet =
+    "# 1. Mint a bound Workspace ServiceAccount token via kubectl ws / TokenRequest\n" +
+    "TOKEN=$(kubectl -n workspace-accounts create token wsn-<workspace>-<subject> --duration=12h)\n\n" +
+    "# 2. Configure kpctl against this kp-apiserver gateway\n" +
     "kpctl auth login --server " +
     window.location.origin +
-    " --api-key kp_sk_…\nkpctl auth whoami\nkpctl auth sts -w <workspace> --audience ssh-gateway";
+    ' --api-key "$TOKEN"\n' +
+    "kpctl auth whoami\n" +
+    "kpctl auth sts -w <workspace> --audience ssh-gateway";
   return (
     <PageSection
       id={id}
@@ -914,7 +1030,7 @@ function CLICard({ id }: { id: string }) {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void copyText(snippet, zh ? "已复制 kpctl 命令" : "Copied kpctl snippet")}
+          onClick={() => void copyText(snippet, zh ? "已复制 CLI 命令" : "Copied CLI snippet")}
         >
           <CopyIcon />
           <span>{t("common.copy")}</span>

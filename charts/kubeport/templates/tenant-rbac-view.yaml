@@ -1,0 +1,86 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+
+kubeport:namespace-viewer is what a read-only workspace-viewer caller (NamespaceAccess
+role "view") can do once kp-apiserver impersonates it (api.impersonation.enabled=true).
+It grants strictly read-only verbs (get/list/watch plus status get and pod logs/events)
+on namespaced whitelisted resources, with zero write verbs and zero pods/exec.
+Bind it per tenant namespace to group kubeport:ns-view:<namespace> with a RoleBinding.
+*/ -}}
+{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeport:namespace-viewer
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits", "devboxes", "devboxoperations"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["inferenceservices", "lorabindings", "modelroutes", "rolloutchannels", "tokenratelimitpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters", "resourceusages"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["obs.scclabs.dev"]
+    resources: ["metricstenants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshgateways", "sshroutes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["trainjob.scclabs.dev"]
+    resources: ["benchmarksuites", "traintaskgroups", "traintasks"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["voltrash.scclabs.dev"]
+    resources: ["trashedvolumes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["namespaceobservabilities", "namespaceregistries"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["get"]
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits/status", "devboxes/status", "devboxoperations/status"]
+    verbs: ["get"]
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers/status"]
+    verbs: ["get"]
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds/status"]
+    verbs: ["get"]
+  - apiGroups: ["infer.scclabs.dev"]
+    resources: ["inferenceservices/status", "lorabindings/status", "modelroutes/status", "rolloutchannels/status", "tokenratelimitpolicies/status"]
+    verbs: ["get"]
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters/status", "resourceusages/status"]
+    verbs: ["get"]
+  - apiGroups: ["obs.scclabs.dev"]
+    resources: ["metricstenants/status"]
+    verbs: ["get"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshgateways/status", "sshroutes/status"]
+    verbs: ["get"]
+  - apiGroups: ["trainjob.scclabs.dev"]
+    resources: ["benchmarksuites/status", "traintaskgroups/status", "traintasks/status"]
+    verbs: ["get"]
+  - apiGroups: ["voltrash.scclabs.dev"]
+    resources: ["trashedvolumes/status"]
+    verbs: ["get"]
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["namespaceobservabilities/status", "namespaceregistries/status"]
+    verbs: ["get"]
+{{- end }}

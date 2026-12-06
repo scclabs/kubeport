@@ -27,18 +27,26 @@ import (
 // principal. Cluster admins and empty-namespace calls use base directly.
 func ForPrincipal(base *rest.Config, p *identity.Principal, ns string, enabled bool) *rest.Config {
 	cfg := rest.CopyConfig(base)
-	if !enabled || p == nil || p.IsClusterAdmin() || strings.TrimSpace(ns) == "" {
+	trimmedNS := strings.TrimSpace(ns)
+	if !enabled || p == nil || p.IsClusterAdmin() || trimmedNS == "" {
+		return cfg
+	}
+	if p.EffectiveRole() == identity.RoleWorkspaceViewer && p.AllowsNamespace(trimmedNS) {
+		cfg.Impersonate = rest.ImpersonationConfig{
+			UserName: "kubeport:" + p.QualifiedUser(),
+			Groups:   []string{"kubeport:ns-view:" + trimmedNS},
+		}
 		return cfg
 	}
 	cfg.Impersonate = rest.ImpersonationConfig{
 		UserName: "kubeport:" + p.QualifiedUser(),
-		Groups:   []string{"kubeport:ns:" + strings.TrimSpace(ns)},
+		Groups:   []string{"kubeport:ns:" + trimmedNS},
 	}
 	// A workspace admin also joins the admin group of the same namespace, so
 	// kubeport:namespace-admin (tenant-rbac-admin.yaml) grants the write verbs
 	// on admin-writable namespaced kinds that kubeport:namespace-member omits.
-	if p.IsWorkspaceAdmin(strings.TrimSpace(ns)) {
-		cfg.Impersonate.Groups = append(cfg.Impersonate.Groups, "kubeport:ns-admin:"+strings.TrimSpace(ns))
+	if p.IsWorkspaceAdmin(trimmedNS) {
+		cfg.Impersonate.Groups = append(cfg.Impersonate.Groups, "kubeport:ns-admin:"+trimmedNS)
 	}
 	return cfg
 }

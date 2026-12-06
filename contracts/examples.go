@@ -305,7 +305,12 @@ var curatedExamples = map[string]curatedCRDExample{
 			"memory":      "64Gi",
 			"gpu":         1,
 			"gpuModel":    "5090",
-			"rdma":        true,
+			"rdma": map[string]any{
+				"mode": "IB",
+				"resources": map[string]any{
+					"rdma/ib": 1,
+				},
+			},
 		},
 		patchSpec: map[string]any{"displayName": "RTX 5090 1x (RDMA)"},
 	},
@@ -313,7 +318,7 @@ var curatedExamples = map[string]curatedCRDExample{
 		name: "team-a",
 		spec: map[string]any{
 			"subjects": []any{
-				map[string]any{"name": "alice", "role": "edit"},
+				map[string]any{"name": "alice", "role": "runner"},
 			},
 		},
 		patchSpec: map[string]any{"delegateIssuance": true},

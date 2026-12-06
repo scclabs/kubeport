@@ -1,333 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
-import { CopyIcon, RefreshCwIcon } from "lucide-react";
-import { fetchLogs, getInventory, listFull, type LogsResult } from "../api";
+import { CopyIcon, PlayIcon, RefreshCwIcon, StethoscopeIcon } from "lucide-react";
+import {
+  diagnoseKind,
+  execWorkload,
+  fetchLogs,
+  type DiagnoseResult,
+  type ExecResult,
+  type LogsResult,
+} from "../api";
 import { useAsync } from "../useAsync";
-import { errorLine } from "../useMutation";
-import { Notice } from "../ui";
+import { errorLine, useMutation } from "../useMutation";
+import { Notice, Pill, StatusBadge } from "../ui";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { FormGrid } from "@/components/console/form";
+import {
+  DataTable,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/console/table";
 import { copyText } from "../toast";
 import { useI18n } from "../i18n";
-import { formatFlavorAvailability, getPath, metaOf, type ActionModalKind } from "./definitions";
-
-export function ActionForm({
-  modal,
-  obj,
-  cluster,
-  busy,
-  onCancel,
-  onSubmit,
-}: {
-  modal: ActionModalKind;
-  obj: Record<string, unknown>;
-  cluster?: string;
-  busy: boolean;
-  onCancel: () => void;
-  onSubmit: (verb: string, body: Record<string, unknown>, label: string) => void;
-}) {
-  const { t, locale } = useI18n();
-  const zh = locale === "zh";
-  const [replicas, setReplicas] = useState(() => String(getPath(obj, "spec.replicas") ?? 1));
-  const [image, setImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
-  const [strategy, setStrategy] = useState("RollingUpdate");
-  const [canaryPct, setCanaryPct] = useState("20");
-  const [instanceType, setInstanceType] = useState(
-    () => String(getPath(obj, "spec.instanceType") ?? getPath(obj, "status.instanceType") ?? ""),
-  );
-  const [resourcePool, setResourcePool] = useState(
-    () => String(getPath(obj, "spec.resourcePool") ?? ""),
-  );
-  const [targetImage, setTargetImage] = useState("");
-  const [registry, setRegistry] = useState("");
-  const [baseImage, setBaseImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
-  const [err, setErr] = useState("");
-
-  const resizeWorkspace = String(
-    getPath(obj, "spec.workspace") ?? metaOf(obj).namespace ?? "",
-  );
-  const flavors = useAsync(
-    () => (modal === "resize" ? listFull("instancetypes", undefined, undefined, cluster) : Promise.resolve([])),
-    [modal, cluster],
-  );
-  const pools = useAsync(
-    () => (modal === "resize" ? listFull("resourcepools", undefined, undefined, cluster) : Promise.resolve([])),
-    [modal, cluster],
-  );
-  const resizeInventory = useAsync(
-    () =>
-      modal === "resize"
-        ? getInventory({
-            workspace: resizeWorkspace || undefined,
-            resourcePool: resourcePool.trim() || undefined,
-            cluster,
-          })
-        : Promise.resolve({ cluster: "", synced: false, availability: [], instanceTypes: [] }),
-    [modal, resizeWorkspace, resourcePool, cluster],
-  );
-
-  const selectedResizeInst = resizeInventory.data?.instanceTypes?.find(
-    (it) => it.flavor === instanceType.trim(),
-  );
-
-  const submit = () => {
-    setErr("");
-    if (modal === "scale") {
-      const n = Number(replicas);
-      if (!Number.isInteger(n) || n < 0) {
-        setErr(zh ? "副本数必须为非负整数。" : "Replicas must be a non-negative integer.");
-        return;
-      }
-      onSubmit("scale", { replicas: n }, `scaled to ${n} replicas`);
-      return;
-    }
-    if (modal === "rollout") {
-      if (!image.trim()) {
-        setErr(zh ? "请填写目标镜像地址。" : "Target image is required.");
-        return;
-      }
-      const body: Record<string, unknown> = { image: image.trim(), strategy };
-      if (strategy === "Canary" && canaryPct.trim()) {
-        body.canaryTrafficPercent = Number(canaryPct);
-      }
-      onSubmit("rollout", body, `started ${strategy} rollout to ${image.trim()}`);
-      return;
-    }
-    if (modal === "resize") {
-      if (!instanceType.trim()) {
-        setErr(zh ? "请选择或输入目标实例规格。" : "Instance type is required.");
-        return;
-      }
-      if (selectedResizeInst?.state === "exceeds_quota") {
-        setErr(
-          zh
-            ? "目标规格超出当前工作空间配额上限，请更换较小规格。"
-            : "Selected instance type exceeds workspace quota ceiling.",
-        );
-        return;
-      }
-      const body: Record<string, unknown> = { instanceType: instanceType.trim() };
-      if (resourcePool.trim()) {
-        body.resourcePool = resourcePool.trim();
-      }
-      onSubmit("resize", body, `resized to ${instanceType.trim()}`);
-      return;
-    }
-    if (modal === "commitImage") {
-      if (!targetImage.trim()) {
-        setErr(
-          zh
-            ? "请填写目标镜像引用（例如 registry/project/name:tag）。"
-            : "Target image reference is required (e.g. registry/project/name:tag).",
-        );
-        return;
-      }
-      const body: Record<string, unknown> = { targetImage: targetImage.trim() };
-      if (registry.trim()) {
-        body.registry = registry.trim();
-      }
-      if (baseImage.trim()) {
-        body.baseImage = baseImage.trim();
-      }
-      onSubmit("commitImage", body, `committed snapshot to ${targetImage.trim()}`);
-    }
-  };
-
-  return (
-    <div className="flex flex-col gap-3">
-      {modal === "scale" ? (
-        <FormGrid>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-replicas">{zh ? "副本数" : "Replicas"}</Label>
-            <Input
-              id="act-replicas"
-              type="number"
-              min={0}
-              value={replicas}
-              disabled={busy}
-              onChange={(ev) => setReplicas(ev.target.value)}
-            />
-          </div>
-        </FormGrid>
-      ) : modal === "rollout" ? (
-        <FormGrid>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-img">{zh ? "目标新镜像 *" : "New image *"}</Label>
-            <Input
-              id="act-img"
-              value={image}
-              disabled={busy}
-              spellCheck={false}
-              className="font-mono"
-              onChange={(ev) => setImage(ev.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-strat">{zh ? "发布策略" : "Strategy"}</Label>
-            <NativeSelect
-              id="act-strat"
-              className="w-full"
-              value={strategy}
-              disabled={busy}
-              onChange={(ev) => setStrategy(ev.target.value)}
-            >
-              <option value="RollingUpdate">RollingUpdate</option>
-              <option value="Canary">Canary</option>
-              <option value="ManualBatch">ManualBatch</option>
-            </NativeSelect>
-          </div>
-          {strategy === "Canary" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="act-canary">{zh ? "灰度流量比例 (%)" : "Canary traffic %"}</Label>
-              <Input
-                id="act-canary"
-                type="number"
-                min={0}
-                max={100}
-                value={canaryPct}
-                disabled={busy}
-                onChange={(ev) => setCanaryPct(ev.target.value)}
-              />
-            </div>
-          ) : null}
-        </FormGrid>
-      ) : modal === "resize" ? (
-        <FormGrid>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-it">{zh ? "目标实例规格 *" : "Instance type *"}</Label>
-            {flavors.data && flavors.data.length > 0 ? (
-              <NativeSelect
-                id="act-it"
-                className="w-full"
-                value={instanceType}
-                disabled={busy}
-                onChange={(ev) => setInstanceType(ev.target.value)}
-              >
-                <option value="">{zh ? "— 请选择规格 —" : "— select flavor —"}</option>
-                {flavors.data.map((f) => {
-                  const n = metaOf(f).name;
-                  const gpusRaw = getPath(f, "spec.gpuCount") ?? getPath(f, "spec.gpu") ?? 0;
-                  const gpuCount = typeof gpusRaw === "number" ? gpusRaw : Number(gpusRaw) || 0;
-                  const instAvail = resizeInventory.data?.instanceTypes?.find((it) => it.flavor === n);
-                  const poolAvail = resizeInventory.data?.availability?.find(
-                    (av) => av.flavor === n && (!resourcePool.trim() || av.pool === resourcePool.trim()),
-                  );
-                  const fmt = formatFlavorAvailability(instAvail, poolAvail, gpuCount, zh);
-                  const isDisabled = Boolean(fmt?.disabled && n !== instanceType);
-                  return (
-                    <option key={n} value={n} disabled={isDisabled}>
-                      {fmt ? `${n} (${fmt.badge})` : n}
-                    </option>
-                  );
-                })}
-              </NativeSelect>
-            ) : (
-              <Input
-                id="act-it"
-                value={instanceType}
-                disabled={busy}
-                spellCheck={false}
-                className="font-mono"
-                onChange={(ev) => setInstanceType(ev.target.value)}
-              />
-            )}
-            {selectedResizeInst
-              ? (() => {
-                  const selFlavor = flavors.data?.find((f) => metaOf(f).name === instanceType.trim());
-                  const gpusRaw = selFlavor
-                    ? (getPath(selFlavor, "spec.gpuCount") ?? getPath(selFlavor, "spec.gpu") ?? 0)
-                    : (selectedResizeInst.gpus ?? 0);
-                  const gpuCount = typeof gpusRaw === "number" ? gpusRaw : Number(gpusRaw) || 0;
-                  const fmt = formatFlavorAvailability(selectedResizeInst, undefined, gpuCount, zh);
-                  return fmt?.hint ? <div className="text-xs text-muted-foreground">{fmt.hint}</div> : null;
-                })()
-              : null}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-pool">{zh ? "目标资源组（可选）" : "Resource pool (optional)"}</Label>
-            {pools.data && pools.data.length > 0 ? (
-              <NativeSelect
-                id="act-pool"
-                className="w-full"
-                value={resourcePool}
-                disabled={busy}
-                onChange={(ev) => setResourcePool(ev.target.value)}
-              >
-                <option value="">{zh ? "— 自动匹配（Kueue 逻辑池）—" : "— auto (Kueue logical pool) —"}</option>
-                {pools.data.map((p) => {
-                  const n = metaOf(p).name;
-                  return (
-                    <option key={n} value={n}>
-                      {n}
-                    </option>
-                  );
-                })}
-              </NativeSelect>
-            ) : (
-              <Input
-                id="act-pool"
-                value={resourcePool}
-                disabled={busy}
-                spellCheck={false}
-                className="font-mono"
-                onChange={(ev) => setResourcePool(ev.target.value)}
-              />
-            )}
-          </div>
-        </FormGrid>
-      ) : (
-        <FormGrid>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-target-img">{zh ? "目标镜像 *" : "Target image *"}</Label>
-            <Input
-              id="act-target-img"
-              value={targetImage}
-              disabled={busy}
-              spellCheck={false}
-              className="font-mono"
-              placeholder="cr.example.com/library/my-dev:v1"
-              onChange={(ev) => setTargetImage(ev.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-reg">{zh ? "镜像仓库（可选）" : "Registry (optional)"}</Label>
-            <Input
-              id="act-reg"
-              value={registry}
-              disabled={busy}
-              spellCheck={false}
-              className="font-mono"
-              onChange={(ev) => setRegistry(ev.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="act-base">{zh ? "基础镜像（可选）" : "Base image (optional)"}</Label>
-            <Input
-              id="act-base"
-              value={baseImage}
-              disabled={busy}
-              spellCheck={false}
-              className="font-mono"
-              onChange={(ev) => setBaseImage(ev.target.value)}
-            />
-          </div>
-        </FormGrid>
-      )}
-      {err ? <div className="text-xs text-destructive">{err}</div> : null}
-      <div className="flex items-center gap-2 pt-1">
-        <Button disabled={busy} onClick={submit}>
-          {busy ? t("drawer.submitting") : t("common.confirm")}
-        </Button>
-        <Button variant="outline" disabled={busy} onClick={onCancel}>
-          {t("common.cancel")}
-        </Button>
-      </div>
-    </div>
-  );
-}
+import { parseArgv } from "./definitions";
 
 export function LogsPanel({
   kind,
@@ -399,7 +100,7 @@ export function LogsPanel({
           <Input
             id="log-container"
             value={container}
-            placeholder={zh ? "默认首个容器" : "default first container"}
+            placeholder={zh ? "默认主容器" : "default main container"}
             spellCheck={false}
             className="font-mono"
             onChange={(ev) => setContainer(ev.target.value)}
@@ -478,13 +179,274 @@ export function LogsPanel({
             displayedText || (
               <span className="muted">
                 {search
-                  ? zh ? "（无匹配日志行）" : "(no matching log lines)"
-                  : zh ? "（暂无日志输出）" : "(no log output yet)"}
+                  ? zh
+                    ? "（无匹配日志行）"
+                    : "(no matching log lines)"
+                  : zh
+                    ? "（暂无日志输出）"
+                    : "(no log output yet)"}
               </span>
             )
           )}
         </pre>
       )}
+    </div>
+  );
+}
+
+export function DiagnosePanel({
+  kind,
+  name,
+  workspace,
+}: {
+  kind: string;
+  name: string;
+  workspace: string;
+}) {
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
+  const diag = useAsync(
+    (): Promise<DiagnoseResult | null> =>
+      workspace ? diagnoseKind(kind, name, workspace) : Promise.resolve(null),
+    [kind, name, workspace],
+  );
+
+  if (!workspace) {
+    return (
+      <Notice
+        kind="warning"
+        message={zh ? "缺少所属工作空间，无法执行诊断" : "Workspace is required for :diagnose"}
+      />
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <StethoscopeIcon className="h-4 w-4 text-primary" aria-hidden="true" />
+          <span>
+            {zh
+              ? "通过网关 8 跳 OwnerReference 拓扑聚合状态条件、关联 Pod 与 Kubernetes 事件（零裸 Pod 路由泄露）"
+              : "8-hop owner-graph diagnostic summary across conditions, owned Pods, and Events"}
+          </span>
+        </div>
+        <Button variant="outline" size="sm" disabled={diag.pending} onClick={diag.reload}>
+          <RefreshCwIcon
+            className={`h-3.5 w-3.5 ${diag.pending ? "animate-spin" : ""}`.trim()}
+            aria-hidden="true"
+          />
+          <span>{t("common.refresh")}</span>
+        </Button>
+      </div>
+
+      {diag.error ? (
+        <Notice
+          kind="error"
+          message={zh ? "诊断查询失败" : "Diagnostic query failed"}
+          hint={errorLine(diag.error)}
+        />
+      ) : diag.pending && !diag.data ? (
+        <div className="py-6 text-center text-xs text-muted-foreground">
+          {zh ? "正在收集诊断信息…" : "Collecting diagnostics…"}
+        </div>
+      ) : diag.data ? (
+        <>
+          {(diag.data.hints?.length ?? 0) > 0 ? (
+            <div className="flex flex-col gap-2">
+              {diag.data.hints!.map((hint, idx) => (
+                <Notice key={idx} kind="info" message={hint} />
+              ))}
+            </div>
+          ) : null}
+
+          {(diag.data.pods?.length ?? 0) > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-xs font-medium text-foreground">
+                {zh ? "受管工作负载 Pod 状态" : "Managed Pod Status"}
+              </div>
+              <DataTable>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Pod</TableHead>
+                      <TableHead>{zh ? "阶段" : "Phase"}</TableHead>
+                      <TableHead>{zh ? "就绪" : "Ready"}</TableHead>
+                      <TableHead>{zh ? "重启次数" : "Restarts"}</TableHead>
+                      <TableHead>{zh ? "原因 / 消息" : "Reason / Message"}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {diag.data.pods!.map((p) => (
+                      <TableRow key={p.name}>
+                        <TableCell className="font-mono text-xs">{p.name}</TableCell>
+                        <TableCell>
+                          <StatusBadge phase={p.phase || "Unknown"} />
+                        </TableCell>
+                        <TableCell>
+                          <Pill
+                            label={p.ready ? (zh ? "就绪" : "Ready") : zh ? "未就绪" : "NotReady"}
+                            tone={p.ready ? "ready" : "degraded"}
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{p.restarts ?? 0}</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {[p.reason, p.message].filter(Boolean).join(": ") || "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </DataTable>
+            </div>
+          ) : null}
+
+          {(diag.data.events?.length ?? 0) > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-xs font-medium text-foreground">
+                {zh ? "近期关联事件 (Events)" : "Recent Events"}
+              </div>
+              <DataTable>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{zh ? "对象" : "Object"}</TableHead>
+                      <TableHead>{zh ? "原因" : "Reason"}</TableHead>
+                      <TableHead>{zh ? "次数" : "Count"}</TableHead>
+                      <TableHead>{zh ? "详情" : "Message"}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {diag.data.events!.map((ev, idx) => (
+                      <TableRow key={`${ev.reason ?? ""}-${idx}`}>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {[ev.involvedKind, ev.involvedName].filter(Boolean).join("/") || "—"}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary" className="font-mono text-xs">
+                            {ev.reason || "—"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{ev.count ?? 1}</TableCell>
+                        <TableCell className="whitespace-normal text-xs text-muted-foreground">
+                          {ev.message || "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </DataTable>
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground">
+              {zh ? "暂无异常事件记录。" : "No recent events recorded."}
+            </div>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function formatExecOutput(cmd: string, res: ExecResult): string {
+  const lines = [`$ ${cmd}`];
+  if (res.stdout) lines.push(res.stdout.replace(/\s+$/, ""));
+  if (res.stderr) lines.push(`[stderr]\n${res.stderr.replace(/\s+$/, "")}`);
+  if (res.exitCode !== 0) lines.push(`[exit ${res.exitCode}]`);
+  return lines.join("\n");
+}
+
+export function ExecPanel({
+  kind,
+  name,
+  workspace,
+}: {
+  kind: string;
+  name: string;
+  workspace: string;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const [command, setCommand] = useState("nvidia-smi || uname -a");
+  const [container, setContainer] = useState("");
+  const [history, setHistory] = useState<string[]>([]);
+
+  const execMut = useMutation(
+    async (rawCmd: string) => {
+      const trimmed = rawCmd.trim();
+      const needsShell = /[|&;<>()$`'"\\]/.test(trimmed);
+      const argv = needsShell ? ["/bin/sh", "-c", trimmed] : parseArgv(trimmed);
+      return execWorkload(kind, name, argv, workspace, {
+        container: container.trim() || undefined,
+      });
+    },
+    (res, rawCmd) => {
+      setHistory((prev) => [...prev, formatExecOutput(rawCmd, res)]);
+    },
+  );
+
+  const runCmd = () => {
+    if (!command.trim() || !workspace) return;
+    execMut.run(`exec on ${name}`, command.trim());
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_200px_auto] sm:items-end">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="exec-cmd">{zh ? "在工作负载容器内执行单次命令 (:exec)" : "Command (:exec)"}</Label>
+          <Input
+            id="exec-cmd"
+            className="font-mono"
+            value={command}
+            spellCheck={false}
+            autoComplete="off"
+            disabled={execMut.pending}
+            onChange={(ev) => setCommand(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Enter") {
+                ev.preventDefault();
+                runCmd();
+              }
+            }}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="exec-container">{zh ? "容器名称（可选）" : "Container (optional)"}</Label>
+          <Input
+            id="exec-container"
+            className="font-mono"
+            value={container}
+            placeholder={zh ? "默认主容器" : "default"}
+            disabled={execMut.pending}
+            onChange={(ev) => setContainer(ev.target.value)}
+          />
+        </div>
+        <Button disabled={execMut.pending || !command.trim()} onClick={runCmd}>
+          <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{execMut.pending ? (zh ? "执行中…" : "Running…") : zh ? "执行" : "Run"}</span>
+        </Button>
+      </div>
+
+      {execMut.error ? (
+        <Notice
+          kind="error"
+          message={zh ? "命令执行失败" : "Command execution failed"}
+          hint={errorLine(execMut.error)}
+        />
+      ) : null}
+
+      <pre className="log-screen mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+        {history.length > 0 ? (
+          history.join("\n\n")
+        ) : (
+          <span className="muted">
+            {zh
+              ? "输入命令并点击「执行」查看标准输出与退出码（通过网关 :exec 转发至受管 Pod）。"
+              : "Enter a command and click Run to execute inside the workload container via :exec."}
+          </span>
+        )}
+      </pre>
     </div>
   );
 }

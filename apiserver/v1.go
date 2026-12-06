@@ -96,6 +96,10 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+		if !p.CanWriteNamespace(ns) && !isReadOnlySTSScope(body.Scope) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+ns+" and may only mint read-only STS scopes", "pass a :read or :ro scope"))
+			return
+		}
 	} else if !p.AllowsNamespace("*") {
 		writeErr(w, api.BadRequest("namespace is required for namespace-restricted credentials", "pass namespace in the STS request body or X-Kubeport-Namespace"))
 		return
@@ -120,4 +124,20 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func isReadOnlySTSScope(scope string) bool {
+	fields := strings.FieldsFunc(strings.TrimSpace(scope), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	if len(fields) == 0 {
+		return false
+	}
+	for _, f := range fields {
+		s := strings.TrimSpace(f)
+		if !strings.HasSuffix(s, ":read") && !strings.HasSuffix(s, ":ro") {
+			return false
+		}
+	}
+	return true
 }

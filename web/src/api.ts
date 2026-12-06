@@ -16,6 +16,7 @@
 
 import {
   currentAccount,
+  decodeJwtClaims,
   isExpired,
   keyAccountId,
   patchAccount,
@@ -274,14 +275,19 @@ export interface OIDCConfig {
   redirectUri?: string;
 }
 
+export interface WorkspaceIdentityConfig {
+  enabled: boolean;
+  accountsNamespace?: string;
+  managersNamespace?: string;
+}
+
 export interface AuthConfig {
   /** "keys" | "anonymous" | "oidc" */
   mode: string;
   anonymous: boolean;
   oidc?: OIDCConfig;
-  /** Username + password login is available (user registry enabled). */
-  password?: boolean;
-  /** Static API keys are the default credential for every deployment. */
+  workspace?: WorkspaceIdentityConfig;
+  /** Static API keys and workspace SA tokens are accepted as Bearer credentials. */
   key?: boolean;
 }
 
@@ -297,34 +303,72 @@ export interface Whoami {
   workspaces?: string[];
   isClusterAdmin?: boolean;
   namespaces?: string[];
+  scopes?: string[];
   role?: PlatformRole;
   canManageUsers?: boolean;
-  usersManagedHere?: boolean;
 }
 
-/** PlatformRole is the gateway's three-tier caller role. */
-export type PlatformRole = "cluster-admin" | "workspace-admin" | "workspace-member";
+/** PlatformRole is the gateway's four-tier caller role. */
+export type PlatformRole =
+  | "cluster-admin"
+  | "workspace-admin"
+  | "workspace-member"
+  | "workspace-viewer";
 
-/** ManagedUser is one entry in the API-managed user registry. */
-export interface ManagedUser {
-  user: string;
-  keyID?: string;
-  role: PlatformRole;
-  namespaces: string[];
-  scopes?: string[];
-  expiresAt?: string;
-  createdAt?: string;
-  hasPassword?: boolean;
+export interface DiagnoseCondition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+  lastTransitionTime?: string;
 }
 
-export interface ManagedUserInput {
-  user?: string;
-  keyID?: string;
-  role?: PlatformRole;
-  namespaces?: string[];
-  expiresAt?: string | null;
-  /** Sets (create) or resets (update) the console password; never returned. */
-  password?: string;
+export interface DiagnoseEvent {
+  involvedKind?: string;
+  involvedName?: string;
+  reason?: string;
+  message?: string;
+  count?: number;
+  lastSeen?: string;
+}
+
+export interface DiagnosePodStatus {
+  name: string;
+  phase?: string;
+  node?: string;
+  ready?: boolean;
+  restarts?: number;
+  reason?: string;
+  message?: string;
+}
+
+export interface DiagnoseResult {
+  kind: string;
+  name: string;
+  namespace: string;
+  phase?: string;
+  conditions?: DiagnoseCondition[];
+  pods?: DiagnosePodStatus[];
+  events?: DiagnoseEvent[];
+  hints?: string[];
+}
+
+export interface FileSessionMount {
+  name: string;
+  claim: string;
+  path: string;
+  readOnly?: boolean;
+}
+
+export interface FileSessionResult {
+  namespace: string;
+  url: string;
+  authMode?: string;
+  fileServerPhase?: string;
+  accessToken: string;
+  tokenType: string;
+  expiresAt: string;
+  mounts?: FileSessionMount[];
 }
 
 /** Cluster is the single cluster this gateway serves. */
@@ -605,12 +649,14 @@ export function storeKey(key: string): void {
     }
     return;
   }
+  const jwt = decodeJwtClaims(trimmed);
   saveAccount({
     id: keyAccountId(trimmed),
-    label: "API key",
-    kind: "key",
+    label: jwt ? "Workspace Token" : "API key",
+    kind: jwt ? "workspace" : "key",
     token: trimmed,
     user: currentAccount()?.user,
+    expiresAt: jwt?.expiresAtMs,
   });
   window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
 }
@@ -631,7 +677,8 @@ export function subscribeKey(fn: () => void): () => void {
  * vocabulary for an IdP-issued token.
  */
 export function isSession(_key: string = storedKey()): boolean {
-  return currentAccount()?.kind === "oidc";
+  const kind = currentAccount()?.kind;
+  return kind === "oidc" || kind === "workspace";
 }
 
 export function newIdempotencyKey(): string {
@@ -859,6 +906,81 @@ export async function applyManifest(
 }
 
 /**
+ * patchKindMerge sends a JSON Merge Patch (`application/merge-patch+json`) to
+ * update specific CRD fields (such as `spec.desiredState`, `spec.suspend`,
+ * `spec.restore`, or `NamespaceAccess.spec`) without rewriting unrelated fields.
+ */
+export function patchKindMerge(
+  kind: string,
+  name: string,
+  patch: Record<string, unknown>,
+  workspace?: string,
+): Promise<Record<string, unknown>> {
+  return requestJSON<Record<string, unknown>>(itemPath(kind, name, workspace), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/merge-patch+json" },
+    body: patch,
+  });
+}
+
+/**
+ * diagnoseKind calls the gateway's 8-hop owner-graph `:diagnose` endpoint for
+ * workloads or PersistentVolumeClaims.
+ */
+export function diagnoseKind(
+  kind: string,
+  name: string,
+  workspace: string,
+): Promise<DiagnoseResult> {
+  if (kind === "persistentvolumeclaims") {
+    return request<DiagnoseResult>(
+      `/v1/namespaces/${encodeURIComponent(workspace)}/volumes/${encodeURIComponent(name)}:diagnose`,
+    );
+  }
+  return request<DiagnoseResult>(`${itemPath(kind, name, workspace)}:diagnose`);
+}
+
+/**
+ * execWorkload executes a non-interactive command inside a workload pod via `:exec`.
+ */
+export function execWorkload(
+  kind: string,
+  name: string,
+  command: string[],
+  workspace: string,
+  opts: { container?: string; pod?: string; role?: string; rank?: number; replica?: number } = {},
+): Promise<ExecResult> {
+  const body: Record<string, unknown> = { command };
+  if (opts.container) body.container = opts.container;
+  if (opts.pod) body.pod = opts.pod;
+  if (opts.role) body.role = opts.role;
+  if (opts.rank !== undefined) body.rank = opts.rank;
+  if (opts.replica !== undefined) body.replica = opts.replica;
+  return requestJSON<ExecResult>(`${itemPath(kind, name, workspace)}:exec`, {
+    method: "POST",
+    body,
+  });
+}
+
+/**
+ * openVolumeFileSession wakes `FileServer/default` in the namespace and mints
+ * a short-lived Ed25519 STS token for WebDAV/HTTP file browsing.
+ */
+export function openVolumeFileSession(
+  workspace: string,
+  scope?: "files:rw" | "files:ro",
+  ttlSeconds = 900,
+): Promise<FileSessionResult> {
+  return requestJSON<FileSessionResult>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/volumes:file-session`,
+    {
+      method: "POST",
+      body: scope ? { scope, ttlSeconds } : { ttlSeconds },
+    },
+  );
+}
+
+/**
  * actKind invokes the gateway's fixed troubleshooting action vocabulary.
  *
  * kubeport exposes diagnose/logs/exec only; business lifecycle verbs stay in
@@ -978,57 +1100,15 @@ function normalizeWhoami(raw: Whoami): Whoami {
     groups: raw.groups ?? [],
     workspaces,
     namespaces: workspaces,
+    scopes: raw.scopes,
     role: raw.role ?? (admin ? "cluster-admin" : "workspace-member"),
-    canManageUsers: raw.canManageUsers === true,
-    usersManagedHere: raw.usersManagedHere === true,
+    canManageUsers: raw.canManageUsers ?? admin,
   };
-}
-
-// ---------------------------------------------------------------------------
-// User registry (cluster admins only)
-// ---------------------------------------------------------------------------
-
-export async function listUsers(): Promise<ManagedUser[]> {
-  const raw = await request<{ users?: ManagedUser[] }>("/v1/admin/users");
-  return raw.users ?? [];
-}
-
-export function createUser(
-  input: Required<Pick<ManagedUserInput, "user" | "role" | "namespaces">> & ManagedUserInput,
-): Promise<{ user: ManagedUser; apiKey: string }> {
-  return requestJSON<{ user: ManagedUser; apiKey: string }>("/v1/admin/users", {
-    method: "POST",
-    body: input,
-  });
-}
-
-export function updateUser(
-  user: string,
-  input: ManagedUserInput,
-): Promise<{ user: ManagedUser }> {
-  return requestJSON<{ user: ManagedUser }>(`/v1/admin/users/${encodeURIComponent(user)}`, {
-    method: "PATCH",
-    body: input,
-  });
-}
-
-export function deleteUser(user: string): Promise<{ deleted: boolean; user: string }> {
-  return requestJSON<{ deleted: boolean; user: string }>(
-    `/v1/admin/users/${encodeURIComponent(user)}`,
-    { method: "DELETE" },
-  );
-}
-
-export function rotateUser(user: string): Promise<{ user: ManagedUser; apiKey: string }> {
-  return requestJSON<{ user: ManagedUser; apiKey: string }>(
-    `/v1/admin/users/${encodeURIComponent(user)}/rotate`,
-    { method: "POST" },
-  );
 }
 
 /**
  * verifyToken checks a pasted bearer token without disturbing the active
- * account. The kubeport console's login page calls it before persisting a key.
+ * account. The kubeport console's login page calls it before persisting a token.
  */
 export async function verifyToken(token: string): Promise<Whoami> {
   const res = await fetch("/v1/whoami", {
@@ -1049,35 +1129,6 @@ export async function verifyToken(token: string): Promise<Whoami> {
 /** authMethods returns the public credential modes the gateway offers. */
 export async function authMethods(): Promise<AuthMethods> {
   return requestJSON<AuthMethods>("/v1/auth/config");
-}
-
-export interface LoginResult {
-  accessToken: string;
-  tokenType: string;
-  expiresAt: string;
-  user: Pick<ManagedUser, "user" | "role" | "namespaces" | "hasPassword">;
-}
-
-/**
- * login exchanges a registry username + password for a console session token.
- * The token is stored exactly like an API key (Bearer in localStorage), so
- * every other call is unchanged.
- */
-export async function login(user: string, password: string): Promise<LoginResult> {
-  const result = await requestJSON<LoginResult>("/v1/auth/login", {
-    method: "POST",
-    body: { user: user.trim(), password },
-  });
-  saveAccount({
-    id: keyAccountId(result.accessToken),
-    label: result.user?.role ? `session: ${result.user.user}` : "session",
-    kind: "session",
-    token: result.accessToken,
-    user: result.user?.user ?? user.trim(),
-    expiresAt: result.expiresAt ? Date.parse(result.expiresAt) : undefined,
-  });
-  window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
-  return result;
 }
 
 /** logout forgets the active credential locally, in both the credential and switcher stores. */

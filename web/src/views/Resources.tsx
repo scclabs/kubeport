@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpenIcon, CopyIcon, PlusIcon } from "lucide-react";
 import {
-  actKind,
   fetchFull,
   listFleetKind,
   listFleetResourcePools,
+  patchKindMerge,
   type ProjectedObject,
 } from "../api";
 import { Page, PageBody, PageHeader } from "@/components/console/page";
@@ -23,7 +23,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
-import { translateActionLabel, translateColumnLabel } from "../fieldLabels";
+import { translateColumnLabel } from "../fieldLabels";
 import { useI18n, type MessageKey } from "../i18n";
 import { SortArrowsIcon } from "../icons";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
@@ -36,13 +36,10 @@ import {
   type ResourceDef,
 } from "../resources/definitions";
 import { ResourceCreatePage } from "../resources/ResourceCreatePage";
-import { ResourceDetailPage } from "../resources/ResourceDetailPage";
+import { ResourceDetailPage, type DetailTab } from "../resources/ResourceDetailPage";
 import {
-  NetworkAccessPanel,
-  PoolPanel,
+  LadderPanel,
   ResourcePoolPanel,
-  RoleTopology,
-  SandboxDrawer,
   type RowClusterMeta,
 } from "../resources/ResourcePanels";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
@@ -139,10 +136,9 @@ function ResourceManager({
   const [creating, setCreating] = useState(() => routeAction === "create" && canMutate);
   const [inspecting, setInspecting] = useState<{
     object: Record<string, unknown>;
-    tab: "overview" | "edit" | "logs";
+    tab: DetailTab;
     cluster?: string;
   } | null>(null);
-  const [debugging, setDebugging] = useState<{ name: string; ns: string; cluster?: string } | null>(null);
   const [filter, setFilter] = useState("");
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>("all");
   const [selectedKey, setSelectedKey] = useState<string>("");
@@ -329,10 +325,7 @@ function ResourceManager({
     () => (tabGroup ? tabGroup.tabs.filter((id) => isResourceTabVisible(id, fleet.capabilities)) : []),
     [tabGroup, fleet.capabilities],
   );
-  // The compute group is reached through three dedicated sidebar links
-  // (DevBoxes, TrainTasks, InferenceServices), so an in-page tab bar would
-  // only duplicate the navigation.
-  const showSubTabs = visibleGroupTabs.length > 1 && tabGroup?.id !== "workloads";
+  const showSubTabs = visibleGroupTabs.length > 1;
   const pageTitle =
     showSubTabs && tabGroup ? t(`nav.group.${tabGroup.id}` as MessageKey) : resTitle;
 
@@ -343,7 +336,7 @@ function ResourceManager({
   }, [items.length, allItems.length, resTitle, scopeLabel, fleet.shell, t]);
 
   useEffect(() => {
-    if (creating || inspecting || debugging) return;
+    if (creating || inspecting) return;
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -383,7 +376,7 @@ function ResourceManager({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [creating, inspecting, debugging, pagedItems, selectedKey, clusterLookup]);
+  }, [creating, inspecting, pagedItems, selectedKey, clusterLookup]);
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -400,10 +393,8 @@ function ResourceManager({
 
   const hasInsetPanel =
     (isPoolView && allItems.length > 0) ||
-    (def.id === "sandboxpools" && allItems.length > 0) ||
-    (def.id === "rljobs" && allItems.length > 0) ||
-    (def.id === "networkaccesspolicies" && (allItems.length > 0 || Boolean(workspace))) ||
-    def.id === "imagebuilds";
+    (def.id === "benchmarksuites" && allItems.length > 0) ||
+    (def.id === "imagebuilds" && canMutate);
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
 
@@ -478,38 +469,26 @@ function ResourceManager({
       inspectNs,
     );
     return (
-      <>
-        <ResourceDetailPage
-          def={def}
-          object={inspecting.object}
-          initialTab={inspecting.tab}
-          workspace={workspace}
-          cluster={inspecting.cluster}
-          readOnly={!inspectCanMutate}
-          onBack={() => {
-            setInspecting(null);
-            if (inspectName) {
-              navigate({
-                view: "resource",
-                tab: def.id,
-                workspace: workspace || undefined,
-                ...(clusterFilter ? { cluster: clusterFilter } : {}),
-              });
-            }
-          }}
-          onChanged={changed}
-          onOpenSandboxDebug={(name, ns, cl) => setDebugging({ name, ns, cluster: cl })}
-        />
-        {debugging && inspectCanMutate ? (
-          <SandboxDrawer
-            workspace={debugging.ns || workspace}
-            claim={debugging.name}
-            cluster={debugging.cluster}
-            onClose={() => setDebugging(null)}
-            onChanged={changed}
-          />
-        ) : null}
-      </>
+      <ResourceDetailPage
+        def={def}
+        object={inspecting.object}
+        initialTab={inspecting.tab}
+        workspace={workspace}
+        cluster={inspecting.cluster}
+        readOnly={!inspectCanMutate}
+        onBack={() => {
+          setInspecting(null);
+          if (inspectName) {
+            navigate({
+              view: "resource",
+              tab: def.id,
+              workspace: workspace || undefined,
+              ...(clusterFilter ? { cluster: clusterFilter } : {}),
+            });
+          }
+        }}
+        onChanged={changed}
+      />
     );
   }
 
@@ -577,14 +556,8 @@ function ResourceManager({
                     clusterMetaOf={(o) => clusterLookup.get(o)}
                   />
                 ) : null}
-                {def.id === "sandboxpools" ? (
-                  <PoolPanel full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
-                ) : null}
-                {def.id === "rljobs" ? (
-                  <RoleTopology full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
-                ) : null}
-                {def.id === "networkaccesspolicies" ? (
-                  <NetworkAccessPanel full={allItems} workspace={workspace} />
+                {def.id === "benchmarksuites" ? (
+                  <LadderPanel full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
                 ) : null}
                 {def.id === "imagebuilds" && canMutate ? (
                   <Builds
@@ -683,8 +656,8 @@ function ResourceManager({
               pending={listPending}
               error={listError}
               items={pagedItems}
-              filteredTotal={items.length}
               totalCount={allItems.length}
+              filteredTotal={items.length}
               page={page}
               pageSize={pageSize}
               onPageChange={setPage}
@@ -701,7 +674,6 @@ function ResourceManager({
                   cluster: clusterLookup.get(object)?.cluster,
                 })
               }
-              onDebug={(name, ns, cl) => setDebugging({ name, ns, cluster: cl })}
               onChanged={changed}
               onCreate={() => setCreating(true)}
               onClearFilters={() => {
@@ -710,20 +682,9 @@ function ResourceManager({
                 setClusterFilter("");
               }}
             />
-
           </>
         )}
       </PageBody>
-
-      {debugging && canMutate ? (
-        <SandboxDrawer
-          workspace={debugging.ns || workspace}
-          claim={debugging.name}
-          cluster={debugging.cluster}
-          onClose={() => setDebugging(null)}
-          onChanged={changed}
-        />
-      ) : null}
     </Page>
   );
 }
@@ -779,7 +740,6 @@ function ResourceTable({
   onSort,
   onSelect,
   onInspect,
-  onDebug,
   onChanged,
   onCreate,
   onClearFilters,
@@ -805,8 +765,7 @@ function ResourceTable({
   sortDir: SortDir;
   onSort: (col: string) => void;
   onSelect: (key: string) => void;
-  onInspect: (obj: Record<string, unknown>, tab: "overview" | "edit" | "logs") => void;
-  onDebug: (name: string, ns: string, cluster?: string) => void;
+  onInspect: (obj: Record<string, unknown>, tab: DetailTab) => void;
   onChanged: () => void;
   onCreate: () => void;
   onClearFilters: () => void;
@@ -945,11 +904,7 @@ function ResourceTable({
                     ? dispRaw.trim()
                     : "";
                 const objNs = def.namespaced ? m.namespace || workspace || "" : "";
-                const rowCanMutate = canMutateResource(
-                  def,
-                  capabilities,
-                  objNs,
-                );
+                const rowCanMutate = canMutateResource(def, capabilities, objNs);
                 const isSelected = selectedKey === rowKey;
                 return (
                   <TableRow
@@ -1048,16 +1003,23 @@ function ResourceTable({
                     </TableCell>
                     <TableActionCell onClick={(ev) => ev.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-2.5">
-                        {def.hasSandboxDebug && rowCanMutate ? (
+                        {def.id === "trashedvolumes" && rowCanMutate && getPath(o, "spec.restore") !== true ? (
+                          <RestoreVolumeAction
+                            workspace={objNs}
+                            name={m.name}
+                            onChanged={onChanged}
+                          />
+                        ) : null}
+                        {def.hasDiagnose && objNs ? (
                           <button
                             type="button"
                             className="ve-link-action"
-                            onClick={() => onDebug(m.name, objNs, cm?.cluster)}
+                            onClick={() => onInspect(o, "diagnose")}
                           >
-                            {t("common.debug")}
+                            {zh ? "诊断" : "Diagnose"}
                           </button>
                         ) : null}
-                        {def.hasLogs ? (
+                        {def.hasLogs && objNs ? (
                           <button
                             type="button"
                             className="ve-link-action"
@@ -1065,16 +1027,6 @@ function ResourceTable({
                           >
                             {t("common.logs")}
                           </button>
-                        ) : null}
-                        {rowCanMutate && (def.id === "networkaccesspolicies" || def.id === "gatewayroutes") ? (
-                          <DisabledToggleAction
-                            kindId={def.id}
-                            workspace={objNs}
-                            cluster={cm?.cluster}
-                            name={m.name}
-                            disabled={getPath(o, "spec.disabled") === true}
-                            onChanged={onChanged}
-                          />
                         ) : null}
                         <button
                           type="button"
@@ -1104,31 +1056,21 @@ function ResourceTable({
   );
 }
 
-function DisabledToggleAction({
-  kindId,
+function RestoreVolumeAction({
   workspace,
-  cluster,
   name,
-  disabled,
   onChanged,
 }: {
-  kindId: "networkaccesspolicies" | "gatewayroutes";
   workspace: string;
-  cluster?: string;
   name: string;
-  disabled: boolean;
   onChanged: () => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
-  const verb = disabled ? "enable" : "disable";
-  const toggle = useMutation(
-    () => actKind(kindId, name, verb, {}, workspace || undefined, cluster),
+  const restore = useMutation(
+    () => patchKindMerge("trashedvolumes", name, { spec: { restore: true } }, workspace),
     () => {
-      notify(
-        zh ? `${disabled ? "已启用" : "已停用"} ${name}` : `${disabled ? "Enabled" : "Disabled"} ${name}`,
-        "success",
-      );
+      notify(zh ? `已触发恢复 ${name}` : `Restoring ${name}`, "success");
       onChanged();
     },
   );
@@ -1136,11 +1078,11 @@ function DisabledToggleAction({
     <button
       type="button"
       className="ve-link-action"
-      disabled={toggle.pending}
-      onClick={() => toggle.run(`${verb} ${name}`, undefined)}
-      title={toggle.error ? errorLine(toggle.error) : undefined}
+      disabled={restore.pending}
+      onClick={() => restore.run(`restore ${name}`, undefined)}
+      title={restore.error ? errorLine(restore.error) : undefined}
     >
-      {translateActionLabel(locale, disabled ? "Enable" : "Disable")}
+      {zh ? "恢复" : "Restore"}
     </button>
   );
 }

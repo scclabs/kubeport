@@ -7,7 +7,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Pill } from "../ui";
 import { formatFlavorAvailability } from "./definitions";
 
-export type WorkloadKindId = "devboxes" | "trainjobs" | "inferservices";
+export type WorkloadKindId = "devboxes" | "traintasks" | "inferenceservices";
 export type ImageSourceMode = "preset" | "custom" | "url";
 
 export interface VolumeRow {
@@ -60,61 +60,115 @@ export interface CustomImageItem {
   label: string;
 }
 
+export const BUILTIN_PRESET_IMAGES: Record<WorkloadKindId, PresetImageItem[]> = {
+  devboxes: [
+    {
+      name: "pytorch-24-10",
+      displayName: "NVIDIA PyTorch 24.10 (CUDA 12.6)",
+      image: "nvcr.io/nvidia/pytorch:24.10-py3",
+      category: "PyTorch",
+      recommended: true,
+    },
+    {
+      name: "ubuntu-24-04",
+      displayName: "Ubuntu 24.04 LTS Base",
+      image: "ubuntu:24.04",
+      category: "Base",
+      recommended: false,
+    },
+  ],
+  traintasks: [
+    {
+      name: "pytorch-24-10",
+      displayName: "NVIDIA PyTorch 24.10 (Torchrun + NCCL)",
+      image: "nvcr.io/nvidia/pytorch:24.10-py3",
+      category: "PyTorch",
+      recommended: true,
+    },
+    {
+      name: "megatron-core",
+      displayName: "NVIDIA NeMo / Megatron-Core 24.09",
+      image: "nvcr.io/nvidia/nemo:24.09",
+      category: "LLM",
+      recommended: false,
+    },
+  ],
+  inferenceservices: [
+    {
+      name: "vllm-openai",
+      displayName: "vLLM OpenAI Server",
+      image: "vllm/vllm-openai:latest",
+      category: "vLLM",
+      recommended: true,
+    },
+    {
+      name: "sglang",
+      displayName: "SGLang Runtime",
+      image: "lmsysorg/sglang:latest",
+      category: "SGLang",
+      recommended: false,
+    },
+    {
+      name: "triton-trtllm",
+      displayName: "NVIDIA Triton + TensorRT-LLM",
+      image: "nvcr.io/nvidia/tritonserver:24.10-trtllm-python-py3",
+      category: "Triton",
+      recommended: false,
+    },
+  ],
+};
+
 export const VOLUME_KINDS_BY_WORKLOAD: Record<
   WorkloadKindId,
   Array<{ kind: string; zh: string; en: string; lookupKey: string }>
 > = {
   devboxes: [
-    // DevBoxVolume is a PVC reference only; there is no shared-volume,
-    // cloud-disk or dataset mount kind in the devbox CRD.
-    { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
+    { kind: "pvc", zh: "持久卷声明 (PVC)", en: "PVC", lookupKey: "persistentvolumeclaims" },
   ],
-  trainjobs: [
-    { kind: "sharedVolume", zh: "并行共享存储 (SharedVolume)", en: "SharedVolume", lookupKey: "sharedvolumes" },
-    { kind: "datasetVersion", zh: "数据集版本 (DatasetVersion)", en: "DatasetVersion", lookupKey: "datasetversions" },
-    { kind: "modelVersion", zh: "模型版本 (ModelVersion)", en: "ModelVersion", lookupKey: "modelversions" },
-    { kind: "cloudDisk", zh: "云盘 (CloudDisk)", en: "CloudDisk", lookupKey: "clouddisks" },
-    { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
+  traintasks: [
+    {
+      kind: "pvc",
+      zh: "共享存储卷 (PVC → sharedStorage)",
+      en: "PVC (sharedStorage)",
+      lookupKey: "persistentvolumeclaims",
+    },
+    {
+      kind: "modelCache",
+      zh: "模型缓存 (ModelHub → modelMounts)",
+      en: "ModelCache (modelMounts)",
+      lookupKey: "clustermodels",
+    },
   ],
-  inferservices: [
-    { kind: "modelVersion", zh: "模型版本 (ModelVersion)", en: "ModelVersion", lookupKey: "modelversions" },
-    { kind: "sharedVolume", zh: "并行共享存储 (SharedVolume)", en: "SharedVolume", lookupKey: "sharedvolumes" },
-    { kind: "objectMount", zh: "对象存储挂载 (ObjectMount)", en: "ObjectMount", lookupKey: "objectmounts" },
-    { kind: "cloudDisk", zh: "云盘 (CloudDisk)", en: "CloudDisk", lookupKey: "clouddisks" },
-    { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
+  inferenceservices: [
+    {
+      kind: "pvc",
+      zh: "持久卷声明 (PVC → volumes)",
+      en: "PVC (volumes)",
+      lookupKey: "persistentvolumeclaims",
+    },
   ],
 };
 
 export const INFER_PRESETS: Record<
-  "vllm" | "sglang" | "tei" | "trtllm",
-  { label: string; port: number; servePath: string; args: string; imageHint: string }
+  "vllm" | "sglang" | "triton",
+  { label: string; engineType: "vllm" | "sglang" | "triton"; args: string; imageHint: string }
 > = {
   vllm: {
-    label: "+ vLLM (8000)",
-    port: 8000,
-    servePath: "/health",
-    args: "--model /mnt/models --port 8000 --max-model-len 8192",
+    label: "+ vLLM",
+    engineType: "vllm",
+    args: "--max-model-len 8192",
     imageHint: "vllm/vllm-openai:latest",
   },
   sglang: {
-    label: "+ SGLang (30000)",
-    port: 30000,
-    servePath: "/health",
-    args: "--model-path /mnt/models --host 0.0.0.0 --port 30000",
+    label: "+ SGLang",
+    engineType: "sglang",
+    args: "--context-length 8192",
     imageHint: "lmsysorg/sglang:latest",
   },
-  tei: {
-    label: "+ TEI (8080)",
-    port: 8080,
-    servePath: "/health",
-    args: "--model-id /mnt/models --port 8080",
-    imageHint: "ghcr.io/huggingface/text-embeddings-inference:latest",
-  },
-  trtllm: {
-    label: "+ TRT-LLM (8001)",
-    port: 8001,
-    servePath: "/v2/health/ready",
-    args: "--model-repository /mnt/models --http-port 8001",
+  triton: {
+    label: "+ Triton / TRT-LLM",
+    engineType: "triton",
+    args: "--model-repository /models",
     imageHint: "nvcr.io/nvidia/tritonserver:24.10-trtllm-python-py3",
   },
 };
@@ -144,15 +198,15 @@ export function WorkloadImagePicker({
     <div className="ve-form-row">
       <div className="ve-form-label">
         {zh ? "容器镜像" : "Container Image"}
-        {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
+        <span className="req-star">*</span>
       </div>
       <div className="ve-form-control">
         <div className="ve-pill-group">
           {(
             [
-              ["preset", zh ? "预置镜像" : "Preset Images"],
-              ["custom", zh ? "自定义镜像" : "Custom Images"],
-              ["url", zh ? "镜像 URL" : "Image URL"],
+              ["preset", zh ? "常用预置镜像" : "Preset Images"],
+              ["custom", zh ? "空间构建镜像" : "Workspace Builds"],
+              ["url", zh ? "自定义镜像 URL" : "Image URL"],
             ] as const
           ).map(([m, label]) => (
             <button
@@ -196,7 +250,7 @@ export function WorkloadImagePicker({
               value={image}
               disabled={busy}
               placeholder={
-                kindId === "inferservices"
+                kindId === "inferenceservices"
                   ? "vllm/vllm-openai:latest"
                   : "nvcr.io/nvidia/pytorch:24.10-py3"
               }
@@ -211,7 +265,7 @@ export function WorkloadImagePicker({
               disabled={busy}
               onChange={(e) => onImageChange(e.target.value)}
             >
-              <option value="">{zh ? "请选择私有仓库镜像" : "Select workspace image"}</option>
+              <option value="">{zh ? "请选择 ImageBuild 构建产物" : "Select built image"}</option>
               {customImages.map((ci) => (
                 <option key={ci.name} value={ci.ref}>
                   {ci.label}
@@ -233,8 +287,8 @@ export function WorkloadImagePicker({
               />
               <span className="field-hint">
                 {zh
-                  ? "当前工作空间暂无已推送的私有镜像仓库，可直接输入镜像地址。"
-                  : "No custom repositories found in this workspace; type an image ref directly."}
+                  ? "当前工作空间暂无已完成的 ImageBuild 产物，可直接输入镜像地址。"
+                  : "No completed ImageBuild artifacts in this workspace; type an image ref directly."}
               </span>
             </div>
           )
@@ -245,7 +299,7 @@ export function WorkloadImagePicker({
             value={image}
             disabled={busy}
             placeholder={
-              kindId === "inferservices"
+              kindId === "inferenceservices"
                 ? "vllm/vllm-openai:latest"
                 : "nvcr.io/nvidia/pytorch:24.10-py3"
             }
@@ -256,8 +310,8 @@ export function WorkloadImagePicker({
         {kindId === "devboxes" ? (
           <div className="ve-inline-alert">
             {zh
-              ? "镜像归档提示：创建后支持一键将开发机系统盘导出为自定义镜像并推送至私有镜像仓库（:commitImage）。"
-              : "Tip: After creation, you can snapshot the persistent system disk into a custom OCI image (:commitImage)."}
+              ? "镜像归档提示：创建后可通过 DevBoxCommit 将开发机系统盘 overlay 导出为可复用的 OCI 镜像。"
+              : "Tip: After creation, snapshot the DevBox overlay disk into a reusable OCI image via DevBoxCommit."}
           </div>
         ) : null}
       </div>
@@ -295,25 +349,20 @@ export function WorkloadPoolAndQueueSelector({
   return (
     <>
       <div className="ve-form-row">
-        <div className="ve-form-label">
-          {zh ? "资源池" : "Resource Pool"}
-          {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
-        </div>
+        <div className="ve-form-label">{zh ? "资源池筛选" : "Resource Pool"}</div>
         <div className="ve-form-control">
           {pools.length > 0 ? (
             <div className="ve-pill-group">
-              {kindId === "devboxes" ? (
-                <button
-                  type="button"
-                  className={`ve-pill-btn ${resourcePool === "" ? "active" : ""}`.trim()}
-                  onClick={() => onSelectPool("")}
-                >
-                  <span>{zh ? "自动路由（Kueue 逻辑池）" : "Auto (Kueue Logical Pool)"}</span>
-                  <span className="ve-pill-meta">
-                    {zh ? "推荐 · 按规格匹配物理资源" : "Recommended · routed by flavor"}
-                  </span>
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className={`ve-pill-btn ${resourcePool === "" ? "active" : ""}`.trim()}
+                onClick={() => onSelectPool("")}
+              >
+                <span>{zh ? "自动路由（Kueue 逻辑池）" : "Auto (Kueue Logical Pool)"}</span>
+                <span className="ve-pill-meta">
+                  {zh ? "推荐 · 按规格匹配物理资源" : "Recommended · routed by flavor"}
+                </span>
+              </button>
               {pools.map((p) => {
                 const isSelected =
                   resourcePool === p.name &&
@@ -351,11 +400,9 @@ export function WorkloadPoolAndQueueSelector({
               value={resourcePool}
               disabled={busy}
               placeholder={
-                kindId === "devboxes"
-                  ? zh
-                    ? "留空由 Kueue 逻辑池自动调度"
-                    : "Leave empty for Kueue logical pool routing"
-                  : "gpu-h100"
+                zh
+                  ? "留空由 Kueue 逻辑池按 InstanceType 自动调度"
+                  : "Leave empty for Kueue logical pool routing"
               }
               onChange={(e) => onSelectPool(e.target.value)}
             />
@@ -365,18 +412,11 @@ export function WorkloadPoolAndQueueSelector({
               <Pill label={`${zh ? "目标集群" : "Target Cluster"}: ${targetCluster}`} tone="live" />
             </div>
           ) : null}
-          {kindId === "devboxes" ? (
-            <div className="field-hint">
-              {zh
-                ? "仅在需要固定调度到独占包机池时填写；留空则通过工作空间逻辑队列自动匹配兼容物理池。"
-                : "Optional escape hatch to pin a dedicated pool; leave unset for Kueue logical pool routing."}
-            </div>
-          ) : null}
         </div>
       </div>
 
       <div className="ve-form-row">
-        <div className="ve-form-label">{zh ? "资源队列" : "Queue"}</div>
+        <div className="ve-form-label">{zh ? "Kueue 队列" : "Kueue Queue"}</div>
         <div className="ve-form-control">
           {queues.length > 0 ? (
             <NativeSelect
@@ -385,7 +425,7 @@ export function WorkloadPoolAndQueueSelector({
               disabled={busy}
               onChange={(e) => onQueueChange(e.target.value)}
             >
-              <option value="">{zh ? "默认按需队列（ondemand）" : "Default (ondemand)"}</option>
+              <option value="">{zh ? "默认队列（集群默认）" : "Default queue"}</option>
               {queues.map((q) => (
                 <option key={q} value={q}>
                   {q}
@@ -405,8 +445,8 @@ export function WorkloadPoolAndQueueSelector({
           {kindId === "devboxes" ? (
             <div className="field-hint">
               {zh
-                ? "交互式开发机默认运行在 ondemand 队列（屏蔽 spot 抢占队列），仅在使用自定义子队列时调整。"
-                : "DevBoxes use the non-preemptible ondemand queue (spot is disallowed)."}
+                ? "交互式开发机默认注入 kueue.x-k8s.io/queue-name 标签。"
+                : "Sets the kueue.x-k8s.io/queue-name label on the DevBox."}
             </div>
           ) : null}
         </div>
@@ -479,8 +519,8 @@ export function WorkloadInstanceTypeSelector({
 
       <div className="ve-form-row">
         <div className="ve-form-label">
-          {zh ? "计算规格" : "Instance Type"}
-          {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
+          {zh ? "计算规格 (InstanceType)" : "Instance Type"}
+          <span className="req-star">*</span>
         </div>
         <div className="ve-form-control">
           {visibleFlavors.length > 0 ? (
@@ -528,19 +568,12 @@ export function WorkloadInstanceTypeSelector({
               className="ve-input-wide"
               value={instanceType}
               disabled={busy}
-              placeholder="h100-1"
+              placeholder="h20-8"
               onChange={(e) => onSelectInstanceType(e.target.value)}
             />
           )}
           {selectedFlavorFmt?.hint ? (
             <div className="field-hint">{selectedFlavorFmt.hint}</div>
-          ) : null}
-          {kindId === "devboxes" ? (
-            <div className="field-hint">
-              {zh
-                ? "默认按 Kueue 逻辑池自动匹配兼容资源并结合工作空间配额展示可启动台数；创建后仍支持 CPU/GPU 无损改配（:resize）。"
-                : "Routed via Kueue logical pool with workspace-aware startable counts; supports lossless CPU/GPU :resize after creation."}
-            </div>
           ) : null}
         </div>
       </div>
@@ -564,8 +597,6 @@ export function WorkloadVolumesSection({
   onChangeVolumes: (updater: (prev: VolumeRow[]) => VolumeRow[]) => void;
 }) {
   const volumeKindOptions = VOLUME_KINDS_BY_WORKLOAD[kindId];
-  // DevBoxVolume has no subPath and needs a mount path, unlike the workload
-  // volume shapes the other kinds use.
   const showSubPath = kindId !== "devboxes";
 
   const addVolumeRow = () => {
@@ -573,11 +604,11 @@ export function WorkloadVolumesSection({
     onChangeVolumes((prev) => [
       ...prev,
       {
-        kind: first?.kind ?? "sharedVolume",
+        kind: first?.kind ?? "pvc",
         name: (first?.lookupKey ? storageCatalog[first.lookupKey]?.[0] : "") ?? "",
-        mountPath: "",
+        mountPath: first?.kind === "modelCache" ? "/models" : "/mnt/data",
         subPath: "",
-        readOnly: false,
+        readOnly: first?.kind === "modelCache",
       },
     ]);
   };
@@ -586,19 +617,23 @@ export function WorkloadVolumesSection({
     <section className="ve-create-section" id="sec-storage">
       <div className="ve-create-section-head">
         <div>
-          <h3 className="ve-create-section-title">{zh ? "存储挂载" : "Storage Mounts"}</h3>
+          <h3 className="ve-create-section-title">{zh ? "存储与模型挂载" : "Storage & Model Mounts"}</h3>
           <p className="ve-create-section-sub">
             {kindId === "devboxes"
               ? zh
-                ? "将同命名空间的 PVC 挂载到开发机目录（对应 API 字段 volumes[]）"
-                : "Mount PersistentVolumeClaims from this namespace into the devbox (volumes[])"
-              : zh
-                ? "挂载并行共享存储、对象存储或公共数据集至容器目录（对应 API 字段 volumes[]）"
-                : "Mount shared volumes, object storage, or datasets into the workload (volumes[])"}
+                ? "将同命名空间的 PersistentVolumeClaim 挂载到开发机目录（spec.volumes[]）"
+                : "Mount PersistentVolumeClaims from this namespace into the DevBox (spec.volumes[])"
+              : kindId === "traintasks"
+                ? zh
+                  ? "挂载同命名空间 PVC（spec.sharedStorage[]）或 ModelHub 缓存（spec.modelMounts[]）"
+                  : "Attach namespace PVCs (spec.sharedStorage[]) or ModelHub caches (spec.modelMounts[])"
+                : zh
+                  ? "挂载同命名空间 PVC 到推理服务容器（spec.volumes[]）"
+                  : "Mount namespace PVCs into serving worker containers (spec.volumes[])"}
             {targetCluster
               ? zh
-                ? ` · 仅列出同集群 (${targetCluster}) 内可挂载存储`
-                : ` · Showing volumes in cluster ${targetCluster}`
+                ? ` · 集群 (${targetCluster})`
+                : ` · Cluster (${targetCluster})`
               : ""}
           </p>
         </div>
@@ -610,17 +645,17 @@ export function WorkloadVolumesSection({
       {volumes.length === 0 ? (
         <div className="ve-empty-inline">
           {zh
-            ? "暂未配置额外存储挂载，点击右上角「+ 添加挂载」按需挂载存储卷。"
-            : "No extra storage mounts configured yet. Click + Add Mount to attach volumes."}
+            ? "暂未配置额外存储挂载，点击右上角「+ 添加挂载」按需绑定 PVC 或模型缓存。"
+            : "No extra storage mounts configured yet. Click + Add Mount to attach PVCs or model caches."}
         </div>
       ) : (
         <div className="ve-subtable-wrap">
           <table className="ve-subtable">
             <thead>
               <tr>
-                <th>{zh ? "卷类型" : "Kind"}</th>
-                <th>{zh ? "存储名称" : "Name"}</th>
-                <th>{showSubPath ? (zh ? "挂载路径（可选）" : "Mount Path") : zh ? "挂载路径" : "Mount Path"}</th>
+                <th>{zh ? "挂载类型" : "Type"}</th>
+                <th>{zh ? "资源名称" : "Claim / Cache Name"}</th>
+                <th>{zh ? "挂载路径" : "Mount Path"}</th>
                 {showSubPath ? <th>{zh ? "子路径（可选）" : "SubPath"}</th> : null}
                 <th>{zh ? "只读" : "RO"}</th>
                 <th />
@@ -644,7 +679,13 @@ export function WorkloadVolumesSection({
                           onChangeVolumes((prev) =>
                             prev.map((item, i) =>
                               i === idx
-                                ? { ...item, kind: nextKind, name: nextOpts[0] ?? "" }
+                                ? {
+                                    ...item,
+                                    kind: nextKind,
+                                    name: nextOpts[0] ?? "",
+                                    mountPath: nextKind === "modelCache" ? "/models" : "/mnt/data",
+                                    readOnly: nextKind === "modelCache",
+                                  }
                                 : item,
                             ),
                           );
@@ -678,7 +719,7 @@ export function WorkloadVolumesSection({
                         <input
                           type="text"
                           value={row.name}
-                          placeholder={zh ? "输入存储卷名称" : "Volume name"}
+                          placeholder={zh ? "输入 PVC / 缓存名称" : "PVC or cache name"}
                           onChange={(e) =>
                             onChangeVolumes((prev) =>
                               prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
@@ -709,6 +750,7 @@ export function WorkloadVolumesSection({
                           className="mono"
                           value={row.subPath}
                           placeholder="sub/dir"
+                          disabled={row.kind === "modelCache"}
                           onChange={(e) =>
                             onChangeVolumes((prev) =>
                               prev.map((item, i) =>
@@ -722,7 +764,8 @@ export function WorkloadVolumesSection({
                     <td style={{ textAlign: "center" }}>
                       <input
                         type="checkbox"
-                        checked={row.readOnly}
+                        checked={row.kind === "modelCache" ? true : row.readOnly}
+                        disabled={row.kind === "modelCache"}
                         onChange={(e) =>
                           onChangeVolumes((prev) =>
                             prev.map((item, i) =>

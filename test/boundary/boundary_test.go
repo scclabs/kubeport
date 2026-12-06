@@ -120,6 +120,7 @@ func TestManagementOnlySurface(t *testing.T) {
 	for p := range paths {
 		if strings.HasPrefix(p, "/v1/raw") || p == "/v1/apply" || strings.HasPrefix(p, "/v1/apply/") ||
 			p == "/v1/kinds" || p == "/v1/schema" ||
+			p == "/v1/auth/login" || strings.HasPrefix(p, "/v1/admin/users") ||
 			p == "/v1/namespaces/{namespace}/volumes" || p == "/v1/namespaces/{namespace}/models" {
 			t.Errorf("retired route %q must not be documented", p)
 		}

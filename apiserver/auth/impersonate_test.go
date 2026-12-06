@@ -27,6 +27,7 @@ func TestForPrincipalImpersonation(t *testing.T) {
 	admin := &identity.Principal{User: "alice", KeyID: "ops", Namespaces: []string{"*"}}
 	tenant := &identity.Principal{User: "bob", KeyID: "acme", Namespaces: []string{"team-a"}}
 	wsAdmin := &identity.Principal{User: "carol", KeyID: "acme", Role: identity.RoleWorkspaceAdmin, Namespaces: []string{"team-a"}}
+	wsViewer := &identity.Principal{User: "dave", KeyID: "acme", Role: identity.RoleWorkspaceViewer, Namespaces: []string{"team-a"}}
 
 	// Disabled keeps base untouched.
 	cfgOff := ForPrincipal(base, tenant, "team-a", false)
@@ -47,6 +48,12 @@ func TestForPrincipalImpersonation(t *testing.T) {
 	}
 	if len(cfgTenant.Impersonate.Groups) != 1 || cfgTenant.Impersonate.Groups[0] != "kubeport:ns:team-a" {
 		t.Fatalf("Impersonate.Groups = %v, want [kubeport:ns:team-a]", cfgTenant.Impersonate.Groups)
+	}
+
+	// Viewer joins only the read-only viewer group, never the member write group.
+	cfgViewer := ForPrincipal(base, wsViewer, "team-a", true)
+	if len(cfgViewer.Impersonate.Groups) != 1 || cfgViewer.Impersonate.Groups[0] != "kubeport:ns-view:team-a" {
+		t.Fatalf("workspace-viewer Impersonate.Groups = %v, want [kubeport:ns-view:team-a]", cfgViewer.Impersonate.Groups)
 	}
 
 	// A workspace admin joins the namespace-admin group too, inside its grant

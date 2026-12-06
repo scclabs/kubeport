@@ -24,17 +24,18 @@ import (
 
 // crdFeatureBySubchart maps a subchart name to its /v1/capabilities feature flag.
 var crdFeatureBySubchart = map[string]string{
-	"datadock":   "datasets",
-	"devbox":     "devboxes",
-	"fileserver": "fileSession",
-	"imgbuild":   "imageBuilds",
-	"infer":      "inferences",
-	"metering":   "usage",
-	"modelhub":   "models",
-	"sshgw":      "sshGateways",
-	"trainjob":   "trainTasks",
-	"voltrash":   "volumeTrash",
-	"workspace":  "workspaces",
+	"datadock":      "datasets",
+	"devbox":        "devboxes",
+	"fileserver":    "fileSession",
+	"imgbuild":      "imageBuilds",
+	"infer":         "inferences",
+	"metering":      "usage",
+	"modelhub":      "models",
+	"sshgw":         "sshGateways",
+	"trainjob":      "trainTasks",
+	"voltrash":      "volumeTrash",
+	"workspace":     "workspaces",
+	"observability": "observability",
 }
 
 // tagGroupSpec defines one infrastructure domain category in x-tagGroups
@@ -50,7 +51,7 @@ type tagGroupSpec struct {
 var gatewayTagGroups = []tagGroupSpec{
 	{
 		name: "Platform & Auth", labelZh: "平台与鉴权", shortEn: "Platform", shortZh: "平台",
-		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceObservability"},
+		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceObservability", "MetricsTenant"},
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",

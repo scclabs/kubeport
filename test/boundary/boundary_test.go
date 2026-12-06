@@ -105,9 +105,7 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 		modulePath + "/apiserver",
 		modulePath + "/cli",
 	})
-	checkTree("apiserver", []string{modulePath + "/cli", modulePath + "/vmgw"})
-	// vmgw tests may import apiserver/sts to prove token interop; production code may not.
-	checkTreeOpts("vmgw", []string{modulePath + "/apiserver", modulePath + "/cli"}, true)
+	checkTree("apiserver", []string{modulePath + "/cli"})
 }
 
 // TestManagementOnlySurface ensures the gateway stays free of legacy primitive

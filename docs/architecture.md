@@ -1,6 +1,6 @@
 # 架构与边界
 
-KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无状态、零外部数据库、零业务逻辑**管理网关。所有业务编排、默认值与控制器逻辑下沉到 11 个独立自治的 `*.scclabs.dev` Operator 中。
+KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无状态、零外部数据库、零业务逻辑**管理网关。所有业务编排、默认值与控制器逻辑下沉到 12 个独立自治的 `*.scclabs.dev` Operator 中。
 
 ```
                          ┌──────────────────────────────┐
@@ -37,8 +37,7 @@ KubePort 是面向单集群 Kubernetes 与 AI 算力 Operator 生态的**纯无�
 
 - `pkg/` — 无状态公共库；**严禁**导入 `apiserver/` 或 `cli/`；`pkg/domain/...` 为纯计算包，**严禁**导入 `k8s.io/client-go`、`net/http`、`os/exec`。
 - `contracts/` — CRD 快照嵌入与策略表；**严禁**导入 `apiserver/` 或 `cli/`。
-- `apiserver/` — 网关；**严禁**导入 `cli/`、`vmgw/` 或 `sigs.k8s.io/controller-runtime`；`reconciler/`、`ssa/`、`deprecation/` 永久不得重建。
-- `vmgw/` — 独立网关，生产代码**严禁**导入 `apiserver/` 或 `cli/`，仅通过 HTTP 访问 `kp-apiserver`。
+- `apiserver/` — 网关；**严禁**导入 `cli/` 或 `sigs.k8s.io/controller-runtime`；`reconciler/`、`ssa/`、`deprecation/` 永久不得重建。
 - `cli/` — `kpctl` 与 MCP。
-- `cmd/` — 三个二进制入口；版本号经 `-ldflags` 注入 `pkg/version`。
+- `cmd/` — 两个二进制入口（`kp-apiserver`、`kpctl`）；版本号经 `-ldflags` 注入 `pkg/version`。
 - `go.mod` 不依赖任何算子仓库的 Go API 模块。

@@ -105,6 +105,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "imageprewarms":
       return { color: "orange", glyph: <ContainerShipGlyph /> };
     case "namespaceobservabilities":
+    case "metricstenants":
     case "resourceusages":
     case "resourcemeters":
       return { color: "amber", glyph: <MonitorWaveGlyph /> };

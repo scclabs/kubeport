@@ -1,10 +1,10 @@
 # Web 控制台与 OpenAPI Inspector
 
-`kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），在 `/docs` 保留 OpenAPI 3.1 Inspector。控制台不引入任何数据库、密码表、服务端会话或业务逻辑，仅消费 [`docs/api.md`](./api.md) 描述的 REST API，并与 `contracts/policy.go` 中的全部 **33 个白名单资源**（32 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）1:1 对齐。视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
+`kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），在 `/docs` 保留 OpenAPI 3.1 Inspector。控制台不引入任何数据库、密码表、服务端会话或业务逻辑，仅消费 [`docs/api.md`](./api.md) 描述的 REST API，并与 `contracts/policy.go` 中的全部 **34 个白名单资源**（33 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）1:1 对齐。视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
 ## 核心特性
 
-- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖 `workspace`、`devbox`、`trainjob`、`infersvc`、`imgbuild`、`modelhub`、`datadock`、`voltrash`、`fileserver`、`sshgw`、`metering` 全部 11 个子项目与核心 PVC。
+- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖 `workspace`、`devbox`、`trainjob`、`infersvc`、`imgbuild`、`modelhub`、`datadock`、`voltrash`、`fileserver`、`sshgw`、`metering`、`observability` 全部 12 个子项目与核心 PVC。
 - **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`NamespaceAccess`）」入口。
 - **完全复用 `workspace` 原生登录与凭证体系**（不自建用户表或密码会话）：
   1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig -n <ns> <subject>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / `NamespaceAccess` 状态校验。

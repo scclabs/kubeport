@@ -1,6 +1,6 @@
 # 部署指南（Helm 与启动参数）
 
-伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，聚合无状态 `kp-apiserver`、可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin`）、可选 `vmgw` 与 11 个 OCI Subchart。全部 Subchart 均来自 `oci://ghcr.io/scclabs/charts`。
+伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，聚合无状态 `kp-apiserver`、可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）与 12 个 OCI Subchart。全部 Subchart 均来自 `oci://ghcr.io/scclabs/charts`。
 
 ## 1. 准备 Key
 
@@ -18,7 +18,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.ya
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.7.0 \
+  --version 0.8.0 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -31,7 +31,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.7.0 \
+  --version 0.8.0 \
   --namespace kubeport-system \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
@@ -80,7 +80,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.service.type` / `api.service.port` | `ClusterIP` / `80` | Service |
 | `api.gateway.enabled` 等 | `false` | 生成 `gateway.networking.k8s.io/v1` `HTTPRoute`（`parentName`/`parentNamespace`/`sectionName`/`host`/`annotations`） |
 | `api.resources` | `100m/128Mi` → `1/512Mi` | 资源请求与上限 |
-| `vmgw.*` | 见 [`vmgw.md`](./vmgw.md) | 指标网关（默认 `vmgw.enabled=false`） |
+| `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=false`） |
 | `<subchart>.enabled` | 发布 `true` / 实验性 `false` | 子项目总开关 |
 
 不开启 `api.k8sProxy.enabled` 时，`ClusterRole` 自动回收所有 CRD/PVC 写权限，仅保留 `fileservers` 心跳 `patch` 与 `pods/exec`。

@@ -916,6 +916,7 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   namespacenetworks: { zh: "命名空间网络", en: "Namespace networks" },
   namespaceregistries: { zh: "命名空间镜像仓库", en: "Namespace registries" },
   namespaceobservabilities: { zh: "命名空间可观测性", en: "Namespace observability" },
+  metricstenants: { zh: "指标租户", en: "Metrics tenants" },
   resourcepools: { zh: "资源组", en: "Resource groups" },
   instancetypes: { zh: "实例规格", en: "Instance types" },
   devboxes: { zh: "开发机", en: "DevBoxes" },

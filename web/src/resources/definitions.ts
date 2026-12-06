@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 33 whitelisted resources in
- * `contracts/policy.go` (32 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 34 whitelisted resources in
+ * `contracts/policy.go` (33 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -111,6 +111,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
       "namespacenetworks",
       "namespaceregistries",
       "namespaceobservabilities",
+      "metricstenants",
       "resourceusages",
       "resourcemeters",
     ],
@@ -581,15 +582,61 @@ export const RESOURCES: ResourceDef[] = [
     namespaced: true,
     adminOnly: true,
     description:
-      "Per-namespace Prometheus/VictoriaMetrics query endpoint and Grafana folder/dashboard projection.",
+      "Per-namespace Prometheus/VictoriaMetrics query endpoint and Managed Grafana role/credential projection.",
     columns: [
       { label: "Metrics URL", mono: true, value: (o) => str(o, "status.metricsURL") },
       { label: "Grafana URL", mono: true, value: (o) => str(o, "status.grafanaURL") },
+      { label: "Secret", mono: true, value: (o) => str(o, "status.credentialsSecret") },
       { label: "Phase", mono: true, value: (o) => phaseOf(o) || "—" },
     ],
     fields: [
-      { path: "grafanaFolderTitle", label: "Grafana folder title", type: "text", placeholder: "Team AI" },
-      { path: "additionalDashboardConfigMaps", label: "Extra dashboard ConfigMaps (CSV)", type: "csv" },
+      {
+        path: "grafanaRole",
+        label: "Grafana default role",
+        type: "select",
+        options: ["Viewer", "Editor"],
+        defaultValue: "Viewer",
+      },
+      { path: "rotateID", label: "Credential rotate ID", type: "text", placeholder: "2026-12-06" },
+    ],
+  },
+  {
+    id: "metricstenants",
+    kind: "MetricsTenant",
+    singular: "metricstenant",
+    apiVersion: "obs.scclabs.dev/v1alpha1",
+    label: "Metrics tenants",
+    category: "management",
+    namespaced: true,
+    adminOnly: true,
+    description:
+      "Per-namespace VictoriaMetrics credential issuer and isolated Managed Grafana Organization provisioning.",
+    columns: [
+      { label: "Metrics URL", mono: true, value: (o) => str(o, "status.metricsURL") },
+      { label: "Secret", mono: true, value: (o) => str(o, "status.credentialsSecret") },
+      { label: "Grafana Org", mono: true, value: (o) => str(o, "status.grafana.orgID") },
+      { label: "Grafana URL", mono: true, value: (o) => str(o, "status.grafana.url") },
+      { label: "Phase", mono: true, value: (o) => phaseOf(o) || "—" },
+    ],
+    fields: [
+      {
+        path: "grafana.defaultRole",
+        label: "Grafana default role",
+        type: "select",
+        options: ["Viewer", "Editor"],
+        defaultValue: "Viewer",
+      },
+      {
+        path: "grafana.deletionPolicy",
+        label: "Deletion policy",
+        type: "select",
+        options: ["Retain", "Delete"],
+        defaultValue: "Retain",
+      },
+      { path: "grafana.enabled", label: "Provision Grafana Org", type: "boolean" },
+      { path: "grafana.localUser", label: "Provision local Grafana user", type: "boolean" },
+      { path: "rotateID", label: "Credential rotate ID", type: "text", placeholder: "2026-12-06" },
+      { path: "suspend", label: "Suspend", type: "boolean" },
     ],
   },
   {

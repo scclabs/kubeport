@@ -336,7 +336,20 @@ var curatedExamples = map[string]curatedCRDExample{
 	},
 	"namespaceobservabilities": {
 		name: "default",
-		spec: map[string]any{},
+		spec: map[string]any{
+			"grafanaRole": "Viewer",
+		},
+		patchSpec: map[string]any{"rotateID": "2026-12-05"},
+	},
+	"metricstenants": {
+		name: "default",
+		spec: map[string]any{
+			"grafana": map[string]any{
+				"defaultRole":    "Viewer",
+				"deletionPolicy": "Retain",
+			},
+		},
+		patchSpec: map[string]any{"rotateID": "2026-12-05"},
 	},
 	"namespacequotas": {
 		name: "team-a",

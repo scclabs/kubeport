@@ -9,7 +9,7 @@
  *   - `workspace_admin` (`workspace-admin` / `NamespaceAccess` role `admin`):
  *     within its permitted namespace(s), manages both workloads and admin-writable
  *     namespaced kinds (FileServer, SSHGateway, TokenRateLimitPolicy,
- *     NamespaceRegistry, NamespaceObservability).
+ *     NamespaceRegistry, NamespaceObservability, MetricsTenant).
  *   - `user` (`workspace-member` / `NamespaceAccess` role `runner`):
  *     within its permitted namespace(s), manages workloads, storage, SSH routes,
  *     and model routing.
@@ -68,6 +68,7 @@ const WORKSPACE_ADMIN_NAV = new Set([
   "tokenratelimitpolicies",
   "namespaceregistries",
   "namespaceobservabilities",
+  "metricstenants",
 ]);
 
 /** Kinds whose sidebar visibility is handled via dedicated groups. */

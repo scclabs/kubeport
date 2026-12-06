@@ -290,10 +290,11 @@ const BASE_ZH: Record<string, string> = {
   "Versions (JSON)": "版本列表（JSON）",
   "Volume selector (JSON)": "存储卷选择器（JSON）",
   "Worker counts (CSV)": "Worker 数量列表（逗号分隔）",
-  // Aligned 33-CRD field labels
+  // Aligned 34-resource field labels
   "Artifact type": "产物类型",
   "Attach pull secret to default SA": "自动挂载拉取凭证到 default SA",
   "Consistency mode": "一致性模式",
+  "Credential rotate ID": "凭据轮换标识",
   "Dataset pool": "数据集存储池",
   "Default version": "默认版本",
   "Delegate token issuance": "允许空间管理员委托签发令牌",
@@ -303,6 +304,7 @@ const BASE_ZH: Record<string, string> = {
   "Extra dashboard ConfigMaps": "附加监控面板 ConfigMap",
   "Failure policy": "失败策略",
   "Force during commit": "提交期间强制执行",
+  "Grafana default role": "Grafana 默认角色",
   "Grafana folder title": "Grafana 目录标题",
   "GPU memory": "GPU 显存",
   "Isolate cross-workspace traffic": "跨工作空间网络隔离",
@@ -312,7 +314,9 @@ const BASE_ZH: Record<string, string> = {
   "Original claim name": "原存储卷名称 (PVC)",
   "Pool mode": "算力池模式",
   "Project quota": "Harbor 项目配额",
+  "Provision Grafana Org": "自动开通托管 Grafana 组织",
   "Provision Harbor project": "自动开通 Harbor 镜像项目",
+  "Provision local Grafana user": "创建本地 Grafana 账号",
   "Purpose": "用途类型",
   "Push secret mode": "推送凭证策略",
   "PV name": "持久卷名称 (PV)",
@@ -385,7 +389,8 @@ const DESC_ZH: Record<string, string> = {
   namespacequotas: "独立命名空间配额：管理 ResourceQuota、LimitRange 与工作负载冻结。",
   namespacenetworks: "独立命名空间网络隔离与 Cilium 出口域名/CIDR 白名单策略。",
   namespaceregistries: "工作空间级 Harbor 镜像项目、镜像拉取凭证与推送 Robot 密钥管理。",
-  namespaceobservabilities: "工作空间级 Prometheus/VictoriaMetrics 指标查询端点与 Grafana 仪表盘目录投影。",
+  namespaceobservabilities: "工作空间级 Prometheus/VictoriaMetrics 指标查询端点与托管 Grafana 角色/凭据投影。",
+  metricstenants: "命名空间级 VictoriaMetrics 查询凭据签发与隔离托管 Grafana 组织编排。",
   trashedvolumes: "已删除 PVC 的回收站保留记录，到期前可一键原名或重命名恢复。",
 };
 
@@ -534,6 +539,7 @@ const COLUMN_ZH: Record<string, string> = {
   "Egress mode": "出口策略",
   "Expires": "到期时间",
   "Failure policy": "失败策略",
+  "Grafana Org": "Grafana 组织 ID",
   "Grafana URL": "Grafana 地址",
   "Max GPUs": "GPU 上限",
   "Max storage": "存储上限",
@@ -544,6 +550,7 @@ const COLUMN_ZH: Record<string, string> = {
   "Purpose": "用途",
   "Push secret": "推送凭证",
   "Running hours": "运行时长(h)",
+  "Secret": "凭据 Secret",
   "Subjects": "授权主体",
   "Warmed": "已预热节点",
 };

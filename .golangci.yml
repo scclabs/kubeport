@@ -66,18 +66,6 @@ linters:
             - pkg: "github.com/scclabs/kubeport/cli"
               desc: >-
                 pkg libraries stay below cli
-        vmgw-isolation:
-          list-mode: lax
-          files:
-            - "vmgw/**"
-            - "!$test"
-          deny:
-            - pkg: "github.com/scclabs/kubeport/apiserver"
-              desc: >-
-                vmgw is a standalone data-plane gateway and reaches kp-apiserver over HTTP only
-            - pkg: "github.com/scclabs/kubeport/cli"
-              desc: >-
-                vmgw must not depend on kpctl CLI packages
         pkg-domain-pure:
           list-mode: lax
           files:

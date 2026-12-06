@@ -287,7 +287,7 @@ are circular. There are no other shapes.
 ### Don't
 
 - Don't introduce a second accent colour, gradient or illustration.
-- Don't use `float64` or formatted strings for money — render decimal strings from `pkg/wallet`.
+- Don't use `float64` or formatted strings for numeric quantities — render exact decimal strings.
 - Don't nest a second scroll container inside the page body.
 - Don't restyle a single page locally; change the shared primitive or the token.
 - Don't use uppercase, letter-spaced table headers or all-caps buttons.

@@ -52,6 +52,19 @@ export function callbackURL(configured?: string): string {
   return `${window.location.origin}${path.endsWith("/") ? path : `${path}/`}auth/callback`;
 }
 
+function assertSafeOIDCEndpoint(endpoint: string, field: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error(`the IdP discovery document has an invalid ${field}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`the IdP discovery document ${field} must use https or http`);
+  }
+  return parsed.toString();
+}
+
 export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Promise<void> {
   if (!oidc.issuer || !oidc.clientId) {
     throw new Error("OIDC is enabled but issuer/clientId is missing from /v1/auth/config");
@@ -60,6 +73,7 @@ export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Pro
   if (!discovery.authorization_endpoint) {
     throw new Error("the IdP discovery document has no authorization_endpoint");
   }
+  const authEndpoint = assertSafeOIDCEndpoint(discovery.authorization_endpoint, "authorization_endpoint");
   const verifier = randomString();
   const state = randomString(24);
   const redirectUri = callbackURL(oidc.redirectUri);
@@ -82,7 +96,7 @@ export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Pro
     code_challenge: await challengeFor(verifier),
     code_challenge_method: "S256",
   });
-  window.location.assign(`${discovery.authorization_endpoint}?${params.toString()}`);
+  window.location.assign(`${authEndpoint}${authEndpoint.includes("?") ? "&" : "?"}${params.toString()}`);
 }
 
 function readPending(): PendingLogin | undefined {
@@ -110,7 +124,9 @@ function jwtSubject(token: string): string | undefined {
     return undefined;
   }
   try {
-    const raw = atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+    const raw = atob(padded);
     const payload = JSON.parse(raw) as { sub?: string; preferred_username?: string; email?: string };
     return payload.preferred_username || payload.email || payload.sub;
   } catch {
@@ -149,6 +165,7 @@ export async function completeOIDCLogin(search: string): Promise<CallbackResult>
     if (!discovery.token_endpoint) {
       return { error: "the IdP discovery document has no token_endpoint" };
     }
+    const tokenEndpoint = assertSafeOIDCEndpoint(discovery.token_endpoint, "token_endpoint");
     const body = new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -156,7 +173,7 @@ export async function completeOIDCLogin(search: string): Promise<CallbackResult>
       redirect_uri: pending.redirectUri,
       code_verifier: pending.verifier,
     });
-    const res = await fetch(discovery.token_endpoint, {
+    const res = await fetch(tokenEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,

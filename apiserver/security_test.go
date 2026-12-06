@@ -24,6 +24,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 func TestPrimitiveSurfacesAreAbsent(t *testing.T) {
@@ -343,5 +344,63 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 	handler.ServeHTTP(recSys, reqSys)
 	if recSys.Code != http.StatusNotFound {
 		t.Fatalf("unowned pod via devbox :logs = %d, want 404", recSys.Code)
+	}
+}
+
+func TestVolumeFileSessionScopeAllowlistAndAuthVerifyCRLF(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if serveNamespaceGet(w, r, nil) {
+			return
+		}
+		if r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default" {
+			_, _ = w.Write([]byte(`{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"authMode":"External"},"status":{"url":"https://files.example","phase":"Ready"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+	}))
+	defer k8sSrv.Close()
+
+	const viewerSecret = "kp_sk_viewer_test_key"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "runner", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "viewer", Role: identity.RoleWorkspaceViewer, Namespaces: []string{"team-a"}}, Hash: identity.HashToken(viewerSecret)},
+		{Principal: identity.Principal{User: "evil\r\nX-Injected: 1", Namespaces: []string{"team-a"}}, Hash: identity.HashToken("kp_sk_evil_user")},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	s.RegisterKind(kinds.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
+	srv := newTestHTTPServer(t, s)
+
+	// 1. Arbitrary scopes on volumes:file-session must be rejected with 400.
+	for _, badScope := range []string{"*", "admin:all", "metrics:read", "files:admin"} {
+		st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", westSecret, map[string]any{"scope": badScope})
+		if st != http.StatusBadRequest {
+			t.Fatalf("file-session scope %q = %d (%s), want 400", badScope, st, body)
+		}
+	}
+	// Viewer cannot mint files:rw (403) but can mint files:ro (200).
+	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", viewerSecret, map[string]any{"scope": "files:rw"}); st != http.StatusForbidden {
+		t.Fatalf("viewer files:rw = %d (%s), want 403", st, body)
+	}
+	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", viewerSecret, map[string]any{"scope": "files:ro"}); st != http.StatusOK {
+		t.Fatalf("viewer files:ro = %d (%s), want 200", st, body)
+	}
+
+	// 2. /v1/auth/verify rejects CRLF in namespace query and sanitizes CRLF in echoed headers.
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a%0d%0aX-Evil:1", westSecret); st != http.StatusBadRequest {
+		t.Fatalf("CRLF in ?namespace= = %d, want 400", st)
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
+	req.Header.Set("Authorization", "Bearer kp_sk_evil_user")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get("X-Kubeport-User"); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("X-Kubeport-User leaked CRLF: %q", got)
+	}
+	if resp.Header.Get("X-Injected") != "" {
+		t.Fatalf("header injection succeeded: %v", resp.Header)
 	}
 }

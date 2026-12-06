@@ -15,11 +15,19 @@
 package cache
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -226,5 +234,161 @@ func TestShouldCacheGroupAllowlist(t *testing.T) {
 		if shouldCacheGroup(g) {
 			t.Errorf("shouldCacheGroup(%q) = true, want false", g)
 		}
+	}
+}
+
+func TestStoreInformerTransformStripsMetadataAndScopesConfigMaps(t *testing.T) {
+	listMapping := map[schema.GroupVersionResource]string{
+		GVRNamespaces:   "NamespaceList",
+		GVRPods:         "PodList",
+		GVRServices:     "ServiceList",
+		GVRPVCs:         "PersistentVolumeClaimList",
+		GVREvents:       "EventList",
+		GVRNodes:        "NodeList",
+		GVRConfigMaps:   "ConfigMapList",
+		GVRStorageClass: "StorageClassList",
+		GVRReplicaSets:  "ReplicaSetList",
+		GVRStatefulSets: "StatefulSetList",
+		GVRDeployments:  "DeploymentList",
+		GVRJobs:         "JobList",
+		GVRDevBoxes:     "DevBoxList",
+	}
+
+	pod := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]any{
+			"name":      "pod-1",
+			"namespace": "team-a",
+			"managedFields": []any{
+				map[string]any{"manager": "kubelet", "operation": "Update"},
+			},
+			"annotations": map[string]any{
+				kubectlLastAppliedAnnotation: `{"big":"json"}`,
+				"custom/keep":                "yes",
+			},
+		},
+	}}
+	devbox := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "devbox.scclabs.dev/v1alpha1",
+		"kind":       "DevBox",
+		"metadata": map[string]any{
+			"name":      "box-1",
+			"namespace": "team-a",
+			"managedFields": []any{
+				map[string]any{"manager": "kubectl", "operation": "Apply"},
+			},
+			"annotations": map[string]any{
+				kubectlLastAppliedAnnotation: `{"apiVersion":"devbox.scclabs.dev/v1alpha1"}`,
+			},
+		},
+	}}
+	sysCM := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      "workspace-platform",
+			"namespace": "kubeport-system",
+			"managedFields": []any{
+				map[string]any{"manager": "helm"},
+			},
+		},
+		"data": map[string]any{"config.yaml": "trashRetention: 24h\n"},
+	}}
+	tenantCM := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      "user-secret-ish-cm",
+			"namespace": "team-a",
+		},
+		"data": map[string]any{"foo": "bar"},
+	}}
+
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		listMapping,
+		pod, sysCM, tenantCM,
+	)
+	if _, err := dyn.Resource(GVRDevBoxes).Namespace("team-a").Create(t.Context(), devbox, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("seed devbox: %v", err)
+	}
+	cat := kinds.NewCatalog(kinds.Kind{
+		Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true,
+	})
+	st := NewStore(&StoreConfig{
+		ClusterName:     "test",
+		SystemNamespace: "kubeport-system",
+		Kinds:           cat,
+		Dynamic:         dyn,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	st.Start(ctx)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.RLock()
+		podsInf := st.informers[GVRPods]
+		dbInf := st.informers[GVRDevBoxes]
+		cmInf := st.informers[GVRConfigMaps]
+		st.mu.RUnlock()
+		if podsInf != nil && podsInf.Informer().HasSynced() &&
+			dbInf != nil && dbInf.Informer().HasSynced() &&
+			cmInf != nil && cmInf.Informer().HasSynced() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	gotPod, err := st.Get(ctx, GVRPods, "team-a", "pod-1")
+	if err != nil {
+		t.Fatalf("Get Pod: %v", err)
+	}
+	podMeta := gotPod.Object["metadata"].(map[string]any)
+	if _, ok := podMeta["managedFields"]; ok {
+		t.Fatalf("Pod managedFields should be stripped from informer cache: %+v", podMeta)
+	}
+	podAnn := gotPod.GetAnnotations()
+	if _, ok := podAnn[kubectlLastAppliedAnnotation]; ok {
+		t.Fatalf("Pod last-applied-configuration should be stripped: %+v", podAnn)
+	}
+	if podAnn["custom/keep"] != "yes" {
+		t.Fatalf("Pod unrelated annotation should be preserved: %+v", podAnn)
+	}
+
+	gotBox, err := st.Get(ctx, GVRDevBoxes, "team-a", "box-1")
+	if err != nil {
+		t.Fatalf("Get DevBox: %v", err)
+	}
+	boxMeta := gotBox.Object["metadata"].(map[string]any)
+	if _, ok := boxMeta["managedFields"]; ok {
+		t.Fatalf("DevBox managedFields should be stripped: %+v", boxMeta)
+	}
+	if _, ok := boxMeta["annotations"]; ok {
+		t.Fatalf("empty DevBox annotations map should be deleted after stripping last-applied-configuration: %+v", boxMeta)
+	}
+
+	// ConfigMap informer must be scoped to SystemNamespace only.
+	st.mu.RLock()
+	cmInf := st.informers[GVRConfigMaps]
+	st.mu.RUnlock()
+	cachedCMs, err := cmInf.Lister().List(labels.Everything())
+	if err != nil {
+		t.Fatalf("List cached ConfigMaps: %v", err)
+	}
+	if len(cachedCMs) != 1 {
+		t.Fatalf("cached ConfigMaps count = %d, want 1 (kubeport-system only)", len(cachedCMs))
+	}
+	gotCM := cachedCMs[0].(*unstructured.Unstructured)
+	if gotCM.GetNamespace() != "kubeport-system" || gotCM.GetName() != "workspace-platform" {
+		t.Fatalf("unexpected cached ConfigMap: %s/%s", gotCM.GetNamespace(), gotCM.GetName())
+	}
+	if _, ok := gotCM.Object["managedFields"]; ok {
+		t.Fatalf("ConfigMap managedFields should be stripped")
+	}
+	if _, ok := gotCM.Object["metadata"].(map[string]any)["managedFields"]; ok {
+		t.Fatalf("ConfigMap metadata.managedFields should be stripped")
 	}
 }

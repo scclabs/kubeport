@@ -3285,54 +3285,24 @@ function buildKpctlSnippet(ep) {
       return curlFallback('Workspace management is REST-only; kpctl has no workspace subcommand.');
     case 'InstanceTypes':
       return ep.path.endsWith('{name}') ? `kpctl types ${name}` : 'kpctl types';
-    case 'Volumes':
+    case 'StorageClasses':
+      return ep.path.endsWith('{name}') ? `kpctl storageclass ${name}${nsFlag}` : `kpctl storageclass${nsFlag}`;
+    case 'PersistentVolumeClaim':
       if (ep.path.endsWith(':file-session')) return `kpctl volume session${nsFlag}`;
-      if (ep.path.endsWith(':expand')) return `kpctl volume expand ${name} --size 200Gi${nsFlag}`;
-      if (ep.path.endsWith(':restore')) return curlFallback('Volume restore is REST-only today.');
-      if (item && ep.method === 'DELETE') return `kpctl volume trash ${name}${nsFlag}`;
-      if (item) return `kpctl volume list --state all${nsFlag}`;
-      if (ep.method === 'POST') return `kpctl volume create ${name} --size 100Gi${nsFlag}`;
-      return `kpctl volume list --state active${nsFlag}`;
-    case 'DevBoxes':
-      if (ep.method === 'POST' && !item) return `kpctl devbox create ${name} --image ubuntu:24.04 --instance-type cpu-2c7g${nsFlag}`;
-      if (action === 'resize') return `kpctl devbox resize ${name} --instance-type gpu-5090-rdma-1x${nsFlag}`;
-      if (action === 'commit') return `kpctl devbox commit ${name} --repository my-env --tag v1${nsFlag}`;
-      if (['start', 'stop', 'restart', 'reset-rootdisk'].includes(action)) return `kpctl devbox ${action} ${name}${nsFlag}`;
-      if (item && ep.method === 'DELETE') return `kpctl devbox delete ${name}${nsFlag}`;
-      if (item) return `kpctl devbox get ${name}${nsFlag}`;
-      return `kpctl devbox${nsFlag}`;
-    case 'ImageBuilds':
-      if (ep.method === 'POST' && !item) return `kpctl image build ${name} --output registry.example.com/trainer:v1 -f Dockerfile${nsFlag}`;
-      if (item && ep.method === 'DELETE') return `kpctl image delete ${name}${nsFlag}`;
-      if (item) return `kpctl image get ${name}${nsFlag}`;
-      return `kpctl image${nsFlag}`;
-    case 'Models':
-      if (ep.path.endsWith(':cache')) return `kpctl model cache ${name} --strategy SharedFilesystem${nsFlag}`;
-      if (ep.path.endsWith(':export')) return `kpctl model export --source-volume datasets --target-artifact ft-model:v1${nsFlag}`;
-      if (item && ep.method === 'DELETE') return `kpctl model delete ${name}${nsFlag}`;
-      if (item) return `kpctl model get ${name}${nsFlag}`;
-      if (ep.method === 'POST') return curlFallback('Registering an external OCI artifact is REST-only today.');
-      return `kpctl model${nsFlag}`;
-    case 'TrainTasks':
-      if (ep.method === 'POST' && !item) return `kpctl train submit ${name} --image pytorch:25.08 --instance-type gpu-5090-rdma-1x -- torchrun train.py${nsFlag}`;
-      if (action === 'stop') return `kpctl train stop ${name}${nsFlag}`;
-      if (item && ep.method === 'DELETE') return `kpctl train delete ${name}${nsFlag}`;
-      if (item) return `kpctl train get ${name}${nsFlag}`;
-      return `kpctl train${nsFlag}`;
-    case 'TrainTaskGroups':
-      if (ep.method === 'POST' && !item) return `kpctl train group submit ${name} --image pytorch:25.08 --sweep LR=0.001,0.01${nsFlag}`;
-      return `kpctl train group list${nsFlag}`;
-    case 'Benchmarks':
-      if (ep.method === 'POST' && !item) return `kpctl train benchmark ${name} --preset nccl --nodes 2${nsFlag}`;
-      return curlFallback('Benchmark listing is REST-only; run one with kpctl train benchmark.');
-    case 'InferenceServices':
-      if (ep.method === 'POST' && !item) return `kpctl infer deploy ${name} --image vllm/vllm-openai:v0.6.0 --instance-type gpu-5090-rdma-1x --replicas 1${nsFlag}`;
-      if (action === 'scale') return `kpctl infer scale ${name} --replicas 2${nsFlag}`;
-      if (action === 'rollout') return `kpctl infer rollout ${name} --strategy Canary --canary-weight 20${nsFlag}`;
-      if (['suspend', 'unsuspend'].includes(action)) return `kpctl infer ${action} ${name}${nsFlag}`;
-      if (item && ep.method === 'DELETE') return `kpctl infer delete ${name}${nsFlag}`;
-      if (item) return `kpctl infer get ${name}${nsFlag}`;
-      return `kpctl infer${nsFlag}`;
+      if (ep.path.endsWith(':diagnose')) return `kpctl volume diagnose ${name}${nsFlag}`;
+      return curlFallback('Use kubectl or REST /v1/namespaces/{ns}/persistentvolumeclaims for PVC CRUD.');
+    case 'DevBox':
+    case 'ImageBuild':
+    case 'TrainTask':
+    case 'TrainTaskGroup':
+    case 'BenchmarkSuite':
+    case 'InferenceService': {
+      const kindArg = tag.toLowerCase();
+      if (ep.path.endsWith(':diagnose')) return `kpctl diagnose ${kindArg}/${name}${nsFlag}`;
+      if (ep.path.endsWith(':logs')) return `kpctl logs ${kindArg} ${name}${nsFlag} -f`;
+      if (ep.path.endsWith(':exec')) return `kpctl exec ${kindArg} ${name}${nsFlag} -- sh -c "nvidia-smi"`;
+      return curlFallback('Use kubectl or REST aggregation /v1/namespaces/{ns}/{plural} for CRD CRUD.');
+    }
     case 'Usage':
       return `kpctl usage --group-by workload${nsFlag}`;
   }
@@ -4152,9 +4122,8 @@ function cancelTry() {
 }
 
 function confirmDangerousRequest(ep, url) {
-  const destructive = ep.method === 'DELETE' || ep.path.endsWith(':reset-rootdisk') || ep.path.endsWith(':purge');
-  const purging = /(?:^|[?&])purge=true/.test(url);
-  if (!destructive && !purging) return true;
+  const destructive = ep.method === 'DELETE';
+  if (!destructive) return true;
   return window.confirm(tr(
     `This operation is destructive and may not be reversible: ${ep.method} ${ep.path}. Continue?`,
     `该操作具有破坏性且可能不可恢复：${ep.method} ${ep.path}。确认继续？`
@@ -4638,8 +4607,8 @@ function renderGuide() {
     <div class="callout mb-16">
       <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
       ${zh
-        ? '纯无状态、零外部数据库、零业务逻辑的单集群管理、鉴权、排障与白名单 CRD 聚合网关。26 个锁定算子 CRD 与核心 PVC 均自动生成强类型 OpenAPI 3.1 契约，经简洁路径 /v1/[namespaces/{ns}/]{plural}（及 /v1/k8s/... 别名）零翻译转发；永不暴露 secrets、pods、nodes、namespaces 与 RBAC。'
-        : 'Pure stateless, zero-database, zero-business-logic single-cluster management, auth, troubleshooting, and whitelisted CRD aggregation gateway. All 26 pinned operator CRDs plus core PVCs publish strongly-typed OpenAPI 3.1 contracts under concise /v1/[namespaces/{ns}/]{plural} paths (and /v1/k8s/... aliases) with zero field translation; secrets, pods, nodes, namespaces, and RBAC are never exposed.'}
+        ? '纯无状态、零外部数据库、零业务逻辑的单集群管理、鉴权、排障与白名单 CRD 聚合网关。33 个锁定算子 CRD 与核心 PVC 均自动生成强类型 OpenAPI 3.1 契约，经简洁路径 /v1/[namespaces/{ns}/]{plural}（及 /v1/k8s/... 别名）零翻译转发；永不暴露 secrets、pods、nodes、namespaces 与 RBAC。'
+        : 'Pure stateless, zero-database, zero-business-logic single-cluster management, auth, troubleshooting, and whitelisted CRD aggregation gateway. All 33 pinned operator CRDs plus core PVCs (34 resources total) publish strongly-typed OpenAPI 3.1 contracts under concise /v1/[namespaces/{ns}/]{plural} paths (and /v1/k8s/... aliases) with zero field translation; secrets, pods, nodes, namespaces, and RBAC are never exposed.'}
     </div>
 
     <div class="guide-grid mb-16">

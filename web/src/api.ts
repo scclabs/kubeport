@@ -583,52 +583,6 @@ export interface UsageTotals {
   errors?: string[];
 }
 
-/** Kept so cloud-era imports stay type-correct; these are not backend calls. */
-export interface ResourcePoolOrder {
-  id: string;
-  cluster?: string;
-  workspace: string;
-  instanceType: string;
-  resourcePool?: string;
-  gpus?: number;
-  state?: string;
-  dailyPrice?: string;
-  currency?: string;
-  startAt?: string;
-  endAt?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface SpecPrice {
-  id: string;
-  instanceType: string;
-  cluster?: string;
-  resourcePool?: string;
-  billingMode?: string;
-  metric: string;
-  unitPrice: string;
-  currency: string;
-  description?: string;
-}
-
-export interface SpecPriceInput {
-  id?: string;
-  instanceType: string;
-  resourcePool?: string;
-  metric: string;
-  unitPrice: string;
-  currency?: string;
-  description?: string;
-}
-
-export interface SyncSpecPricesResult {
-  synced: number;
-  updated?: number;
-  skipped?: number;
-  errors?: string[];
-}
-
 // ---------------------------------------------------------------------------
 // Credential storage (API key or OIDC token, never a cookie)
 // ---------------------------------------------------------------------------
@@ -1053,27 +1007,6 @@ export function execSandbox(
   });
 }
 
-/** releaseSandboxClaim is not part of the kubeport contract. */
-export function releaseSandboxClaim(
-  _claim: string,
-  _workspace?: string,
-  _cluster?: string,
-): Promise<Record<string, unknown>> {
-  return Promise.reject(
-    new APIError(501, {
-      code: "NOT_SUPPORTED",
-      message: "sandbox claims are not part of the kubeport contract",
-    }),
-  );
-}
-
-/** sandboxExecURL is retained for the terminal drawer's type surface. */
-export function sandboxExecURL(claim: string, workspace?: string): string {
-  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const ns = workspace ? `/namespaces/${encodeURIComponent(workspace)}` : "";
-  return `${scheme}//${window.location.host}/v1${ns}/devboxes/${encodeURIComponent(claim)}:exec`;
-}
-
 // ---------------------------------------------------------------------------
 // Gateway metadata and identity
 // ---------------------------------------------------------------------------
@@ -1375,7 +1308,7 @@ export async function listClusters(): Promise<ListResponse<ManagedCluster>> {
 }
 
 // ---------------------------------------------------------------------------
-// Compatibility helpers for cloud-era components
+// Error formatting helpers
 // ---------------------------------------------------------------------------
 
 export function describe(err: unknown): { message: string; hint?: string; code: string } {
@@ -1386,33 +1319,4 @@ export function describe(err: unknown): { message: string; hint?: string; code: 
     return { message: err.message, code: "ERROR" };
   }
   return { message: String(err), code: "ERROR" };
-}
-
-/** listSpecPrices/listPoolOrders/pricing lived in the cloud backend. */
-export function listPoolOrders(): Promise<ListResponse<ResourcePoolOrder>> {
-  return Promise.resolve({ items: [], total: 0 });
-}
-
-export function listSpecPrices(): Promise<ListResponse<SpecPrice>> {
-  return Promise.resolve({ items: [], total: 0 });
-}
-
-export function deleteSpecPrice(): Promise<{ deleted: boolean; id: string }> {
-  return Promise.resolve({ deleted: false, id: "" });
-}
-
-export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
-  return Promise.resolve({
-    id: input.id ?? input.instanceType,
-    instanceType: input.instanceType,
-    resourcePool: input.resourcePool,
-    metric: input.metric,
-    unitPrice: input.unitPrice,
-    currency: input.currency ?? "",
-    description: input.description,
-  });
-}
-
-export function syncSpecPrices(): Promise<SyncSpecPricesResult> {
-  return Promise.resolve({ synced: 0 });
 }

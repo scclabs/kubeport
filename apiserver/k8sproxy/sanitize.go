@@ -49,25 +49,15 @@ func isJSONContentType(ct string) bool {
 // leaving spec/status completely untouched. Non-object JSON passes through
 // unmodified.
 func sanitizeJSONBody(raw []byte) []byte {
-	return processJSONBody(raw, true, nil)
-}
-
-// processJSONBody optionally prunes management metadata (prune) and drops List
-// items for which keep returns false. keep is applied to List items only.
-func processJSONBody(raw []byte, prune bool, keep func(map[string]any) bool) []byte {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 || trimmed[0] != '{' || !hasAnyStrippedKey(trimmed) {
 		return raw
 	}
 	obj, ok := decodeJSONObject(trimmed)
 	if !ok {
 		return raw
 	}
-	changed := keep != nil && filterItems(obj, keep)
-	if prune && pruneResourceObject(obj) {
-		changed = true
-	}
-	if !changed {
+	if !pruneResourceObject(obj) {
 		return raw
 	}
 	out, err := json.Marshal(obj)
@@ -77,23 +67,52 @@ func processJSONBody(raw []byte, prune bool, keep func(map[string]any) bool) []b
 	return out
 }
 
-func filterItems(obj map[string]any, keep func(map[string]any) bool) bool {
-	items, ok := obj["items"].([]any)
-	if !ok {
-		return false
-	}
-	kept := items[:0]
-	for _, rawItem := range items {
-		if item, ok := rawItem.(map[string]any); ok && !keep(item) {
-			continue
+func hasAnyStrippedKey(raw []byte) bool {
+	// Single-pass SIMD-assisted scan: jump between '"' bytes using bytes.IndexByte
+	// and check only the 7 target key prefixes.
+	for i := 0; i < len(raw); {
+		rel := bytes.IndexByte(raw[i:], '"')
+		if rel < 0 {
+			return false
 		}
-		kept = append(kept, rawItem)
+		pos := i + rel + 1
+		if pos >= len(raw) {
+			return false
+		}
+		rem := raw[pos:]
+		switch rem[0] {
+		case 'm':
+			if bytes.HasPrefix(rem, []byte(`managedFields"`)) {
+				return true
+			}
+		case 's':
+			if bytes.HasPrefix(rem, []byte(`selfLink"`)) {
+				return true
+			}
+		case 'c':
+			if bytes.HasPrefix(rem, []byte(`clusterName"`)) {
+				return true
+			}
+		case 'f':
+			if bytes.HasPrefix(rem, []byte(`finalizers"`)) {
+				return true
+			}
+		case 'o':
+			if bytes.HasPrefix(rem, []byte(`ownerReferences"`)) {
+				return true
+			}
+		case 'd':
+			if bytes.HasPrefix(rem, []byte(`deletionGracePeriodSeconds"`)) {
+				return true
+			}
+		case 'k':
+			if bytes.HasPrefix(rem, []byte(`kubectl.kubernetes.io`)) {
+				return true
+			}
+		}
+		i = pos
 	}
-	if len(kept) == len(items) {
-		return false
-	}
-	obj["items"] = kept
-	return true
+	return false
 }
 
 // flushSanitizedWatch streams an upstream NDJSON watch response line by line,
@@ -127,6 +146,9 @@ func processWatchEventLine(line []byte, prune bool, keep func(map[string]any) bo
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		// Undecodable lines cannot be checked; drop them when filtering.
 		return line, keep == nil
+	}
+	if keep == nil && (!prune || !hasAnyStrippedKey(trimmed)) {
+		return line, true
 	}
 	ev, ok := decodeJSONObject(trimmed)
 	if !ok {

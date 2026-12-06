@@ -67,13 +67,18 @@ var DefaultCoreCatalog = NewCatalog()
 
 // Catalog is a concurrency-safe registry of built-in and dynamically discovered kinds.
 type Catalog struct {
-	mu    sync.RWMutex
-	items []Kind
+	mu         sync.RWMutex
+	items      []Kind
+	byGroupRes map[string]int
+	byPrimary  map[string]int
+	byAlias    map[string]int
+	groups     map[string]bool
 }
 
 // NewCatalog builds a Catalog initialized with CoreKinds plus optional extra kinds.
 func NewCatalog(extra ...Kind) *Catalog {
 	c := &Catalog{items: CoreKinds()}
+	c.rebuildIndexLocked()
 	if len(extra) > 0 {
 		c.Register(extra...)
 	}
@@ -96,6 +101,7 @@ func (c *Catalog) Register(add ...Kind) {
 		}
 	}
 	sortKindsLocked(c.items)
+	c.rebuildIndexLocked()
 }
 
 // ReplaceDiscovered replaces all non-BuiltIn entries with discovered while
@@ -120,6 +126,7 @@ func (c *Catalog) ReplaceDiscovered(discovered []Kind) {
 	}
 	sortKindsLocked(kept)
 	c.items = kept
+	c.rebuildIndexLocked()
 }
 
 // All returns a snapshot slice of every registered Kind.
@@ -135,7 +142,7 @@ func (c *Catalog) All() []Kind {
 }
 
 // Lookup resolves a kind by "plural.group", "group/kind", lowercase name, Kind,
-// plural, or alias.
+// plural, or alias in O(1).
 func (c *Catalog) Lookup(name string) (Kind, bool) {
 	if c == nil {
 		return DefaultCoreCatalog.Lookup(name)
@@ -148,34 +155,70 @@ func (c *Catalog) Lookup(name string) (Kind, bool) {
 	defer c.mu.RUnlock()
 
 	if res, grp, ok := strings.Cut(needle, "."); ok && strings.Contains(grp, ".") {
-		for i := range c.items {
-			k := &c.items[i]
-			if strings.EqualFold(k.Group, grp) && matchesKind(k, res) {
-				return *k, true
-			}
+		if idx, exists := c.byGroupRes[grp+"\x00"+res]; exists {
+			return c.items[idx], true
 		}
 	}
 	if grp, res, ok := strings.Cut(needle, "/"); ok {
-		for i := range c.items {
-			k := &c.items[i]
-			if strings.EqualFold(k.Group, grp) && matchesKind(k, res) {
-				return *k, true
-			}
+		if idx, exists := c.byGroupRes[grp+"\x00"+res]; exists {
+			return c.items[idx], true
 		}
 	}
-	for i := range c.items {
-		k := &c.items[i]
-		if strings.EqualFold(k.Plural, needle) || strings.EqualFold(k.Name, needle) || strings.EqualFold(k.Kind, needle) {
-			return *k, true
-		}
+	if idx, exists := c.byPrimary[needle]; exists {
+		return c.items[idx], true
 	}
-	for i := range c.items {
-		k := &c.items[i]
-		if containsFold(k.Aliases, needle) {
-			return *k, true
-		}
+	if idx, exists := c.byAlias[needle]; exists {
+		return c.items[idx], true
 	}
 	return Kind{}, false
+}
+
+// HasGroup reports whether any registered Kind belongs to group in O(1).
+func (c *Catalog) HasGroup(group string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.groups[group]
+}
+
+func (c *Catalog) rebuildIndexLocked() {
+	n := len(c.items)
+	c.byGroupRes = make(map[string]int, n*4)
+	c.byPrimary = make(map[string]int, n*3)
+	c.byAlias = make(map[string]int, n*2)
+	c.groups = make(map[string]bool, n)
+
+	setIfAbsent := func(m map[string]int, key string, idx int) {
+		if key == "" {
+			return
+		}
+		if _, exists := m[key]; !exists {
+			m[key] = idx
+		}
+	}
+
+	for i := range c.items {
+		k := &c.items[i]
+		c.groups[k.Group] = true
+		grp := strings.ToLower(k.Group)
+		p := strings.ToLower(k.Plural)
+		nm := strings.ToLower(k.Name)
+		kd := strings.ToLower(k.Kind)
+
+		setIfAbsent(c.byGroupRes, grp+"\x00"+p, i)
+		setIfAbsent(c.byGroupRes, grp+"\x00"+nm, i)
+		setIfAbsent(c.byGroupRes, grp+"\x00"+kd, i)
+		for _, a := range k.Aliases {
+			al := strings.ToLower(a)
+			setIfAbsent(c.byGroupRes, grp+"\x00"+al, i)
+			setIfAbsent(c.byAlias, al, i)
+		}
+		setIfAbsent(c.byPrimary, p, i)
+		setIfAbsent(c.byPrimary, nm, i)
+		setIfAbsent(c.byPrimary, kd, i)
+	}
 }
 
 // LookupCoreKind resolves one of the built-in CoreKinds.
@@ -200,13 +243,6 @@ func (c *Catalog) indexOfLocked(group, plural string) int {
 	return -1
 }
 
-func matchesKind(k *Kind, target string) bool {
-	return strings.EqualFold(k.Plural, target) ||
-		strings.EqualFold(k.Name, target) ||
-		strings.EqualFold(k.Kind, target) ||
-		containsFold(k.Aliases, target)
-}
-
 func normalizeKind(src *Kind) Kind {
 	k := *src
 	if k.Name == "" {
@@ -224,11 +260,5 @@ func sortKindsLocked(items []Kind) {
 			return items[i].Group < items[j].Group
 		}
 		return items[i].Kind < items[j].Kind
-	})
-}
-
-func containsFold(list []string, target string) bool {
-	return slices.ContainsFunc(list, func(s string) bool {
-		return strings.EqualFold(s, target)
 	})
 }

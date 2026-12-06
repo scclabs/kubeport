@@ -238,6 +238,41 @@ func ScopeToNamespace(
 	return scopedPools, scopedTypes, true
 }
 
+// NodeCapacity holds precomputed free compute capacity and labels for one
+// Ready, schedulable node so projecting M InstanceTypes takes O(N + P + M).
+type NodeCapacity struct {
+	Labels   map[string]string
+	AvailCPU int64
+	AvailMem int64
+	AvailGPU int64
+}
+
+// BuildNodeCapacities computes per-node free capacity once across all Ready,
+// schedulable nodes minus active Pod requests. Returns nil when nodes is empty.
+func BuildNodeCapacities(nodes, pods []unstructured.Unstructured) []NodeCapacity {
+	if len(nodes) == 0 {
+		return nil
+	}
+	usedCPU, usedMem, usedGPU := sumAllocatedPerNode(pods)
+	caps := make([]NodeCapacity, 0, len(nodes))
+	for i := range nodes {
+		node := &nodes[i]
+		if !isNodeReadyAndSchedulable(node) {
+			continue
+		}
+		nodeName := node.GetName()
+		status, _ := node.Object["status"].(map[string]any)
+		alloc, _ := status["allocatable"].(map[string]any)
+		caps = append(caps, NodeCapacity{
+			Labels:   node.GetLabels(),
+			AvailCPU: parseMillis(anyToString(alloc["cpu"])) - usedCPU[nodeName],
+			AvailMem: parseBytes(anyToString(alloc["memory"])) - usedMem[nodeName],
+			AvailGPU: parseInt(anyToString(alloc["nvidia.com/gpu"])) - usedGPU[nodeName],
+		})
+	}
+	return caps
+}
+
 // ComputeSchedulableCount computes exact per-node schedulable slot capacity
 // across Ready, schedulable nodes minus active Pod requests, honoring
 // InstanceType and ResourcePool selectors (accurate under multi-GPU fragmentation).
@@ -260,6 +295,21 @@ func computeSchedulableCount(
 	nodes []unstructured.Unstructured,
 	pods []unstructured.Unstructured,
 ) int {
+	if len(nodes) == 0 {
+		return ComputeSchedulableCountFromCapacities(it, pools, restricted, nil)
+	}
+	return ComputeSchedulableCountFromCapacities(it, pools, restricted, BuildNodeCapacities(nodes, pods))
+}
+
+// ComputeSchedulableCountFromCapacities evaluates schedulable slot capacity for
+// it using precomputed NodeCapacity entries (or ResourcePool.status.nodeSlots
+// when nodeCaps is nil and no nodes exist).
+func ComputeSchedulableCountFromCapacities(
+	it *ParsedInstanceType,
+	pools []ParsedResourcePool,
+	restricted bool,
+	nodeCaps []NodeCapacity,
+) int {
 	if it == nil {
 		return 0
 	}
@@ -268,33 +318,20 @@ func computeSchedulableCount(
 		matchingPools, hasPoolRestriction = pools, true
 	}
 
-	if len(nodes) == 0 {
+	if nodeCaps == nil {
 		return fallbackSlotsCount(it, matchingPools)
 	}
 
-	usedCPU, usedMem, usedGPU := sumAllocatedPerNode(pods)
 	totalSlots := 0
-
-	for i := range nodes {
-		node := &nodes[i]
-		if !isNodeReadyAndSchedulable(node) {
+	for i := range nodeCaps {
+		nc := &nodeCaps[i]
+		if !labelsMatchSelector(nc.Labels, it.NodeSelector) {
 			continue
 		}
-		labels := node.GetLabels()
-		if !labelsMatchSelector(labels, it.NodeSelector) {
+		if hasPoolRestriction && !matchesAnyPoolSelector(nc.Labels, matchingPools) {
 			continue
 		}
-		if hasPoolRestriction && !matchesAnyPoolSelector(labels, matchingPools) {
-			continue
-		}
-
-		allocMap, _, _ := unstructured.NestedStringMap(node.Object, "status", "allocatable")
-		availCPU := parseMillis(allocMap["cpu"]) - usedCPU[node.GetName()]
-		availMem := parseBytes(allocMap["memory"]) - usedMem[node.GetName()]
-		availGPU := parseInt(allocMap["nvidia.com/gpu"]) - usedGPU[node.GetName()]
-
-		slots := fitOnNode(it, availCPU, availMem, availGPU)
-		totalSlots += slots
+		totalSlots += fitOnNode(it, nc.AvailCPU, nc.AvailMem, nc.AvailGPU)
 	}
 	return totalSlots
 }
@@ -392,47 +429,63 @@ func matchesAnyPoolSelector(labels map[string]string, pools []ParsedResourcePool
 }
 
 func sumAllocatedPerNode(pods []unstructured.Unstructured) (cpuMillis, memBytes, gpus map[string]int64) {
-	cpuMillis = map[string]int64{}
-	memBytes = map[string]int64{}
-	gpus = map[string]int64{}
+	capHint := min(len(pods), 64)
+	cpuMillis = make(map[string]int64, capHint)
+	memBytes = make(map[string]int64, capHint)
+	gpus = make(map[string]int64, capHint)
 
 	for i := range pods {
-		p := &pods[i]
-		nodeName, _, _ := unstructured.NestedString(p.Object, "spec", "nodeName")
+		obj := pods[i].Object
+		spec, _ := obj["spec"].(map[string]any)
+		if spec == nil {
+			continue
+		}
+		nodeName, _ := spec["nodeName"].(string)
 		if nodeName == "" {
 			continue
 		}
-		phase, _, _ := unstructured.NestedString(p.Object, "status", "phase")
-		if phase == "Succeeded" || phase == "Failed" {
-			continue
+		if status, _ := obj["status"].(map[string]any); status != nil {
+			if phase, _ := status["phase"].(string); phase == "Succeeded" || phase == "Failed" {
+				continue
+			}
 		}
 		var podCPU, podMem, podGPU int64
-		containers, _, _ := unstructured.NestedSlice(p.Object, "spec", "containers")
-		for _, rc := range containers {
-			cm, ok := rc.(map[string]any)
-			if !ok {
-				continue
+		if containers, _ := spec["containers"].([]any); len(containers) > 0 {
+			for _, rc := range containers {
+				cm, ok := rc.(map[string]any)
+				if !ok {
+					continue
+				}
+				res, _ := cm["resources"].(map[string]any)
+				req, _ := res["requests"].(map[string]any)
+				if req == nil {
+					continue
+				}
+				podCPU += parseMillis(anyToString(req["cpu"]))
+				podMem += parseBytes(anyToString(req["memory"]))
+				podGPU += parseInt(anyToString(req["nvidia.com/gpu"]))
 			}
-			req, _, _ := unstructured.NestedStringMap(cm, "resources", "requests")
-			podCPU += parseMillis(req["cpu"])
-			podMem += parseBytes(req["memory"])
-			podGPU += parseInt(req["nvidia.com/gpu"])
 		}
-		initContainers, _, _ := unstructured.NestedSlice(p.Object, "spec", "initContainers")
-		for _, rc := range initContainers {
-			cm, ok := rc.(map[string]any)
-			if !ok {
-				continue
-			}
-			req, _, _ := unstructured.NestedStringMap(cm, "resources", "requests")
-			if c := parseMillis(req["cpu"]); c > podCPU {
-				podCPU = c
-			}
-			if m := parseBytes(req["memory"]); m > podMem {
-				podMem = m
-			}
-			if g := parseInt(req["nvidia.com/gpu"]); g > podGPU {
-				podGPU = g
+		if initContainers, _ := spec["initContainers"].([]any); len(initContainers) > 0 {
+			for _, rc := range initContainers {
+				cm, ok := rc.(map[string]any)
+				if !ok {
+					continue
+				}
+				res, _ := cm["resources"].(map[string]any)
+				req, _ := res["requests"].(map[string]any)
+				if req == nil {
+					continue
+				}
+				if c := parseMillis(anyToString(req["cpu"])); c > podCPU {
+					podCPU = c
+				}
+				if m := parseBytes(anyToString(req["memory"])); m > podMem {
+					podMem = m
+				}
+				if g := parseInt(anyToString(req["nvidia.com/gpu"])); g > podGPU {
+					podGPU = g
+				}
 			}
 		}
 		cpuMillis[nodeName] += podCPU
@@ -440,6 +493,24 @@ func sumAllocatedPerNode(pods []unstructured.Unstructured) (cpuMillis, memBytes,
 		gpus[nodeName] += podGPU
 	}
 	return cpuMillis, memBytes, gpus
+}
+
+func anyToString(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return v
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return ""
+	}
 }
 
 func nestedQuantityString(obj map[string]any, field string) string {
@@ -465,8 +536,12 @@ func nestedQuantityString(obj map[string]any, field string) string {
 }
 
 func parseMillis(raw string) int64 {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return 0
+	}
+	if n, ok := parseSimplePositiveInt(raw); ok {
+		return n * 1000
 	}
 	q, err := resource.ParseQuantity(raw)
 	if err != nil {
@@ -476,8 +551,12 @@ func parseMillis(raw string) int64 {
 }
 
 func parseBytes(raw string) int64 {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return 0
+	}
+	if n, ok := parseSimplePositiveInt(raw); ok {
+		return n
 	}
 	q, err := resource.ParseQuantity(raw)
 	if err != nil {
@@ -487,14 +566,33 @@ func parseBytes(raw string) int64 {
 }
 
 func parseInt(raw string) int64 {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return 0
+	}
+	if n, ok := parseSimplePositiveInt(raw); ok {
+		return n
 	}
 	q, err := resource.ParseQuantity(raw)
 	if err != nil {
 		return 0
 	}
 	return q.Value()
+}
+
+func parseSimplePositiveInt(s string) (int64, bool) {
+	if s == "" || len(s) > 15 {
+		return 0, false
+	}
+	var n int64
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, true
 }
 
 // ProjectInstanceTypeView builds the public DTO for one InstanceType.
@@ -516,6 +614,21 @@ func ProjectInstanceTypeViewScoped(
 	nodes []unstructured.Unstructured,
 	pods []unstructured.Unstructured,
 ) domainv1.InstanceTypeView {
+	var nodeCaps []NodeCapacity
+	if len(nodes) > 0 {
+		nodeCaps = BuildNodeCapacities(nodes, pods)
+	}
+	return ProjectInstanceTypeViewWithCapacities(it, pools, restricted, nodeCaps)
+}
+
+// ProjectInstanceTypeViewWithCapacities builds the DTO using precomputed
+// NodeCapacity snapshots (pass nil when nodes is empty to fall back to nodeSlots).
+func ProjectInstanceTypeViewWithCapacities(
+	it *ParsedInstanceType,
+	pools []ParsedResourcePool,
+	restricted bool,
+	nodeCaps []NodeCapacity,
+) domainv1.InstanceTypeView {
 	matchingPools, _ := PoolsForInstanceType(it, pools)
 	poolNames := make([]string, 0, len(matchingPools))
 	for i := range matchingPools {
@@ -536,7 +649,7 @@ func ProjectInstanceTypeViewScoped(
 		RDMA:             it.RDMA,
 		SystemDiskGiB:    int(it.SystemDiskGiB),
 		ResourcePools:    poolNames,
-		SchedulableCount: computeSchedulableCount(it, pools, restricted, nodes, pods),
+		SchedulableCount: ComputeSchedulableCountFromCapacities(it, pools, restricted, nodeCaps),
 		Phase:            it.Phase,
 	}
 }

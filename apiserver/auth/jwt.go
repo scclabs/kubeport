@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
@@ -38,6 +39,7 @@ import (
 const (
 	defaultJWKSRefreshInterval = 5 * time.Minute
 	minUnknownKeyRefreshGap    = 10 * time.Second
+	defaultJWKSRefreshTimeout  = 10 * time.Second
 	jwtClockSkew               = 30 * time.Second
 )
 
@@ -75,10 +77,12 @@ type jwksVerifier struct {
 	client     *http.Client
 	now        func() time.Time
 
-	mu          sync.RWMutex
-	keys        map[string]parsedJWK
-	fetchedAt   time.Time
-	lastRefresh time.Time
+	mu            sync.RWMutex
+	keys          map[string]parsedJWK
+	noKidCounts   map[string]int
+	fetchedAt     time.Time
+	lastRefresh   time.Time
+	refreshFlight callGroup[struct{}]
 }
 
 type parsedJWK struct {
@@ -165,6 +169,9 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	k, err := v.lookupKey(ctx, hdr.Kid, hdr.Alg)
 	if err != nil {
 		return nil, err
+	}
+	if k.alg != "" && k.alg != hdr.Alg {
+		return nil, fmt.Errorf("%w: JWT alg %q does not match key alg %q", identity.ErrUnauthenticated, hdr.Alg, k.alg)
 	}
 	signingInput := []byte(parts[0] + "." + parts[1])
 	switch hdr.Alg {
@@ -293,27 +300,48 @@ func audMatches(raw any, want string) bool {
 	return false
 }
 
-func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJWK, error) {
-	now := v.now()
-	v.mu.RLock()
-	k, ok := v.keys[kid]
-	fresh := !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval
-	if !ok && kid == "" && fresh {
-		// When the JWT carries no kid, fall back to a unique key matching alg.
-		for _, candidate := range v.keys {
-			if candidate.alg == "" || candidate.alg == alg {
-				k = candidate
-				ok = true
-				break
+func findKeyLocked(keys map[string]parsedJWK, noKidCounts map[string]int, kid, alg string) (key parsedJWK, ok, ambiguous bool) {
+	if kid != "" {
+		k, exists := keys[kid]
+		if !exists || (k.alg != "" && k.alg != alg) {
+			return parsedJWK{}, false, false
+		}
+		return k, true, false
+	}
+	if noKidCounts[alg] > 1 {
+		return parsedJWK{}, false, true
+	}
+	matches := 0
+	var matched parsedJWK
+	for _, candidate := range keys {
+		if candidate.alg == "" || candidate.alg == alg {
+			matched = candidate
+			matches++
+			if matches > 1 {
+				return parsedJWK{}, false, true
 			}
 		}
 	}
+	if matches == 1 {
+		return matched, true, false
+	}
+	return parsedJWK{}, false, false
+}
+
+func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJWK, error) {
+	now := v.now()
+	v.mu.RLock()
+	k, ok, ambiguous := findKeyLocked(v.keys, v.noKidCounts, kid, alg)
+	fresh := !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval
 	v.mu.RUnlock()
+	if ambiguous && fresh {
+		return parsedJWK{}, fmt.Errorf("%w: ambiguous signing key (missing kid with multiple %s keys)", identity.ErrUnauthenticated, alg)
+	}
 	if ok && fresh {
 		return k, nil
 	}
-	if err := v.refresh(ctx, ok); err != nil {
-		if ok {
+	if err := v.refresh(ctx, !ok); err != nil {
+		if ok && !ambiguous {
 			// Serve cached key briefly if JWKS is transiently unreachable.
 			return k, nil
 		}
@@ -321,23 +349,33 @@ func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJW
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	if k, ok := v.keys[kid]; ok {
-		return k, nil
+	k, ok, ambiguous = findKeyLocked(v.keys, v.noKidCounts, kid, alg)
+	if ambiguous {
+		return parsedJWK{}, fmt.Errorf("%w: ambiguous signing key (missing kid with multiple %s keys)", identity.ErrUnauthenticated, alg)
 	}
-	if kid == "" {
-		for _, candidate := range v.keys {
-			if candidate.alg == "" || candidate.alg == alg {
-				return candidate, nil
-			}
-		}
+	if ok {
+		return k, nil
 	}
 	return parsedJWK{}, fmt.Errorf("%w: unknown signing key %q", identity.ErrUnauthenticated, kid)
 }
 
-func (v *jwksVerifier) refresh(ctx context.Context, rateLimit bool) error {
+func (v *jwksVerifier) refresh(ctx context.Context, forUnknownKey bool) error {
+	_, err := v.refreshFlight.Do("refresh", func() (struct{}, error) {
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultJWKSRefreshTimeout)
+		defer cancel()
+		return struct{}{}, v.doRefresh(refreshCtx, forUnknownKey)
+	})
+	return err
+}
+
+func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error {
 	now := v.now()
 	v.mu.Lock()
-	if rateLimit && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < minUnknownKeyRefreshGap {
+	if !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval && !forUnknownKey {
+		v.mu.Unlock()
+		return nil
+	}
+	if forUnknownKey && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < minUnknownKeyRefreshGap {
 		v.mu.Unlock()
 		return errors.New("jwks refresh throttled")
 	}
@@ -377,6 +415,7 @@ func (v *jwksVerifier) refresh(ctx context.Context, rateLimit bool) error {
 	}
 
 	parsed := make(map[string]parsedJWK, len(doc.Keys))
+	noKidCounts := make(map[string]int)
 	for i := range doc.Keys {
 		item := &doc.Keys[i]
 		if item.Use != "" && item.Use != "sig" {
@@ -387,33 +426,54 @@ func (v *jwksVerifier) refresh(ctx context.Context, rateLimit bool) error {
 			if item.Crv != "Ed25519" {
 				continue
 			}
+			if item.Alg != "" && item.Alg != "EdDSA" {
+				continue
+			}
 			pubBytes, err := base64.RawURLEncoding.DecodeString(item.X)
 			if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 				continue
 			}
+			if item.Kid == "" {
+				noKidCounts["EdDSA"]++
+			}
 			parsed[item.Kid] = parsedJWK{alg: "EdDSA", ed: ed25519.PublicKey(pubBytes)}
 		case "RSA":
+			if item.Alg != "" && item.Alg != "RS256" {
+				continue
+			}
 			nb, err := base64.RawURLEncoding.DecodeString(item.N)
-			if err != nil {
+			if err != nil || len(nb) == 0 {
+				continue
+			}
+			nVal := new(big.Int).SetBytes(nb)
+			if nVal.BitLen() < 1024 {
 				continue
 			}
 			eb, err := base64.RawURLEncoding.DecodeString(item.E)
-			if err != nil {
+			if err != nil || len(eb) == 0 || len(eb) > 4 {
 				continue
 			}
-			eVal := int(new(big.Int).SetBytes(eb).Int64())
-			if eVal <= 1 {
+			eBig := new(big.Int).SetBytes(eb)
+			if !eBig.IsInt64() {
 				continue
+			}
+			e64 := eBig.Int64()
+			if e64 < 3 || e64%2 == 0 || e64 > math.MaxInt32 {
+				continue
+			}
+			if item.Kid == "" {
+				noKidCounts["RS256"]++
 			}
 			parsed[item.Kid] = parsedJWK{
 				alg: "RS256",
-				rsa: &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: eVal},
+				rsa: &rsa.PublicKey{N: nVal, E: int(e64)},
 			}
 		}
 	}
 
 	v.mu.Lock()
 	v.keys = parsed
+	v.noKidCounts = noKidCounts
 	v.fetchedAt = v.now()
 	v.mu.Unlock()
 	return nil

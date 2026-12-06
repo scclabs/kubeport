@@ -151,14 +151,18 @@ func (s *Store) ResolveWorkloadPods(
 		return nil, api.BadRequest("namespace is required", "pass -n / --namespace or use /v1/namespaces/{namespace}/...")
 	}
 
-	pods, err := s.listNamespacePods(ctx, cs, ns)
-	if err != nil {
-		return nil, err
-	}
 	if kind != nil && kind.Group == "" && kind.Kind == "Pod" {
-		for i := range pods {
-			if pods[i].Name == name {
-				return []corev1.Pod{pods[i]}, nil
+		if s != nil && s.cfg.Dynamic != nil {
+			if u, _, err := s.getReadOnly(ctx, GVRPods, ns, name); err == nil && u != nil {
+				if p := toCorePod(u); p != nil {
+					return []corev1.Pod{*p}, nil
+				}
+			}
+		}
+		if cs != nil {
+			pod, err := cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+			if err == nil && pod != nil {
+				return []corev1.Pod{*pod}, nil
 			}
 		}
 		return nil, nil
@@ -170,34 +174,34 @@ func (s *Store) ResolveWorkloadPods(
 		kindName = kind.Kind
 	}
 
-	matched := make([]corev1.Pod, 0)
-	for i := range pods {
-		pod := &pods[i]
-		if podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name) || podMatchesLabels(pod, kind, name) {
-			matched = append(matched, *pod)
-		}
-	}
-	return matched, nil
-}
-
-func (s *Store) listNamespacePods(ctx context.Context, cs kubernetes.Interface, ns string) ([]corev1.Pod, error) {
 	if s != nil && s.cfg.Dynamic != nil {
-		if items, err := s.List(ctx, GVRPods, ns); err == nil {
-			out := make([]corev1.Pod, 0, len(items))
-			for i := range items {
-				if p := toCorePod(&items[i]); p != nil {
-					out = append(out, *p)
+		matched := make([]corev1.Pod, 0, 4)
+		err := s.ForEach(ctx, GVRPods, ns, func(u *unstructured.Unstructured) bool {
+			if unstructuredOwnedByTarget(u, ownerRefs, kindName, name) || podMatchesLabelsMap(u.GetLabels(), kind, name) {
+				if p := toCorePod(u); p != nil {
+					matched = append(matched, *p)
 				}
 			}
-			return out, nil
+			return true
+		})
+		if err == nil {
+			return matched, nil
 		}
 	}
+
 	if cs != nil {
 		podList, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 500})
 		if err != nil {
 			return nil, err
 		}
-		return podList.Items, nil
+		matched := make([]corev1.Pod, 0, 4)
+		for i := range podList.Items {
+			pod := &podList.Items[i]
+			if podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name) || podMatchesLabels(pod, kind, name) {
+				matched = append(matched, *pod)
+			}
+		}
+		return matched, nil
 	}
 	return nil, nil
 }
@@ -205,32 +209,37 @@ func (s *Store) listNamespacePods(ctx context.Context, cs kubernetes.Interface, 
 func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, ns string) map[ownerKey][]metav1.OwnerReference {
 	idx := map[ownerKey][]metav1.OwnerReference{}
 
-	addUnstructured := func(kind string, items []unstructured.Unstructured) {
-		for i := range items {
-			k := ownerKey{kind: kind, name: items[i].GetName()}
-			idx[k] = append(idx[k], items[i].GetOwnerReferences()...)
-		}
-	}
-
-	// If Store has Dynamic client / informer cache, query intermediate owner types dynamically.
+	// If Store has Dynamic client / informer cache, query intermediate owner types
+	// via zero-copy ForEach without DeepCopy or sorting.
 	if s != nil && s.cfg.Dynamic != nil {
 		gvrs := []struct {
-			kind string
-			gvr  schema.GroupVersionResource
+			kind    string
+			gvr     schema.GroupVersionResource
+			require bool
+			group   string
+			plural  string
 		}{
-			{"ReplicaSet", GVRReplicaSets},
-			{"StatefulSet", GVRStatefulSets},
-			{"Deployment", GVRDeployments},
-			{"Job", GVRJobs},
-			{"CronJob", GVRCronJobs},
-			{"TrainJob", s.ResolveGVR("trainer.kubeflow.org", "trainjobs", schema.GroupVersionResource{Group: "trainer.kubeflow.org", Version: "v1alpha1", Resource: "trainjobs"})},
-			{"JobSet", s.ResolveGVR("jobset.x-k8s.io", "jobsets", schema.GroupVersionResource{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"})},
-			{"LeaderWorkerSet", s.ResolveGVR("leaderworkerset.x-k8s.io", "leaderworkersets", schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"})},
+			{kind: "ReplicaSet", gvr: GVRReplicaSets},
+			{kind: "StatefulSet", gvr: GVRStatefulSets},
+			{kind: "Deployment", gvr: GVRDeployments},
+			{kind: "Job", gvr: GVRJobs},
+			{kind: "CronJob", gvr: GVRCronJobs},
+			{kind: "TrainJob", group: "trainer.kubeflow.org", plural: "trainjobs", require: true, gvr: s.ResolveGVR("trainer.kubeflow.org", "trainjobs", schema.GroupVersionResource{Group: "trainer.kubeflow.org", Version: "v1alpha1", Resource: "trainjobs"})},
+			{kind: "JobSet", group: "jobset.x-k8s.io", plural: "jobsets", require: true, gvr: s.ResolveGVR("jobset.x-k8s.io", "jobsets", schema.GroupVersionResource{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"})},
+			{kind: "LeaderWorkerSet", group: "leaderworkerset.x-k8s.io", plural: "leaderworkersets", require: true, gvr: s.ResolveGVR("leaderworkerset.x-k8s.io", "leaderworkersets", schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"})},
 		}
 		for _, entry := range gvrs {
-			if items, err := s.List(ctx, entry.gvr, ns); err == nil {
-				addUnstructured(entry.kind, items)
+			if entry.require && s.cfg.Kinds != nil && !s.HasKind(entry.group, entry.plural) {
+				continue
 			}
+			_ = s.ForEach(ctx, entry.gvr, ns, func(u *unstructured.Unstructured) bool {
+				refs := u.GetOwnerReferences()
+				if len(refs) > 0 {
+					k := ownerKey{kind: entry.kind, name: u.GetName()}
+					idx[k] = append(idx[k], refs...)
+				}
+				return true
+			})
 		}
 		if len(idx) > 0 || cs == nil {
 			return idx
@@ -266,23 +275,64 @@ func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, 
 	return idx
 }
 
+func unstructuredOwnedByTarget(
+	u *unstructured.Unstructured,
+	ownerIdx map[ownerKey][]metav1.OwnerReference,
+	targetKind, targetName string,
+) bool {
+	if u == nil || targetKind == "" || targetName == "" {
+		return false
+	}
+	meta, _ := u.Object["metadata"].(map[string]any)
+	rawRefs, _ := meta["ownerReferences"].([]any)
+	if len(rawRefs) == 0 {
+		return false
+	}
+	// Fast 1-hop / 2-hop check with zero heap allocation for the common case.
+	if len(rawRefs) == 1 {
+		rm, ok := rawRefs[0].(map[string]any)
+		if !ok {
+			return false
+		}
+		k, _ := rm["kind"].(string)
+		n, _ := rm["name"].(string)
+		if strings.EqualFold(k, targetKind) && n == targetName {
+			return true
+		}
+		parents := ownerIdx[ownerKey{kind: k, name: n}]
+		if len(parents) == 0 {
+			return false
+		}
+		return podOwnedByTarget(parents, ownerIdx, targetKind, targetName)
+	}
+	return podOwnedByTarget(u.GetOwnerReferences(), ownerIdx, targetKind, targetName)
+}
+
 func podOwnedByTarget(
 	direct []metav1.OwnerReference,
 	ownerIdx map[ownerKey][]metav1.OwnerReference,
 	targetKind, targetName string,
 ) bool {
-	if targetKind == "" || targetName == "" {
+	if targetKind == "" || targetName == "" || len(direct) == 0 {
+		return false
+	}
+	for _, ref := range direct {
+		if strings.EqualFold(ref.Kind, targetKind) && ref.Name == targetName {
+			return true
+		}
+	}
+	if len(ownerIdx) == 0 {
 		return false
 	}
 	type node struct {
 		ref   metav1.OwnerReference
 		depth int
 	}
-	queue := make([]node, 0, len(direct))
+	queue := make([]node, 0, len(direct)*2)
 	for _, ref := range direct {
 		queue = append(queue, node{ref: ref, depth: 1})
 	}
-	visited := map[ownerKey]bool{}
+	visited := make(map[ownerKey]bool, len(direct)*2)
 
 	for len(queue) > 0 {
 		cur := queue[0]
@@ -306,31 +356,29 @@ func podOwnedByTarget(
 }
 
 func podMatchesLabels(pod *corev1.Pod, kind *kinds.Kind, name string) bool {
-	labels := pod.Labels
+	return podMatchesLabelsMap(pod.Labels, kind, name)
+}
+
+func podMatchesLabelsMap(labels map[string]string, kind *kinds.Kind, name string) bool {
 	if len(labels) == 0 {
 		return false
 	}
-	candidates := []string{
-		"app.kubernetes.io/instance",
-		"app.kubernetes.io/name",
-		wellknown.LabelPodJob,
-		wellknown.LabelPodService,
-		wellknown.LabelDevBoxName,
-		"infer.scclabs.dev/service",
-		"trainer.kubeflow.org/trainjob-name",
-		"jobset.sigs.k8s.io/jobset-name",
-		"leaderworkerset.sigs.k8s.io/name",
+	if labels["app.kubernetes.io/instance"] == name ||
+		labels["app.kubernetes.io/name"] == name ||
+		labels[wellknown.LabelPodJob] == name ||
+		labels[wellknown.LabelPodService] == name ||
+		labels[wellknown.LabelDevBoxName] == name ||
+		labels["infer.scclabs.dev/service"] == name ||
+		labels["trainer.kubeflow.org/trainjob-name"] == name ||
+		labels["jobset.sigs.k8s.io/jobset-name"] == name ||
+		labels["leaderworkerset.sigs.k8s.io/name"] == name {
+		return true
 	}
 	if kind != nil {
-		if kind.Group != "" && kind.Name != "" {
-			candidates = append(candidates, kind.Group+"/"+kind.Name)
+		if kind.Group != "" && kind.Name != "" && labels[kind.Group+"/"+kind.Name] == name {
+			return true
 		}
-		if kind.Name != "" {
-			candidates = append(candidates, kind.Name)
-		}
-	}
-	for _, key := range candidates {
-		if key != "" && key != "/" && labels[key] == name {
+		if kind.Name != "" && labels[kind.Name] == name {
 			return true
 		}
 	}

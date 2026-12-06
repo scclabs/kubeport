@@ -31,7 +31,17 @@ func ForPrincipal(base *rest.Config, p *identity.Principal, ns string, enabled b
 	if !enabled || p == nil || p.IsClusterAdmin() || trimmedNS == "" {
 		return cfg
 	}
-	if p.EffectiveRole() == identity.RoleWorkspaceViewer && p.AllowsNamespace(trimmedNS) {
+	// Defense-in-depth: if caller is not permitted in trimmedNS (or is restricted
+	// to data-plane scopes), impersonate the user with no namespace groups so
+	// Kubernetes RBAC fails closed instead of granting access or falling back to
+	// the gateway's own ServiceAccount.
+	if !p.AllowsNamespace(trimmedNS) || p.HasRestrictedScopes() {
+		cfg.Impersonate = rest.ImpersonationConfig{
+			UserName: "kubeport:" + p.QualifiedUser(),
+		}
+		return cfg
+	}
+	if p.EffectiveRole() == identity.RoleWorkspaceViewer {
 		cfg.Impersonate = rest.ImpersonationConfig{
 			UserName: "kubeport:" + p.QualifiedUser(),
 			Groups:   []string{"kubeport:ns-view:" + trimmedNS},

@@ -67,7 +67,6 @@ rules:
       - services
       - persistentvolumeclaims
       - events
-      - resourcequotas
       - nodes
       - configmaps
       - serviceaccounts

@@ -303,4 +303,29 @@ func TestLiveCRDSchemaOverrideAndAllowlist(t *testing.T) {
 	if resp304.StatusCode != http.StatusNotModified {
 		t.Fatalf("conditional GET = %d, want 304", resp304.StatusCode)
 	}
+
+	// ?installed=true produces a filtered spec with its own cached ETag.
+	reqInst, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json?installed=true", http.NoBody)
+	respInst, err := http.DefaultClient.Do(reqInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = respInst.Body.Close() }()
+	if respInst.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/openapi.json?installed=true = %d", respInst.StatusCode)
+	}
+	instETag := respInst.Header.Get("ETag")
+	if instETag == "" || instETag == etag {
+		t.Fatalf("expected distinct installed ETag, got %q (full=%q)", instETag, etag)
+	}
+	reqInst304, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json?installed=true", http.NoBody)
+	reqInst304.Header.Set("If-None-Match", instETag)
+	respInst304, err := http.DefaultClient.Do(reqInst304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respInst304.Body.Close()
+	if respInst304.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional installed GET = %d, want 304", respInst304.StatusCode)
+	}
 }

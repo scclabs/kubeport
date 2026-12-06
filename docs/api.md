@@ -7,7 +7,7 @@
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `GET /healthz` / `GET /readyz` | 公开 | 存活/就绪探针 |
-| `GET /v1/version` | 公开 | 版本、Commit、构建时间、品牌、集群名与区域 |
+| `GET /v1/version` | 公开 | 版本、Commit、构建时间、品牌与集群名 |
 | `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1（优先实时拉取集群白名单 CRD Schema，30s 刷新并带 `ETag`/`304`；回退编译期快照；`?installed=true` 仅输出已安装算子） |
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS 公钥（RFC 8037 OKP JWKS） |
 | `GET /v1/auth/config` | 公开 | 控制台可用认证通道（`workspace` ServiceAccount TokenReview、`keys`、`oidc`、`anonymous`）与非敏感 OIDC / Workspace 命名空间参数 |
@@ -19,7 +19,7 @@
 
 | 方法与路径 | 作用域 | 说明 |
 | --- | --- | --- |
-| `GET /v1/capabilities` | 认证调用方 | 已安装的 12 个算子模块、特性开关与平台默认值 |
+| `GET /v1/capabilities` | 认证调用方 | 已安装的 12 个算子模块与 5 个生态调度/网关模块、特性开关与平台默认值 |
 | `GET /v1/overview` | 带 `?namespace=`（管理员可不带） | 集群/命名空间资源与工作负载计数（Informer 缓存） |
 | `GET /v1/namespaces/{ns}/overview` | 命名空间 | 工作负载、数据卷、Pod 计数与所属 `Workspace` 只读摘要 |
 | `GET /v1/instancetypes[/{name}]` | 管理员 / 命名空间 | 碎片感知 `schedulableCount` 目录；`?raw=true` 或写请求透传原生 `InstanceType` |

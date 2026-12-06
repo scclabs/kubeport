@@ -292,13 +292,21 @@ func callTool(ctx context.Context, base *ui.Attributes, name string, args map[st
 	case "kp_capabilities":
 		err = cl.Get(ctx, "/v1/capabilities", &out)
 	case "kp_instancetypes_list":
-		if cl.TargetNamespace() != "" {
+		if ns := cl.TargetNamespace(); ns != "" {
+			if !validMCPResourceName(ns) {
+				err = fmt.Errorf("invalid namespace %q", ns)
+				break
+			}
 			err = cl.Get(ctx, cl.NamespacedPath(true, "instancetypes"), &out)
 		} else {
 			err = cl.Get(ctx, "/v1/instancetypes", &out)
 		}
 	case "kp_storageclasses_list":
-		if cl.TargetNamespace() != "" {
+		if ns := cl.TargetNamespace(); ns != "" {
+			if !validMCPResourceName(ns) {
+				err = fmt.Errorf("invalid namespace %q", ns)
+				break
+			}
 			err = cl.Get(ctx, cl.NamespacedPath(true, "storageclasses"), &out)
 		} else {
 			err = cl.Get(ctx, "/v1/storageclasses", &out)
@@ -333,7 +341,12 @@ func callUsageQuery(ctx context.Context, cl *apiclient.Client, args map[string]a
 		q.Set("to", to)
 	}
 	if gb := strArg(args, "groupBy"); gb != "" {
-		q.Set("groupBy", gb)
+		switch gb {
+		case "workload", "kind", "instanceType":
+			q.Set("groupBy", gb)
+		default:
+			return nil, fmt.Errorf("unsupported groupBy %q", gb)
+		}
 	}
 	p := cl.NamespacedPath(true, "usage")
 	if enc := q.Encode(); enc != "" {
@@ -350,6 +363,9 @@ func callWorkloadDiagnose(ctx context.Context, cl *apiclient.Client, args map[st
 	}
 	kind := strArg(args, "kind")
 	name := strArg(args, "name")
+	if !validMCPResourceName(name) {
+		return nil, fmt.Errorf("invalid resource name %q", name)
+	}
 	plural, ok := diagnosePlural(kind)
 	if !ok {
 		return nil, fmt.Errorf("unsupported diagnose kind %q", kind)
@@ -387,6 +403,9 @@ func callWorkloadLogsExec(ctx context.Context, cl *apiclient.Client, args map[st
 	action := strArg(args, "action")
 	kind := strArg(args, "kind")
 	name := strArg(args, "name")
+	if !validMCPResourceName(name) {
+		return nil, fmt.Errorf("invalid workload name %q", name)
+	}
 	plural, ok := diagnosePlural(kind)
 	if !ok || plural == "volumes" {
 		return nil, fmt.Errorf("unsupported workload kind %q", kind)
@@ -395,21 +414,36 @@ func callWorkloadLogsExec(ctx context.Context, cl *apiclient.Client, args map[st
 	case "logs":
 		q := url.Values{}
 		if pod := strArg(args, "pod"); pod != "" {
+			if !validMCPResourceName(pod) {
+				return nil, fmt.Errorf("invalid pod name %q", pod)
+			}
 			q.Set("pod", pod)
 		}
 		if c := strArg(args, "container"); c != "" {
+			if !validMCPResourceName(c) {
+				return nil, fmt.Errorf("invalid container name %q", c)
+			}
 			q.Set("container", c)
 		}
-		if tl, ok := intArg(args, "tailLines"); ok && tl > 0 {
+		if tl, ok := intArg(args, "tailLines"); ok {
+			if tl < 1 || tl > 10000 {
+				return nil, fmt.Errorf("tailLines must be between 1 and 10000")
+			}
 			q.Set("tailLines", strconv.Itoa(tl))
 		}
 		if boolArg(args, "previous") {
 			q.Set("previous", "true")
 		}
 		if rank, ok := intArg(args, "rank"); ok {
+			if rank < 0 {
+				return nil, fmt.Errorf("rank must be non-negative")
+			}
 			q.Set("rank", strconv.Itoa(rank))
 		}
 		if replica, ok := intArg(args, "replica"); ok {
+			if replica < 0 {
+				return nil, fmt.Errorf("replica must be non-negative")
+			}
 			q.Set("replica", strconv.Itoa(replica))
 		}
 		p := cl.NamespacedPath(true, plural, name) + ":logs"
@@ -427,17 +461,33 @@ func callWorkloadLogsExec(ctx context.Context, cl *apiclient.Client, args map[st
 		}
 		return map[string]any{"logs": string(raw)}, nil
 	case "exec":
-		body := map[string]any{"command": strSliceArg(args, "command")}
+		cmd := strSliceArg(args, "command")
+		if len(cmd) == 0 {
+			return nil, fmt.Errorf("command is required for exec")
+		}
+		body := map[string]any{"command": cmd}
 		if pod := strArg(args, "pod"); pod != "" {
+			if !validMCPResourceName(pod) {
+				return nil, fmt.Errorf("invalid pod name %q", pod)
+			}
 			body["pod"] = pod
 		}
 		if c := strArg(args, "container"); c != "" {
+			if !validMCPResourceName(c) {
+				return nil, fmt.Errorf("invalid container name %q", c)
+			}
 			body["container"] = c
 		}
 		if rank, ok := intArg(args, "rank"); ok {
+			if rank < 0 {
+				return nil, fmt.Errorf("rank must be non-negative")
+			}
 			body["rank"] = rank
 		}
 		if replica, ok := intArg(args, "replica"); ok {
+			if replica < 0 {
+				return nil, fmt.Errorf("replica must be non-negative")
+			}
 			body["replica"] = replica
 		}
 		var out any
@@ -456,18 +506,23 @@ func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[stri
 	scope := strArg(args, "scope")
 	if scope == "" {
 		scope = "files:rw"
+	} else if scope != "files:rw" && scope != "files:ro" {
+		return nil, fmt.Errorf("unsupported scope %q", scope)
 	}
 	switch action {
 	case "session":
 		return cl.FileSession(ctx, scope, 900)
 	case "ls":
-		sess, err := cl.FileSession(ctx, "files:ro", 300)
-		if err != nil {
-			return nil, err
-		}
 		remotePath := strArg(args, "path")
 		if remotePath == "" {
 			remotePath = "/"
+		}
+		if !validRemoteWebDAVPath(remotePath) {
+			return nil, fmt.Errorf("invalid remote path %q", remotePath)
+		}
+		sess, err := cl.FileSession(ctx, "files:ro", 300)
+		if err != nil {
+			return nil, err
 		}
 		entries, err := cl.WebDAVList(ctx, sess.URL, sess.AccessToken, remotePath)
 		if err != nil {
@@ -480,10 +535,43 @@ func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[stri
 }
 
 func ensureNS(cl *apiclient.Client) error {
-	if cl.TargetNamespace() == "" {
+	ns := cl.TargetNamespace()
+	if ns == "" {
 		return fmt.Errorf("namespace is required")
 	}
+	if !validMCPResourceName(ns) {
+		return fmt.Errorf("invalid namespace %q", ns)
+	}
 	return nil
+}
+
+func validMCPResourceName(name string) bool {
+	if name == "" || len(name) > 253 || name == "." || name == ".." || strings.Contains(name, "..") {
+		return false
+	}
+	for i := range len(name) {
+		b := name[i]
+		if b <= 0x20 || b == 0x7f {
+			return false
+		}
+		switch b {
+		case '/', '\\', '?', '#', '%', ';':
+			return false
+		}
+	}
+	return true
+}
+
+func validRemoteWebDAVPath(p string) bool {
+	if p == "" || strings.ContainsAny(p, "\\?#\x00\r\n") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func errObj(err error) map[string]any {

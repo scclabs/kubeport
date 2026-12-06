@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
@@ -96,10 +97,14 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	if q.Get("previous") == "true" {
 		opts.Previous = true
 	}
-	cs, err := clientsetFor(sc.cfg)
-	if err != nil {
-		writeErr(w, FromAPI(err))
-		return
+	cs := sc.cs
+	if cs == nil {
+		var err error
+		cs, err = clientsetFor(sc.cfg)
+		if err != nil {
+			writeErr(w, FromAPI(err))
+			return
+		}
 	}
 	stream, err := cs.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(r.Context())
 	if err != nil {
@@ -113,7 +118,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	w.Header().Set("X-Kubeport-Container", container)
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32<<10)
+	bufPtr := logStreamBufPool.Get().(*[]byte)
+	defer logStreamBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		n, readErr := stream.Read(buf)
 		if n > 0 {
@@ -136,15 +143,26 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 // resolveWorkloadPod finds the Pod associated with a Pod or custom resource in ns
 // using the N-hop ownerReferences graph index and standard workload labels.
 func (s *Server) resolveWorkloadPod(ctx context.Context, sc *scoped, kind *kinds.Kind, name, ns, explicitPod, role string, rank, replica *int32, requireRunning bool) (*corev1.Pod, error) {
-	cs, err := clientsetFor(sc.cfg)
-	if err != nil {
-		return nil, FromAPI(err)
+	cs := sc.cs
+	if cs == nil {
+		var err error
+		cs, err = clientsetFor(sc.cfg)
+		if err != nil {
+			return nil, FromAPI(err)
+		}
 	}
 	pod, err := s.cache.ResolveTargetPod(ctx, cs, kind, name, ns, explicitPod, role, rank, replica, requireRunning)
 	if err != nil {
 		return nil, FromAPI(err)
 	}
 	return pod, nil
+}
+
+var logStreamBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32<<10)
+		return &buf
+	},
 }
 
 func validResourceName(name string) bool {

@@ -16,6 +16,7 @@ package apiserver
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -136,5 +137,132 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 	}
 	if st, body := getStatus(t, srv, "/v1/overview?namespace=acme", acmeSecret); st != http.StatusOK {
 		t.Fatalf("acme scoped overview = %d %s", st, body)
+	}
+}
+
+func TestGuardRateLimitsXApiKeyAndCapsCallerMap(t *testing.T) {
+	k8sSrv := newFakeLocalAPIServer(t)
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{
+			Principal: identity.Principal{
+				User:       "acme",
+				KeyID:      "edge",
+				Namespaces: []string{"team-a"},
+				RateLimit:  &identity.RateLimit{QPS: 1, Burst: 2},
+			},
+			Hash: identity.HashToken(westSecret),
+		},
+	})
+	var logBuf bytes.Buffer
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	s.guard.log = slog.New(slog.NewJSONHandler(&logBuf, nil))
+	srv := newTestHTTPServer(t, s)
+
+	// X-Api-Key on /v1/auth/verify must be rate-limited (not bypassed) and audited
+	// with the resolved principal (never "unauthenticated").
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
+		req.Header.Set("X-Api-Key", westSecret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("X-Api-Key call %d = %d, want %d", i, resp.StatusCode, want)
+		}
+	}
+	if !strings.Contains(logBuf.String(), `"caller":"acme@edge"`) || strings.Contains(logBuf.String(), `"caller":"unauthenticated"`) {
+		t.Fatalf("X-Api-Key audit log must record acme@edge, got: %s", logBuf.String())
+	}
+
+	// X-Api-Key must NOT authenticate non-verify routes.
+	reqOv, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/namespaces/team-a/overview", http.NoBody)
+	reqOv.Header.Set("X-Api-Key", westSecret)
+	respOv, err := http.DefaultClient.Do(reqOv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respOv.Body.Close()
+	if respOv.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("X-Api-Key on /overview = %d, want 401", respOv.StatusCode)
+	}
+
+	// Distinct-subject burst within 10 minutes must never grow callers beyond maxTrackedCallers.
+	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	g := newGuard(func(r *http.Request) (*identity.Principal, error) {
+		sub := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return &identity.Principal{User: sub, Namespaces: []string{"team-a"}}, nil
+	}, RateLimitDefaults{QPS: 10, Burst: 20}, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	g.now = func() time.Time { return clock }
+	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for i := range maxTrackedCallers + 500 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer subj-%d", i))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("burst request %d = %d, want 200", i, rec.Code)
+		}
+	}
+	g.mu.Lock()
+	gotTracked := len(g.callers)
+	g.mu.Unlock()
+	if gotTracked > maxTrackedCallers {
+		t.Fatalf("tracked callers = %d, exceeds cap %d", gotTracked, maxTrackedCallers)
+	}
+}
+
+func TestGuardStreamReleaseMovesLRUToBack(t *testing.T) {
+	clock := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	g := newGuard(func(r *http.Request) (*identity.Principal, error) {
+		user := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return &identity.Principal{User: user, Namespaces: []string{"team-a"}}, nil
+	}, RateLimitDefaults{QPS: 100, Burst: 100, MaxStreams: 2}, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	g.now = func() time.Time { return clock }
+
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") == "true" {
+			entered <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Caller A starts a long-lived stream at t=0.
+	doneA := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes?watch=true", http.NoBody)
+		req.Header.Set("Authorization", "Bearer caller-a")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		doneA <- rec.Code
+	}()
+	<-entered
+
+	// Caller B hits at t=1m (moves to back behind caller-a).
+	clock = clock.Add(time.Minute)
+	reqB := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
+	reqB.Header.Set("Authorization", "Bearer caller-b")
+	h.ServeHTTP(httptest.NewRecorder(), reqB)
+
+	// Caller A releases stream at t=5m -> caller-a must move to the back behind caller-b.
+	clock = clock.Add(4 * time.Minute)
+	close(release)
+	if code := <-doneA; code != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", code)
+	}
+
+	g.mu.Lock()
+	frontKey, _ := g.lru.Front().Value.(string)
+	backKey, _ := g.lru.Back().Value.(string)
+	g.mu.Unlock()
+	if frontKey != "caller-b" || backKey != "caller-a" {
+		t.Fatalf("LRU order after stream release: front=%q back=%q, want front=caller-b back=caller-a", frontKey, backKey)
 	}
 }

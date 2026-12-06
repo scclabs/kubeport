@@ -15,6 +15,7 @@
 package apiserver
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"log/slog"
@@ -55,6 +56,7 @@ type guard struct {
 
 	mu      sync.Mutex
 	callers map[string]*callerBudget
+	lru     *list.List
 }
 
 type callerBudget struct {
@@ -63,12 +65,20 @@ type callerBudget struct {
 	burst    int
 	streams  int
 	lastSeen time.Time
+	elem     *list.Element
 }
 
 const maxTrackedCallers = 4096
 
 func newGuard(authFn func(*http.Request) (*identity.Principal, error), defaults RateLimitDefaults, log *slog.Logger) *guard {
-	return &guard{auth: authFn, defaults: defaults, log: log, now: time.Now, callers: map[string]*callerBudget{}}
+	return &guard{
+		auth:     authFn,
+		defaults: defaults,
+		log:      log,
+		now:      time.Now,
+		callers:  map[string]*callerBudget{},
+		lru:      list.New(),
+	}
 }
 
 // principalFromContext returns the Principal guard already resolved for r.
@@ -106,7 +116,15 @@ func (g *guard) Middleware(next http.Handler) http.Handler {
 		sw := &auditWriter{ResponseWriter: w, status: http.StatusOK}
 		var p *identity.Principal
 		if hasCredential(r) {
-			if resolved, err := g.auth(r); err == nil && resolved != nil {
+			authReq := r
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && r.URL.Path == "/v1/auth/verify" {
+				if apiKey := strings.TrimSpace(r.Header.Get("X-Api-Key")); apiKey != "" {
+					authReq = r.Clone(r.Context())
+					authReq.Header = r.Header.Clone()
+					authReq.Header.Set("Authorization", "Bearer "+apiKey)
+				}
+			}
+			if resolved, err := g.auth(authReq); err == nil && resolved != nil {
 				p = resolved
 				r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, p))
 			}
@@ -147,9 +165,22 @@ func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiEr
 	defer g.mu.Unlock()
 	b := g.callers[key]
 	if b == nil {
-		g.evictLocked(now)
+		if !g.evictLocked(now) {
+			return nil, &api.Error{
+				Status:    http.StatusTooManyRequests,
+				Code:      api.CodeClusterBusy,
+				Message:   "gateway active caller capacity reached",
+				Hint:      "retry shortly after active streams complete",
+				Retryable: true,
+			}
+		}
 		b = &callerBudget{}
+		if g.lru != nil {
+			b.elem = g.lru.PushBack(key)
+		}
 		g.callers[key] = b
+	} else if g.lru != nil && b.elem != nil {
+		g.lru.MoveToBack(b.elem)
 	}
 	b.lastSeen = now
 	if eff.QPS > 0 {
@@ -192,21 +223,71 @@ func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiEr
 			g.mu.Lock()
 			b.streams--
 			b.lastSeen = g.now()
+			if g.lru != nil && b.elem != nil {
+				g.lru.MoveToBack(b.elem)
+			}
 			g.mu.Unlock()
 		})
 	}, nil
 }
 
-// evictLocked bounds memory when many distinct JWT subjects appear.
-func (g *guard) evictLocked(now time.Time) {
+// evictLocked bounds memory when many distinct JWT subjects appear, using TTL
+// expiry followed by LRU eviction of idle entries so len(g.callers) never
+// exceeds maxTrackedCallers. Reports whether space is available for a new entry.
+func (g *guard) evictLocked(now time.Time) bool {
 	if len(g.callers) < maxTrackedCallers {
-		return
+		return true
+	}
+	if g.lru != nil {
+		for e := g.lru.Front(); e != nil; {
+			next := e.Next()
+			k, _ := e.Value.(string)
+			b := g.callers[k]
+			if b == nil {
+				g.lru.Remove(e)
+				e = next
+				continue
+			}
+			if b.streams == 0 && now.Sub(b.lastSeen) > 10*time.Minute {
+				delete(g.callers, k)
+				g.lru.Remove(e)
+			} else if now.Sub(b.lastSeen) <= 10*time.Minute {
+				break
+			}
+			e = next
+		}
+		for len(g.callers) >= maxTrackedCallers {
+			evicted := false
+			for e := g.lru.Front(); e != nil; e = e.Next() {
+				k, _ := e.Value.(string)
+				b := g.callers[k]
+				if b == nil || b.streams == 0 {
+					delete(g.callers, k)
+					g.lru.Remove(e)
+					evicted = true
+					break
+				}
+			}
+			if !evicted {
+				break
+			}
+		}
+		return len(g.callers) < maxTrackedCallers
 	}
 	for k, b := range g.callers {
 		if b.streams == 0 && now.Sub(b.lastSeen) > 10*time.Minute {
 			delete(g.callers, k)
 		}
 	}
+	for k, b := range g.callers {
+		if len(g.callers) < maxTrackedCallers {
+			break
+		}
+		if b.streams == 0 {
+			delete(g.callers, k)
+		}
+	}
+	return len(g.callers) < maxTrackedCallers
 }
 
 func (g *guard) audit(r *http.Request, p *identity.Principal, status int, stream bool, start time.Time) {
@@ -254,7 +335,8 @@ func namespaceFromPath(r *http.Request) string {
 }
 
 func hasCredential(r *http.Request) bool {
-	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") ||
+		strings.TrimSpace(r.Header.Get("X-Api-Key")) != ""
 }
 
 // isScopedKeyAllowedPath lists the only /v1 paths a scope-restricted data-plane

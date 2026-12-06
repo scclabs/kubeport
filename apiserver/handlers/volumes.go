@@ -79,14 +79,22 @@ func (h *Handler) volumeFileSession(w http.ResponseWriter, r *http.Request, p *i
 		h.writeErr(w, err)
 		return
 	}
-	if req.Scope == "" {
+	req.Scope = strings.TrimSpace(req.Scope)
+	switch req.Scope {
+	case "":
 		if p.CanWriteNamespace(ns) {
 			req.Scope = "files:rw"
 		} else {
 			req.Scope = "files:ro"
 		}
-	} else if !p.CanWriteNamespace(ns) && req.Scope != "files:ro" && req.Scope != "files:read" {
-		h.writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+ns+" and cannot mint write file sessions", "request scope files:ro"))
+	case "files:ro", "files:read":
+	case "files:rw":
+		if !p.CanWriteNamespace(ns) {
+			h.writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+ns+" and cannot mint write file sessions", "request scope files:ro"))
+			return
+		}
+	default:
+		h.writeErr(w, api.BadRequest("unsupported file-session scope "+req.Scope, "use files:rw or files:ro"))
 		return
 	}
 	if req.TTLSeconds <= 0 {

@@ -15,12 +15,19 @@
 package auth
 
 import (
+	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,4 +228,288 @@ func TestTrustedJWTGroupMapping(t *testing.T) {
 	if _, err := authenticate(map[string]any{"groups": []string{"everyone"}}); err == nil {
 		t.Fatal("groups without a mapped namespace must be rejected")
 	}
+}
+
+func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	hdrJSON, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid})
+	payJSON, _ := json.Marshal(claims)
+	input := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	sum := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestJWKSHardeningAlgExponentAndAmbiguousKid(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var keys []map[string]any
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	}))
+	defer jwksSrv.Close()
+
+	now := time.Now()
+	claims := map[string]any{
+		"iss":        "https://auth.example.com",
+		"sub":        "alice@acme",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(time.Minute).Unix(),
+	}
+
+	// 1. Multiple matching keys with empty kid in JWT must be rejected as ambiguous.
+	keys = []map[string]any{
+		{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1", "x": base64.RawURLEncoding.EncodeToString(pub1)},
+		{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2", "x": base64.RawURLEncoding.EncodeToString(pub2)},
+	}
+	st, err := New(&Options{TrustedJWKSURL: jwksSrv.URL, TrustedJWTIssuer: "https://auth.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noKidTok := signTestEdDSAJWT(t, priv1, "", claims)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+noKidTok)
+	if _, err := st.Authenticate(req); err == nil {
+		t.Fatal("empty kid with multiple matching keys must fail deterministically")
+	}
+
+	// 2. RSA JWK with non-RS256 alg, even/small e, or oversized e must be skipped; valid RS256 works.
+	keys = []map[string]any{
+		{
+			"kty": "RSA", "alg": "RS512", "use": "sig", "kid": "bad-alg",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "bad-even-e",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString([]byte{2}),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "bad-big-e",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 1}),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "good-rsa",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+		},
+	}
+	st2, err := New(&Options{TrustedJWKSURL: jwksSrv.URL, TrustedJWTIssuer: "https://auth.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badKid := range []string{"bad-alg", "bad-even-e", "bad-big-e"} {
+		tok := signTestRS256JWT(t, rsaPriv, badKid, claims)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		if _, err := st2.Authenticate(r); err == nil {
+			t.Fatalf("RSA key %q must be rejected", badKid)
+		}
+	}
+	goodTok := signTestRS256JWT(t, rsaPriv, "good-rsa", claims)
+	rGood := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	rGood.Header.Set("Authorization", "Bearer "+goodTok)
+	if p, err := st2.Authenticate(rGood); err != nil || p.User != "alice@acme" {
+		t.Fatalf("valid RS256 key failed: p=%+v err=%v", p, err)
+	}
+}
+
+func TestJWKSKeyRotationAndUnknownKidThrottling(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	keys := []map[string]any{{
+		"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1",
+		"x": base64.RawURLEncoding.EncodeToString(pub1),
+	}}
+	var fetchCount atomic.Int32
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetchCount.Add(1)
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	}))
+	defer jwksSrv.Close()
+
+	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		clock = clock.Add(d)
+		clockMu.Unlock()
+	}
+
+	jv, err := newJWKSVerifier(&TrustedJWTOptions{
+		JWKSURL: jwksSrv.URL,
+		Issuer:  "https://auth.example.com",
+		Now:     nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyKeys, _ := identity.NewStore(nil, false)
+	st := &Store{jwt: jv, keys: emptyKeys}
+
+	authWith := func(ctx context.Context, tok string) (*identity.Principal, error) {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/overview", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return st.Authenticate(req)
+	}
+
+	claims := func() map[string]any {
+		return map[string]any{
+			"iss":        "https://auth.example.com",
+			"sub":        "alice@acme",
+			"namespaces": []string{"team-a"},
+			"exp":        nowFn().Add(time.Hour).Unix(),
+		}
+	}
+
+	// 1. Initial authentication warms JWKS cache with k1.
+	if p, err := authWith(t.Context(), signTestEdDSAJWT(t, priv1, "k1", claims())); err != nil || p.User != "alice@acme" {
+		t.Fatalf("initial k1 auth failed: p=%+v err=%v", p, err)
+	}
+	if got := fetchCount.Load(); got != 1 {
+		t.Fatalf("initial JWKS fetches = %d, want 1", got)
+	}
+
+	// 2. Mid-TTL IdP key rotation (30s < 5m TTL, >= 10s unknown-kid gap):
+	// adding k2 must succeed immediately without waiting 5 minutes.
+	advance(30 * time.Second)
+	mu.Lock()
+	keys = append(keys, map[string]any{
+		"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2",
+		"x": base64.RawURLEncoding.EncodeToString(pub2),
+	})
+	mu.Unlock()
+
+	if p, err := authWith(t.Context(), signTestEdDSAJWT(t, priv2, "k2", claims())); err != nil || p.User != "alice@acme" {
+		t.Fatalf("rotated k2 mid-TTL auth failed: p=%+v err=%v", p, err)
+	}
+	if got := fetchCount.Load(); got != 2 {
+		t.Fatalf("post-rotation JWKS fetches = %d, want 2", got)
+	}
+
+	// 3. Unknown-kid storm within minUnknownKeyRefreshGap (10s) must be throttled
+	// and never hit the upstream JWKS endpoint.
+	advance(2 * time.Second)
+	for _, bogusKid := range []string{"unknown-1", "unknown-2", "unknown-3"} {
+		if _, err := authWith(t.Context(), signTestEdDSAJWT(t, priv2, bogusKid, claims())); err == nil {
+			t.Fatalf("unknown kid %q must be rejected", bogusKid)
+		}
+	}
+	if got := fetchCount.Load(); got != 2 {
+		t.Fatalf("throttled unknown kids must not fetch JWKS: got %d, want 2", got)
+	}
+
+	// 4. Once minUnknownKeyRefreshGap elapses, an unknown kid may refresh once more.
+	advance(minUnknownKeyRefreshGap)
+	if _, err := authWith(t.Context(), signTestEdDSAJWT(t, priv2, "still-unknown", claims())); err == nil {
+		t.Fatal("still-unknown kid must be rejected")
+	}
+	if got := fetchCount.Load(); got != 3 {
+		t.Fatalf("post-gap unknown kid JWKS fetches = %d, want 3", got)
+	}
+}
+
+func TestJWKSRefreshDetachesCancelledCallerContext(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			http.Error(w, "upstream aborted", http.StatusRequestTimeout)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1",
+				"x": base64.RawURLEncoding.EncodeToString(pub1),
+			}},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	st, err := New(&Options{
+		TrustedJWKSURL:   jwksSrv.URL,
+		TrustedJWTIssuer: "https://auth.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tok := signTestEdDSAJWT(t, priv1, "k1", map[string]any{
+		"iss":        "https://auth.example.com",
+		"sub":        "alice@acme",
+		"namespaces": []string{"team-a"},
+		"exp":        time.Now().Add(time.Hour).Unix(),
+	})
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	errCh1 := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(ctx1, http.MethodGet, "/v1/overview", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		_, err := st.Authenticate(req)
+		errCh1 <- err
+	}()
+
+	<-entered
+	errCh2 := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		_, err := st.Authenticate(req)
+		errCh2 <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	// Cancelling caller 1 must not abort the singleflight JWKS fetch for caller 2.
+	cancel1()
+	close(release)
+
+	if err := <-errCh2; err != nil {
+		t.Fatalf("coalesced caller 2 failed after caller 1 cancelled: %v", err)
+	}
+	<-errCh1
 }

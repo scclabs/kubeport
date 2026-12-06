@@ -17,6 +17,7 @@ package apiserver
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/scclabs/kubeport/apiserver/cache"
@@ -42,35 +43,31 @@ var domainCountGVRs = []struct {
 func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
 	counts := make(map[string]int, len(domainCountGVRs))
 	for _, entry := range domainCountGVRs {
-		items, err := s.cache.List(ctx, entry.gvr, ns)
+		n, err := s.cache.Count(ctx, entry.gvr, ns)
 		if err != nil {
 			continue
 		}
-		counts[entry.key] = len(items)
+		counts[entry.key] = n
 	}
 	return counts
 }
 
 func (s *Server) volumeCount(ctx context.Context, ns string) int {
-	pvcs, err := s.cache.List(ctx, cache.GVRPVCs, ns)
+	n, err := s.cache.CountMatching(ctx, cache.GVRPVCs, ns, func(u *unstructured.Unstructured) bool {
+		return !compiler.IsTrashedPVC(u) && !compiler.IsInternalOrSystemPVC(u)
+	})
 	if err != nil {
 		return 0
 	}
-	active := 0
-	for i := range pvcs {
-		if !compiler.IsTrashedPVC(&pvcs[i]) && !compiler.IsInternalOrSystemPVC(&pvcs[i]) {
-			active++
-		}
-	}
-	return active
+	return n
 }
 
 func (s *Server) countNamespaces(ctx context.Context) int {
-	items, err := s.cache.List(ctx, cache.GVRNamespaces, "")
+	n, err := s.cache.Count(ctx, cache.GVRNamespaces, "")
 	if err != nil {
 		return 0
 	}
-	return len(items)
+	return n
 }
 
 // workspaceSummary returns the read-only spec/status of the Workspace that
@@ -82,19 +79,31 @@ func (s *Server) workspaceSummary(ctx context.Context, ns string) map[string]any
 		return nil
 	}
 	gvr := s.cache.ResolveGVR("workspace.scclabs.dev", "workspaces", cache.GVRWorkspaces)
-	items, err := s.cache.List(ctx, gvr, "")
-	if err != nil {
+	var explicit, byName *unstructured.Unstructured
+	_ = s.cache.ForEach(ctx, gvr, "", func(u *unstructured.Unstructured) bool {
+		statusNS := unstructuredNestedString(u.Object, "status", "namespace")
+		specNS := unstructuredNestedString(u.Object, "spec", "namespace")
+		switch {
+		case statusNS == ns || specNS == ns:
+			explicit = u.DeepCopy()
+			return false
+		case statusNS == "" && specNS == "" && u.GetName() == ns && byName == nil:
+			byName = u.DeepCopy()
+		}
+		return true
+	})
+	matched := explicit
+	if matched == nil {
+		matched = byName
+	}
+	if matched == nil {
 		return nil
 	}
-	ws := compiler.WorkspaceForNamespace(ns, items)
-	if ws == nil {
-		return nil
-	}
-	out := map[string]any{"name": ws.GetName()}
-	if spec, ok := ws.Object["spec"]; ok {
+	out := map[string]any{"name": matched.GetName()}
+	if spec, ok := matched.Object["spec"]; ok {
 		out["spec"] = spec
 	}
-	if status, ok := ws.Object["status"]; ok {
+	if status, ok := matched.Object["status"]; ok {
 		out["status"] = status
 	}
 	return out
@@ -104,37 +113,38 @@ func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string
 	if ns == "" && !p.IsClusterAdmin() {
 		return nil
 	}
-	pods, err := s.cache.List(ctx, cache.GVRPods, ns)
-	if err != nil {
-		return nil
-	}
-	running := 0
-	for i := range pods {
-		if pods[i].GetDeletionTimestamp() != nil {
-			continue
+	total, running := 0, 0
+	err := s.cache.ForEach(ctx, cache.GVRPods, ns, func(u *unstructured.Unstructured) bool {
+		total++
+		if u.GetDeletionTimestamp() != nil {
+			return true
 		}
-		phase, _ := unstructuredNestedString(pods[i].Object, "status", "phase")
+		phase := unstructuredNestedString(u.Object, "status", "phase")
 		if phase == "Running" {
 			running++
 		}
+		return true
+	})
+	if err != nil {
+		return nil
 	}
-	return map[string]int{"running": running, "total": len(pods)}
+	return map[string]int{"running": running, "total": total}
 }
 
 // unstructuredNestedString is a tiny local reader so the overview helpers keep
 // zero dependency on client-go typed structs.
-func unstructuredNestedString(obj map[string]any, fields ...string) (value string, found bool) {
+func unstructuredNestedString(obj map[string]any, fields ...string) string {
 	cur := any(obj)
 	for _, field := range fields {
 		m, ok := cur.(map[string]any)
 		if !ok {
-			return "", false
+			return ""
 		}
 		cur, ok = m[field]
 		if !ok {
-			return "", false
+			return ""
 		}
 	}
-	s, ok := cur.(string)
-	return s, ok
+	s, _ := cur.(string)
+	return s
 }

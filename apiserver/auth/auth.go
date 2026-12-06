@@ -135,8 +135,10 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	}
 	token := Bearer(r)
 	if strings.Count(token, ".") == 2 && !strings.HasPrefix(token, identity.KeyPrefix) {
-		if s.workspace != nil && s.workspace.MatchesToken(token) {
-			return s.workspace.Verify(r.Context(), token)
+		if s.workspace != nil {
+			if matched, p, err := s.workspace.VerifyIfMatches(r.Context(), token); matched {
+				return p, err
+			}
 		}
 		if s.jwt != nil {
 			return s.jwt.Verify(r.Context(), token)

@@ -39,6 +39,7 @@ import (
 const (
 	defaultJWKSRefreshInterval = 5 * time.Minute
 	minUnknownKeyRefreshGap    = 10 * time.Second
+	defaultJWKSRefreshTimeout  = 10 * time.Second
 	jwtClockSkew               = 30 * time.Second
 )
 
@@ -339,7 +340,7 @@ func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJW
 	if ok && fresh {
 		return k, nil
 	}
-	if err := v.refresh(ctx, ok); err != nil {
+	if err := v.refresh(ctx, !ok); err != nil {
 		if ok && !ambiguous {
 			// Serve cached key briefly if JWKS is transiently unreachable.
 			return k, nil
@@ -358,21 +359,23 @@ func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJW
 	return parsedJWK{}, fmt.Errorf("%w: unknown signing key %q", identity.ErrUnauthenticated, kid)
 }
 
-func (v *jwksVerifier) refresh(ctx context.Context, rateLimit bool) error {
+func (v *jwksVerifier) refresh(ctx context.Context, forUnknownKey bool) error {
 	_, err := v.refreshFlight.Do("refresh", func() (struct{}, error) {
-		return struct{}{}, v.doRefresh(ctx, rateLimit)
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultJWKSRefreshTimeout)
+		defer cancel()
+		return struct{}{}, v.doRefresh(refreshCtx, forUnknownKey)
 	})
 	return err
 }
 
-func (v *jwksVerifier) doRefresh(ctx context.Context, rateLimit bool) error {
+func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error {
 	now := v.now()
 	v.mu.Lock()
-	if !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval && !rateLimit {
+	if !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval && !forUnknownKey {
 		v.mu.Unlock()
 		return nil
 	}
-	if rateLimit && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < minUnknownKeyRefreshGap {
+	if forUnknownKey && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < minUnknownKeyRefreshGap {
 		v.mu.Unlock()
 		return errors.New("jwks refresh throttled")
 	}

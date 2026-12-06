@@ -41,8 +41,9 @@ const (
 	// managed by `kubectl ws platform`.
 	DefaultWorkspaceManagersNS = "workspace-managers"
 
-	defaultTokenReviewCacheTTL = 5 * time.Second
-	maxTokenReviewCacheEntries = 1024
+	defaultTokenReviewCacheTTL    = 5 * time.Second
+	defaultWorkspaceVerifyTimeout = 10 * time.Second
+	maxTokenReviewCacheEntries    = 1024
 
 	labelManagedBy       = "app.kubernetes.io/managed-by"
 	labelIdentityTier    = "workspace.scclabs.dev/identity-tier"
@@ -223,7 +224,9 @@ func (v *workspaceVerifier) verifyClaims(ctx context.Context, token string, unve
 	}
 	hash := identity.HashToken(token)
 	return v.verifyFlight.Do(hash, func() (*identity.Principal, error) {
-		return v.verifyUncoalesced(ctx, token, hash, unverified.Exp, now)
+		verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWorkspaceVerifyTimeout)
+		defer cancel()
+		return v.verifyUncoalesced(verifyCtx, token, hash, unverified.Exp, now)
 	})
 }
 
@@ -306,7 +309,9 @@ func (v *workspaceVerifier) reviewTokenHash(ctx context.Context, token, hash str
 			return reviewResult{username: c2.username, uid: c2.uid}, nil
 		}
 
-		tr, tErr := v.cs.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
+		reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWorkspaceVerifyTimeout)
+		defer cancel()
+		tr, tErr := v.cs.AuthenticationV1().TokenReviews().Create(reviewCtx, &authenticationv1.TokenReview{
 			Spec: authenticationv1.TokenReviewSpec{
 				Token:     token,
 				Audiences: v.audiences,

@@ -79,14 +79,23 @@ func (s *Server) workspaceSummary(ctx context.Context, ns string) map[string]any
 		return nil
 	}
 	gvr := s.cache.ResolveGVR("workspace.scclabs.dev", "workspaces", cache.GVRWorkspaces)
-	var matched *unstructured.Unstructured
+	var explicit, byName *unstructured.Unstructured
 	_ = s.cache.ForEach(ctx, gvr, "", func(u *unstructured.Unstructured) bool {
-		if compiler.WorkspaceForNamespace(ns, []unstructured.Unstructured{*u}) != nil {
-			matched = u.DeepCopy()
+		statusNS := unstructuredNestedString(u.Object, "status", "namespace")
+		specNS := unstructuredNestedString(u.Object, "spec", "namespace")
+		switch {
+		case statusNS == ns || specNS == ns:
+			explicit = u.DeepCopy()
 			return false
+		case statusNS == "" && specNS == "" && u.GetName() == ns && byName == nil:
+			byName = u.DeepCopy()
 		}
 		return true
 	})
+	matched := explicit
+	if matched == nil {
+		matched = byName
+	}
 	if matched == nil {
 		return nil
 	}
@@ -110,7 +119,7 @@ func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string
 		if u.GetDeletionTimestamp() != nil {
 			return true
 		}
-		phase, _ := unstructuredNestedString(u.Object, "status", "phase")
+		phase := unstructuredNestedString(u.Object, "status", "phase")
 		if phase == "Running" {
 			running++
 		}
@@ -124,18 +133,18 @@ func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string
 
 // unstructuredNestedString is a tiny local reader so the overview helpers keep
 // zero dependency on client-go typed structs.
-func unstructuredNestedString(obj map[string]any, fields ...string) (value string, found bool) {
+func unstructuredNestedString(obj map[string]any, fields ...string) string {
 	cur := any(obj)
 	for _, field := range fields {
 		m, ok := cur.(map[string]any)
 		if !ok {
-			return "", false
+			return ""
 		}
 		cur, ok = m[field]
 		if !ok {
-			return "", false
+			return ""
 		}
 	}
-	s, ok := cur.(string)
-	return s, ok
+	s, _ := cur.(string)
+	return s
 }

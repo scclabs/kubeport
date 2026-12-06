@@ -153,6 +153,10 @@ func TestMCPInputValidationRejectsUnsafeArgs(t *testing.T) {
 		{"kp_volume_transfer", map[string]any{"action": "session", "scope": "*"}},
 		{"kp_volume_transfer", map[string]any{"action": "ls", "path": "/../../etc/passwd"}},
 		{"kp_usage_query", map[string]any{"groupBy": "invalid"}},
+		{"kp_instancetypes_list", map[string]any{"namespace": "../secrets"}},
+		{"kp_instancetypes_list", map[string]any{"namespace": "team-a/pods"}},
+		{"kp_storageclasses_list", map[string]any{"namespace": "../secrets"}},
+		{"kp_storageclasses_list", map[string]any{"namespace": "team-a?foo=1"}},
 	}
 	for _, tc := range cases {
 		res, isErr := callTool(ctx, a, tc.tool, tc.args)

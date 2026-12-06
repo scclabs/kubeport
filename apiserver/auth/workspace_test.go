@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -299,4 +300,95 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 	if reviewCalls.Load() != callsBeforeKubeSys {
 		t.Fatal("non-workspace SA namespace must never trigger a TokenReview")
 	}
+}
+
+func TestWorkspaceVerifyDetachesCancelledCallerContext(t *testing.T) {
+	now := time.Now().Add(time.Hour).Unix()
+	sa := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "wsn-team-a-bob",
+			Namespace: "workspace-accounts",
+			UID:       types.UID("uid-bob-detach"),
+			Labels: map[string]string{
+				labelManagedBy:       "workspace",
+				labelIdentityTier:    "tenant",
+				labelOwnerKind:       "NamespaceAccess",
+				labelAccessNamespace: "team-a",
+				labelAccessRole:      "runner",
+			},
+			Annotations: map[string]string{annSubject: "bob"},
+		},
+	}
+	cs := k8sfake.NewClientset(sa)
+	tok := makeSAToken(t, "workspace-accounts", "wsn-team-a-bob", now)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		tr := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
+		tr.Status = authenticationv1.TokenReviewStatus{
+			Authenticated: true,
+			User: authenticationv1.UserInfo{
+				Username: "system:serviceaccount:workspace-accounts:wsn-team-a-bob",
+				UID:      "uid-bob-detach",
+			},
+		}
+		return true, tr, nil
+	})
+
+	naObj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "NamespaceAccess",
+			"metadata":   map[string]any{"name": "team-a"},
+			"spec": map[string]any{
+				"subjects": []any{map[string]any{"name": "bob", "role": "runner"}},
+			},
+		},
+	}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), naObj)
+	st, err := New(&Options{
+		Workspace: &WorkspaceAuthOptions{
+			Clientset: cs,
+			Dynamic:   dyn,
+			CacheTTL:  time.Minute,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	errCh1 := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(ctx1, http.MethodGet, "/v1/whoami", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		_, err := st.Authenticate(req)
+		errCh1 <- err
+	}()
+
+	<-entered
+	errCh2 := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		_, err := st.Authenticate(req)
+		errCh2 <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	cancel1()
+	close(release)
+
+	if err := <-errCh2; err != nil {
+		t.Fatalf("coalesced caller 2 failed after caller 1 cancelled: %v", err)
+	}
+	<-errCh1
 }

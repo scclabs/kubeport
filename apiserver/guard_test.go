@@ -214,3 +214,55 @@ func TestGuardRateLimitsXApiKeyAndCapsCallerMap(t *testing.T) {
 		t.Fatalf("tracked callers = %d, exceeds cap %d", gotTracked, maxTrackedCallers)
 	}
 }
+
+func TestGuardStreamReleaseMovesLRUToBack(t *testing.T) {
+	clock := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	g := newGuard(func(r *http.Request) (*identity.Principal, error) {
+		user := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return &identity.Principal{User: user, Namespaces: []string{"team-a"}}, nil
+	}, RateLimitDefaults{QPS: 100, Burst: 100, MaxStreams: 2}, slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	g.now = func() time.Time { return clock }
+
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") == "true" {
+			entered <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Caller A starts a long-lived stream at t=0.
+	doneA := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes?watch=true", http.NoBody)
+		req.Header.Set("Authorization", "Bearer caller-a")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		doneA <- rec.Code
+	}()
+	<-entered
+
+	// Caller B hits at t=1m (moves to back behind caller-a).
+	clock = clock.Add(time.Minute)
+	reqB := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
+	reqB.Header.Set("Authorization", "Bearer caller-b")
+	h.ServeHTTP(httptest.NewRecorder(), reqB)
+
+	// Caller A releases stream at t=5m -> caller-a must move to the back behind caller-b.
+	clock = clock.Add(4 * time.Minute)
+	close(release)
+	if code := <-doneA; code != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", code)
+	}
+
+	g.mu.Lock()
+	frontKey, _ := g.lru.Front().Value.(string)
+	backKey, _ := g.lru.Back().Value.(string)
+	g.mu.Unlock()
+	if frontKey != "caller-b" || backKey != "caller-a" {
+		t.Fatalf("LRU order after stream release: front=%q back=%q, want front=caller-b back=caller-a", frontKey, backKey)
+	}
+}

@@ -223,6 +223,9 @@ func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiEr
 			g.mu.Lock()
 			b.streams--
 			b.lastSeen = g.now()
+			if g.lru != nil && b.elem != nil {
+				g.lru.MoveToBack(b.elem)
+			}
 			g.mu.Unlock()
 		})
 	}, nil

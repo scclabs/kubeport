@@ -292,13 +292,21 @@ func callTool(ctx context.Context, base *ui.Attributes, name string, args map[st
 	case "kp_capabilities":
 		err = cl.Get(ctx, "/v1/capabilities", &out)
 	case "kp_instancetypes_list":
-		if cl.TargetNamespace() != "" {
+		if ns := cl.TargetNamespace(); ns != "" {
+			if !validMCPResourceName(ns) {
+				err = fmt.Errorf("invalid namespace %q", ns)
+				break
+			}
 			err = cl.Get(ctx, cl.NamespacedPath(true, "instancetypes"), &out)
 		} else {
 			err = cl.Get(ctx, "/v1/instancetypes", &out)
 		}
 	case "kp_storageclasses_list":
-		if cl.TargetNamespace() != "" {
+		if ns := cl.TargetNamespace(); ns != "" {
+			if !validMCPResourceName(ns) {
+				err = fmt.Errorf("invalid namespace %q", ns)
+				break
+			}
 			err = cl.Get(ctx, cl.NamespacedPath(true, "storageclasses"), &out)
 		} else {
 			err = cl.Get(ctx, "/v1/storageclasses", &out)

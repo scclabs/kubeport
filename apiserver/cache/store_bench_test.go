@@ -17,13 +17,18 @@ package cache
 import (
 	"context"
 	"fmt"
+	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	toolscache "k8s.io/client-go/tools/cache"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -234,4 +239,125 @@ func BenchmarkOwnerGraphResolvePods_Scale10000(b *testing.B) {
 			b.Fatal("expected pods")
 		}
 	}
+}
+
+func makeRawPodWithBookkeeping(i int) unstructured.Unstructured {
+	lastApplied := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"pod","labels":{"app":"demo","tier":"worker"}},"spec":{"containers":[{"name":"main","image":"registry.example.com/scclabs/worker:v1.2.3","resources":{"limits":{"cpu":"4","memory":"16Gi"}}}]}}` + strings.Repeat(" ", 64)
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]any{
+			"name":            fmt.Sprintf("pod-%05d", i),
+			"namespace":       "team-a",
+			"resourceVersion": "1",
+			"uid":             fmt.Sprintf("uid-%05d", i),
+			"annotations": map[string]any{
+				kubectlLastAppliedAnnotation: lastApplied,
+				"prometheus.io/scrape":       "true",
+			},
+			"managedFields": []any{
+				map[string]any{
+					"manager":    "kube-controller-manager",
+					"operation":  "Update",
+					"apiVersion": "v1",
+					"fieldsType": "FieldsV1",
+					"fieldsV1": map[string]any{
+						"f:metadata": map[string]any{"f:labels": map[string]any{"f:app": map[string]any{}, "f:tier": map[string]any{}}},
+						"f:spec":     map[string]any{"f:containers": map[string]any{"k:{\"name\":\"main\"}": map[string]any{"f:image": map[string]any{}, "f:resources": map[string]any{}}}},
+					},
+				},
+				map[string]any{
+					"manager":    "kubelet",
+					"operation":  "Update",
+					"apiVersion": "v1",
+					"fieldsType": "FieldsV1",
+					"fieldsV1": map[string]any{
+						"f:status": map[string]any{"f:phase": map[string]any{}, "f:conditions": map[string]any{}, "f:containerStatuses": map[string]any{}},
+					},
+				},
+			},
+		},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{"name": "main", "image": "worker:v1"}},
+		},
+		"status": map[string]any{"phase": "Running"},
+	}}
+}
+
+func benchmarkInformerTransformScale(b *testing.B, count int, withTransform bool) {
+	b.Helper()
+	b.ReportAllocs()
+	var totalRetainedBytes uint64
+
+	for range b.N {
+		b.StopTimer()
+		goruntime.GC()
+		var before, after goruntime.MemStats
+		goruntime.ReadMemStats(&before)
+
+		list := &unstructured.UnstructuredList{Items: make([]unstructured.Unstructured, count)}
+		for i := range list.Items {
+			list.Items[i] = makeRawPodWithBookkeeping(i)
+		}
+		fakeWatch := watch.NewFake()
+		lw := &toolscache.ListWatch{
+			ListWithContextFunc: func(context.Context, metav1.ListOptions) (runtime.Object, error) {
+				out := list
+				list = nil
+				return out, nil
+			},
+			WatchFuncWithContext: func(context.Context, metav1.ListOptions) (watch.Interface, error) {
+				return fakeWatch, nil
+			},
+		}
+		inf := toolscache.NewSharedIndexInformer(
+			lw,
+			&unstructured.Unstructured{},
+			0,
+			toolscache.Indexers{toolscache.NamespaceIndex: toolscache.MetaNamespaceIndexFunc},
+		)
+		if withTransform {
+			if err := inf.SetTransform(trimCachedObject); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(b.Context())
+		b.StartTimer()
+		go inf.RunWithContext(ctx)
+		if !toolscache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
+			b.Fatal("informer failed to sync")
+		}
+		b.StopTimer()
+
+		goruntime.GC()
+		goruntime.ReadMemStats(&after)
+		if after.HeapAlloc > before.HeapAlloc {
+			totalRetainedBytes += after.HeapAlloc - before.HeapAlloc
+		}
+		goruntime.KeepAlive(inf)
+		fakeWatch.Stop()
+		cancel()
+	}
+
+	b.ReportMetric(float64(totalRetainedBytes)/float64(b.N), "retained_heap_B/op")
+	b.ReportMetric(float64(totalRetainedBytes)/float64(b.N)/float64(count), "retained_heap_B/obj")
+}
+
+func BenchmarkStoreInformerTransform_Scale1000(b *testing.B) {
+	b.Run("WithoutTransform", func(b *testing.B) {
+		benchmarkInformerTransformScale(b, 1000, false)
+	})
+	b.Run("WithTransform", func(b *testing.B) {
+		benchmarkInformerTransformScale(b, 1000, true)
+	})
+}
+
+func BenchmarkStoreInformerTransform_Scale10000(b *testing.B) {
+	b.Run("WithoutTransform", func(b *testing.B) {
+		benchmarkInformerTransformScale(b, 10000, false)
+	})
+	b.Run("WithTransform", func(b *testing.B) {
+		benchmarkInformerTransformScale(b, 10000, true)
+	})
 }

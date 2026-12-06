@@ -124,6 +124,7 @@ type Store struct {
 	mu        sync.RWMutex
 	stopCh    <-chan struct{}
 	factory   dynamicinformer.DynamicSharedInformerFactory
+	cmFactory dynamicinformer.DynamicSharedInformerFactory
 	informers map[schema.GroupVersionResource]informers.GenericInformer
 
 	cfgCacheMu sync.RWMutex
@@ -164,6 +165,9 @@ func (s *Store) Start(ctx context.Context) {
 	if s.factory == nil {
 		s.factory = dynamicinformer.NewDynamicSharedInformerFactory(s.cfg.Dynamic, 5*time.Minute)
 	}
+	if s.cmFactory == nil {
+		s.cmFactory = dynamicinformer.NewFilteredDynamicSharedInformerFactory(s.cfg.Dynamic, 5*time.Minute, s.cfg.SystemNamespace, nil)
+	}
 	s.stopCh = ctx.Done()
 	s.mu.Unlock()
 
@@ -175,6 +179,7 @@ func (s *Store) Start(ctx context.Context) {
 func (s *Store) SyncInformers() {
 	s.mu.RLock()
 	factory := s.factory
+	cmFactory := s.cmFactory
 	stopCh := s.stopCh
 	s.mu.RUnlock()
 	if factory == nil || stopCh == nil {
@@ -209,16 +214,54 @@ func (s *Store) SyncInformers() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	added := false
+	addedCM := false
 	for _, gvr := range targets {
 		if _, exists := s.informers[gvr]; exists {
 			continue
 		}
-		s.informers[gvr] = factory.ForResource(gvr)
-		added = true
+		var gen informers.GenericInformer
+		if gvr == GVRConfigMaps && cmFactory != nil {
+			gen = cmFactory.ForResource(gvr)
+			addedCM = true
+		} else {
+			gen = factory.ForResource(gvr)
+			added = true
+		}
+		if err := gen.Informer().SetTransform(trimCachedObject); err != nil {
+			s.log.Warn("failed to set informer transform", "gvr", gvr.String(), "error", err)
+		}
+		s.informers[gvr] = gen
 	}
 	if added {
 		factory.Start(stopCh)
 	}
+	if addedCM {
+		cmFactory.Start(stopCh)
+	}
+}
+
+const kubectlLastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+
+// trimCachedObject strips write-time Kubernetes bookkeeping fields that are
+// never read by kp-apiserver's catalog, overview, or topology queries, cutting
+// live informer heap usage without affecting k8sproxy pass-throughs.
+func trimCachedObject(obj any) (any, error) {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok || u == nil || u.Object == nil {
+		return obj, nil
+	}
+	meta, ok := u.Object["metadata"].(map[string]any)
+	if !ok {
+		return obj, nil
+	}
+	delete(meta, "managedFields")
+	if ann, ok := meta["annotations"].(map[string]any); ok {
+		delete(ann, kubectlLastAppliedAnnotation)
+		if len(ann) == 0 {
+			delete(meta, "annotations")
+		}
+	}
+	return u, nil
 }
 
 func shouldCacheGroup(group string) bool {

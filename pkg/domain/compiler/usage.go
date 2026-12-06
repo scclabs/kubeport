@@ -51,32 +51,63 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 		}
 		matched++
 
-		cpuSec, _, _ := unstructured.NestedInt64(u.Object, "status", "cpuCoreSeconds")
-		memSec, _, _ := unstructured.NestedInt64(u.Object, "status", "memoryByteSeconds")
-		gpuSec, _, _ := unstructured.NestedInt64(u.Object, "status", "gpuSeconds")
-		stoSec, _, _ := unstructured.NestedInt64(u.Object, "status", "storageByteSeconds")
-		rdmaCnt, _, _ := unstructured.NestedInt64(u.Object, "status", "allocations", "rdma")
-		runHrsStr, _, _ := unstructured.NestedString(u.Object, "status", "runningHours")
-		runHrs, _ := strconv.ParseFloat(runHrsStr, 64)
-		if runHrs == 0 {
-			runHrs = calcWindowHours(u)
+		var cpuHrs, memHrs, gpuHrs, rdmaHrs, stoHrs, runHrs float64
+		if activeSec, ok := nestedInt64(u.Object, "status", "activeSeconds"); ok {
+			runHrs = float64(activeSec) / 3600.0
+		} else {
+			runHrsStr, _, _ := unstructured.NestedString(u.Object, "status", "runningHours")
+			runHrs, _ = strconv.ParseFloat(runHrsStr, 64)
+			if runHrs == 0 {
+				runHrs = calcWindowHours(u)
+			}
 		}
-		costStr, _, _ := unstructured.NestedString(u.Object, "status", "cost")
-		costVal, _ := strconv.ParseFloat(costStr, 64)
 
-		cpuHrs := float64(cpuSec) / 3600.0
-		memHrs := float64(memSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
-		gpuHrs := float64(gpuSec) / 3600.0
-		rdmaHrs := float64(rdmaCnt) * runHrs
-		stoHrs := float64(stoSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
+		if usageMap, ok, _ := unstructured.NestedMap(u.Object, "status", "usage"); ok && len(usageMap) > 0 {
+			cpuMilliSec, _ := nestedInt64(usageMap, "cpuMilliCoreSeconds")
+			memSec, _ := nestedInt64(usageMap, "memoryByteSeconds")
+			stoSec, _ := nestedInt64(usageMap, "storageByteSeconds")
+			cpuHrs = float64(cpuMilliSec) / (1000.0 * 3600.0)
+			memHrs = float64(memSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
+			stoHrs = float64(stoSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
+			if extMap, ok, _ := unstructured.NestedMap(usageMap, "extendedSeconds"); ok {
+				for resName := range extMap {
+					sec, ok := nestedInt64(extMap, resName)
+					if !ok || sec == 0 {
+						continue
+					}
+					lower := strings.ToLower(resName)
+					switch {
+					case strings.Contains(lower, "gpu"):
+						gpuHrs += float64(sec) / 3600.0
+					case strings.Contains(lower, "rdma"):
+						rdmaHrs += float64(sec) / 3600.0
+					}
+				}
+			}
+		} else {
+			cpuSec, _ := nestedInt64(u.Object, "status", "cpuCoreSeconds")
+			memSec, _ := nestedInt64(u.Object, "status", "memoryByteSeconds")
+			gpuSec, _ := nestedInt64(u.Object, "status", "gpuSeconds")
+			stoSec, _ := nestedInt64(u.Object, "status", "storageByteSeconds")
+			rdmaCnt, _ := nestedInt64(u.Object, "status", "allocations", "rdma")
 
-		if stoHrs == 0 && runHrs > 0 {
-			if stoStr, ok, _ := unstructured.NestedString(u.Object, "status", "allocations", "storage"); ok && stoStr != "" {
-				if q, err := resource.ParseQuantity(stoStr); err == nil {
-					stoHrs = (float64(q.Value()) / (1024.0 * 1024.0 * 1024.0)) * runHrs
+			cpuHrs = float64(cpuSec) / 3600.0
+			memHrs = float64(memSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
+			gpuHrs = float64(gpuSec) / 3600.0
+			rdmaHrs = float64(rdmaCnt) * runHrs
+			stoHrs = float64(stoSec) / (1024.0 * 1024.0 * 1024.0 * 3600.0)
+
+			if stoHrs == 0 && runHrs > 0 {
+				if stoStr, ok, _ := unstructured.NestedString(u.Object, "status", "allocations", "storage"); ok && stoStr != "" {
+					if q, err := resource.ParseQuantity(stoStr); err == nil {
+						stoHrs = (float64(q.Value()) / (1024.0 * 1024.0 * 1024.0)) * runHrs
+					}
 				}
 			}
 		}
+
+		costStr, _, _ := unstructured.NestedString(u.Object, "status", "cost")
+		costVal, _ := strconv.ParseFloat(costStr, 64)
 
 		addMetrics := func(m *domainv1.UsageMetrics) {
 			m.CPUCoreHours = round4(m.CPUCoreHours + cpuHrs)
@@ -89,9 +120,13 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 		}
 		addMetrics(&totals)
 
-		resKind, _, _ := unstructured.NestedString(u.Object, "spec", "resourceRef", "kind")
-		resName, _, _ := unstructured.NestedString(u.Object, "spec", "resourceRef", "name")
-		itName, _, _ := unstructured.NestedString(u.Object, "status", "instanceType")
+		resKind, _, _ := unstructured.NestedString(u.Object, "spec", "workloadRef", "kind")
+		resName, _, _ := unstructured.NestedString(u.Object, "spec", "workloadRef", "name")
+		if resKind == "" || resName == "" {
+			resKind, _, _ = unstructured.NestedString(u.Object, "spec", "resourceRef", "kind")
+			resName, _, _ = unstructured.NestedString(u.Object, "spec", "resourceRef", "name")
+		}
+		itName := usageInstanceType(u)
 
 		key := resKind + "/" + resName
 		switch groupBy {
@@ -157,8 +192,12 @@ func usageWindowTime(u *unstructured.Unstructured) time.Time {
 }
 
 func calcWindowHours(u *unstructured.Unstructured) float64 {
-	startRaw, _, _ := unstructured.NestedString(u.Object, "spec", "timeRange", "startTime")
-	endRaw, _, _ := unstructured.NestedString(u.Object, "spec", "timeRange", "endTime")
+	startRaw, _, _ := unstructured.NestedString(u.Object, "spec", "windowStart")
+	endRaw, _, _ := unstructured.NestedString(u.Object, "spec", "windowEnd")
+	if startRaw == "" || endRaw == "" {
+		startRaw, _, _ = unstructured.NestedString(u.Object, "spec", "timeRange", "startTime")
+		endRaw, _, _ = unstructured.NestedString(u.Object, "spec", "timeRange", "endTime")
+	}
 	if startRaw == "" || endRaw == "" {
 		return 0
 	}
@@ -168,6 +207,30 @@ func calcWindowHours(u *unstructured.Unstructured) float64 {
 		return 0
 	}
 	return e.Sub(s).Hours()
+}
+
+func usageInstanceType(u *unstructured.Unstructured) string {
+	for _, path := range [][]string{
+		{"status", "dimensions", "workspace.scclabs.dev/instance-type"},
+		{"status", "dimensions", "node.kubernetes.io/instance-type"},
+		{"status", "dimensions", "instanceType"},
+		{"status", "instanceType"},
+	} {
+		if v, ok, _ := unstructured.NestedString(u.Object, path...); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func nestedInt64(obj map[string]any, fields ...string) (int64, bool) {
+	if v, ok, err := unstructured.NestedInt64(obj, fields...); err == nil && ok {
+		return v, true
+	}
+	if v, ok, err := unstructured.NestedFloat64(obj, fields...); err == nil && ok {
+		return int64(v), true
+	}
+	return 0, false
 }
 
 func round4(v float64) float64 {

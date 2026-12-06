@@ -48,7 +48,7 @@
 | 命名空间可读写（成员与管理员） | `persistentvolumeclaims`、`trashedvolumes`、`devboxes`、`devboxcommits`、`devboxoperations`、`imagebuilds`、`inferenceservices`、`lorabindings`、`modelroutes`、`rolloutchannels`、`sshroutes`、`benchmarksuites`、`traintaskgroups`、`traintasks` |
 | 管理员可写（命名空间级：`workspace-admin` / `cluster-admin` 可写，`workspace-member` 只读） | `fileservers`、`tokenratelimitpolicies`、`sshgateways`、`namespaceregistries`、`namespaceobservabilities`、`metricstenants` |
 | 管理员可写（集群级：仅 `cluster-admin`） | `workspaces`、`instancetypes`、`resourcepools`、`namespacenetworks`、`namespacequotas`、`namespacequeues`、`namespaceaccesses`、`clustermodels`、`clustermodelpools`、`clusterdatasets`、`clusterdatasetpools`、`imageprewarms`、`sshgatewayclasses` |
-| 严格只读 | `resourcemeters`、`resourceusages` |
+| 严格只读 | `resourcemeters`（集群级：仅 `cluster-admin` 可读）、`resourceusages`（命名空间级） |
 | 永久禁止 | `secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 与全部 RBAC/准入/证书 API |
 
 支持 `GET`（含 `?watch=true`）、`HEAD`、`POST`、`PUT`、`PATCH`（Merge/JSON Patch/SSA/Strategic Merge）、`DELETE`。简洁路径 `POST`/`PUT` 省略 `apiVersion`/`kind` 时按路由补全（冲突值 `400`）；响应默认过滤 `managedFields`、`selfLink`、`clusterName`、`finalizers`、`ownerReferences`、`deletionGracePeriodSeconds` 与 `last-applied-configuration`（`?includeManagedFields=true` 保留）；上游 Kubernetes `Status` 错误归一化为统一信封。

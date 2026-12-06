@@ -1499,9 +1499,26 @@ export const RESOURCES: ResourceDef[] = [
     readOnly: true,
     description: "Immutable metered usage windows produced by ResourceMeters.",
     columns: [
-      { label: "Resource", mono: true, value: (o) => `${firstStr(o, "spec.resourceRef.kind")}/${firstStr(o, "spec.resourceRef.name")}` },
+      {
+        label: "Workload",
+        mono: true,
+        value: (o) => {
+          const wk = firstStr(o, "spec.workloadRef.kind", "spec.resourceRef.kind");
+          const wn = firstStr(o, "spec.workloadRef.name", "spec.resourceRef.name");
+          if (wk !== "—" && wn !== "—") return `${wk}/${wn}`;
+          return wk !== "—" ? wk : wn;
+        },
+      },
       { label: "Meter", mono: true, value: (o) => str(o, "spec.meterRef") },
-      { label: "Running hours", mono: true, value: (o) => str(o, "status.runningHours") },
+      {
+        label: "Active",
+        mono: true,
+        value: (o) => {
+          const sec = firstStr(o, "status.activeSeconds");
+          if (sec !== "—") return `${sec}s`;
+          return str(o, "status.runningHours");
+        },
+      },
       { label: "Window start", mono: true, value: (o) => firstStr(o, "spec.windowStart", "spec.timeRange.startTime") },
       { label: "Window end", mono: true, value: (o) => firstStr(o, "spec.windowEnd", "spec.timeRange.endTime") },
     ],
@@ -1518,7 +1535,8 @@ export const RESOURCES: ResourceDef[] = [
     readOnly: true,
     description: "Metering rule: which resources are measured, at what interval, for how long.",
     columns: [
-      { label: "Resources", mono: true, value: (o) => str(o, "spec.resources") },
+      { label: "Resource types", mono: true, value: (o) => firstStr(o, "spec.selector.resourceTypes", "spec.resources") },
+      { label: "Namespaces", mono: true, value: (o) => str(o, "status.observedNamespaces") },
       { label: "Window", mono: true, value: (o) => str(o, "spec.windowDuration") },
       { label: "Interval", mono: true, value: (o) => str(o, "spec.collectionInterval") },
       { label: "Retention", mono: true, value: (o) => str(o, "spec.retentionPeriod") },

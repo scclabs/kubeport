@@ -42,7 +42,7 @@
 - 本空间只读：`GET /v1/namespaces/acme/overview`、`instancetypes`、`storageclasses`、`usage`，以及 `fileservers`、`tokenratelimitpolicies`、`sshgateways`、`namespaceregistries`、`namespaceobservabilities`、`metricstenants`、`resourceusages`。
 - 公共元数据：`GET /v1/whoami`、`/v1/capabilities`、`/v1/openapi.json`、`/v1/version`。
 
-**禁止（`403`）**：集群级资源读写（`/v1/workspaces`、`/v1/resourcepools`、`/v1/instancetypes` 写、`/v1/namespacenetworks`、`/v1/namespacequotas`、`/v1/namespacequeues`、`/v1/namespaceaccesses`、`/v1/storageclasses` 全量、`/v1/clustermodels`、`/v1/clusterdatasets`、`/v1/imageprewarms`、`/v1/sshgatewayclasses`）、跨命名空间列表/Watch、本空间治理对象的写操作（成员）。
+**禁止（`403`）**：集群级资源读写（`/v1/workspaces`、`/v1/resourcepools`、`/v1/instancetypes` 写、`/v1/namespacenetworks`、`/v1/namespacequotas`、`/v1/namespacequeues`、`/v1/namespaceaccesses`、`/v1/resourcemeters`、`/v1/storageclasses` 全量、`/v1/clustermodels`、`/v1/clusterdatasets`、`/v1/imageprewarms`、`/v1/sshgatewayclasses`）、跨命名空间列表/Watch、本空间治理对象的写操作（成员）。
 
 ### `keys.yaml` 示例
 

@@ -31,7 +31,7 @@ var crdFeatureBySubchart = map[string]string{
 	"infer":         "inferences",
 	"metering":      "usage",
 	"modelhub":      "models",
-	"sshgw":         "sshGateways",
+	"sshgw":         "sshRoutes",
 	"trainjob":      "trainTasks",
 	"voltrash":      "volumeTrash",
 	"workspace":     "workspaces",

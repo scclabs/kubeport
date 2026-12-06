@@ -120,9 +120,13 @@ func (s *Server) runExecTo(ctx context.Context, sc *scoped, pod *corev1.Pod, con
 
 func (s *Server) streamExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string,
 	command []string, streams remotecommand.StreamOptions) error {
-	cs, err := clientsetFor(sc.cfg)
-	if err != nil {
-		return FromAPI(err)
+	cs := sc.cs
+	if cs == nil {
+		var err error
+		cs, err = clientsetFor(sc.cfg)
+		if err != nil {
+			return FromAPI(err)
+		}
 	}
 	opts := &corev1.PodExecOptions{
 		Container: container,

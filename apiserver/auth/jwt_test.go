@@ -15,10 +15,14 @@
 package auth
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -220,5 +224,105 @@ func TestTrustedJWTGroupMapping(t *testing.T) {
 	// Groups without a mapped prefix fail closed.
 	if _, err := authenticate(map[string]any{"groups": []string{"everyone"}}); err == nil {
 		t.Fatal("groups without a mapped namespace must be rejected")
+	}
+}
+
+func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	hdrJSON, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid})
+	payJSON, _ := json.Marshal(claims)
+	input := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	sum := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestJWKSHardeningAlgExponentAndAmbiguousKid(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var keys []map[string]any
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	}))
+	defer jwksSrv.Close()
+
+	now := time.Now()
+	claims := map[string]any{
+		"iss":        "https://auth.example.com",
+		"sub":        "alice@acme",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(time.Minute).Unix(),
+	}
+
+	// 1. Multiple matching keys with empty kid in JWT must be rejected as ambiguous.
+	keys = []map[string]any{
+		{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k1", "x": base64.RawURLEncoding.EncodeToString(pub1)},
+		{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "k2", "x": base64.RawURLEncoding.EncodeToString(pub2)},
+	}
+	st, err := New(&Options{TrustedJWKSURL: jwksSrv.URL, TrustedJWTIssuer: "https://auth.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noKidTok := signTestEdDSAJWT(t, priv1, "", claims)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+noKidTok)
+	if _, err := st.Authenticate(req); err == nil {
+		t.Fatal("empty kid with multiple matching keys must fail deterministically")
+	}
+
+	// 2. RSA JWK with non-RS256 alg, even/small e, or oversized e must be skipped; valid RS256 works.
+	keys = []map[string]any{
+		{
+			"kty": "RSA", "alg": "RS512", "use": "sig", "kid": "bad-alg",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "bad-even-e",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString([]byte{2}),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "bad-big-e",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 1}),
+		},
+		{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "good-rsa",
+			"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+		},
+	}
+	st2, err := New(&Options{TrustedJWKSURL: jwksSrv.URL, TrustedJWTIssuer: "https://auth.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badKid := range []string{"bad-alg", "bad-even-e", "bad-big-e"} {
+		tok := signTestRS256JWT(t, rsaPriv, badKid, claims)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		if _, err := st2.Authenticate(r); err == nil {
+			t.Fatalf("RSA key %q must be rejected", badKid)
+		}
+	}
+	goodTok := signTestRS256JWT(t, rsaPriv, "good-rsa", claims)
+	rGood := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
+	rGood.Header.Set("Authorization", "Bearer "+goodTok)
+	if p, err := st2.Authenticate(rGood); err != nil || p.User != "alice@acme" {
+		t.Fatalf("valid RS256 key failed: p=%+v err=%v", p, err)
 	}
 }

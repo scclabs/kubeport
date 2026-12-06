@@ -15,8 +15,11 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,28 +72,7 @@ func (h *Handler) handleDiagnose(
 	k := h.kindFor(ctx, kindName, gvr, kindName)
 	pods, _ := h.deps.Cache.ResolveWorkloadPods(ctx, cs, k, name, ns)
 
-	prevLogs := map[string][]string{}
-	if cs != nil {
-		tail := int64(50)
-		for i := range pods {
-			pod := &pods[i]
-			for j := range pod.Status.ContainerStatuses {
-				cst := &pod.Status.ContainerStatuses[j]
-				if cst.RestartCount == 0 && cst.LastTerminationState.Terminated == nil {
-					continue
-				}
-				rawLog, logErr := cs.CoreV1().Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{
-					Container: cst.Name,
-					Previous:  true,
-					TailLines: &tail,
-				}).DoRaw(ctx)
-				if logErr == nil && len(rawLog) > 0 {
-					lines := strings.Split(strings.TrimRight(string(rawLog), "\n"), "\n")
-					prevLogs[pod.Name+"/"+cst.Name] = lines
-				}
-			}
-		}
-	}
+	prevLogs := fetchPreviousCrashLogs(ctx, cs, ns, pods)
 
 	var events []corev1.Event
 	if cs != nil {
@@ -100,4 +82,77 @@ func (h *Handler) handleDiagnose(
 	}
 
 	h.writeJSON(w, http.StatusOK, compiler.BuildDiagnosis(kindName, name, ns, obj, kueueWorkloads, pods, prevLogs, events))
+}
+
+const (
+	maxDiagnoseLogPods        = 16
+	maxDiagnoseLogContainers  = 32
+	diagnoseLogConcurrency    = 8
+	diagnoseLogPerCallTimeout = 2 * time.Second
+)
+
+func fetchPreviousCrashLogs(ctx context.Context, cs kubernetes.Interface, ns string, pods []corev1.Pod) map[string][]string {
+	prevLogs := map[string][]string{}
+	if cs == nil || len(pods) == 0 {
+		return prevLogs
+	}
+	type logTarget struct {
+		pod       string
+		container string
+	}
+	var targets []logTarget
+	podLimit := min(len(pods), maxDiagnoseLogPods)
+	for i := range podLimit {
+		pod := &pods[i]
+		for j := range pod.Status.ContainerStatuses {
+			cst := &pod.Status.ContainerStatuses[j]
+			if cst.RestartCount == 0 && cst.LastTerminationState.Terminated == nil {
+				continue
+			}
+			targets = append(targets, logTarget{pod: pod.Name, container: cst.Name})
+			if len(targets) >= maxDiagnoseLogContainers {
+				break
+			}
+		}
+		if len(targets) >= maxDiagnoseLogContainers {
+			break
+		}
+	}
+	if len(targets) == 0 {
+		return prevLogs
+	}
+
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, diagnoseLogConcurrency)
+	)
+	tail := int64(50)
+	for _, tgt := range targets {
+		wg.Add(1)
+		go func(t logTarget) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			callCtx, cancel := context.WithTimeout(ctx, diagnoseLogPerCallTimeout)
+			defer cancel()
+			rawLog, logErr := cs.CoreV1().Pods(ns).GetLogs(t.pod, &corev1.PodLogOptions{
+				Container: t.container,
+				Previous:  true,
+				TailLines: &tail,
+			}).DoRaw(callCtx)
+			if logErr == nil && len(rawLog) > 0 {
+				lines := strings.Split(strings.TrimRight(string(rawLog), "\n"), "\n")
+				mu.Lock()
+				prevLogs[t.pod+"/"+t.container] = lines
+				mu.Unlock()
+			}
+		}(tgt)
+	}
+	wg.Wait()
+	return prevLogs
 }

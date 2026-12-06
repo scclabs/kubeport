@@ -403,3 +403,26 @@ func TestOpenAPIPathsResolveToRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectorMissingFileDoesNotLeakOSPathError(t *testing.T) {
+	rt := baseTestRoutes()
+	secretPath := "/etc/kubeport-internal/nonexistent-secret-inspector.html"
+	rt.InspectorFile = secretPath
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := New(rt, discard).Handler()
+
+	code, _, body := doGet(t, h, "/docs")
+	if code != http.StatusInternalServerError {
+		t.Fatalf("GET /docs missing file = %d, want 500", code)
+	}
+	if strings.Contains(body, secretPath) || strings.Contains(body, "no such file") {
+		t.Fatalf("GET /docs leaked internal path/error: %q", body)
+	}
+	codeMeta, _, bodyMeta := doGet(t, h, "/__dev/inspector-meta")
+	if codeMeta != http.StatusOK {
+		t.Fatalf("GET /__dev/inspector-meta = %d", codeMeta)
+	}
+	if strings.Contains(bodyMeta, secretPath) || strings.Contains(bodyMeta, "no such file") {
+		t.Fatalf("GET /__dev/inspector-meta leaked internal path/error: %q", bodyMeta)
+	}
+}

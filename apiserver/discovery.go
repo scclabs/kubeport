@@ -16,7 +16,11 @@ package apiserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -171,15 +175,8 @@ func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 	s.syncDiscovery(r.Context(), false)
 
 	if q := r.URL.Query().Get("installed"); q == "true" || q == "1" {
-		installed := make(map[string]bool)
-		allKinds := s.kinds.All()
-		for i := range allKinds {
-			k := &allKinds[i]
-			if k.Group != "" && k.Plural != "" {
-				installed[k.Group+"/"+k.Plural] = true
-			}
-		}
-		api.WriteJSON(w, http.StatusOK, api.BuildWithOverrides(installed, s.liveSchemasSnapshot()))
+		raw, etag := s.cachedInstalledOpenAPI()
+		api.ServeJSONWithETag(w, r, raw, etag)
 		return
 	}
 
@@ -188,4 +185,46 @@ func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.ServeCachedOpenAPI(w, r)
+}
+
+func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
+	allKinds := s.kinds.All()
+	installedKeys := make([]string, 0, len(allKinds))
+	installed := make(map[string]bool, len(allKinds))
+	for i := range allKinds {
+		k := &allKinds[i]
+		if k.Group != "" && k.Plural != "" {
+			key := k.Group + "/" + k.Plural
+			if !installed[key] {
+				installed[key] = true
+				installedKeys = append(installedKeys, key)
+			}
+		}
+	}
+	sort.Strings(installedKeys)
+
+	s.liveOpenAPIMu.RLock()
+	schemaHash := s.liveSchemaHash
+	cacheKey := schemaHash + "|" + strings.Join(installedKeys, ",")
+	if s.installedOpenAPIKey == cacheKey && len(s.installedOpenAPIJSON) > 0 {
+		raw, etag = s.installedOpenAPIJSON, s.installedOpenAPIETag
+		s.liveOpenAPIMu.RUnlock()
+		return raw, etag
+	}
+	s.liveOpenAPIMu.RUnlock()
+
+	doc := api.BuildWithOverrides(installed, s.liveSchemasSnapshot())
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return []byte("{}"), ""
+	}
+	sum := sha256.Sum256(encoded)
+	newETag := `"` + hex.EncodeToString(sum[:8]) + `"`
+
+	s.liveOpenAPIMu.Lock()
+	s.installedOpenAPIKey = cacheKey
+	s.installedOpenAPIJSON = encoded
+	s.installedOpenAPIETag = newETag
+	s.liveOpenAPIMu.Unlock()
+	return encoded, newETag
 }

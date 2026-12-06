@@ -94,20 +94,26 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.Forbidden("STS token has no namespace scope", ""))
 			return
 		}
+		if hasControlOrCRLF(ns) {
+			writeErr(w, api.Forbidden("STS token namespace contains invalid characters", ""))
+			return
+		}
 		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
-		w.Header().Set("X-Kubeport-User", claims.Subject)
-		w.Header().Set("X-Kubeport-Namespace", ns)
-		w.Header().Set("X-Auth-Request-Namespace", ns)
-		w.Header().Set("X-Kubeport-Workspace", ns)
+		safeSub := sanitizeHeaderValue(claims.Subject)
+		safeNS := sanitizeHeaderValue(ns)
+		w.Header().Set("X-Kubeport-User", safeSub)
+		w.Header().Set("X-Kubeport-Namespace", safeNS)
+		w.Header().Set("X-Auth-Request-Namespace", safeNS)
+		w.Header().Set("X-Kubeport-Workspace", safeNS)
 		w.Header().Set("X-Kubeport-Role", "sts")
 		if claims.Audience != "" {
-			w.Header().Set("X-Kubeport-Audience", claims.Audience)
+			w.Header().Set("X-Kubeport-Audience", sanitizeHeaderValue(claims.Audience))
 		}
 		if claims.Scope != "" {
-			w.Header().Set("X-Kubeport-Scope", claims.Scope)
+			w.Header().Set("X-Kubeport-Scope", sanitizeHeaderValue(claims.Scope))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": true,
@@ -158,12 +164,14 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.Header().Set("X-Kubeport-User", p.QualifiedUser())
-	w.Header().Set("X-Kubeport-Namespace", reqNS)
-	w.Header().Set("X-Auth-Request-Namespace", reqNS)
-	w.Header().Set("X-Kubeport-Workspace", reqNS)
+	safeUser := sanitizeHeaderValue(p.QualifiedUser())
+	safeNS := sanitizeHeaderValue(reqNS)
+	w.Header().Set("X-Kubeport-User", safeUser)
+	w.Header().Set("X-Kubeport-Namespace", safeNS)
+	w.Header().Set("X-Auth-Request-Namespace", safeNS)
+	w.Header().Set("X-Kubeport-Workspace", safeNS)
 	if len(p.Scopes) > 0 {
-		w.Header().Set("X-Kubeport-Scopes", strings.Join(p.Scopes, ","))
+		w.Header().Set("X-Kubeport-Scopes", sanitizeHeaderValue(strings.Join(p.Scopes, ",")))
 	}
 	out := map[string]any{
 		"authenticated": true,
@@ -206,6 +214,9 @@ func verifyNamespace(r *http.Request) (string, error) {
 func verifyConstraint(r *http.Request, header, query string) (string, error) {
 	h := strings.TrimSpace(r.Header.Get(header))
 	q := strings.TrimSpace(r.URL.Query().Get(query))
+	if hasControlOrCRLF(h) || hasControlOrCRLF(q) {
+		return "", api.BadRequest(header+" / ?"+query+" contains invalid control characters", "")
+	}
 	if h != "" && q != "" && h != q {
 		return "", api.BadRequest(header+" conflicts with ?"+query+"=", "")
 	}
@@ -213,6 +224,25 @@ func verifyConstraint(r *http.Request, header, query string) (string, error) {
 		return h, nil
 	}
 	return q, nil
+}
+
+func hasControlOrCRLF(s string) bool {
+	for i := range len(s) {
+		b := s[i]
+		if b < 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeHeaderValue(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func parseBoolParam(v string) bool {

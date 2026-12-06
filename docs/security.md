@@ -69,7 +69,7 @@ keys:
     hash: <sha256>
 ```
 
-Secret 以目录方式挂载，网关每 `keysReloadInterval` 原子替换；吊销只需删除条目，到期返回 `401`。带 `scopes` 的 Key 调用控制面 API 一律 `403`，只能用于 `/v1/auth/verify`、`/v1/whoami`、`/v1/version`。
+Secret 以目录方式挂载，网关每 `keysReloadInterval` 原子替换；吊销只需删除条目，到期返回 `401`。带 `scopes` 的 Key 调用控制面 API 一律 `403`，只能用于 `/v1/auth/verify`、`/v1/whoami`、`/v1/version`、`/v1/.well-known/jwks.json`。
 
 ### 开户模板与 RBAC 绑定
 

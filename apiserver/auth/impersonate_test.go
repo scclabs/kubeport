@@ -56,8 +56,9 @@ func TestForPrincipalImpersonation(t *testing.T) {
 		t.Fatalf("workspace-viewer Impersonate.Groups = %v, want [kubeport:ns-view:team-a]", cfgViewer.Impersonate.Groups)
 	}
 
-	// A workspace admin joins the namespace-admin group too, inside its grant
-	// only; the same principal in another namespace stays a member.
+	// A workspace admin joins the namespace-admin group only in namespaces it
+	// administers; in another allowed namespace (if granted as member) or outside
+	// its grant it never receives kubeport:ns-admin or unauthorized ns groups.
 	cfgAdminNs := ForPrincipal(base, wsAdmin, "team-a", true)
 	want := []string{"kubeport:ns:team-a", "kubeport:ns-admin:team-a"}
 	if len(cfgAdminNs.Impersonate.Groups) != len(want) ||
@@ -65,8 +66,13 @@ func TestForPrincipalImpersonation(t *testing.T) {
 		cfgAdminNs.Impersonate.Groups[1] != want[1] {
 		t.Fatalf("workspace-admin Impersonate.Groups = %v, want %v", cfgAdminNs.Impersonate.Groups, want)
 	}
-	cfgOtherNs := ForPrincipal(base, wsAdmin, "team-b", true)
-	if len(cfgOtherNs.Impersonate.Groups) != 1 || cfgOtherNs.Impersonate.Groups[0] != "kubeport:ns:team-b" {
-		t.Fatalf("workspace-admin outside grant Impersonate.Groups = %v, want [kubeport:ns:team-b]", cfgOtherNs.Impersonate.Groups)
+	for _, p := range []*identity.Principal{tenant, wsAdmin, wsViewer} {
+		cfgOtherNs := ForPrincipal(base, p, "team-b", true)
+		if cfgOtherNs.Impersonate.UserName == "" {
+			t.Fatalf("outside grant must still impersonate user (not fall back to gateway SA)")
+		}
+		if len(cfgOtherNs.Impersonate.Groups) != 0 {
+			t.Fatalf("principal %s outside grant Impersonate.Groups = %v, want empty (fail closed)", p.QualifiedUser(), cfgOtherNs.Impersonate.Groups)
+		}
 	}
 }

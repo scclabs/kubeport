@@ -107,7 +107,7 @@ func ParsePath(raw string) (PathInfo, error) {
 	}
 	segs := strings.Split(trimmed, "/")
 	for _, s := range segs {
-		if s == "" || s == "." || s == ".." {
+		if !validPathSegment(s) {
 			return PathInfo{}, fmt.Errorf("invalid path segment %q", s)
 		}
 	}
@@ -154,7 +154,7 @@ func ParseAggregatedPath(raw string) (PathInfo, error) {
 	}
 	segs := strings.Split(trimmed, "/")
 	for _, s := range segs {
-		if s == "" || s == "." || s == ".." {
+		if !validPathSegment(s) {
 			return PathInfo{}, fmt.Errorf("invalid path segment %q", s)
 		}
 	}
@@ -195,6 +195,15 @@ func ParseAggregatedPath(raw string) (PathInfo, error) {
 // Validate checks the parsed path and HTTP method against the table and the
 // caller's namespace scope. A nil return means the request may proceed.
 func Validate(info *PathInfo, method string, p *identity.Principal) *api.Error {
+	if info == nil ||
+		(info.Group != "" && !validPathSegment(info.Group)) ||
+		!validPathSegment(info.Version) ||
+		!validPathSegment(info.Resource) ||
+		(info.Namespace != "" && !validPathSegment(info.Namespace)) ||
+		(info.Name != "" && !validPathSegment(info.Name)) ||
+		(info.Subresource != "" && !validPathSegment(info.Subresource)) {
+		return api.BadRequest("invalid kubernetes resource path", "")
+	}
 	rule, ok := Lookup(info.Group, info.Version, info.Resource)
 	if !ok {
 		return api.Forbidden(
@@ -277,4 +286,21 @@ func checkMethod(info *PathInfo, rule *Rule, method string, p *identity.Principa
 		}
 	}
 	return nil
+}
+
+func validPathSegment(s string) bool {
+	if s == "" || s == "." || s == ".." || strings.Contains(s, "..") {
+		return false
+	}
+	for i := range len(s) {
+		b := s[i]
+		if b <= 0x20 || b == 0x7f {
+			return false
+		}
+		switch b {
+		case '/', '\\', '?', '#', '%', ';':
+			return false
+		}
+	}
+	return true
 }

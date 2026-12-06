@@ -373,3 +373,53 @@ func TestProxyStripsManagementFieldsByDefaultWithOptOut(t *testing.T) {
 		t.Fatalf("opt-out response should retain managedFields/finalizers: %s", rec.Body.String())
 	}
 }
+
+func TestProxyRejectsEncodedPathAndQuerySmuggling(t *testing.T) {
+	admin := &identity.Principal{User: "platform@ops", Namespaces: []string{"*"}}
+	called := false
+	h, _ := newProxyHandler(t, admin, func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	smuggledRaw := []string{
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%2fexec",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%2F..%2F..%2Fsecrets",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%5csecrets",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%5Csecrets",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%3fwatch=true",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%3Fwatch=true",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%23frag",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box1%00",
+		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/%2e%2e",
+	}
+	for _, target := range smuggledRaw {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, http.NoBody)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("ServeHTTP(%q) = %d, want 400 (%s)", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	smuggledAgg := []string{
+		"/v1/namespaces/team-a/devboxes/box1%2fexec",
+		"/v1/namespaces/team-a/devboxes/box1%2Fstatus",
+		"/v1/namespaces/team-a/devboxes/box1%5cfoo",
+		"/v1/namespaces/team-a/devboxes/box1%3fwatch=1",
+		"/v1/namespaces/team-a/devboxes/box1%23frag",
+		"/v1/namespaces/team-a/devboxes/box1%00",
+		"/v1/namespaces/team-a/devboxes/%2e%2e",
+	}
+	for _, target := range smuggledAgg {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, http.NoBody)
+		rec := httptest.NewRecorder()
+		h.ServeAggregated(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("ServeAggregated(%q) = %d, want 400 (%s)", target, rec.Code, rec.Body.String())
+		}
+	}
+	if called {
+		t.Fatal("upstream must never be called for smuggled path")
+	}
+}

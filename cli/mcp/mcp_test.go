@@ -135,3 +135,29 @@ func TestDiagnosePluralCoversEveryAdvertisedKind(t *testing.T) {
 		t.Error("unknown kinds must not resolve")
 	}
 }
+
+func TestMCPInputValidationRejectsUnsafeArgs(t *testing.T) {
+	a := &ui.Attributes{ServerURL: "http://127.0.0.1:1", APIKey: "kp_test", Namespace: "acme", Agent: true}
+	ctx := t.Context()
+
+	cases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"kp_workload_diagnose", map[string]any{"kind": "DevBox", "name": ""}},
+		{"kp_workload_diagnose", map[string]any{"kind": "DevBox", "name": "../secrets"}},
+		{"kp_workload_diagnose", map[string]any{"kind": "DevBox", "name": "a/b"}},
+		{"kp_workload_logs_exec", map[string]any{"action": "exec", "kind": "DevBox", "name": "box-1", "command": []any{}}},
+		{"kp_workload_logs_exec", map[string]any{"action": "logs", "kind": "DevBox", "name": "box-1", "tailLines": float64(-5)}},
+		{"kp_workload_logs_exec", map[string]any{"action": "logs", "kind": "DevBox", "name": "box-1", "pod": "../bad"}},
+		{"kp_volume_transfer", map[string]any{"action": "session", "scope": "*"}},
+		{"kp_volume_transfer", map[string]any{"action": "ls", "path": "/../../etc/passwd"}},
+		{"kp_usage_query", map[string]any{"groupBy": "invalid"}},
+	}
+	for _, tc := range cases {
+		res, isErr := callTool(ctx, a, tc.tool, tc.args)
+		if !isErr {
+			t.Errorf("callTool(%s, %v) succeeded (%v), want error", tc.tool, tc.args, res)
+		}
+	}
+}

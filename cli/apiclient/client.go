@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	stdpath "path"
@@ -44,7 +45,23 @@ type Client struct {
 	// 24h replay protection and records as an annotation on creates/applies.
 	IdempotencyKey string
 
-	http *http.Client
+	http       *http.Client
+	streamHTTP *http.Client
+}
+
+func newPooledTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 }
 
 // NewClient resolves the endpoint and credentials from flags, environment and
@@ -65,14 +82,33 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 			Hint:    "run `kpctl auth login --server https://api.example.com` or set " + ui.EnvServer,
 		}
 	}
+	tr := newPooledTransport()
 	return &Client{
 		ServerURL:      strings.TrimRight(serverURL, "/"),
 		APIKey:         apiKey,
 		Namespace:      namespace,
 		Workspace:      namespace,
 		IdempotencyKey: a.IdempotencyKey,
-		http:           &http.Client{Timeout: 60 * time.Second},
+		http:           &http.Client{Transport: tr, Timeout: 60 * time.Second},
+		streamHTTP:     &http.Client{Transport: tr},
 	}, nil
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c != nil && c.http != nil {
+		return c.http
+	}
+	return &http.Client{Timeout: 60 * time.Second}
+}
+
+func (c *Client) streamClient() *http.Client {
+	if c != nil && c.streamHTTP != nil {
+		return c.streamHTTP
+	}
+	if c != nil && c.http != nil {
+		return &http.Client{Transport: c.http.Transport}
+	}
+	return &http.Client{}
 }
 
 // TargetNamespace returns the client's effective target namespace.
@@ -130,7 +166,7 @@ func (c *Client) DoRaw(ctx context.Context, method, reqPath string, rawBody []by
 	}
 	c.decorate(req)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return &ui.Error{
 			Code:      "SERVER_UNREACHABLE",
@@ -186,7 +222,7 @@ func (c *Client) Do(ctx context.Context, method, reqPath string, body, out any) 
 	}
 	c.decorate(req)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return &ui.Error{
 			Code:      "SERVER_UNREACHABLE",
@@ -266,7 +302,7 @@ func (c *Client) WebDAVList(ctx context.Context, baseURL, stsToken, remotePath s
 	}
 	req.Header.Set("Authorization", "Bearer "+stsToken)
 	req.Header.Set("Depth", "1")
-	resp, err := c.http.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
 	}
@@ -301,7 +337,7 @@ func (c *Client) WebDAVUpload(ctx context.Context, baseURL, stsToken, remotePath
 		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
 	}
 	req.Header.Set("Authorization", "Bearer "+stsToken)
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := c.streamClient().Do(req)
 	if err != nil {
 		return &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
 	}
@@ -321,7 +357,7 @@ func (c *Client) WebDAVDownload(ctx context.Context, baseURL, stsToken, remotePa
 		return &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
 	}
 	req.Header.Set("Authorization", "Bearer "+stsToken)
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := c.streamClient().Do(req)
 	if err != nil {
 		return &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
 	}
@@ -359,8 +395,7 @@ func (c *Client) Stream(ctx context.Context, method, reqPath string, body io.Rea
 		req.Header.Set("Content-Type", contentType)
 	}
 	c.decorate(req)
-	stream := &http.Client{Transport: c.http.Transport}
-	resp, err := stream.Do(req)
+	resp, err := c.streamClient().Do(req)
 	if err != nil {
 		return nil, &ui.Error{
 			Code:      "SERVER_UNREACHABLE",

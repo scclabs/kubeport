@@ -276,3 +276,37 @@ func TestValidateScopesAndVerbs(t *testing.T) {
 		t.Fatal("exec subresource: want forbidden")
 	}
 }
+
+func TestParseAndValidateRejectSmuggledSegments(t *testing.T) {
+	badRaw := []string{
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a..b",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a\\b",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a?watch=true",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a#frag",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a%2fb",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a;b",
+		"/api/v1/namespaces/team-a/persistentvolumeclaims/a\x00b",
+	}
+	for _, p := range badRaw {
+		if _, err := ParsePath(p); err == nil {
+			t.Errorf("ParsePath(%q) succeeded, want error", p)
+		}
+	}
+	badAgg := []string{
+		"/v1/namespaces/team-a/devboxes/box..1",
+		"/v1/namespaces/team-a/devboxes/box\\1",
+		"/v1/namespaces/team-a/devboxes/box?x=1",
+		"/v1/namespaces/team-a/devboxes/box#frag",
+		"/v1/namespaces/team-a/devboxes/box%2fexec",
+	}
+	for _, p := range badAgg {
+		if _, err := ParseAggregatedPath(p); err == nil {
+			t.Errorf("ParseAggregatedPath(%q) succeeded, want error", p)
+		}
+	}
+	admin := &identity.Principal{User: "platform", Namespaces: []string{"*"}}
+	dirty := PathInfo{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Namespace: "team-a", Name: "box1?x=1"}
+	if e := Validate(&dirty, http.MethodGet, admin); e == nil || e.Status != http.StatusBadRequest {
+		t.Fatalf("Validate dirty PathInfo = %v, want 400", e)
+	}
+}

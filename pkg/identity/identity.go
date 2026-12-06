@@ -134,6 +134,8 @@ type Key struct {
 type Store struct {
 	mu        sync.RWMutex
 	keys      []Key
+	digests   [][32]byte
+	byDigest  map[[32]byte]int
 	anonymous bool
 
 	path    string
@@ -156,7 +158,33 @@ func NewStore(keys []Key, anonymous bool) (*Store, error) {
 	if err := normalizeKeys(keys); err != nil {
 		return nil, err
 	}
-	return &Store{keys: keys, anonymous: anonymous, nowFunc: time.Now}, nil
+	digests, byDigest := buildDigestIndex(keys)
+	return &Store{
+		keys:      keys,
+		digests:   digests,
+		byDigest:  byDigest,
+		anonymous: anonymous,
+		nowFunc:   time.Now,
+	}, nil
+}
+
+func buildDigestIndex(keys []Key) (hashes [][32]byte, idxMap map[[32]byte]int) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	digests := make([][32]byte, len(keys))
+	idx := make(map[[32]byte]int, len(keys))
+	for i := range keys {
+		b, err := hex.DecodeString(keys[i].Hash)
+		if err != nil || len(b) != sha256.Size {
+			continue
+		}
+		copy(digests[i][:], b)
+		if _, exists := idx[digests[i]]; !exists {
+			idx[digests[i]] = i
+		}
+	}
+	return digests, idx
 }
 
 // NormalizePrincipal validates and canonicalizes user, namespace grant, role,
@@ -308,8 +336,11 @@ func Load(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	digests, byDigest := buildDigestIndex(doc.Keys)
 	return &Store{
 		keys:      doc.Keys,
+		digests:   digests,
+		byDigest:  byDigest,
 		anonymous: doc.Anonymous,
 		path:      path,
 		digest:    sha256.Sum256(raw),
@@ -340,8 +371,9 @@ func (s *Store) Reload() (changed bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	digests, byDigest := buildDigestIndex(doc.Keys)
 	s.mu.Lock()
-	s.keys, s.anonymous, s.digest = doc.Keys, doc.Anonymous, sum
+	s.keys, s.digests, s.byDigest, s.anonymous, s.digest = doc.Keys, digests, byDigest, doc.Anonymous, sum
 	s.mu.Unlock()
 	return true, nil
 }
@@ -359,7 +391,7 @@ func (s *Store) Len() int {
 // SetNow overrides the clock used for expiresAt checks (tests only).
 func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
 
-// Authenticate resolves a bearer token to a principal.
+// Authenticate resolves a bearer token to a principal in O(1).
 func (s *Store) Authenticate(token string) (*Principal, error) {
 	if s == nil {
 		return Anonymous(), nil
@@ -372,11 +404,10 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 		}
 		return nil, ErrUnauthenticated
 	}
-	sum := HashToken(token)
-	for i := range s.keys {
-		// Constant-time comparison keeps a timing oracle out of the key check.
-		if subtle.ConstantTimeCompare([]byte(s.keys[i].Hash), []byte(sum)) == 1 {
-			return s.principalForLocked(&s.keys[i])
+	sum := sha256.Sum256([]byte(token))
+	if idx, ok := s.byDigest[sum]; ok {
+		if subtle.ConstantTimeCompare(s.digests[idx][:], sum[:]) == 1 {
+			return s.principalForLocked(&s.keys[idx])
 		}
 	}
 	return nil, ErrUnauthenticated

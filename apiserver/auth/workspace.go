@@ -92,6 +92,11 @@ type cachedTokenReview struct {
 	jwtExp    int64
 }
 
+type reviewResult struct {
+	username string
+	uid      string
+}
+
 type workspaceVerifier struct {
 	cs         kubernetes.Interface
 	dyn        dynamic.Interface
@@ -101,8 +106,10 @@ type workspaceVerifier struct {
 	cacheTTL   time.Duration
 	nowFunc    func() time.Time
 
-	mu    sync.RWMutex
-	cache map[string]cachedTokenReview
+	mu           sync.RWMutex
+	cache        map[string]cachedTokenReview
+	reviewFlight callGroup[reviewResult]
+	verifyFlight callGroup[*identity.Principal]
 }
 
 func newWorkspaceVerifier(opts *WorkspaceAuthOptions) *workspaceVerifier {
@@ -160,6 +167,16 @@ func decodeUnverifiedSAClaims(token string) (unverifiedSAClaims, bool) {
 	return c, true
 }
 
+func (v *workspaceVerifier) matchesClaims(c unverifiedSAClaims) bool {
+	if ns, name, ok := parseServiceAccountSubject(c.Sub); ok && name != "" {
+		return ns == v.accountsNS || ns == v.managersNS
+	}
+	if c.K8s != nil {
+		return c.K8s.Namespace == v.accountsNS || c.K8s.Namespace == v.managersNS
+	}
+	return false
+}
+
 // MatchesToken reports whether token claims to be a Kubernetes ServiceAccount
 // token in one of the dedicated workspace identity namespaces.
 func (v *workspaceVerifier) MatchesToken(token string) bool {
@@ -170,13 +187,22 @@ func (v *workspaceVerifier) MatchesToken(token string) bool {
 	if !ok {
 		return false
 	}
-	if ns, name, ok := parseServiceAccountSubject(c.Sub); ok && name != "" {
-		return ns == v.accountsNS || ns == v.managersNS
+	return v.matchesClaims(c)
+}
+
+// VerifyIfMatches decodes token once and verifies it if it targets one of the
+// workspace ServiceAccount namespaces. Concurrent in-flight calls for the same
+// token coalesce via singleflight.
+func (v *workspaceVerifier) VerifyIfMatches(ctx context.Context, token string) (bool, *identity.Principal, error) {
+	if v == nil || v.cs == nil {
+		return false, nil, nil
 	}
-	if c.K8s != nil {
-		return c.K8s.Namespace == v.accountsNS || c.K8s.Namespace == v.managersNS
+	unverified, ok := decodeUnverifiedSAClaims(token)
+	if !ok || !v.matchesClaims(unverified) {
+		return false, nil, nil
 	}
-	return false
+	p, err := v.verifyClaims(ctx, token, unverified)
+	return true, p, err
 }
 
 func (v *workspaceVerifier) Verify(ctx context.Context, token string) (*identity.Principal, error) {
@@ -187,12 +213,22 @@ func (v *workspaceVerifier) Verify(ctx context.Context, token string) (*identity
 	if !ok {
 		return nil, identity.ErrUnauthenticated
 	}
+	return v.verifyClaims(ctx, token, unverified)
+}
+
+func (v *workspaceVerifier) verifyClaims(ctx context.Context, token string, unverified unverifiedSAClaims) (*identity.Principal, error) {
 	now := v.nowFunc()
 	if unverified.Exp > 0 && now.Unix() >= unverified.Exp {
 		return nil, identity.ErrKeyExpired
 	}
+	hash := identity.HashToken(token)
+	return v.verifyFlight.Do(hash, func() (*identity.Principal, error) {
+		return v.verifyUncoalesced(ctx, token, hash, unverified.Exp, now)
+	})
+}
 
-	username, userUID, err := v.reviewToken(ctx, token, unverified.Exp, now)
+func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash string, jwtExp int64, now time.Time) (*identity.Principal, error) {
+	username, userUID, err := v.reviewTokenHash(ctx, token, hash, jwtExp, now)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +290,7 @@ func (v *workspaceVerifier) Verify(ctx context.Context, token string) (*identity
 	}, nil
 }
 
-func (v *workspaceVerifier) reviewToken(ctx context.Context, token string, jwtExp int64, now time.Time) (username, uid string, err error) {
-	hash := identity.HashToken(token)
+func (v *workspaceVerifier) reviewTokenHash(ctx context.Context, token, hash string, jwtExp int64, now time.Time) (username, uid string, err error) {
 	v.mu.RLock()
 	cached, hit := v.cache[hash]
 	v.mu.RUnlock()
@@ -263,39 +298,51 @@ func (v *workspaceVerifier) reviewToken(ctx context.Context, token string, jwtEx
 		return cached.username, cached.uid, nil
 	}
 
-	tr, err := v.cs.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
-		Spec: authenticationv1.TokenReviewSpec{
-			Token:     token,
-			Audiences: v.audiences,
-		},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		return "", "", fmt.Errorf("%w: tokenreview failed", identity.ErrUnauthenticated)
-	}
-	if !tr.Status.Authenticated || strings.TrimSpace(tr.Status.User.Username) == "" {
-		return "", "", identity.ErrUnauthenticated
-	}
+	res, err := v.reviewFlight.Do(hash, func() (reviewResult, error) {
+		v.mu.RLock()
+		c2, hit2 := v.cache[hash]
+		v.mu.RUnlock()
+		if hit2 && now.Before(c2.expiresAt) && (c2.jwtExp == 0 || now.Unix() < c2.jwtExp) {
+			return reviewResult{username: c2.username, uid: c2.uid}, nil
+		}
 
-	v.mu.Lock()
-	if len(v.cache) >= maxTokenReviewCacheEntries {
-		for k, entry := range v.cache {
-			if !now.Before(entry.expiresAt) {
-				delete(v.cache, k)
+		tr, tErr := v.cs.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
+			Spec: authenticationv1.TokenReviewSpec{
+				Token:     token,
+				Audiences: v.audiences,
+			},
+		}, metav1.CreateOptions{})
+		if tErr != nil {
+			return reviewResult{}, fmt.Errorf("%w: tokenreview failed", identity.ErrUnauthenticated)
+		}
+		if !tr.Status.Authenticated || strings.TrimSpace(tr.Status.User.Username) == "" {
+			return reviewResult{}, identity.ErrUnauthenticated
+		}
+
+		v.mu.Lock()
+		if len(v.cache) >= maxTokenReviewCacheEntries {
+			for k, entry := range v.cache {
+				if !now.Before(entry.expiresAt) {
+					delete(v.cache, k)
+				}
+			}
+			if len(v.cache) >= maxTokenReviewCacheEntries {
+				clear(v.cache)
 			}
 		}
-		if len(v.cache) >= maxTokenReviewCacheEntries {
-			clear(v.cache)
+		v.cache[hash] = cachedTokenReview{
+			username:  tr.Status.User.Username,
+			uid:       tr.Status.User.UID,
+			expiresAt: now.Add(v.cacheTTL),
+			jwtExp:    jwtExp,
 		}
+		v.mu.Unlock()
+		return reviewResult{username: tr.Status.User.Username, uid: tr.Status.User.UID}, nil
+	})
+	if err != nil {
+		return "", "", err
 	}
-	v.cache[hash] = cachedTokenReview{
-		username:  tr.Status.User.Username,
-		uid:       tr.Status.User.UID,
-		expiresAt: now.Add(v.cacheTTL),
-		jwtExp:    jwtExp,
-	}
-	v.mu.Unlock()
-
-	return tr.Status.User.Username, tr.Status.User.UID, nil
+	return res.username, res.uid, nil
 }
 
 func (v *workspaceVerifier) evictToken(token string) {

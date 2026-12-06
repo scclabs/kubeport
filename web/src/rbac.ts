@@ -35,10 +35,6 @@ export interface RoleCapabilities {
   canManageUsers: boolean;
   /** Platform Admin: manage cluster-level settings. */
   canManageClusters: boolean;
-  /** Platform Admin: configure per-spec pricing rules for usage statistics. */
-  canManagePricing: boolean;
-  /** Platform Admin: fund or adjust reference budgets. */
-  canFundWallets: boolean;
   /** Platform Admin: mutate cluster-scoped infrastructure CRDs (pools, flavors, gateways, etc.). */
   canManageClusterInfra: boolean;
   /** Platform Admin: may select "All workspaces" unscoped views. */
@@ -96,8 +92,6 @@ export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
     canManageWorkspaces: isPlatformAdmin,
     canManageUsers: whoami?.canManageUsers ?? isPlatformAdmin,
     canManageClusters: isPlatformAdmin,
-    canManagePricing: isPlatformAdmin,
-    canFundWallets: isPlatformAdmin,
     canManageClusterInfra: isPlatformAdmin,
     canViewAllScopes: isPlatformAdmin,
   };

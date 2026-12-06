@@ -118,28 +118,50 @@ func Resources() []ResourcePolicy {
 	return out
 }
 
-// LookupResource returns the ResourcePolicy for an exact group/version/resource triple.
-func LookupResource(group, version, resource string) (ResourcePolicy, bool) {
-	for i := range resourcePolicies {
-		p := &resourcePolicies[i]
-		if p.Group == group && p.Version == version && p.Resource == resource {
-			cp := *p
-			cp.Actions = slices.Clone(p.Actions)
-			return cp, true
-		}
-	}
-	return ResourcePolicy{}, false
+type policyGVRKey struct {
+	group    string
+	version  string
+	resource string
 }
 
-// LookupResourceByPlural resolves a globally unique plural resource name to its policy.
-func LookupResourceByPlural(resource string) (ResourcePolicy, bool) {
+var (
+	policyByGVR    = make(map[policyGVRKey]int, len(resourcePolicies))
+	policyByPlural = make(map[string]int, len(resourcePolicies))
+)
+
+func init() {
 	for i := range resourcePolicies {
 		p := &resourcePolicies[i]
-		if p.Resource == resource {
-			cp := *p
-			cp.Actions = slices.Clone(p.Actions)
-			return cp, true
+		k := policyGVRKey{group: p.Group, version: p.Version, resource: p.Resource}
+		if _, exists := policyByGVR[k]; !exists {
+			policyByGVR[k] = i
+		}
+		if _, exists := policyByPlural[p.Resource]; !exists {
+			policyByPlural[p.Resource] = i
 		}
 	}
-	return ResourcePolicy{}, false
+}
+
+// LookupResource returns the ResourcePolicy for an exact group/version/resource triple in O(1).
+func LookupResource(group, version, resource string) (ResourcePolicy, bool) {
+	idx, ok := policyByGVR[policyGVRKey{group: group, version: version, resource: resource}]
+	if !ok {
+		return ResourcePolicy{}, false
+	}
+	p := &resourcePolicies[idx]
+	cp := *p
+	cp.Actions = slices.Clone(p.Actions)
+	return cp, true
+}
+
+// LookupResourceByPlural resolves a globally unique plural resource name to its policy in O(1).
+func LookupResourceByPlural(resource string) (ResourcePolicy, bool) {
+	idx, ok := policyByPlural[resource]
+	if !ok {
+		return ResourcePolicy{}, false
+	}
+	p := &resourcePolicies[idx]
+	cp := *p
+	cp.Actions = slices.Clone(p.Actions)
+	return cp, true
 }

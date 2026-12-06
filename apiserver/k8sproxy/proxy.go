@@ -25,6 +25,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -108,6 +109,10 @@ func New(opts *Options) (*Handler, error) {
 
 // ServeHTTP handles raw Kubernetes paths mounted at PathPrefix (/v1/k8s/...).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if apiErr := validateRequestPath(r); apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, h.opts.PathPrefix)
 	if path == r.URL.Path {
 		writeErr(w, api.NotFound("no such endpoint: "+r.URL.Path, "Kubernetes passthrough is mounted at "+h.opts.PathPrefix+"/..."))
@@ -129,6 +134,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // auto-fills omitted apiVersion/kind on POST/PUT, and forwards the native
 // Kubernetes payload without field translation.
 func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
+	if apiErr := validateRequestPath(r); apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
 	info, err := ParseAggregatedPath(r.URL.Path)
 	if err != nil {
 		if errors.Is(err, ErrUnknownResource) {
@@ -271,7 +280,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		}
 		copyResponseHeaders(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(processJSONBody(rawResp, true, nil))
+		_, _ = w.Write(sanitizeJSONBody(rawResp))
 		return
 	}
 	copyResponseHeaders(w.Header(), resp.Header)
@@ -503,10 +512,19 @@ func hopByHopHeader(name string) bool {
 	return false
 }
 
+var streamBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32<<10)
+		return &buf
+	},
+}
+
 // flushCopy streams an upstream watch response without buffering it.
 func flushCopy(w http.ResponseWriter, body io.Reader) {
 	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32<<10)
+	bufPtr := streamBufPool.Get().(*[]byte)
+	defer streamBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -525,6 +543,54 @@ func flushCopy(w http.ResponseWriter, body io.Reader) {
 
 func writeErr(w http.ResponseWriter, e *api.Error) {
 	api.WriteErr(w, e, nil)
+}
+
+func validateRequestPath(r *http.Request) *api.Error {
+	if r == nil || r.URL == nil {
+		return api.BadRequest("empty request URL", "")
+	}
+	for _, raw := range []string{r.URL.RawPath, requestURIPath(r.RequestURI)} {
+		if raw == "" {
+			continue
+		}
+		if strings.ContainsRune(raw, '%') {
+			return api.BadRequest("percent-encoded characters are not allowed in kubernetes resource paths", "")
+		}
+		if hasUnsafePathBytes(raw) {
+			return api.BadRequest("unsafe characters in kubernetes resource path", "")
+		}
+	}
+	if hasUnsafePathBytes(r.URL.Path) {
+		return api.BadRequest("unsafe characters in kubernetes resource path", "")
+	}
+	return nil
+}
+
+func requestURIPath(uri string) string {
+	if uri == "" {
+		return ""
+	}
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		return uri[:i]
+	}
+	return uri
+}
+
+func hasUnsafePathBytes(p string) bool {
+	if strings.Contains(p, "..") {
+		return true
+	}
+	for i := range len(p) {
+		b := p[i]
+		if b <= 0x20 || b == 0x7f {
+			return true
+		}
+		switch b {
+		case '\\', '?', '#', '%', ';':
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(values ...string) string {

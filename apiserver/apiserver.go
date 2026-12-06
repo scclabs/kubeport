@@ -152,6 +152,10 @@ type Server struct {
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
+	localCS        kubernetes.Interface
+	localTransport http.RoundTripper
+	impMu          sync.Mutex
+	impPool        map[string]*scoped
 	localVerMu     sync.RWMutex
 	localVer       string
 	localVerProbed bool
@@ -160,11 +164,14 @@ type Server struct {
 	disc         discovery.DiscoveryInterface
 	discSyncedAt time.Time
 
-	liveOpenAPIMu   sync.RWMutex
-	liveSchemas     map[string]map[string]any // keyed by "<group>/<version>/<Kind>"
-	liveSchemaHash  string
-	liveOpenAPIJSON []byte
-	liveOpenAPIETag string
+	liveOpenAPIMu        sync.RWMutex
+	liveSchemas          map[string]map[string]any // keyed by "<group>/<version>/<Kind>"
+	liveSchemaHash       string
+	liveOpenAPIJSON      []byte
+	liveOpenAPIETag      string
+	installedOpenAPIKey  string
+	installedOpenAPIJSON []byte
+	installedOpenAPIETag string
 }
 
 // New wires the stateless single-cluster API server against cfg.LocalConfig.
@@ -224,8 +231,17 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		cfg.WorkspaceManagersNamespace = auth.DefaultWorkspaceManagersNS
 	}
 
-	dynClient, _ := dynamic.NewForConfig(localCfg)
-	csClient, _ := kubernetes.NewForConfig(localCfg)
+	localTransport, _ := rest.TransportFor(localCfg)
+	var dynClient dynamic.Interface
+	var csClient kubernetes.Interface
+	if localTransport != nil {
+		baseHTTP := &http.Client{Transport: localTransport, Timeout: localCfg.Timeout}
+		dynClient, _ = dynamic.NewForConfigAndClient(localCfg, baseHTTP)
+		csClient, _ = kubernetes.NewForConfigAndClient(localCfg, baseHTTP)
+	} else {
+		dynClient, _ = dynamic.NewForConfig(localCfg)
+		csClient, _ = kubernetes.NewForConfig(localCfg)
+	}
 
 	keys, err := auth.New(&auth.Options{
 		KeysFile:                  cfg.KeysFile,
@@ -262,15 +278,17 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	})
 
 	s := &Server{
-		cfg:      cfg,
-		log:      log,
-		keys:     keys,
-		sts:      stsIssuer,
-		kinds:    kindCat,
-		cache:    cacheStore,
-		localCfg: localCfg,
-		localDyn: dynClient,
-		disc:     cfg.Discovery,
+		cfg:            cfg,
+		log:            log,
+		keys:           keys,
+		sts:            stsIssuer,
+		kinds:          kindCat,
+		cache:          cacheStore,
+		localCfg:       localCfg,
+		localDyn:       dynClient,
+		localCS:        csClient,
+		localTransport: localTransport,
+		disc:           cfg.Discovery,
 	}
 	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
 	s.handlers = handlers.New(&handlers.Deps{
@@ -295,6 +313,9 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
 			if sErr != nil {
 				return nil, sErr
+			}
+			if sc.cs != nil {
+				return sc.cs, nil
 			}
 			return clientsetFor(sc.cfg)
 		},

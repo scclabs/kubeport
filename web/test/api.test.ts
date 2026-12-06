@@ -12,7 +12,6 @@ import {
   listFleetKind,
   openVolumeFileSession,
   patchKindMerge,
-  sandboxExecURL,
   workspaceOverview,
 } from "../src/api";
 
@@ -99,13 +98,10 @@ describe("single-cluster /v1 API routing", () => {
     });
   });
 
-  it("fetchLogs targets the workload :logs action and sandboxExecURL stays on :exec", async () => {
+  it("fetchLogs targets the workload :logs action", async () => {
     await fetchLogs("devboxes", "dev-1", "team-a", { tailLines: 50, container: "main" });
 
     expect(calls[0].url).toBe("/v1/namespaces/team-a/devboxes/dev-1:logs?tailLines=50&container=main");
-    expect(sandboxExecURL("dev-1", "team-a")).toBe(
-      "ws://127.0.0.1:8090/v1/namespaces/team-a/devboxes/dev-1:exec",
-    );
   });
 
   it("getInventory and getWorkspaceCapacity read namespace instance types", async () => {

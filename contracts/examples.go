@@ -14,10 +14,7 @@
 
 package contracts
 
-import (
-	"encoding/json"
-	"strings"
-)
+import "strings"
 
 type curatedCRDExample struct {
 	name      string
@@ -436,15 +433,29 @@ func crdSpecSchema(c *CRDContract) map[string]any {
 }
 
 func cloneAnyMap(in map[string]any) map[string]any {
-	raw, err := json.Marshal(in)
-	if err != nil {
+	if in == nil {
 		return map[string]any{}
 	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
-		return map[string]any{}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneAnyValue(v)
 	}
 	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(val)
+	case []any:
+		cp := make([]any, len(val))
+		for i, item := range val {
+			cp[i] = cloneAnyValue(item)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 // pruneToSchema removes any keys from obj that are not declared in schema's

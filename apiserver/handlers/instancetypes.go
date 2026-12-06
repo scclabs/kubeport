@@ -94,9 +94,10 @@ func (h *Handler) InstanceTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nodeCaps := compiler.BuildNodeCapacities(nodes, pods)
 	items := make([]domainv1.InstanceTypeView, 0, len(parsedTypes))
 	for i := range parsedTypes {
-		items = append(items, compiler.ProjectInstanceTypeViewScoped(&parsedTypes[i], parsedPools, restricted, nodes, pods))
+		items = append(items, compiler.ProjectInstanceTypeViewWithCapacities(&parsedTypes[i], parsedPools, restricted, nodeCaps))
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }

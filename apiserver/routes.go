@@ -21,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/version"
 )
@@ -78,13 +79,23 @@ func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.AllowAnonymous {
 		mode = "anonymous"
 	}
+	accNS := s.cfg.WorkspaceAccountsNamespace
+	if accNS == "" {
+		accNS = auth.DefaultWorkspaceAccountsNS
+	}
+	mgrNS := s.cfg.WorkspaceManagersNamespace
+	if mgrNS == "" {
+		mgrNS = auth.DefaultWorkspaceManagersNS
+	}
 	out := map[string]any{
 		"mode":      mode,
 		"anonymous": s.cfg.AllowAnonymous,
 		"key":       true,
-		// Password login needs the user registry; without it only API keys and
-		// (optionally) OIDC are offered.
-		"password": s.usersReg != nil,
+		"workspace": map[string]any{
+			"enabled":           true,
+			"accountsNamespace": accNS,
+			"managersNamespace": mgrNS,
+		},
 	}
 	if s.cfg.OIDCIssuer != "" && s.cfg.OIDCClientID != "" {
 		scopes := s.cfg.OIDCScopes
@@ -113,13 +124,12 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{
-		"user":             p.User,
-		"keyID":            p.KeyID,
-		"principal":        p.QualifiedUser(),
-		"role":             p.EffectiveRole(),
-		"isClusterAdmin":   p.IsClusterAdmin(),
-		"canManageUsers":   p.CanManageUsers() && s.usersReg != nil,
-		"usersManagedHere": s.usersReg != nil,
+		"user":           p.User,
+		"keyID":          p.KeyID,
+		"principal":      p.QualifiedUser(),
+		"role":           p.EffectiveRole(),
+		"isClusterAdmin": p.IsClusterAdmin(),
+		"canManageUsers": p.CanManageUsers(),
 	}
 	if len(p.Namespaces) > 0 {
 		out["namespaces"] = p.Namespaces

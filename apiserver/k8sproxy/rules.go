@@ -248,6 +248,9 @@ func checkMethod(info *PathInfo, rule *Rule, method string, p *identity.Principa
 	case http.MethodGet, http.MethodHead:
 		return nil
 	}
+	if !p.CanWriteNamespace(info.Namespace) {
+		return api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+info.Namespace, "runner or admin role is required")
+	}
 	if !rule.Writes {
 		return api.Forbidden(info.Resource+" is read-only through the Kubernetes passthrough", "")
 	}

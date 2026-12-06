@@ -1,10 +1,11 @@
 /**
- * Multi-account session switcher store persisted per browser (`kp.savedAccounts`).
+ * Multi-account credential switcher store persisted per browser (`kp.savedAccounts`).
  *
- * Lets operators keep multiple signed-in identities (for example a Platform Admin
- * and a regular Workspace member) in the same browser and switch between them in
- * one click from the sidebar account popover, command palette (`⌘K`), or login
- * screen without re-entering credentials each time.
+ * Lets operators keep multiple workspace ServiceAccount tokens or static API keys
+ * (for example a Tier-1 `workspace-managers` platform token and a Tier-2
+ * `workspace-accounts` tenant token) in the same browser and switch between them
+ * in one click from the sidebar account popover, command palette (`⌘K`), or login
+ * screen.
  */
 
 import { useEffect, useState } from "react";
@@ -14,14 +15,13 @@ import type { UserRole } from "./rbac";
 export interface SavedAccount {
   id: string;
   principal: string;
-  /** Exact username used to log in (e.g. "admin@local" or "alice"). */
   loginName?: string;
   token: string;
-  kind: "session" | "apikey";
+  kind: "workspace" | "session" | "apikey";
   role?: UserRole;
   workspaces?: string[];
   expiresAt?: string;
-  /** True when the server rejected this token with HTTP 401 (e.g. after restart). */
+  /** True when the server rejected this token with HTTP 401 (e.g. expired or revoked via revokeNonce). */
   invalid?: boolean;
   lastUsedAt: string;
 }
@@ -33,6 +33,10 @@ const MAX_SAVED_ACCOUNTS = 12;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function isValidRole(v: unknown): v is UserRole {
+  return v === "platform_admin" || v === "workspace_admin" || v === "user" || v === "viewer";
 }
 
 function parseAccounts(raw: string | null): SavedAccount[] {
@@ -51,9 +55,9 @@ function parseAccounts(raw: string | null): SavedAccount[] {
       const principal = typeof item.principal === "string" ? item.principal.trim() : "";
       const token = typeof item.token === "string" ? item.token.trim() : "";
       if (!id || !principal || !token) continue;
-      const kind = item.kind === "apikey" ? "apikey" : "session";
-      const role =
-        item.role === "platform_admin" || item.role === "user" ? item.role : undefined;
+      const kind: SavedAccount["kind"] =
+        item.kind === "apikey" ? "apikey" : item.kind === "session" ? "session" : "workspace";
+      const role = isValidRole(item.role) ? item.role : undefined;
       const workspaces = Array.isArray(item.workspaces)
         ? item.workspaces.filter((w): w is string => typeof w === "string" && w.length > 0)
         : undefined;
@@ -128,14 +132,17 @@ export function upsertAccount(
     role: entry.role ?? prev?.role,
     workspaces: entry.workspaces ?? prev?.workspaces,
     expiresAt: entry.expiresAt ?? (prev && prev.token === token ? prev.expiresAt : undefined),
-    invalid: entry.invalid ?? (prev && prev.token === token ? prev.invalid : undefined),
+    invalid:
+      entry.invalid === false
+        ? undefined
+        : entry.invalid ?? (prev && prev.token === token ? prev.invalid : undefined),
     lastUsedAt: now,
   };
   const rest = existing.filter((a) => a.id !== id && a.token !== token);
   return writeAccounts([merged, ...rest]);
 }
 
-/** Marks a saved account's stored token as rejected (HTTP 401) so clicking it prompts re-login. */
+/** Marks a saved account's stored token as rejected (HTTP 401) so clicking it prompts re-authentication. */
 export function markAccountInvalid(idOrToken: string): SavedAccount[] {
   const key = idOrToken.trim();
   if (!key) {
@@ -158,8 +165,6 @@ export function removeAccount(idOrToken: string): SavedAccount[] {
     return storedAccounts();
   }
   const next = storedAccounts().filter((a) => a.id !== key && a.token !== key);
-  // The switcher row and the credential live in two stores; dropping a saved
-  // account must drop its token too, or the forgotten credential stays usable.
   for (const credential of listAccounts().items) {
     if (credential.id === key || credential.token === key) {
       removeCredential(credential.id);

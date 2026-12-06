@@ -10,6 +10,7 @@ import {
   storedAccounts,
   upsertAccount,
 } from "../src/accounts";
+import { decodeJwtClaims, extractCredentialFromInput } from "../src/auth";
 
 function installMockLocalStorage() {
   const map = new Map<string, string>();
@@ -172,5 +173,62 @@ describe("saved accounts store", () => {
     expect(afterRelogin[0].token).toBe("kp_sess_new");
     expect(afterRelogin[0].invalid).toBeUndefined();
     expect(afterRelogin[0].role).toBe("platform_admin");
+  });
+
+  it("extracts Workspace ServiceAccount JWTs and context metadata from kubeconfig YAML/JSON", () => {
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+    const payload = Buffer.from(
+      JSON.stringify({
+        sub: "system:serviceaccount:workspace-accounts:wsn-team-a-alice",
+        exp: 1800000000,
+        "kubernetes.io": {
+          serviceaccount: { name: "wsn-team-a-alice", uid: "uid-1" },
+          namespace: "workspace-accounts",
+        },
+      }),
+    ).toString("base64url");
+    const fakeJwt = `${header}.${payload}.sig`;
+
+    const claims = decodeJwtClaims(fakeJwt);
+    expect(claims?.saNamespace).toBe("workspace-accounts");
+    expect(claims?.saName).toBe("wsn-team-a-alice");
+    expect(claims?.exp).toBe(1800000000);
+
+    const kubeconfigYaml = [
+      "apiVersion: v1",
+      "kind: Config",
+      "current-context: ws-alice@team-a",
+      "clusters:",
+      "- name: prod",
+      "  cluster:",
+      "    server: https://k8s.example.com:6443",
+      "contexts:",
+      "- name: ws-alice@team-a",
+      "  context:",
+      "    cluster: prod",
+      "    namespace: team-a",
+      "    user: wsn-team-a-alice",
+      "users:",
+      "- name: wsn-team-a-alice",
+      "  user:",
+      `    token: ${fakeJwt}`,
+    ].join("\n");
+
+    const parsed = extractCredentialFromInput(kubeconfigYaml);
+    expect(parsed.source).toBe("kubeconfig");
+    expect(parsed.kind).toBe("workspace");
+    expect(parsed.token).toBe(fakeJwt);
+    expect(parsed.contextName).toBe("ws-alice@team-a");
+    expect(parsed.namespace).toBe("team-a");
+
+    upsertAccount({
+      principal: "alice",
+      token: parsed.token,
+      kind: "workspace",
+      role: "viewer",
+      workspaces: ["team-a"],
+    });
+    expect(storedAccounts()[0]?.kind).toBe("workspace");
+    expect(storedAccounts()[0]?.role).toBe("viewer");
   });
 });

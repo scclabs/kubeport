@@ -3,11 +3,15 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   createKind,
+  diagnoseKind,
+  execWorkload,
   fetchLogs,
   getInventory,
   getWorkspaceCapacity,
   listFull,
   listFleetKind,
+  openVolumeFileSession,
+  patchKindMerge,
   sandboxExecURL,
   workspaceOverview,
 } from "../src/api";
@@ -123,9 +127,41 @@ describe("single-cluster /v1 API routing", () => {
     expect(calls[1].url).toBe("/v1/namespaces/team-a/devboxes");
   });
 
-  it("contains zero legacy sidebar cluster switcher references in web/src", () => {
+  it("routes merge-patch, :diagnose, :exec, and volumes:file-session to real gateway endpoints", async () => {
+    await patchKindMerge("trashedvolumes", "tv-1", { spec: { restore: true } }, "team-a");
+    await diagnoseKind("traintasks", "job-1", "team-a");
+    await diagnoseKind("persistentvolumeclaims", "data-pvc", "team-a");
+    await execWorkload("devboxes", "dev-1", ["uname", "-a"], "team-a");
+    await openVolumeFileSession("team-a", "files:ro");
+
+    expect(calls[0].method).toBe("PATCH");
+    expect(calls[0].url).toBe("/v1/namespaces/team-a/trashedvolumes/tv-1");
+    expect(calls[0].headers["content-type"]).toBe("application/merge-patch+json");
+    expect(calls[1].url).toBe("/v1/namespaces/team-a/traintasks/job-1:diagnose");
+    expect(calls[2].url).toBe("/v1/namespaces/team-a/volumes/data-pvc:diagnose");
+    expect(calls[3].method).toBe("POST");
+    expect(calls[3].url).toBe("/v1/namespaces/team-a/devboxes/dev-1:exec");
+    expect(calls[4].method).toBe("POST");
+    expect(calls[4].url).toBe("/v1/namespaces/team-a/volumes:file-session");
+  });
+
+  it("contains zero legacy sidebar cluster switcher or retired user/login/cloud endpoints in web/src", () => {
     const srcDir = join(import.meta.dir, "..", "src");
-    const forbidden = ["storedCluster", "storeCluster", "subscribeCluster", "fleet.activeCluster", "fleet.setActiveCluster"];
+    const forbidden = [
+      "storedCluster",
+      "storeCluster",
+      "subscribeCluster",
+      "fleet.activeCluster",
+      "fleet.setActiveCluster",
+      "/v1/admin/users",
+      "/v1/auth/login",
+      '"clusterimages"',
+      '"imageregistries"',
+      '"imagerepositories"',
+      '"sharedvolumes"',
+      '"clouddisks"',
+      '"objectmounts"',
+    ];
     for (const file of collectSourceFiles(srcDir)) {
       const text = readFileSync(file, "utf8");
       for (const token of forbidden) {

@@ -153,7 +153,10 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
         createdAt: m.creationTimestamp,
-        detail: [getPath(o, "spec.resourcePool"), getPath(o, "spec.instanceType")]
+        detail: [
+          m.labels?.["workspace.scclabs.dev/instance-type"],
+          getPath(o, "status.activeImage") ?? getPath(o, "spec.image"),
+        ]
           .filter(Boolean)
           .join(" · "),
       });
@@ -161,6 +164,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     for (const entry of data.traintasks) {
       const o = entry.object;
       const m = metaOf(o);
+      const workersCount = getPath(o, "spec.workers");
       rows.push({
         tab: "traintasks",
         kindLabel: tRes("traintasks", "TrainTask"),
@@ -169,7 +173,10 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
         createdAt: m.creationTimestamp,
-        detail: [getPath(o, "spec.framework"), getPath(o, "spec.resourcePool")]
+        detail: [
+          getPath(o, "spec.instanceTypeRef"),
+          workersCount ? `${String(workersCount)}× worker` : undefined,
+        ]
           .filter(Boolean)
           .join(" · "),
       });
@@ -178,7 +185,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       const o = entry.object;
       const m = metaOf(o);
       const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
-      const desired = Number(getPath(o, "spec.replicas") ?? 0);
+      const desired = Number(getPath(o, "spec.topology.replicas") ?? getPath(o, "spec.replicas") ?? 1);
       rows.push({
         tab: "inferenceservices",
         kindLabel: tRes("inferenceservices", "InferenceService"),
@@ -388,7 +395,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                       ) : null}
                     </div>
                   </div>
-                  {workspace ? (
+                  {workspace && !fleet.capabilities.isWorkspaceViewer ? (
                     <Button
                       variant="outline"
                       size="sm"
@@ -437,7 +444,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                   const m = metaOf(p);
                   const pm = poolMetrics(p);
                   const disp = String(getPath(p, "spec.displayName") ?? m.name);
-                  const mode = String(getPath(p, "spec.mode") ?? "");
+                  const mode = String(getPath(p, "spec.provisioning") ?? getPath(p, "spec.mode") ?? "");
                   const rdma = Boolean(
                     getPath(p, "spec.rdmaEnabled") ??
                       getPath(p, "spec.rdma.enabled") ??

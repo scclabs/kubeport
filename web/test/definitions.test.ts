@@ -7,6 +7,8 @@
  * runs this from `make test-web`.
  */
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CATEGORIES,
   RESOURCES,
@@ -347,42 +349,80 @@ describe("categories, tab groups and RBAC", () => {
       "tokenratelimitpolicies",
     ]);
 
-    for (const id of ["sshgateways", "sshgatewayclasses", "sshroutes", "modelroutes", "lorabindings", "rolloutchannels"]) {
+    for (const id of [
+      "sshgateways",
+      "sshgatewayclasses",
+      "sshroutes",
+      "modelroutes",
+      "lorabindings",
+      "rolloutchannels",
+      "tokenratelimitpolicies",
+    ]) {
       expect(def(id).category).toBe("network");
     }
-    // Gateway enforcement policy is managed alongside metering.
-    expect(def("tokenratelimitpolicies").category).toBe("management");
   });
 
-  it("ships exactly the 25 whitelisted kubeport kinds", () => {
-    expect(RESOURCES.length).toBe(25);
+  it("ships all 33 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(33);
+    const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
+    const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
+    const consoleResources = RESOURCES.map((r) => r.id).sort();
+    expect(consoleResources).toEqual(policyResources);
+
     for (const id of ["resourceusages", "resourcemeters"]) {
       expect(def(id).readOnly).toBe(true);
     }
   });
 
-  it("enforces two-tier RBAC across workspace user and platform admin", () => {
-    const adminCaps = getRoleCapabilities({ platformAdmin: true });
-    const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a", "team-b"] });
+  it("enforces four-tier workspace RBAC across viewer, runner, workspace-admin, and cluster-admin", () => {
+    const adminCaps = getRoleCapabilities({ platformAdmin: true, role: "cluster-admin" });
+    const wsAdminCaps = getRoleCapabilities({
+      platformAdmin: false,
+      role: "workspace-admin",
+      workspaces: ["team-a"],
+    });
+    const userCaps = getRoleCapabilities({
+      platformAdmin: false,
+      role: "workspace-member",
+      workspaces: ["team-a", "team-b"],
+    });
+    const viewerCaps = getRoleCapabilities({
+      platformAdmin: false,
+      role: "workspace-viewer",
+      workspaces: ["team-a"],
+    });
 
-    // Namespaced workloads follow the selected workspace.
+    // Namespaced workloads follow the selected workspace; viewers are strictly read-only.
     expect(canMutateResource(def("devboxes"), userCaps, "team-b")).toBe(true);
     expect(canMutateResource(def("devboxes"), userCaps, "")).toBe(false);
+    expect(canMutateResource(def("devboxes"), viewerCaps, "team-a")).toBe(false);
+    expect(canMutateResource(def("trashedvolumes"), viewerCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("devboxes"), adminCaps)).toBe(true);
 
-    // Cluster-scoped and admin-only kinds are platform-admin only.
+    // Admin-writable namespaced kinds allow workspace-admin, block runner/viewer.
+    expect(canMutateResource(def("fileservers"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("namespaceregistries"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("fileservers"), userCaps, "team-a")).toBe(false);
+    expect(canMutateResource(def("sshgateways"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("sshgateways"), userCaps, "team-a")).toBe(false);
+
+    // Cluster-scoped kinds are cluster-admin only (even for workspace-admin).
     expect(canMutateResource(def("resourcepools"), adminCaps)).toBe(true);
+    expect(canMutateResource(def("namespaceaccesses"), adminCaps)).toBe(true);
+    expect(canMutateResource(def("namespaceaccesses"), wsAdminCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("resourcepools"), userCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("instancetypes"), userCaps, "team-a")).toBe(false);
 
-    // Read-only metering stays read-only even for a platform admin.
+    // Read-only metering stays read-only even for a cluster admin.
     expect(canMutateResource(def("resourceusages"), adminCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("resourcemeters"), adminCaps, "team-a")).toBe(false);
 
-    // Sidebar visibility: admin-only kinds are hidden from a regular user.
+    // Sidebar visibility.
     expect(isResourceTabVisible("devboxes", userCaps)).toBe(true);
+    expect(isResourceTabVisible("devboxes", viewerCaps)).toBe(true);
     expect(isResourceTabVisible("resourcepools", userCaps)).toBe(false);
     expect(isResourceTabVisible("sshgateways", userCaps)).toBe(false);
+    expect(isResourceTabVisible("sshgateways", wsAdminCaps)).toBe(true);
     expect(isResourceTabVisible("resourcepools", adminCaps)).toBe(true);
   });
 

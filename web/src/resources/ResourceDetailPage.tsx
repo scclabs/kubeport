@@ -1,11 +1,30 @@
 import { useEffect, useState } from "react";
-import { ChevronLeftIcon, CopyIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
-import { actKind, applyManifest, deleteKind, getKind } from "../api";
+import {
+  ChevronLeftIcon,
+  CopyIcon,
+  FolderOpenIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SquareIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
+  applyManifest,
+  createKind,
+  deleteKind,
+  getKind,
+  openVolumeFileSession,
+  patchKindMerge,
+  type FileSessionResult,
+} from "../api";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import { CardSubTabs, Meter, Notice, Pill, StatusBadge, timeAgo } from "../ui";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DetailBlock,
@@ -30,19 +49,18 @@ import {
 } from "@/components/console/table";
 import { copyText, notify } from "../toast";
 import { useI18n } from "../i18n";
-import { translateActionLabel, translateColumnLabel } from "../fieldLabels";
+import { translateColumnLabel } from "../fieldLabels";
 import {
   getPath,
   metaOf,
   phaseOf,
   poolMetrics,
   stripServerFields,
-  type ActionModalKind,
   type ResourceDef,
 } from "./definitions";
-import { ActionForm, LogsPanel } from "./InspectDrawer";
+import { DiagnosePanel, ExecPanel, LogsPanel } from "./InspectDrawer";
 
-type DetailTab = "overview" | "edit" | "logs";
+export type DetailTab = "overview" | "diagnose" | "logs" | "exec" | "edit";
 
 export { stripServerFields };
 
@@ -55,7 +73,6 @@ export function ResourceDetailPage({
   readOnly = false,
   onBack,
   onChanged,
-  onOpenSandboxDebug,
 }: {
   def: ResourceDef;
   object: Record<string, unknown>;
@@ -65,7 +82,6 @@ export function ResourceDetailPage({
   readOnly?: boolean;
   onBack: () => void;
   onChanged: () => void;
-  onOpenSandboxDebug?: (name: string, ns: string, cluster?: string) => void;
 }) {
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
@@ -74,9 +90,16 @@ export function ResourceDetailPage({
   const name = initMeta.name;
   const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
 
-  const [tab, setTab] = useState<DetailTab>(readOnly && initialTab === "edit" ? "overview" : initialTab);
+  const [tab, setTab] = useState<DetailTab>(
+    readOnly && (initialTab === "edit" || initialTab === "exec") ? "overview" : initialTab,
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [activeModal, setActiveModal] = useState<ActionModalKind | null>(null);
+  const [showCommitForm, setShowCommitForm] = useState(false);
+  const [commitRepo, setCommitRepo] = useState("");
+  const [commitTags, setCommitTags] = useState("latest");
+  const [showScaleForm, setShowScaleForm] = useState(false);
+  const [scaleReplicas, setScaleReplicas] = useState("1");
+  const [fileSession, setFileSession] = useState<FileSessionResult | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [jsonDirty, setJsonDirty] = useState(false);
@@ -99,14 +122,85 @@ export function ResourceDetailPage({
     }
   }, [obj, jsonDirty]);
 
-  const runAction = useMutation(
-    async (req: { verb: string; body?: Record<string, unknown> }) =>
-      actKind(def.id, name, req.verb, req.body ?? {}, ns || undefined, cluster),
-    () => {
-      notify(zh ? `已执行操作 (${name})` : `Action applied to ${def.kind} ${name}`, "success");
-      setActiveModal(null);
+  useEffect(() => {
+    if (def.id === "inferenceservices") {
+      const curRep = getPath(obj, "spec.topology.replicas") ?? getPath(obj, "spec.replicas") ?? 1;
+      setScaleReplicas(String(curRep));
+    }
+  }, [def.id, obj]);
+
+  const mergePatch = useMutation(
+    async (req: { patch: Record<string, unknown>; toastMsg: string }) =>
+      patchKindMerge(def.id, name, req.patch, ns || undefined),
+    (_res, req) => {
+      notify(req.toastMsg, "success");
+      setShowScaleForm(false);
       live.reload();
       onChanged();
+    },
+  );
+
+  const devboxOp = useMutation(
+    async (opType: "Restart" | "ResetRootDisk") =>
+      createKind(
+        "devboxoperations",
+        {
+          name: `${name.slice(0, 42)}-${opType.toLowerCase()}-${Date.now().toString(36)}`,
+          devBoxName: name,
+          type: opType,
+        },
+        ns,
+        cluster,
+      ),
+    (_res, opType) => {
+      notify(
+        zh ? `已下发开发机操作：${opType}` : `Submitted DevBoxOperation (${opType})`,
+        "success",
+      );
+      live.reload();
+      onChanged();
+    },
+  );
+
+  const devboxCommit = useMutation(
+    async () => {
+      const tags = commitTags
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return createKind(
+        "devboxcommits",
+        {
+          name: `${name.slice(0, 44)}-commit-${Date.now().toString(36)}`,
+          devBoxName: name,
+          destination: {
+            repository: commitRepo.trim(),
+            tags: tags.length > 0 ? tags : ["latest"],
+          },
+        },
+        ns,
+        cluster,
+      );
+    },
+    () => {
+      notify(
+        zh ? `已创建镜像提交任务 (${commitRepo.trim()})` : `Created DevBoxCommit (${commitRepo.trim()})`,
+        "success",
+      );
+      setShowCommitForm(false);
+      setCommitRepo("");
+      onChanged();
+    },
+  );
+
+  const openFiles = useMutation(
+    async () => openVolumeFileSession(ns, readOnly ? "files:ro" : undefined),
+    (res) => {
+      setFileSession(res);
+      notify(
+        zh ? "已唤醒空间文件服务并签发短期令牌" : "Woke namespace FileServer and minted short-lived token",
+        "success",
+      );
     },
   );
 
@@ -153,7 +247,6 @@ export function ResourceDetailPage({
     saveEdit.run(`updated ${name}`, doc);
   };
 
-  const visibleActions = (def.actions ?? []).filter((a) => !a.show || a.show(obj));
   const conditions = Array.isArray(getPath(obj, "status.conditions"))
     ? (getPath(obj, "status.conditions") as Array<{
         type?: string;
@@ -163,22 +256,42 @@ export function ResourceDetailPage({
         lastTransitionTime?: string;
       }>)
     : [];
-  const cliCommand = `kpctl get ${def.singular} ${name}${ns ? ` -w ${ns}` : ""}`;
+  const cliCommand = `kpctl get ${def.id} ${name}${ns ? ` -w ${ns}` : ""}`;
 
   const tabItems = [
     {
       id: "overview",
-      label: zh ? "基本信息" : "Basic Info",
+      label: zh ? "基本信息" : "Overview",
       active: tab === "overview",
       onClick: () => setTab("overview"),
     },
-    ...(def.hasLogs
+    ...(def.hasDiagnose && ns
+      ? [
+          {
+            id: "diagnose",
+            label: zh ? "智能诊断 (:diagnose)" : "Diagnose",
+            active: tab === "diagnose",
+            onClick: () => setTab("diagnose"),
+          },
+        ]
+      : []),
+    ...(def.hasLogs && ns
       ? [
           {
             id: "logs",
             label: t("drawer.tabLogs"),
             active: tab === "logs",
             onClick: () => setTab("logs"),
+          },
+        ]
+      : []),
+    ...(def.hasExec && !readOnly && ns
+      ? [
+          {
+            id: "exec",
+            label: zh ? "命令执行 (:exec)" : "Exec",
+            active: tab === "exec",
+            onClick: () => setTab("exec"),
           },
         ]
       : []),
@@ -194,9 +307,10 @@ export function ResourceDetailPage({
       : []),
   ];
 
-  const poolBoundSpecs = Array.isArray(getPath(obj, "spec.instanceTypes"))
-    ? (getPath(obj, "spec.instanceTypes") as unknown[]).map(String).filter(Boolean)
-    : [];
+  const isStoppedDesired = String(getPath(obj, "spec.desiredState") ?? "Running") === "Stopped";
+  const isSuspended = getPath(obj, "spec.suspend") === true;
+  const isRestoreRequested = getPath(obj, "spec.restore") === true;
+
   const poolNodeSelector =
     getPath(obj, "spec.nodeSelector") && typeof getPath(obj, "spec.nodeSelector") === "object"
       ? (getPath(obj, "spec.nodeSelector") as Record<string, string>)
@@ -240,41 +354,133 @@ export function ResourceDetailPage({
         }
         actions={
           <>
-            {!readOnly
-              ? visibleActions.map((a) => (
-                  <Button
-                    key={a.id}
-                    size="sm"
-                    variant={
-                      a.tone === "danger"
-                        ? "destructive"
-                        : a.tone === "primary"
-                          ? "default"
-                          : "outline"
-                    }
-                    disabled={runAction.pending}
-                    onClick={() => {
-                      if (a.modal) {
-                        setTab("overview");
-                        setActiveModal(activeModal === a.modal ? null : a.modal);
-                      } else {
-                        runAction.run(`${a.label.toLowerCase()} ${name}`, { verb: a.verb });
-                      }
-                    }}
-                  >
-                    {translateActionLabel(locale, a.label)}
-                  </Button>
-                ))
-              : null}
-            {!readOnly && def.hasSandboxDebug && onOpenSandboxDebug ? (
+            {!readOnly && (def.id === "devboxes" || def.id === "inferenceservices") ? (
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => onOpenSandboxDebug(name, ns, cluster)}
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} desiredState`, {
+                    patch: { spec: { desiredState: isStoppedDesired ? "Running" : "Stopped" } },
+                    toastMsg: isStoppedDesired
+                      ? zh
+                        ? `已开机 ${name}`
+                        : `Started ${name}`
+                      : zh
+                        ? `已关机 ${name}`
+                        : `Stopped ${name}`,
+                  })
+                }
               >
-                {t("common.debug")}
+                {isStoppedDesired ? (
+                  <>
+                    <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "启动" : "Start"}</span>
+                  </>
+                ) : (
+                  <>
+                    <SquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "关机" : "Stop"}</span>
+                  </>
+                )}
               </Button>
             ) : null}
+
+            {!readOnly && def.id === "devboxes" ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={devboxOp.pending}
+                  onClick={() => devboxOp.run(`restart ${name}`, "Restart")}
+                >
+                  <RotateCcwIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{zh ? "重启" : "Restart"}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setTab("overview");
+                    setShowCommitForm((v) => !v);
+                  }}
+                >
+                  <span>{zh ? "导出镜像" : "Commit Image"}</span>
+                </Button>
+              </>
+            ) : null}
+
+            {!readOnly && def.id === "inferenceservices" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setTab("overview");
+                  setShowScaleForm((v) => !v);
+                }}
+              >
+                <span>{zh ? "调整副本" : "Scale"}</span>
+              </Button>
+            ) : null}
+
+            {!readOnly &&
+            (def.id === "traintasks" ||
+              def.id === "traintaskgroups" ||
+              def.id === "benchmarksuites" ||
+              def.id === "workspaces" ||
+              def.id === "namespacequotas") ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} suspend`, {
+                    patch: { spec: { suspend: !isSuspended } },
+                    toastMsg: isSuspended
+                      ? zh
+                        ? `已恢复 ${name}`
+                        : `Resumed ${name}`
+                      : zh
+                        ? `已挂起 ${name}`
+                        : `Suspended ${name}`,
+                  })
+                }
+              >
+                <span>{isSuspended ? t("common.resume") : t("common.suspend")}</span>
+              </Button>
+            ) : null}
+
+            {!readOnly && def.id === "trashedvolumes" && !isRestoreRequested ? (
+              <Button
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`restore ${name}`, {
+                    patch: { spec: { restore: true } },
+                    toastMsg: zh ? `已触发持久卷恢复：${name}` : `Triggered volume restore for ${name}`,
+                  })
+                }
+              >
+                <RotateCcwIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "恢复持久卷" : "Restore PVC"}</span>
+              </Button>
+            ) : null}
+
+            {def.id === "persistentvolumeclaims" && ns ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={openFiles.pending}
+                onClick={() => {
+                  setTab("overview");
+                  openFiles.run(`file-session ${ns}`, undefined);
+                }}
+              >
+                <FolderOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "文件浏览 (:file-session)" : "File Session"}</span>
+              </Button>
+            ) : null}
+
             <Button
               variant="outline"
               size="sm"
@@ -315,11 +521,32 @@ export function ResourceDetailPage({
       <CardSubTabs ariaLabel={`${def.kind} ${name}`} items={tabItems} />
 
       <PageBody className="mx-auto w-full max-w-6xl">
-        {runAction.error ? (
+        {mergePatch.error ? (
           <Notice
             kind="error"
-            message={zh ? "操作执行失败" : "Action failed."}
-            hint={errorLine(runAction.error)}
+            message={zh ? "更新状态失败" : "Patch failed."}
+            hint={errorLine(mergePatch.error)}
+          />
+        ) : null}
+        {devboxOp.error ? (
+          <Notice
+            kind="error"
+            message={zh ? "开发机操作下发失败" : "DevBoxOperation failed."}
+            hint={errorLine(devboxOp.error)}
+          />
+        ) : null}
+        {devboxCommit.error ? (
+          <Notice
+            kind="error"
+            message={zh ? "镜像导出任务创建失败" : "DevBoxCommit failed."}
+            hint={errorLine(devboxCommit.error)}
+          />
+        ) : null}
+        {openFiles.error ? (
+          <Notice
+            kind="error"
+            message={zh ? "打开文件会话失败" : "File session failed."}
+            hint={errorLine(openFiles.error)}
           />
         ) : null}
         {remove.error ? (
@@ -332,16 +559,104 @@ export function ResourceDetailPage({
 
         {tab === "overview" ? (
           <>
-            {activeModal && !readOnly ? (
-              <PageSection title={t("drawer.actionsTitle")}>
-                <ActionForm
-                  modal={activeModal}
-                  obj={obj}
-                  cluster={cluster}
-                  busy={runAction.pending}
-                  onCancel={() => setActiveModal(null)}
-                  onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
-                />
+            {showCommitForm && !readOnly && def.id === "devboxes" ? (
+              <PageSection title={zh ? "导出开发机快照为镜像 (DevBoxCommit)" : "Snapshot DevBox to OCI Image (DevBoxCommit)"}>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_200px_auto_auto] sm:items-end">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="dbc-repo">{zh ? "目标仓库地址 (repository)" : "Destination repository"}</Label>
+                    <Input
+                      id="dbc-repo"
+                      className="font-mono"
+                      placeholder="registry.example.com/team-a/my-devbox"
+                      value={commitRepo}
+                      onChange={(ev) => setCommitRepo(ev.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="dbc-tags">{zh ? "标签 (Tags)" : "Tags"}</Label>
+                    <Input
+                      id="dbc-tags"
+                      className="font-mono"
+                      value={commitTags}
+                      onChange={(ev) => setCommitTags(ev.target.value)}
+                    />
+                  </div>
+                  <Button
+                    disabled={!commitRepo.trim() || devboxCommit.pending}
+                    onClick={() => devboxCommit.run(`commit ${name}`, undefined)}
+                  >
+                    {devboxCommit.pending ? t("drawer.submitting") : t("common.confirm")}
+                  </Button>
+                  <Button variant="outline" onClick={() => setShowCommitForm(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                </div>
+              </PageSection>
+            ) : null}
+
+            {showScaleForm && !readOnly && def.id === "inferenceservices" ? (
+              <PageSection title={zh ? "调整推理服务副本数 (spec.topology.replicas)" : "Scale Replicas (spec.topology.replicas)"}>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="infer-scale-rep">{zh ? "目标副本数 (>= 1)" : "Replicas (>= 1)"}</Label>
+                    <Input
+                      id="infer-scale-rep"
+                      type="number"
+                      min={1}
+                      max={64}
+                      className="w-[140px]"
+                      value={scaleReplicas}
+                      onChange={(ev) => setScaleReplicas(ev.target.value)}
+                    />
+                  </div>
+                  <Button
+                    disabled={mergePatch.pending || Number(scaleReplicas) < 1}
+                    onClick={() => {
+                      const n = Math.max(1, Math.floor(Number(scaleReplicas) || 1));
+                      mergePatch.run(`scale ${name}`, {
+                        patch: { spec: { topology: { replicas: n } } },
+                        toastMsg: zh ? `已将副本数调整为 ${n}` : `Scaled replicas to ${n}`,
+                      });
+                    }}
+                  >
+                    {t("common.confirm")}
+                  </Button>
+                  <Button variant="outline" onClick={() => setShowScaleForm(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                </div>
+              </PageSection>
+            ) : null}
+
+            {fileSession ? (
+              <PageSection title={zh ? "WebDAV / HTTP 文件浏览会话 (:file-session)" : "WebDAV / HTTP File Session"}>
+                <DetailGrid columns={2}>
+                  <DetailItem label="Endpoint URL" value={fileSession.url} mono />
+                  <DetailItem label={zh ? "有效期至" : "Expires At"} value={fileSession.expiresAt} mono />
+                </DetailGrid>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void copyText(fileSession.url, zh ? "已复制文件服务 URL" : "Copied URL")}
+                  >
+                    <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "复制 URL" : "Copy URL"}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      void copyText(
+                        fileSession.accessToken,
+                        zh ? "已复制短期访问 Token" : "Copied access token",
+                      )
+                    }
+                  >
+                    <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "复制 STS Token" : "Copy STS Token"}</span>
+                  </Button>
+                </div>
               </PageSection>
             ) : null}
 
@@ -393,11 +708,11 @@ export function ResourceDetailPage({
 
             {def.id === "resourcepools" ? (() => {
               const pm = poolMetrics(obj);
-              const healthyNodes = Number(getPath(obj, "status.healthyNodes") ?? pm.totalNodes) || 0;
-              const billing = String(getPath(obj, "spec.billingMode") ?? "subscription");
+              const provisioning = String(getPath(obj, "spec.provisioning") ?? "ondemand");
+              const hotSpare = String(getPath(obj, "status.hotSpareGPU") ?? getPath(obj, "spec.hotSpareNodes") ?? "0");
               const selectorEntries = Object.entries(poolNodeSelector);
               return (
-                <PageSection title={zh ? "容量与规格治理" : "Capacity & Resource Spec Governance"}>
+                <PageSection title={zh ? "容量与节点筛选" : "Capacity & Node Selector"}>
                   <DetailGrid columns={3} className="mb-4">
                     <DetailItem
                       label={zh ? "GPU 分配 / 总量" : "Allocated / Total GPU"}
@@ -405,11 +720,15 @@ export function ResourceDetailPage({
                       mono
                     />
                     <DetailItem
-                      label={zh ? "健康节点 / 总节点" : "Healthy / Total Nodes"}
-                      value={`${healthyNodes} / ${pm.totalNodes}`}
+                      label={zh ? "可调度节点数" : "Schedulable Nodes"}
+                      value={String(pm.totalNodes)}
                       mono
                     />
-                    <DetailItem label={zh ? "计费模式" : "Billing Mode"} value={billing} mono />
+                    <DetailItem
+                      label={zh ? "供给层级 / 热备" : "Provisioning / HotSpare"}
+                      value={`${provisioning} · hotSpare=${hotSpare}`}
+                      mono
+                    />
                   </DetailGrid>
                   {pm.totalGPU > 0 ? (
                     <div className="mb-4">
@@ -420,351 +739,12 @@ export function ResourceDetailPage({
                       />
                     </div>
                   ) : null}
-                  <DetailGrid columns={2}>
-                    <DetailBlock label={zh ? "绑定资源规格" : "Bound ResourceSpecs"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {poolBoundSpecs.length > 0 ? (
-                          poolBoundSpecs.map((s) => <Pill key={s} label={s} tone="live" />)
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "节点标签筛选" : "Node Selectors"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {selectorEntries.length > 0 ? (
-                          selectorEntries.map(([k, v]) => (
-                            <Pill key={k} label={`${k}=${v}`} />
-                          ))
-                        ) : (
-                          <span className="text-muted-foreground">{zh ? "全部节点" : "All nodes"}</span>
-                        )}
-                      </div>
-                    </DetailBlock>
-                  </DetailGrid>
-                </PageSection>
-              );
-            })() : null}
-
-            {def.id === "networkaccesspolicies" ? (() => {
-              const mode = String(getPath(obj, "spec.mode") ?? "Allowlist");
-              const direction = String(getPath(obj, "spec.direction") ?? "Egress") || "Egress";
-              const scope = String(getPath(obj, "spec.scope") ?? "All") || "All";
-              const engine = String(getPath(obj, "status.engine") ?? "NetworkPolicy") || "NetworkPolicy";
-              const protocol = String(getPath(obj, "spec.protocol") ?? "TCP") || "TCP";
-              const disabled = getPath(obj, "spec.disabled") === true;
-              const description = String(getPath(obj, "spec.description") ?? "").trim();
-              const cidrs = Array.isArray(getPath(obj, "spec.cidrs"))
-                ? (getPath(obj, "spec.cidrs") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const domains = Array.isArray(getPath(obj, "spec.domains"))
-                ? (getPath(obj, "spec.domains") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const ports = Array.isArray(getPath(obj, "spec.ports"))
-                ? (getPath(obj, "spec.ports") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const netpols = Array.isArray(getPath(obj, "status.networkPolicies"))
-                ? (getPath(obj, "status.networkPolicies") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const ciliumPols = Array.isArray(getPath(obj, "status.ciliumPolicies"))
-                ? (getPath(obj, "status.ciliumPolicies") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const targets = Array.isArray(getPath(obj, "status.enforcedTargets"))
-                ? (getPath(obj, "status.enforcedTargets") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const effDomains = Number(getPath(obj, "status.effectiveDomainCount") ?? 0) || 0;
-              const compiled = ciliumPols.length > 0 ? ciliumPols : netpols;
-              return (
-                <PageSection title={zh ? "访问控制规则与分层执行结果" : "Access Control Rules & Multi-Target Enforcement"}>
-                  <DetailGrid columns={3} className="mb-4">
-                    <DetailBlock label={zh ? "策略模式 / 引擎" : "Mode & Engine"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={mode} tone={mode === "Blocklist" ? "degraded" : "ready"} />
-                        <Pill label={engine} tone={engine === "Cilium" ? "live" : ""} />
-                        {disabled ? <Pill label={zh ? "已停用" : "Disabled"} tone="degraded" /> : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "方向与生效范围" : "Direction & Scope"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={direction} />
-                        <Pill label={scope} />
-                      </div>
-                    </DetailBlock>
-                    <DetailItem
-                      label={zh ? "端口与协议" : "Ports & Protocol"}
-                      value={
-                        ports.length > 0
-                          ? `${protocol}: ${ports.join(", ")}`
-                          : zh ? "全部端口" : "All ports"
-                      }
-                      mono
-                    />
-                    <DetailBlock label={zh ? "执行平面与编译策略" : "Enforced Targets & Policies"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {targets.map((tg) => (
-                          <Pill key={tg} label={tg} tone="ready" />
-                        ))}
-                        {compiled.map((np) => (
-                          <Pill key={np} label={np} tone="live" />
-                        ))}
-                        {targets.length === 0 && compiled.length === 0 ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : null}
-                      </div>
-                    </DetailBlock>
-                  </DetailGrid>
-                  <DetailGrid columns={2}>
-                    <DetailBlock label={zh ? "IP / CIDR 规则" : "IP / CIDR Entries"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {cidrs.length > 0 ? (
-                          cidrs.map((c) => <Pill key={c} label={c} />)
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "域名列表 (FQDN)" : "Domains (FQDN)"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {domains.length > 0 ? (
-                          domains.map((d) => <Pill key={d} label={d} tone={effDomains > 0 ? "ready" : "degraded"} />)
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </div>
-                      {domains.length > 0 && effDomains === 0 ? (
-                        <div className="mt-1.5 text-[11px] text-muted-foreground">
-                          {zh
-                            ? "当前集群未检测到 Cilium CRD，域名规则未在 Pod 层生效；安装 Cilium 后自动编译为 CiliumNetworkPolicy toFQDNs。"
-                            : "Cilium CRD not detected; domain rules will enforce automatically via CiliumNetworkPolicy toFQDNs once Cilium is installed."}
-                        </div>
-                      ) : null}
-                    </DetailBlock>
-                  </DetailGrid>
-                  {description ? (
-                    <div className="mt-3">
-                      <DetailItem label={zh ? "备注说明" : "Description"} value={description} />
-                    </div>
-                  ) : null}
-                </PageSection>
-              );
-            })() : null}
-
-            {def.id === "sshgateways" ? (() => {
-              const tenancyMode = String(getPath(obj, "spec.tenancyMode") ?? "Shared") || "Shared";
-              const dedicatedWs = String(getPath(obj, "spec.workspace") ?? "");
-              const tier = String(getPath(obj, "spec.tier") ?? "");
-              const billingMode = String(getPath(obj, "spec.billingMode") ?? "");
-              const host = String(getPath(obj, "spec.host") ?? "");
-              const listenPort = Number(getPath(obj, "spec.listenPort") ?? 22) || 22;
-              const portRange = String(getPath(obj, "spec.portRange") ?? "30000-40000");
-              const svcType = String(getPath(obj, "spec.serviceType") ?? "LoadBalancer");
-              const trafficPolicy = String(getPath(obj, "spec.externalTrafficPolicy") ?? "Local");
-              const proxyProto = getPath(obj, "spec.proxyProtocol") === true;
-              const svcName = String(getPath(obj, "status.serviceName") ?? "");
-              const aclCm = String(getPath(obj, "status.aclConfigMap") ?? "");
-              const activeConns = Number(getPath(obj, "status.activeConnections") ?? 0) || 0;
-              const allocatedPorts = Number(getPath(obj, "status.allocatedPorts") ?? 0) || 0;
-              const effSrc = Array.isArray(getPath(obj, "status.effectiveSourceRanges"))
-                ? (getPath(obj, "status.effectiveSourceRanges") as unknown[]).map(String).filter(Boolean)
-                : [];
-              return (
-                <PageSection title={zh ? "SSH 网关配置与数据面状态" : "SSH Gateway Configuration & Data-Plane Status"}>
-                  <DetailGrid columns={3} className="mb-3">
-                    <DetailBlock label={zh ? "部署模式与计费" : "Tenancy & Billing"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill
-                          label={tenancyMode === "Dedicated" ? (zh ? `独占 · ${dedicatedWs}` : `Dedicated · ${dedicatedWs}`) : (zh ? "共享网关" : "Shared")}
-                          tone={tenancyMode === "Dedicated" ? "degraded" : "live"}
-                        />
-                        {tenancyMode === "Dedicated" ? (
-                          <Pill label={`${tier || "dedicated-ssh"} · ${billingMode || "subscription"} (gateway-hour)`} />
-                        ) : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailItem
-                      label={zh ? "对外接入端点" : "Endpoint & Port Range"}
-                      value={`${host ? `${host}:${listenPort}` : "—"} · ${portRange}`}
-                      mono
-                    />
-                    <DetailBlock label={zh ? "Service / 流量策略" : "Service & Traffic Policy"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={`${svcType} · ${trafficPolicy}`} />
-                        {proxyProto ? <Pill label="PROXY protocol v2" tone="live" /> : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailItem
-                      label={zh ? "物化 Service / ACL ConfigMap" : "Materialized Service / ACL"}
-                      value={`${svcName || "—"}${aclCm ? ` · ${aclCm}` : ""}`}
-                      mono
-                    />
-                    <DetailItem
-                      label={zh ? "已分配端口 / 活跃连接" : "Allocated Ports / Connections"}
-                      value={`${allocatedPorts} · ${activeConns}`}
-                      mono
-                    />
-                  </DetailGrid>
-                  {effSrc.length > 0 ? (
-                    <DetailBlock label={zh ? "生效入站源 IP 白名单" : "Effective Source IP Ranges"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {effSrc.map((c) => <Pill key={c} label={c} tone="live" />)}
-                      </div>
-                    </DetailBlock>
-                  ) : null}
-                </PageSection>
-              );
-            })() : null}
-
-            {def.id === "sshroutes" ? (() => {
-              const gwName = String(getPath(obj, "status.gatewayName") ?? getPath(obj, "spec.gatewayRef") ?? "") || "auto";
-              const host = String(getPath(obj, "status.host") ?? getPath(obj, "spec.hostname") ?? "");
-              const pubPort = getPath(obj, "status.port") ?? getPath(obj, "spec.publicPort");
-              const url = String(getPath(obj, "status.url") ?? "") || (host ? (pubPort ? `${host}:${String(pubPort)}` : host) : "");
-              const targetKind = String(getPath(obj, "spec.targetKind") ?? "devbox");
-              const targetName = String(getPath(obj, "spec.targetName") ?? "");
-              const targetPort = Number(getPath(obj, "spec.targetPort") ?? 22) || 22;
-              const protocol = String(getPath(obj, "spec.protocol") ?? "tcp");
-              const authMode = String(getPath(obj, "spec.authMode") ?? "public-key");
-              const effAllow = Array.isArray(getPath(obj, "status.effectiveClientAllowCIDRs"))
-                ? (getPath(obj, "status.effectiveClientAllowCIDRs") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const effDeny = Array.isArray(getPath(obj, "status.effectiveClientDenyCIDRs"))
-                ? (getPath(obj, "status.effectiveClientDenyCIDRs") as unknown[]).map(String).filter(Boolean)
-                : [];
-              return (
-                <PageSection title={zh ? "SSH 路由接入地址与来源 IP 控制" : "SSH Route Endpoint & Client-IP ACL"}>
-                  <DetailGrid columns={3} className="mb-4">
-                    <DetailBlock label={zh ? "公网接入地址" : "Public Endpoint"}>
-                      <div className="inline-flex items-center gap-1.5 font-mono text-xs">
-                        <span>{url || "—"}</span>
-                        {url ? (
-                          <button
-                            type="button"
-                            className="row-copy-btn opacity-100"
-                            title={t("common.copy")}
-                            aria-label={t("common.copy")}
-                            onClick={() => void copyText(url, `${t("common.copy")}: "${url}"`)}
-                          >
-                            <CopyIcon className="h-3 w-3" aria-hidden="true" />
-                          </button>
-                        ) : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "关联网关" : "Resolved Gateway"}>
-                      <Pill label={gwName} tone="live" />
-                    </DetailBlock>
-                    <DetailItem
-                      label={zh ? "后端目标" : "Backend Target"}
-                      value={`${targetKind}/${targetName}:${targetPort}`}
-                      mono
-                    />
-                    <DetailBlock label={zh ? "协议 / 认证" : "Protocol & Auth"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={protocol} />
-                        <Pill label={authMode} tone="ready" />
-                      </div>
-                    </DetailBlock>
-                  </DetailGrid>
-                  <DetailGrid columns={2}>
-                    <DetailBlock label={zh ? "生效允许来源 IP" : "Effective Allow CIDRs"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {effAllow.length > 0 ? (
-                          effAllow.map((c) => <Pill key={c} label={c} tone="ready" />)
-                        ) : (
-                          <span className="text-muted-foreground">{zh ? "不限（除黑名单外）" : "Any (except denied)"}</span>
-                        )}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "生效拒绝来源 IP" : "Effective Deny CIDRs"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {effDeny.length > 0 ? (
-                          effDeny.map((c) => <Pill key={c} label={c} tone="degraded" />)
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </div>
-                    </DetailBlock>
-                  </DetailGrid>
-                </PageSection>
-              );
-            })() : null}
-
-            {def.id === "httpgateways" ? (() => {
-              const tenancyMode = String(getPath(obj, "spec.tenancyMode") ?? "Shared") || "Shared";
-              const dedicatedWs = String(getPath(obj, "spec.workspace") ?? "");
-              const tier = String(getPath(obj, "spec.tier") ?? "");
-              const billingMode = String(getPath(obj, "spec.billingMode") ?? "");
-              const className = String(getPath(obj, "spec.gatewayClassName") ?? "");
-              const dialect = String(getPath(obj, "spec.policyDialect") ?? "Auto") || "Auto";
-              const baseDomain = String(getPath(obj, "spec.baseDomain") ?? "");
-              const gwNs = String(getPath(obj, "spec.namespace") ?? (tenancyMode === "Dedicated" && dedicatedWs ? dedicatedWs : "kubeport-system"));
-              const dpNs = String(getPath(obj, "spec.dataPlaneNamespace") ?? "") || gwNs;
-              const httpPort = Number(getPath(obj, "spec.httpPort") ?? 80) || 80;
-              const httpsPort = Number(getPath(obj, "spec.httpsPort") ?? 443) || 443;
-              const tlsSecret = String(getPath(obj, "spec.tlsSecretRef") ?? "");
-              const allowedWs = Array.isArray(getPath(obj, "spec.allowedWorkspaces"))
-                ? (getPath(obj, "spec.allowedWorkspaces") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const materialized = String(getPath(obj, "status.materializedObject") ?? "");
-              const ctpObj = String(getPath(obj, "status.clientTrafficPolicyObject") ?? "");
-              const effSrc = Array.isArray(getPath(obj, "status.effectiveSourceRanges"))
-                ? (getPath(obj, "status.effectiveSourceRanges") as unknown[]).map(String).filter(Boolean)
-                : [];
-              const attachedRoutes = Number(getPath(obj, "status.attachedRoutes") ?? 0) || 0;
-              return (
-                <PageSection title={zh ? "七层 Gateway API 网关配置与投影" : "L7 Gateway API Configuration & Projection"}>
-                  <DetailGrid columns={3} className="mb-4">
-                    <DetailBlock label={zh ? "部署模式与计费" : "Tenancy & Billing"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill
-                          label={tenancyMode === "Dedicated" ? (zh ? `独占 · ${dedicatedWs}` : `Dedicated · ${dedicatedWs}`) : (zh ? "共享网关" : "Shared")}
-                          tone={tenancyMode === "Dedicated" ? "degraded" : "live"}
-                        />
-                        {tenancyMode === "Dedicated" ? (
-                          <Pill label={`${tier || "dedicated-http"} · ${billingMode || "subscription"} (gateway-hour)`} />
-                        ) : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "GatewayClass / 策略引擎" : "GatewayClass & Dialect"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={className || "—"} tone="live" />
-                        <Pill label={dialect} />
-                      </div>
-                    </DetailBlock>
-                    <DetailItem label={zh ? "基础域名" : "Base Domain"} value={baseDomain || "—"} mono />
-                    <DetailItem
-                      label={zh ? "监听端口" : "Ports"}
-                      value={`HTTP :${httpPort} · HTTPS :${httpsPort}`}
-                      mono
-                    />
-                    <DetailItem label={zh ? "挂载路由数" : "Attached Routes"} value={String(attachedRoutes)} mono />
-                    <DetailItem
-                      label={zh ? "物化 Gateway / 流量策略" : "Materialized Gateway / CTP"}
-                      value={`${materialized || "—"}${ctpObj ? ` · ${ctpObj}` : ""}`}
-                      mono
-                    />
-                    <DetailItem
-                      label={zh ? "网关 / 数据面命名空间" : "Gateway / Data-Plane NS"}
-                      value={`${gwNs} → ${dpNs}${tlsSecret ? ` · ${tlsSecret}` : ""}`}
-                      mono
-                    />
-                  </DetailGrid>
-                  {effSrc.length > 0 ? (
-                    <div className="mb-3">
-                      <DetailBlock label={zh ? "生效入站源 IP 白名单" : "Effective Source IP Ranges"}>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {effSrc.map((c) => <Pill key={c} label={c} tone="live" />)}
-                        </div>
-                      </DetailBlock>
-                    </div>
-                  ) : null}
-                  <DetailBlock label={zh ? "允许的工作空间" : "Allowed Workspaces"}>
+                  <DetailBlock label={zh ? "节点标签筛选 (nodeSelector)" : "Node Selector"}>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {tenancyMode === "Dedicated" && dedicatedWs ? (
-                        <Pill label={dedicatedWs} tone="live" />
-                      ) : allowedWs.length > 0 ? (
-                        allowedWs.map((w) => <Pill key={w} label={w} />)
+                      {selectorEntries.length > 0 ? (
+                        selectorEntries.map(([k, v]) => <Pill key={k} label={`${k}=${v}`} />)
                       ) : (
-                        <span className="text-muted-foreground">{zh ? "全部工作空间" : "All workspaces"}</span>
+                        <span className="text-muted-foreground">{zh ? "全部节点" : "All nodes"}</span>
                       )}
                     </div>
                   </DetailBlock>
@@ -772,96 +752,81 @@ export function ResourceDetailPage({
               );
             })() : null}
 
-            {def.id === "gatewayroutes" ? (() => {
-              const resolvedHost = String(
-                getPath(obj, "status.resolvedHost") ?? getPath(obj, "spec.host") ?? "",
-              );
-              const resolvedUrl = String(getPath(obj, "status.url") ?? "");
-              const path = String(getPath(obj, "spec.path") ?? "/") || "/";
-              const pathType = String(getPath(obj, "spec.pathType") ?? "Prefix") || "Prefix";
-              const targetKind = String(getPath(obj, "spec.targetKind") ?? "infer") || "infer";
-              const targetName = String(getPath(obj, "spec.targetName") ?? "");
-              const targetPort = getPath(obj, "spec.targetPort");
-              const authMode = String(getPath(obj, "spec.authMode") ?? "none") || "none";
-              const tlsEnabled = getPath(obj, "spec.tlsEnabled") === true;
-              const gwRef = String(getPath(obj, "spec.gatewayRef") ?? "") || "default";
-              const sectionName = String(getPath(obj, "spec.sectionName") ?? "");
-              const materialized = String(getPath(obj, "status.materializedObject") ?? "");
-              const secPolicy = String(getPath(obj, "status.securityPolicyObject") ?? "");
-              const effAllow = Array.isArray(getPath(obj, "status.effectiveClientAllowCIDRs"))
-                ? (getPath(obj, "status.effectiveClientAllowCIDRs") as unknown[]).map(String).filter(Boolean)
+            {def.id === "sshgateways" ? (() => {
+              const gwClass = String(getPath(obj, "spec.gatewayClassName") ?? "sshgw");
+              const svcType = String(getPath(obj, "spec.serviceType") ?? "LoadBalancer");
+              const externalHost = String(getPath(obj, "spec.externalHost") ?? "");
+              const trafficPolicy = String(getPath(obj, "spec.externalTrafficPolicy") ?? "Local");
+              const listeners = Array.isArray(getPath(obj, "spec.listeners"))
+                ? (getPath(obj, "spec.listeners") as Array<Record<string, unknown>>)
                 : [];
-              const effDeny = Array.isArray(getPath(obj, "status.effectiveClientDenyCIDRs"))
-                ? (getPath(obj, "status.effectiveClientDenyCIDRs") as unknown[]).map(String).filter(Boolean)
+              const srcRanges = Array.isArray(getPath(obj, "spec.loadBalancerSourceRanges"))
+                ? (getPath(obj, "spec.loadBalancerSourceRanges") as unknown[]).map(String).filter(Boolean)
                 : [];
               return (
-                <PageSection title={zh ? "Gateway API 路由与边缘访问控制" : "Gateway API Route & Edge Access Control"}>
-                  <DetailGrid columns={3} className="mb-4">
-                    <DetailBlock label={zh ? "访问 URL" : "Resolved URL"}>
-                      <div className="inline-flex items-center gap-1.5 font-mono text-xs">
-                        <span>{resolvedUrl || resolvedHost || "—"}</span>
-                        {resolvedUrl ? (
-                          <button
-                            type="button"
-                            className="row-copy-btn opacity-100"
-                            title={t("common.copy")}
-                            aria-label={t("common.copy")}
-                            onClick={() => void copyText(resolvedUrl, `${t("common.copy")}: "${resolvedUrl}"`)}
-                          >
-                            <CopyIcon className="h-3 w-3" aria-hidden="true" />
-                          </button>
-                        ) : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "绑定网关 / 监听段" : "Gateway / Section"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={gwRef} tone="live" />
-                        {sectionName ? <Pill label={sectionName} /> : null}
-                      </div>
-                    </DetailBlock>
-                    <DetailItem
-                      label={zh ? "后端目标" : "Backend Target"}
-                      value={`${targetKind}/${targetName}${targetPort ? `:${String(targetPort)}` : ""}`}
-                      mono
-                    />
-                    <DetailItem
-                      label={zh ? "路径匹配" : "Path Match"}
-                      value={`${pathType} ${path}`}
-                      mono
-                    />
-                    <DetailBlock label={zh ? "TLS 与边缘鉴权" : "TLS & Edge Auth"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Pill label={tlsEnabled ? "HTTPS" : "HTTP"} tone={tlsEnabled ? "ready" : ""} />
-                        <Pill label={authMode} />
-                      </div>
-                    </DetailBlock>
-                    <DetailBlock label={zh ? "物化对象" : "Materialized Objects"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {materialized ? <Pill label={materialized} tone="live" /> : <span className="text-muted-foreground">—</span>}
-                        {secPolicy ? <Pill label={secPolicy} tone="ready" /> : null}
-                      </div>
-                    </DetailBlock>
+                <PageSection title={zh ? "SSH 网关监听器与接入配置" : "SSH Gateway Listeners & Exposure"}>
+                  <DetailGrid columns={3} className="mb-3">
+                    <DetailItem label="GatewayClass" value={gwClass} mono />
+                    <DetailItem label="Service" value={`${svcType} (${trafficPolicy})`} mono />
+                    <DetailItem label={zh ? "外部域名" : "External Host"} value={externalHost || "—"} mono />
                   </DetailGrid>
-                  <DetailGrid columns={2}>
-                    <DetailBlock label={zh ? "生效允许来源 IP" : "Effective Allow CIDRs"}>
+                  {listeners.length > 0 ? (
+                    <DetailBlock label={zh ? "监听端口 (listeners)" : "Listeners"}>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {effAllow.length > 0 ? (
-                          effAllow.map((c) => <Pill key={c} label={c} tone="ready" />)
-                        ) : (
-                          <span className="text-muted-foreground">{zh ? "不限（除黑名单外）" : "Any (except denied)"}</span>
-                        )}
+                        {listeners.map((l, idx) => (
+                          <Pill
+                            key={idx}
+                            label={`${String(l.name ?? "ssh")}:${String(l.port ?? 2222)}`}
+                            tone="ready"
+                          />
+                        ))}
                       </div>
                     </DetailBlock>
-                    <DetailBlock label={zh ? "生效拒绝来源 IP" : "Effective Deny CIDRs"}>
+                  ) : null}
+                  {srcRanges.length > 0 ? (
+                    <div className="mt-3">
+                      <DetailBlock label="LoadBalancer Source Ranges">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {srcRanges.map((c) => (
+                            <Pill key={c} label={c} tone="live" />
+                          ))}
+                        </div>
+                      </DetailBlock>
+                    </div>
+                  ) : null}
+                </PageSection>
+              );
+            })() : null}
+
+            {def.id === "sshroutes" ? (() => {
+              const endpoint = String(getPath(obj, "status.endpoint") ?? "");
+              const parentRefs = Array.isArray(getPath(obj, "spec.parentRefs"))
+                ? (getPath(obj, "spec.parentRefs") as Array<Record<string, unknown>>)
+                : [];
+              const rules = Array.isArray(getPath(obj, "spec.rules"))
+                ? (getPath(obj, "spec.rules") as Array<Record<string, unknown>>)
+                : [];
+              return (
+                <PageSection title={zh ? "SSH 路由绑定与规则" : "SSH Route Parent Gateways & Rules"}>
+                  <DetailGrid columns={2}>
+                    <DetailItem label={zh ? "分配端点" : "Endpoint"} value={endpoint || "—"} mono />
+                    <DetailBlock label="Parent Gateways">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {effDeny.length > 0 ? (
-                          effDeny.map((c) => <Pill key={c} label={c} tone="degraded" />)
+                        {parentRefs.length > 0 ? (
+                          parentRefs.map((p, idx) => (
+                            <Pill key={idx} label={String(p.name ?? "default")} tone="live" />
+                          ))
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </div>
                     </DetailBlock>
                   </DetailGrid>
+                  {rules.length > 0 ? (
+                    <div className="mt-3 font-mono text-xs text-muted-foreground">
+                      {zh ? `共配置 ${rules.length} 条转发规则` : `${rules.length} routing rule(s) configured`}
+                    </div>
+                  ) : null}
                 </PageSection>
               );
             })() : null}
@@ -939,9 +904,17 @@ export function ResourceDetailPage({
               )}
             </PageSection>
           </>
+        ) : tab === "diagnose" ? (
+          <PageSection>
+            <DiagnosePanel kind={def.id} name={name} workspace={ns} />
+          </PageSection>
         ) : tab === "logs" ? (
           <PageSection>
             <LogsPanel kind={def.id} name={name} workspace={ns} cluster={cluster} />
+          </PageSection>
+        ) : tab === "exec" ? (
+          <PageSection>
+            <ExecPanel kind={def.id} name={name} workspace={ns} />
           </PageSection>
         ) : (
           <PageSection

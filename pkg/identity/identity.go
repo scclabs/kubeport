@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package identity resolves inbound kp-apiserver credentials (cluster API keys,
-// delegated JWTs, or anonymous dev mode) into a caller Principal for logging,
-// namespace authorization, STS subject attribution, and metadata annotations.
+// Package identity resolves inbound kp-apiserver credentials (workspace
+// ServiceAccount JWTs, cluster API keys, delegated JWTs, or anonymous dev mode)
+// into a caller Principal for logging, namespace authorization, STS subject
+// attribution, and metadata annotations.
 package identity
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -33,38 +35,57 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// KeyPrefix marks kubeport static API keys so the gateway never mistakes them
+// for Bearer JWTs.
+const KeyPrefix = "kp_sk_"
+
+// NewKeySecret mints a random static API key for `kpctl auth keygen`. The
+// plaintext is shown once; only HashToken(secret) is ever stored in keys.yaml.
+func NewKeySecret() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return KeyPrefix + hex.EncodeToString(buf), nil
+}
+
 // Role is the caller's platform role. Namespaces still bound where a caller
 // may act; the role decides what it may do there.
 //
-//   - cluster-admin: every namespace, cluster-scoped resources, user management.
+//   - cluster-admin: every namespace, cluster-scoped resources, NamespaceAccess management.
 //   - workspace-admin: its namespaces, including admin-writable namespaced
-//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy) but not cluster-scoped
-//     resources or user management.
+//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy, NamespaceRegistry,
+//     NamespaceObservability) but not cluster-scoped resources.
 //   - workspace-member: its namespaces, read plus writes to ordinary workload
-//     kinds; admin-writable namespaced kinds stay off-limits.
+//     kinds; admin-writable namespaced kinds stay off-limits (maps to workspace
+//     NamespaceAccess role "runner").
+//   - workspace-viewer: read-only inside its namespaces (maps to workspace
+//     NamespaceAccess role "view"); writes and :exec are forbidden.
 type Role string
 
 const (
 	RoleClusterAdmin    Role = "cluster-admin"
 	RoleWorkspaceAdmin  Role = "workspace-admin"
 	RoleWorkspaceMember Role = "workspace-member"
+	RoleWorkspaceViewer Role = "workspace-viewer"
 )
 
-// ParseRole validates a role string; an empty value defers to DefaultRole.
+// ParseRole validates a role string; an empty value defers to EffectiveRole.
 func ParseRole(raw string) (Role, error) {
 	switch Role(strings.TrimSpace(raw)) {
 	case "":
 		return "", nil
-	case RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember:
+	case RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember, RoleWorkspaceViewer:
 		return Role(strings.TrimSpace(raw)), nil
 	default:
-		return "", fmt.Errorf("role %q must be one of %s, %s, %s", raw, RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember)
+		return "", fmt.Errorf("role %q must be one of %s, %s, %s, %s",
+			raw, RoleClusterAdmin, RoleWorkspaceAdmin, RoleWorkspaceMember, RoleWorkspaceViewer)
 	}
 }
 
 // Principal is one authenticated caller.
 type Principal struct {
-	// User is the caller identifier, e.g. "alice@corp".
+	// User is the caller identifier, e.g. "alice" or "alice@corp".
 	User string `json:"user" yaml:"user"`
 	// KeyID is an optional key tenant/group tag qualified onto User in
 	// QualifiedUser() when User does not already carry "@".
@@ -98,19 +119,14 @@ type RateLimit struct {
 	MaxStreams int `json:"maxStreams,omitempty" yaml:"maxStreams,omitempty"`
 }
 
-// Key is one stored API key. Only a hashed form is ever compared; the plain
-// key exists only in the client's hands.
+// Key is one stored static API key. Only a hashed form is ever compared; the
+// plain key exists only in the client's hands.
 type Key struct {
 	Principal `yaml:",inline"`
 	// Hash is the SHA-256 of the secret, hex encoded.
 	Hash string `json:"hash" yaml:"hash"`
-	// PasswordHash is the encoded console password verifier (PBKDF2-HMAC-
-	// SHA-256). Absent means the user signs in with the API key only.
-	PasswordHash string `json:"passwordHash,omitempty" yaml:"passwordHash,omitempty"`
 	// ExpiresAt optionally retires the key at a fixed instant (RFC 3339).
 	ExpiresAt *time.Time `json:"expiresAt,omitempty" yaml:"expiresAt,omitempty"`
-	// CreatedAt records when the user registry minted the key (optional).
-	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
 }
 
 // Store validates cluster-level bearer API keys. It is safe for concurrent
@@ -118,7 +134,6 @@ type Key struct {
 type Store struct {
 	mu        sync.RWMutex
 	keys      []Key
-	managed   []Key
 	anonymous bool
 
 	path    string
@@ -126,8 +141,8 @@ type Store struct {
 	nowFunc func() time.Time
 }
 
-// ErrUnauthenticated is returned when no key matches.
-var ErrUnauthenticated = errors.New("identity: invalid or missing API key")
+// ErrUnauthenticated is returned when no credential matches.
+var ErrUnauthenticated = errors.New("identity: invalid or missing credential")
 
 // ErrKeyExpired is returned when a matching key is past its expiresAt.
 var ErrKeyExpired = fmt.Errorf("%w: API key expired", ErrUnauthenticated)
@@ -144,8 +159,8 @@ func NewStore(keys []Key, anonymous bool) (*Store, error) {
 	return &Store{keys: keys, anonymous: anonymous, nowFunc: time.Now}, nil
 }
 
-// NormalizePrincipal validates and canonicalizes the principal fields a user
-// registry writes: user, namespace grant, role and scopes.
+// NormalizePrincipal validates and canonicalizes user, namespace grant, role,
+// and scopes.
 func NormalizePrincipal(p *Principal) error {
 	user := strings.TrimSpace(p.User)
 	if user == "" {
@@ -191,11 +206,6 @@ func normalizeKeys(keys []Key) error {
 		if err := NormalizePrincipal(&keys[i].Principal); err != nil {
 			return err
 		}
-		if keys[i].PasswordHash != "" {
-			if _, _, _, err := parsePasswordHash(keys[i].PasswordHash); err != nil {
-				return errors.New("identity: key for " + user + " has a malformed passwordHash")
-			}
-		}
 		keys[i].Hash = h
 	}
 	return nil
@@ -214,7 +224,7 @@ func validateRoleScope(role Role, namespaces []string) error {
 			return errors.New(`role "cluster-admin" requires namespaces ["*"]`)
 		}
 		return nil
-	case RoleWorkspaceAdmin, RoleWorkspaceMember:
+	case RoleWorkspaceAdmin, RoleWorkspaceMember, RoleWorkspaceViewer:
 		if universal {
 			return fmt.Errorf(`role %q must list tenant namespaces, not "*"`, role)
 		}
@@ -343,73 +353,11 @@ func (s *Store) Len() int {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.keys) + len(s.managed)
-}
-
-// SetManagedKeys replaces the API-managed key overlay, typically the users
-// ConfigMap. Bootstrap keys from the mounted key file are untouched, so a bad
-// registry update can never lock the cluster admin out.
-func (s *Store) SetManagedKeys(keys []Key) error {
-	cp := slices.Clone(keys)
-	if err := normalizeKeys(cp); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.managed = cp
-	s.mu.Unlock()
-	return nil
-}
-
-// ManagedKeys returns a copy of the API-managed key overlay.
-func (s *Store) ManagedKeys() []Key {
-	if s == nil {
-		return nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.managed)
+	return len(s.keys)
 }
 
 // SetNow overrides the clock used for expiresAt checks (tests only).
 func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
-
-// ManagedKeyByUser returns a copy of the registry entry for user. Bootstrap
-// keys from the key file are not part of the registry and never match.
-func (s *Store) ManagedKeyByUser(user string) (Key, bool) {
-	if s == nil {
-		return Key{}, false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for i := range s.managed {
-		if s.managed[i].User == user {
-			return s.managed[i], true
-		}
-	}
-	return Key{}, false
-}
-
-// PrincipalForManagedUser resolves a console session user against the live
-// registry, so a deleted user or an expired grant stops authenticating even
-// while old session tokens are still within their TTL.
-func (s *Store) PrincipalForManagedUser(user string) (*Principal, bool) {
-	if s == nil {
-		return nil, false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for i := range s.managed {
-		if s.managed[i].User != user {
-			continue
-		}
-		if exp := s.managed[i].ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
-			return nil, false
-		}
-		p := s.managed[i].Principal
-		return &p, true
-	}
-	return nil, false
-}
 
 // Authenticate resolves a bearer token to a principal.
 func (s *Store) Authenticate(token string) (*Principal, error) {
@@ -429,11 +377,6 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 		// Constant-time comparison keeps a timing oracle out of the key check.
 		if subtle.ConstantTimeCompare([]byte(s.keys[i].Hash), []byte(sum)) == 1 {
 			return s.principalForLocked(&s.keys[i])
-		}
-	}
-	for i := range s.managed {
-		if subtle.ConstantTimeCompare([]byte(s.managed[i].Hash), []byte(sum)) == 1 {
-			return s.principalForLocked(&s.managed[i])
 		}
 	}
 	return nil, ErrUnauthenticated
@@ -526,8 +469,24 @@ func (p *Principal) IsWorkspaceAdmin(ns string) bool {
 	return p.EffectiveRole() == RoleWorkspaceAdmin && p.AllowsNamespace(ns)
 }
 
-// CanManageUsers reports whether p may read and mutate the API-key registry.
-// Only a cluster admin can create or revoke other callers' credentials.
+// CanWriteNamespace reports whether p may mutate tenant-writable resources or
+// execute commands inside namespace ns. Cluster admins may write everywhere;
+// workspace-viewer accounts are strictly read-only.
+func (p *Principal) CanWriteNamespace(ns string) bool {
+	if p == nil || p.HasRestrictedScopes() {
+		return false
+	}
+	if p.IsClusterAdmin() {
+		return true
+	}
+	if p.EffectiveRole() == RoleWorkspaceViewer {
+		return false
+	}
+	return p.AllowsNamespace(ns)
+}
+
+// CanManageUsers reports whether p may read and mutate NamespaceAccess CRDs.
+// Only a cluster admin can grant or revoke workspace credentials.
 func (p *Principal) CanManageUsers() bool {
 	return p.IsClusterAdmin()
 }

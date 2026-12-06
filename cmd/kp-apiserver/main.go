@@ -31,32 +31,32 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/apiserver"
-	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/pkg/version"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 func main() {
 	var (
-		kubeconfig         = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
-		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
-		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
-		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
-		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
-		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
-		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
-		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
-		sessionTTL         = flag.Duration("session-ttl", envDurationOr("KP_APISERVER_SESSION_TTL", sts.DefaultSessionTTL), "console password-login token lifetime (max 24h)")
-		usersConfigMap     = flag.String("users-configmap", envOr("KP_APISERVER_USERS_CONFIGMAP", ""), "namespace/name ConfigMap backing the cluster-admin user registry (empty disables /v1/admin/users)")
-		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
-		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
-		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
-		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
-		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
-		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
-		trustedJWTAudience = flag.String("trusted-jwt-audience", envOr("KP_APISERVER_TRUSTED_JWT_AUDIENCE", ""), "expected JWT aud claim when verifying delegated Bearer JWTs")
+		kubeconfig          = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
+		clusterName         = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
+		clusterDisplayName  = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
+		clusterRegion       = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
+		enableConsole       = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
+		listenAddr          = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		inspectorFile       = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
+		consoleDir          = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
+		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		workspaceAccountsNS = flag.String("workspace-accounts-namespace", envOr("KP_APISERVER_WORKSPACE_ACCOUNTS_NAMESPACE", auth.DefaultWorkspaceAccountsNS), "namespace holding Tier-2 workspace ServiceAccounts (NamespaceAccess / kubectl ws access)")
+		workspaceManagersNS = flag.String("workspace-managers-namespace", envOr("KP_APISERVER_WORKSPACE_MANAGERS_NAMESPACE", auth.DefaultWorkspaceManagersNS), "namespace holding Tier-1 platform admin ServiceAccounts (kubectl ws platform)")
+		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
+		anon                = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		stsKey              = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
+		brandName           = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
+		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
+		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		trustedJWTAudience  = flag.String("trusted-jwt-audience", envOr("KP_APISERVER_TRUSTED_JWT_AUDIENCE", ""), "expected JWT aud claim when verifying delegated Bearer JWTs")
 
 		trustedJWTGroups = flag.String("oidc-groups-claim", envOr("KP_APISERVER_OIDC_GROUPS_CLAIM", "groups"), "IdP claim carrying group membership when a JWT has no namespaces claim")
 
@@ -116,18 +116,18 @@ func main() {
 	}
 
 	s, err := apiserver.New(apiserver.Config{
-		ClusterName:        *clusterName,
-		ClusterDisplayName: *clusterDisplayName,
-		ClusterRegion:      *clusterRegion,
-		LocalConfig:        cfg,
-		ListenAddr:         *listenAddr,
-		InspectorFile:      *inspectorFile,
-		ConsoleDir:         *consoleDir,
-		DisableConsole:     !*enableConsole,
-		KeysFile:           *keysFile,
-		KeysReloadInterval: *keysReload,
-		UsersConfigMap:     *usersConfigMap,
-		SessionTTL:         *sessionTTL,
+		ClusterName:                *clusterName,
+		ClusterDisplayName:         *clusterDisplayName,
+		ClusterRegion:              *clusterRegion,
+		LocalConfig:                cfg,
+		ListenAddr:                 *listenAddr,
+		InspectorFile:              *inspectorFile,
+		ConsoleDir:                 *consoleDir,
+		DisableConsole:             !*enableConsole,
+		KeysFile:                   *keysFile,
+		KeysReloadInterval:         *keysReload,
+		WorkspaceAccountsNamespace: *workspaceAccountsNS,
+		WorkspaceManagersNamespace: *workspaceManagersNS,
 		RateLimit: apiserver.RateLimitDefaults{
 			QPS:        *callerQPS,
 			Burst:      *callerBurst,

@@ -1,46 +1,43 @@
 /**
  * Role-based access capabilities for the KubePort console.
  *
- * Mirrors the gateway's three-tier authorization model (`pkg/identity/identity.go`):
- *   - `platform_admin` (cluster-admin): cluster-wide authority; manages all
- *     Workspaces, cluster infrastructure CRDs, users, and can switch across any
- *     Workspace.
- *   - `workspace_admin` (workspace-admin): within its permitted Workspaces it
- *     may also manage the admin-writable namespaced kinds (FileServers,
- *     SSHGateways, TokenRateLimitPolicies) that members cannot touch.
- *   - `user` (workspace-member): workspace-scoped user; manages regular workloads
- *     and namespaced resources (DevBoxes, TrainJobs, InferServices, Sandboxes,
- *     Storage, Models/Datasets, Images, Metering) and switches across permitted
- *     Workspaces.
- *
- * All enforcement still lives server-side in `kp-apiserver` and Kubernetes RBAC; this
- * module shapes navigation, scope switchers, and mutation controls so each
- * persona gets a tailored console without hitting preventable 403/400 errors.
+ * Mirrors the gateway's four-tier authorization model (`pkg/identity/identity.go`)
+ * aligned with the `workspace` subproject (`workspace-managers` + `NamespaceAccess`):
+ *   - `platform_admin` (`cluster-admin` / Tier-1 `workspace-managers`):
+ *     cluster-wide authority; manages Workspaces, NamespaceAccess, ResourcePools,
+ *     InstanceTypes, cluster catalogs, and can view all namespaces.
+ *   - `workspace_admin` (`workspace-admin` / `NamespaceAccess` role `admin`):
+ *     within its permitted namespace(s), manages both workloads and admin-writable
+ *     namespaced kinds (FileServer, SSHGateway, TokenRateLimitPolicy,
+ *     NamespaceRegistry, NamespaceObservability).
+ *   - `user` (`workspace-member` / `NamespaceAccess` role `runner`):
+ *     within its permitted namespace(s), manages workloads, storage, SSH routes,
+ *     and model routing.
+ *   - `viewer` (`workspace-viewer` / `NamespaceAccess` role `view`):
+ *     strictly read-only inside its permitted namespace(s); may inspect objects,
+ *     events, `:diagnose`, and `:logs`, but cannot create/patch/delete or `:exec`.
  */
 
 import type { Whoami } from "./api";
 import type { ResourceDef } from "./resources/definitions";
 
-export type UserRole = "platform_admin" | "workspace_admin" | "user";
+export type UserRole = "platform_admin" | "workspace_admin" | "user" | "viewer";
 
 export interface RoleCapabilities {
   role: UserRole;
   isPlatformAdmin: boolean;
   isWorkspaceAdmin: boolean;
   isRegularUser: boolean;
+  isWorkspaceViewer: boolean;
   /** Platform Admin: create, edit policy, suspend/resume, and delete Workspaces. */
   canManageWorkspaces: boolean;
-  /** Cluster admin: manage API keys, roles, and workspace grants in the registry. */
+  /** Cluster admin: manage NamespaceAccess CRDs and workspace credentials. */
   canManageUsers: boolean;
-  /** Platform Admin: register, configure, enable/disable, and delete managed clusters. */
+  /** Platform Admin: manage cluster-level settings. */
   canManageClusters: boolean;
   /** Platform Admin: configure per-spec pricing rules for usage statistics. */
   canManagePricing: boolean;
-  /**
-   * Platform Admin: fund or adjust a workspace or member wallet balance.
-   * Spending from a funded wallet is a separate right: workspace owners and
-   * admins spend the workspace wallet, any member spends their own.
-   */
+  /** Platform Admin: fund or adjust reference budgets. */
   canFundWallets: boolean;
   /** Platform Admin: mutate cluster-scoped infrastructure CRDs (pools, flavors, gateways, etc.). */
   canManageClusterInfra: boolean;
@@ -64,7 +61,7 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "clusterdatasetpools",
 ]);
 
-/** Admin-writable namespaced kinds: visible to workspace admins, not members. */
+/** Admin-writable namespaced kinds: editable by workspace admins, read-only for members/viewers. */
 const WORKSPACE_ADMIN_NAV = new Set([
   "fileservers",
   "sshgateways",
@@ -73,27 +70,29 @@ const WORKSPACE_ADMIN_NAV = new Set([
   "namespaceobservabilities",
 ]);
 
-/** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
+/** Kinds whose sidebar visibility is handled via dedicated groups. */
 const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools", "instancetypes"]);
 
 export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
-  const isPlatformAdmin = whoami?.platformAdmin === true;
+  const isPlatformAdmin = whoami?.platformAdmin === true || whoami?.isClusterAdmin === true;
   const role: UserRole =
     whoami?.role === "cluster-admin" || isPlatformAdmin
       ? "platform_admin"
       : whoami?.role === "workspace-admin"
         ? "workspace_admin"
-        : "user";
+        : whoami?.role === "workspace-viewer"
+          ? "viewer"
+          : "user";
   const isWorkspaceAdmin = role === "workspace_admin";
+  const isWorkspaceViewer = role === "viewer";
 
   return {
     role,
     isPlatformAdmin,
     isWorkspaceAdmin,
-    isRegularUser: role === "user",
+    isRegularUser: role === "user" || role === "viewer",
+    isWorkspaceViewer,
     canManageWorkspaces: isPlatformAdmin,
-    // The gateway decides whether the registry is usable here; a platform admin
-    // with the registry disabled still gets `false`.
     canManageUsers: whoami?.canManageUsers ?? isPlatformAdmin,
     canManageClusters: isPlatformAdmin,
     canManagePricing: isPlatformAdmin,
@@ -112,15 +111,13 @@ export function canMutateResource(
   caps: RoleCapabilities,
   workspace?: string,
 ): boolean {
-  if (def.readOnly) {
+  if (def.readOnly || caps.isWorkspaceViewer) {
     return false;
   }
   if (def.adminOnly) {
     if (!def.namespaced) {
       return caps.canManageClusterInfra;
     }
-    // Admin-writable namespaced kinds (FileServer, SSHGateway, rate limits):
-    // a workspace admin owns them inside its workspaces, never cluster-wide.
     return caps.isPlatformAdmin || (caps.isWorkspaceAdmin && Boolean(workspace));
   }
   if (!def.namespaced) {

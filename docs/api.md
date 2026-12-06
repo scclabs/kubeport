@@ -2,7 +2,7 @@
 
 所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **32 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪）。
 
-## 1. 探针、认证、用户管理与数据面
+## 1. 探针、认证与数据面 STS
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
@@ -10,14 +10,10 @@
 | `GET /v1/version` | 公开 | 版本、Commit、构建时间、品牌、集群名与区域 |
 | `GET /v1/openapi.json` | 公开 | 完整 OpenAPI 3.1（优先实时拉取集群白名单 CRD Schema，30s 刷新并带 `ETag`/`304`；回退编译期快照；`?installed=true` 仅输出已安装算子） |
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS 公钥（RFC 8037 OKP JWKS） |
-| `GET /v1/auth/config` | 公开 | 控制台可用登录方式（`keys` / `anonymous` / `oidc` / `password`）与非敏感 OIDC 参数 |
-| `POST /v1/auth/login` | 公开 | 托管用户用户名 + 密码登录，签发短期 Ed25519 会话令牌 |
-| `GET /v1/whoami` | Bearer | 当前主体（`user`、`role`、`namespaces`、`scopes`、`isClusterAdmin`、`canManageUsers`、`usersManagedHere`） |
+| `GET /v1/auth/config` | 公开 | 控制台可用认证通道（`workspace` ServiceAccount TokenReview、`keys`、`oidc`、`anonymous`）与非敏感 OIDC / Workspace 命名空间参数 |
+| `GET /v1/whoami` | Bearer | 当前主体（`user`、`role`：`cluster-admin`\|`workspace-admin`\|`workspace-member`\|`workspace-viewer`、`namespaces`、`scopes`、`isClusterAdmin`、`canManageUsers`） |
 | `GET\|POST /v1/auth/verify` | Bearer / `X-Api-Key` / STS JWT | 边缘前向鉴权；校验 `?namespace=`、`?audience=`、`?scope=`、`?require_namespace=true`（对应 `X-Kubeport-*` 头；头与查询参数冲突时 `400`） |
-| `POST /v1/sts/token` | Bearer | 签发绑定集群与命名空间作用域的短期 Ed25519 STS JWT |
-| `GET\|POST /v1/admin/users` | `cluster-admin` | 列出/创建托管用户（仅存 SHA-256 与密码哈希，明文 API Key 仅创建时返回一次） |
-| `PATCH\|DELETE /v1/admin/users/{user}` | `cluster-admin` | 更新用户角色/命名空间/密码/到期/限流，或删除用户（禁止删除自己） |
-| `POST /v1/admin/users/{user}/rotate` | `cluster-admin` | 轮换托管用户 API Key（明文仅返回一次，旧 Key 即刻失效） |
+| `POST /v1/sts/token` | Bearer | 签发绑定集群与命名空间作用域的短期 Ed25519 数据面 STS JWT（只读调用方仅允许 `:read`/`:ro` 作用域） |
 
 ## 2. 能力、概览与只读目录
 

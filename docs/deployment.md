@@ -64,15 +64,14 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.oidc.issuer` / `clientId` / `scopes` / `redirectUri` | `""` / `""` / `[openid, profile, email]` / `""` | 控制台 OIDC 登录；`issuer` 与 `clientId` 同时非空才启用 |
 | `api.oidc.groupsClaim` / `namespacePrefix` / `adminGroup` | `groups` / `""` / `""` | JWT 组声明与命名空间/超管映射 |
 | `api.trustedJwtAudience` | `""` | 委派 JWT `aud` 校验 |
-| `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml` 与 `tenant-rbac-admin.yaml` |
+| `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml`、`tenant-rbac-admin.yaml` 与 `tenant-rbac-view.yaml` |
 | `api.k8sProxy.enabled` | `true` | 白名单 CRD 聚合与 `/v1/k8s/...` 透传 |
 | `api.defaultStorageClass` / `api.sharedStorageClass` / `api.defaultRegistry` | `""` | 默认存储类、共享 RWX 存储类与镜像仓库前缀 |
 | `api.storageClasses` | `[]` | 存储目录白名单（`name`/`displayName`/`accessModes`）；空则暴露全部并脱敏 |
 | `api.rbac.writeAPIGroups` / `writeResources` / `readOnlyAPIGroups` | 见 `values.yaml` | `ClusterRole` 权限白名单（严禁 `secrets`/RBAC/`leases`） |
-| `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名 |
+| `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名（可选；集群内默认启用 `workspace` ServiceAccount `TokenReview` 认证） |
 | `api.keysReloadInterval` | `5s` | Key 热加载轮询间隔 |
-| `api.users.enabled` / `api.users.configMap` | `true` / `""` | 控制台「用户管理」注册表 ConfigMap（仅存 API Key 的 SHA-256 与密码哈希）；空名自动为 `<release>-kp-users` |
-| `api.sessionTtl` | `12h` | 用户名 + 密码登录签发的会话令牌有效期（最大 24h，多副本须共享 `api.sts.signingKeySecret`） |
+| `api.workspaceIdentity.accountsNamespace` / `managersNamespace` | `workspace-accounts` / `workspace-managers` | `workspace` 子项目 Tier-2 空间账号与 Tier-1 平台管理员 `ServiceAccount` 所在命名空间 |
 | `api.rateLimit.qps` / `burst` / `maxStreams` | `0` / `0` / `0` | 按调用方默认限流（`0` 不限），Key 级 `rateLimit` 优先 |
 | `api.trustedJwksUrl` / `api.trustedJwtIssuer` | `""` / `""` | 委派 JWT 的 JWKS URL 与 `iss` |
 | `api.trustedJwtAllowAdmin` | `false` | 是否允许 JWT 获得超管 |
@@ -98,8 +97,7 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `--inspector-file` | 空 | 磁盘 `inspector.html`，用于热加载调试 |
 | `--keys-file` | 空 | 静态 API Key 存储（YAML） |
 | `--keys-reload-interval` | `5s` | Key 热加载间隔（负数关闭） |
-| `--users-configmap` | 空 | 托管用户注册表 ConfigMap 名称（配合 `--system-namespace` 启用 `/v1/admin/users` 与 `/v1/auth/login`） |
-| `--session-ttl` | `12h` | 密码登录签发会话令牌 TTL（上限 `24h`） |
+| `--workspace-accounts-namespace` / `--workspace-managers-namespace` | `workspace-accounts` / `workspace-managers` | `workspace` 子项目 Tier-2 租户与 Tier-1 平台管理员 `ServiceAccount` 命名空间（经 `TokenReview` 实时验签） |
 | `--trusted-jwks-url` / `--trusted-jwt-issuer` / `--trusted-jwt-audience` | 空 | 委派 JWT 验签；JWT 必须携带非空 `namespaces` 或可映射的组声明 |
 | `--trusted-jwt-allow-admin` | `false` | 允许 JWT 以 `namespaces: ["*"]` 获得超管 |
 | `--oidc-groups-claim` / `--oidc-namespace-prefix` / `--oidc-admin-group` | `groups` / 空 / 空 | 无 `namespaces` 声明时按 IdP 组映射命名空间（如 `kp-ns-team-a` → `team-a`），指定组获得超管 |

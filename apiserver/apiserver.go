@@ -68,11 +68,12 @@ type Config struct {
 	// KeysReloadInterval is how often KeysFile is re-read for hot key
 	// rotation/revocation (default 5s; negative disables reloading).
 	KeysReloadInterval time.Duration
-	// UsersConfigMap enables the cluster-admin user registry stored in this
-	// "namespace/name" ConfigMap. Empty leaves /v1/admin/users unavailable.
-	UsersConfigMap string
-	// SessionTTL bounds console password-login tokens (default 12h, max 24h).
-	SessionTTL time.Duration
+	// WorkspaceAccountsNamespace holds Tier-2 workspace ServiceAccounts
+	// reconciled by NamespaceAccess / `kubectl ws access` (default "workspace-accounts").
+	WorkspaceAccountsNamespace string
+	// WorkspaceManagersNamespace holds Tier-1 platform admin ServiceAccounts
+	// managed by `kubectl ws platform` (default "workspace-managers").
+	WorkspaceManagersNamespace string
 	// RateLimit is the default per-caller request budget (zero disables);
 	// API keys may override it with their own rateLimit block.
 	RateLimit RateLimitDefaults
@@ -141,8 +142,6 @@ type Server struct {
 	cfg        Config
 	log        *slog.Logger
 	keys       *auth.Store
-	usersReg   *userRegistry
-	loginGuard *loginGuard
 	sts        *sts.Issuer
 	kinds      *kinds.Catalog
 	cache      *cache.Store
@@ -211,6 +210,23 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		return nil, err
 	}
 
+	kindCat := cfg.Catalog
+	if kindCat == nil {
+		kindCat = kinds.NewCatalog()
+	}
+	if cfg.SystemNamespace == "" {
+		cfg.SystemNamespace = wellknown.DefaultSystemNS
+	}
+	if cfg.WorkspaceAccountsNamespace == "" {
+		cfg.WorkspaceAccountsNamespace = auth.DefaultWorkspaceAccountsNS
+	}
+	if cfg.WorkspaceManagersNamespace == "" {
+		cfg.WorkspaceManagersNamespace = auth.DefaultWorkspaceManagersNS
+	}
+
+	dynClient, _ := dynamic.NewForConfig(localCfg)
+	csClient, _ := kubernetes.NewForConfig(localCfg)
+
 	keys, err := auth.New(&auth.Options{
 		KeysFile:                  cfg.KeysFile,
 		AllowAnonymous:            cfg.AllowAnonymous,
@@ -221,29 +237,15 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		TrustedJWTGroupsClaim:     cfg.TrustedJWTGroupsClaim,
 		TrustedJWTNamespacePrefix: cfg.TrustedJWTNamespacePrefix,
 		TrustedJWTAdminGroup:      cfg.TrustedJWTAdminGroup,
-		SessionIssuer:             stsIssuer,
+		Workspace: &auth.WorkspaceAuthOptions{
+			Clientset:         csClient,
+			Dynamic:           dynClient,
+			AccountsNamespace: cfg.WorkspaceAccountsNamespace,
+			ManagersNamespace: cfg.WorkspaceManagersNamespace,
+		},
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	kindCat := cfg.Catalog
-	if kindCat == nil {
-		kindCat = kinds.NewCatalog()
-	}
-	if cfg.SystemNamespace == "" {
-		cfg.SystemNamespace = wellknown.DefaultSystemNS
-	}
-
-	dynClient, _ := dynamic.NewForConfig(localCfg)
-	csClient, _ := kubernetes.NewForConfig(localCfg)
-
-	var usersReg *userRegistry
-	if cfg.UsersConfigMap != "" {
-		usersReg, err = newUserRegistry(csClient, cfg.UsersConfigMap, keys, log)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	cacheStore := cache.NewStore(&cache.StoreConfig{
@@ -260,17 +262,15 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	})
 
 	s := &Server{
-		cfg:        cfg,
-		log:        log,
-		keys:       keys,
-		usersReg:   usersReg,
-		loginGuard: newLoginGuard(time.Minute, 10),
-		sts:        stsIssuer,
-		kinds:      kindCat,
-		cache:      cacheStore,
-		localCfg:   localCfg,
-		localDyn:   dynClient,
-		disc:       cfg.Discovery,
+		cfg:      cfg,
+		log:      log,
+		keys:     keys,
+		sts:      stsIssuer,
+		kinds:    kindCat,
+		cache:    cacheStore,
+		localCfg: localCfg,
+		localDyn: dynClient,
+		disc:     cfg.Discovery,
 	}
 	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
 	s.handlers = handlers.New(&handlers.Deps{
@@ -356,17 +356,6 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if s.cfg.KeysFile != "" && s.cfg.KeysReloadInterval >= 0 {
 		go s.keys.WatchKeys(ctx, s.cfg.KeysReloadInterval, s.log)
-	}
-
-	if s.usersReg != nil {
-		go func() {
-			if changed, err := s.usersReg.Reload(ctx); err != nil {
-				s.log.Warn("users: initial registry load failed", "err", err.Error())
-			} else if changed {
-				s.log.Info("users: registry loaded", "users", len(s.keys.ManagedKeys()))
-			}
-			s.usersReg.Watch(ctx, 10*time.Second)
-		}()
 	}
 
 	go func() {

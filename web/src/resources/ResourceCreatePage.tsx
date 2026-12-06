@@ -43,19 +43,14 @@ interface LookupOption {
 }
 
 const CLUSTER_LOCAL_ASSET_KINDS = new Set([
-  "clouddisks",
-  "sharedvolumes",
-  "objectmounts",
-  "httpgateways",
+  "persistentvolumeclaims",
+  "trashedvolumes",
+  "fileservers",
   "sshgateways",
-  "clusterimages",
-  "imageregistries",
-  "imagerepositories",
+  "sshroutes",
   "imagebuilds",
-  "models",
-  "modelversions",
-  "datasets",
-  "datasetversions",
+  "clustermodels",
+  "clusterdatasets",
 ]);
 
 export function ResourceCreatePage({
@@ -243,33 +238,6 @@ export function ResourceCreatePage({
       setFormError(zh ? "请选择目标集群。" : "Target cluster is required.");
       return;
     }
-    if (def.id === "imagebuilds") {
-      const mode = String(values.mode ?? "BuildKit");
-      if (mode === "BuildKit" && !String(values["buildContext.gitURL"] ?? "").trim()) {
-        setFormError(
-          zh ? "BuildKit 构建需要填写构建上下文 Git URL。" : "Context Git URL is required in BuildKit mode.",
-        );
-        return;
-      }
-      if (mode === "BaseImageScript") {
-        if (!String(values.baseImage ?? "").trim() || !String(values.buildScript ?? "").trim()) {
-          setFormError(
-            zh
-              ? "BaseImageScript 模式需要同时填写基础镜像与构建脚本。"
-              : "Base image and Build script are required in BaseImageScript mode.",
-          );
-          return;
-        }
-      }
-      if (mode === "Import" && !String(values.baseImage ?? "").trim()) {
-        setFormError(zh ? "Import 模式需要填写外部源镜像。" : "Base image is required in Import mode.");
-        return;
-      }
-      if ((mode === "Commit" || mode === "Snapshot") && !String(values.sourceRef ?? "").trim()) {
-        setFormError(zh ? `${mode} 模式需要填写源开发机名称。` : `Source ref is required in ${mode} mode.`);
-        return;
-      }
-    }
     const ws = def.namespaced ? targetWs.trim() : undefined;
     const { payload, error } = buildApiPayload(def, name, ws ?? "", values, locale);
     if (error || !payload) {
@@ -296,11 +264,7 @@ export function ResourceCreatePage({
     const locked = Boolean(lockedFields?.includes(field.path));
     const opts = field.lookup ? lookups[field.lookup] ?? [] : [];
     const labelText = translateFieldLabel(locale, field.label);
-    const isRequired =
-      field.required ||
-      ((def.id === "sshgateways" || def.id === "httpgateways") &&
-        field.path === "workspace" &&
-        values.tenancyMode === "Dedicated");
+    const isRequired = Boolean(field.required);
     const setVal = (next: string | boolean) =>
       setValues((prev) => ({ ...prev, [field.path]: next }));
 

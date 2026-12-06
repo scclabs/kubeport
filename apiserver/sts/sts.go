@@ -40,15 +40,6 @@ const (
 	DefaultTTL = 15 * time.Minute
 	// MaxTTL bounds the maximum caller-requested lifetime so leaked tokens expire quickly.
 	MaxTTL = time.Hour
-
-	// SessionAudience marks console session tokens minted by
-	// POST /v1/auth/login. The audience keeps a data-plane STS token from being
-	// replayed as a console credential, and vice versa.
-	SessionAudience = "kubeport-console"
-	// DefaultSessionTTL is how long a console login stays valid.
-	DefaultSessionTTL = 12 * time.Hour
-	// MaxSessionTTL bounds --session-ttl so a leaked session eventually dies.
-	MaxSessionTTL = 24 * time.Hour
 )
 
 // TokenRequest describes the scoped data-plane credential to mint.
@@ -189,109 +180,6 @@ func (i *Issuer) Issue(req *TokenRequest) (*TokenResponse, error) {
 		ExpiresAt:   exp,
 		KeyID:       i.kid,
 	}, nil
-}
-
-// SessionClaims is the verified payload of a console session token.
-type SessionClaims struct {
-	Issuer      string `json:"iss"`
-	Subject     string `json:"sub"`
-	Audience    string `json:"aud"`
-	IssuedAt    int64  `json:"iat"`
-	ExpiresAt   int64  `json:"exp"`
-	ID          string `json:"jti"`
-	Fingerprint string `json:"pwd,omitempty"`
-}
-
-// IssueSession mints a console login token for user.
-//
-// fingerprint binds the token to the current password verifier: resetting the
-// password changes it and invalidates every outstanding session, without a
-// server-side session store.
-func (i *Issuer) IssueSession(user, fingerprint string, ttl time.Duration) (*TokenResponse, error) {
-	user = strings.TrimSpace(user)
-	if user == "" {
-		return nil, errors.New("sts: session subject is required")
-	}
-	if ttl <= 0 {
-		ttl = DefaultSessionTTL
-	}
-	if ttl > MaxSessionTTL {
-		ttl = MaxSessionTTL
-	}
-	now := i.now().UTC()
-	exp := now.Add(ttl)
-	var jtiBuf [16]byte
-	if _, err := rand.Read(jtiBuf[:]); err != nil {
-		return nil, fmt.Errorf("sts: generate jti: %w", err)
-	}
-	claims := SessionClaims{
-		Issuer:      i.issuer,
-		Subject:     user,
-		Audience:    SessionAudience,
-		IssuedAt:    now.Unix(),
-		ExpiresAt:   exp.Unix(),
-		ID:          hex.EncodeToString(jtiBuf[:]),
-		Fingerprint: fingerprint,
-	}
-	token, err := i.sign(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": i.kid}, claims)
-	if err != nil {
-		return nil, err
-	}
-	return &TokenResponse{
-		AccessToken: token,
-		TokenType:   "Bearer",
-		ExpiresIn:   int64(ttl / time.Second),
-		ExpiresAt:   exp,
-		KeyID:       i.kid,
-	}, nil
-}
-
-// VerifySession validates a console session token minted by this issuer. It
-// rejects data-plane STS tokens, foreign issuers, and expired sessions.
-func (i *Issuer) VerifySession(token string) (*SessionClaims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return nil, errors.New("sts: malformed jwt")
-	}
-	hdrRaw, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil, fmt.Errorf("sts: decode header: %w", err)
-	}
-	var hdr struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
-	}
-	if err := json.Unmarshal(hdrRaw, &hdr); err != nil {
-		return nil, fmt.Errorf("sts: parse header: %w", err)
-	}
-	if hdr.Alg != "EdDSA" || hdr.Kid != i.kid {
-		return nil, errors.New("sts: unexpected session signing key")
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil, fmt.Errorf("sts: decode signature: %w", err)
-	}
-	if !ed25519.Verify(i.pub, []byte(parts[0]+"."+parts[1]), sig) {
-		return nil, errors.New("sts: invalid signature")
-	}
-	clmRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("sts: decode claims: %w", err)
-	}
-	var claims SessionClaims
-	if err := json.Unmarshal(clmRaw, &claims); err != nil {
-		return nil, fmt.Errorf("sts: parse claims: %w", err)
-	}
-	if claims.Audience != SessionAudience {
-		return nil, ErrAudienceMismatch
-	}
-	if claims.Subject == "" || claims.Issuer != i.issuer {
-		return nil, errors.New("sts: unexpected session claims")
-	}
-	if i.now().UTC().Unix() >= claims.ExpiresAt {
-		return nil, errors.New("sts: session expired")
-	}
-	return &claims, nil
 }
 
 // sign returns a compact EdDSA JWS over claims.

@@ -84,6 +84,10 @@ func (h *Handler) WorkloadOps(collection string) http.HandlerFunc {
 				h.writeErr(w, api.MethodNotAllowed(r.Method))
 				return
 			}
+			if !p.CanWriteNamespace(ns) {
+				h.writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+ns+" and cannot exec into workloads", "runner or admin role is required"))
+				return
+			}
 			h.deps.ExecWorkload(w, r, p, h.kindFor(r.Context(), target.kind, gvr, target.kind), name, ns)
 		case "diagnose":
 			if r.Method != http.MethodGet {

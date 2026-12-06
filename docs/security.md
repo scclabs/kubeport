@@ -2,9 +2,9 @@
 
 ## 1. 安全机制
 
-1. **Fail-Closed 认证**（`apiserver/auth`）：未提供 `--keys-file`、`--trusted-jwks-url` 或 `--allow-anonymous` 时拒绝启动。每个凭据必须显式声明非空 `namespaces`：`["*"]`（只能单独出现）即集群管理员，其余为限定命名空间；缺失或为空直接拒绝加载。委派 JWT 在无 `namespaces` 声明时可按 IdP 组映射（`--oidc-namespace-prefix`）或由 `--oidc-admin-group` 显式授予超管，映射结果为空同样拒绝。`keys.yaml` 严格解析，拼错字段（`namespace:`、`workspace:`）、缺 `user`、重复 `hash` 均导致加载失败；解析失败时热加载保留旧 Key 集合。静态 Key 支持 `expiresAt`。
-2. **命名空间 AuthZ**：受限 Principal 的任何跨命名空间访问返回 `403`；集群级资源与跨命名空间列表/Watch 仅 `IsClusterAdmin()` 放行；非管理员访问 `GET /v1/overview` 必须带 `?namespace=`，且不返回全集群命名空间总数；`?cluster=` 不匹配立即 `404`。
-3. **可选 Kubernetes Impersonation**：开启后注入 `Impersonate-User: kubeport:{user}` 与 `Impersonate-Group: kubeport:ns:{namespace}`，配合 `tenant-rbac.yaml` 中的 `kubeport:namespace-member` `ClusterRole` 做二次 RBAC 隔离（集群管理员不注入）；空间管理员额外加入 `kubeport:ns-admin:{namespace}`，由 `tenant-rbac-admin.yaml` 的 `kubeport:namespace-admin` 授予本空间治理对象（`fileservers`、`sshgateways`、`tokenratelimitpolicies`、`namespaceregistries`、`namespaceobservabilities`）写权限。两个 `ClusterRole` 均与 `contracts/policy.go` 逐资源一一对应，由 `test/boundary` 强制校验。
+1. **Fail-Closed 认证**（`apiserver/auth`）：未连接集群内 `TokenReview`、未提供 `--keys-file`、`--trusted-jwks-url` 或 `--allow-anonymous` 时拒绝启动。网关原生支持 `workspace` 子项目的两级 Kubernetes ServiceAccount 令牌（`workspace-managers` 与 `workspace-accounts`），经 `authentication.k8s.io/v1` `TokenReview` 与实时 `ServiceAccount` UID / `NamespaceAccess` / `Workspace` 状态校验；同时兼容静态 `keys.yaml` 与 OIDC JWKS。静态 Key 与委派 JWT 必须显式声明非空 `namespaces`（或由 OIDC 组映射推导），缺失或为空一律拒绝。
+2. **命名空间与只读 AuthZ**：受限 Principal 的任何跨命名空间访问返回 `403`；集群级资源与跨命名空间列表/Watch 仅 `IsClusterAdmin()` 放行；只读角色 `workspace-viewer` 禁止所有写请求、`:exec` 与写作用域 STS/文件会话，仅允许只读查询、`:logs`、`:diagnose` 与 `files:ro` 会话；非管理员访问 `GET /v1/overview` 必须带 `?namespace=`。
+3. **可选 Kubernetes Impersonation**：开启后按角色注入对应组——普通成员 `kubeport:ns:{namespace}`（绑定 `tenant-rbac.yaml` 的 `kubeport:namespace-member`）、空间管理员额外注入 `kubeport:ns-admin:{namespace}`（绑定 `tenant-rbac-admin.yaml` 的 `kubeport:namespace-admin`）、只读成员仅注入 `kubeport:ns-view:{namespace}`（绑定 `tenant-rbac-view.yaml` 的 `kubeport:namespace-viewer`）。三个 `ClusterRole` 均与 `contracts/policy.go` 逐资源一一对应，由 `test/boundary` 强制校验。
 4. **白名单透传**：仅转发显式登记的 GVR 与动词；`secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及全部 RBAC/准入/证书 API 永不登记；`status` 子资源只读，`exec`/`logs`/`scale` 等原生子资源不暴露。
 5. **无裸 Pod 写入**：网关不存在创建、Patch 或删除裸 `Pod` 的路径；排障统一走工作负载的 `:logs`/`:exec`/`:diagnose`（支持 `?pod=`/`?rank=`/`?replica=`）。
 6. **敏感资源隔离**：能力探测跳过核心 v1 Group 与 RBAC/准入/认证/证书/协调/扩展等管理 API；`StorageClass.parameters` 永不返回；Helm `ClusterRole` 严禁 `secrets`、`rbac.authorization.k8s.io`、`leases`、`coordination.k8s.io`。
@@ -12,24 +12,23 @@
 
 ---
 
-## 2. 三档角色与用户管理
+## 2. 四档角色与原生 `workspace` 身份对齐
 
-唯一隔离与配额单元是 `Workspace`（或原生 `Namespace` 配合模块化 CRD）；不引入租户 CRD、不强制命名前缀、不加外部数据库。
+唯一隔离与配额单元是 `Workspace`（或原生 `Namespace` 配合模块化 CRD）；`kp-apiserver` 不自建用户库、密码哈希或控制台会话签发，直接复用 `workspace` 子项目的两级 Kubernetes ServiceAccount + `NamespaceAccess` 身份体系：
 
-| 角色 | `keys.yaml` | 边界 |
-| --- | --- | --- |
-| 集群管理员 `cluster-admin` | `namespaces: ["*"]` | 管理 `Workspace`、`ResourcePool`、`InstanceType`、`NamespaceNetwork`/`NamespaceQuota`/`NamespaceAccess`、跨命名空间列表/Watch，以及 `/v1/admin/users` 用户注册表 |
-| 空间管理员 `workspace-admin` | `namespaces: ["acme"]`（可多空间或 `acme-*` 前缀） | 所属空间内全部读写，含本空间治理与自助对象（`fileservers`、`tokenratelimitpolicies`、`sshgateways`、`namespaceregistries`、`namespaceobservabilities`）；无集群级资源与用户管理 |
-| 空间成员 `workspace-member` | `namespaces: ["acme"]` + 可选 `rateLimit`/`expiresAt` | 所属空间内普通工作负载、存储、回收站（`trashedvolumes`）与排障；本空间治理对象只读 |
+| 网关角色 | `workspace` 身份来源 | `keys.yaml` 映射 | 边界 |
+| --- | --- | --- | --- |
+| 集群管理员 `cluster-admin` | Tier-1 `workspace-managers`（`kubectl ws platform`） | `namespaces: ["*"]` | 管理 `Workspace`、`NamespaceAccess`、`ResourcePool`、`InstanceType`、`NamespaceNetwork`/`NamespaceQuota` 及跨命名空间列表/Watch |
+| 空间管理员 `workspace-admin` | Tier-2 `NamespaceAccess` `role: admin` | `role: workspace-admin` + `namespaces: ["acme"]` | 所属空间内全部读写，含本空间治理与自助对象（`fileservers`、`tokenratelimitpolicies`、`sshgateways`、`namespaceregistries`、`namespaceobservabilities`） |
+| 空间成员 `workspace-member` | Tier-2 `NamespaceAccess` `role: runner` | `namespaces: ["acme"]` | 所属空间内普通工作负载、存储、回收站（`trashedvolumes`）与 `:logs`/`:exec`/`:diagnose`；空间治理对象只读 |
+| 空间只读 `workspace-viewer` | Tier-2 `NamespaceAccess` `role: view` | `role: workspace-viewer` + `namespaces: ["acme"]` | 所属空间内严格只读查询、`:logs`、`:diagnose` 与 `files:ro` 文件浏览；禁止一切写请求与 `:exec` |
 
-省略 `role` 时按 `namespaces` 推导（`["*"]` → `cluster-admin`，其余 → `workspace-member`），既有 `keys.yaml` 无需改动。
+### 声明式成员管理与令牌吊销（`NamespaceAccess`）
 
-### 控制台用户管理与密码登录
-
-- 集群管理员在控制台「管理 → 用户管理」创建用户、设置初始密码、下发一次性 API Key、轮换密钥或删除；对应 API 为 `GET/POST /v1/admin/users`、`PATCH/DELETE /v1/admin/users/{user}`、`POST /v1/admin/users/{user}/rotate`（仅 `cluster-admin` 可调用）。
-- 数据保存在 `<release>-kp-users` ConfigMap 的 `keys.yaml` 键中（API Key 只存 SHA-256，密码只存 PBKDF2-HMAC-SHA256 加盐哈希，绝无明文）。
-- 密码登录（`POST /v1/auth/login`）成功后由网关签发 Ed25519 会话令牌（`aud=kubeport-console`，默认 12h，`api.sessionTtl` 可调，上限 24h），令牌内置当前密码哈希指纹，改密、删除或到期即刻失效；登录失败按 `远端IP|用户` 限流（每分钟 10 次触发 `429`）。
-- `kp-apiserver` 通过 Kubernetes Watch 实时同步该 ConfigMap（并保留 10s 周期兜底轮询），多副本之间与 `kubectl edit` 均可即时生效；登录前亦主动刷新，避免跨副本延迟；引导用的 `--keys-file` 始终叠加生效，注册表损坏或不可写也不会锁死管理员；禁止删除自己当前使用的凭据。
+- 集群管理员在控制台「管理 → 成员与访问授权（`#/users`）」或通过 `kubectl ws access` 直接声明式管理 `NamespaceAccess` CRD（`metadata.name` 对应目标命名空间）。
+- `workspace-controller` 在 `workspace-accounts` 命名空间中自动调谐受管 `ServiceAccount`（`wsn-<ns>-<subject>`）及目标命名空间的 `RoleBinding`。
+- 成员通过 `kubectl ws access kubeconfig -n <ns> <subject>` 或 `TokenRequest`（`kubectl -n workspace-accounts create token`）获取绑定有效期的原生 Kubernetes JWT，直接粘贴或上传至 KubePort 控制台或 `kpctl` 登录。
+- **即时挂起与吊销**：将 `suspended: true` 置位后网关与 Kubernetes RBAC 立即拒绝访问；递增 `revokeNonce` 会触发控制器轮换 `ServiceAccount` UID，网关实时比对 `TokenReview` 返回的 UID 与当前 `ServiceAccount` UID，使所有已签发旧 JWT 即刻失效。
 
 ---
 

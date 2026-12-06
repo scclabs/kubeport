@@ -1,17 +1,18 @@
 # Web 控制台与 OpenAPI Inspector
 
-`kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），在 `/docs` 保留 OpenAPI 3.1 Inspector。控制台不引入数据库、会话或业务逻辑，仅消费 [`docs/api.md`](./api.md) 描述的 REST API。视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
+`kp-apiserver` 在 `/` 提供内嵌的高密度运维控制台（`web/`，React 19 + Vite），在 `/docs` 保留 OpenAPI 3.1 Inspector。控制台不引入任何数据库、密码表、服务端会话或业务逻辑，仅消费 [`docs/api.md`](./api.md) 描述的 REST API，并与 `contracts/policy.go` 中的全部 **33 个白名单资源**（32 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）1:1 对齐。视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
 ## 核心特性
 
-- **能力自适应**：`/v1/capabilities` 与 `/v1/openapi.json?installed=true` 决定可见模块、资源与操作；未在 `contracts/policy.go` 白名单中的 CRD 不会出现。
-- **角色感知视图**：根据 `/v1/whoami` 的三档角色（`cluster-admin`、`workspace-admin`、`workspace-member`）裁剪侧边栏、工作空间切换器与「管理 → 用户管理」入口。
-- **四种登录方式**：
-  1. **用户名 + 密码**：托管用户注册表中的账号，经 `POST /v1/auth/login` 换取 Ed25519 会话令牌（默认 12h，改密/删除即时失效）。
-  2. **静态 API Key**：`Authorization: Bearer <kp_sk_...>`。
-  3. **无状态 OIDC Authorization Code + PKCE**：浏览器直连 IdP，网关仅按 JWKS 验签；`--oidc-issuer` 与 `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 client secret）；后端验签仍需 `--trusted-jwks-url`，`iss` 默认继承 `--oidc-issuer`。
+- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖 `workspace`、`devbox`、`trainjob`、`infersvc`、`imgbuild`、`modelhub`、`datadock`、`voltrash`、`fileserver`、`sshgw`、`metering` 全部 11 个子项目与核心 PVC。
+- **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`NamespaceAccess`）」入口。
+- **完全复用 `workspace` 原生登录与凭证体系**（不自建用户表或密码会话）：
+  1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig -n <ns> <subject>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / `NamespaceAccess` 状态校验。
+  2. **静态 API Key**：`Authorization: Bearer <kp_sk_...>`（用于外部控制面对接或无头脚本）。
+  3. **无状态 OIDC Authorization Code + PKCE**：浏览器直连企业 IdP，网关仅按 JWKS 验签；`--oidc-issuer` 与 `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 client secret）。
   4. **匿名模式**：仅限本地 `--allow-anonymous` 调试。
-- **无状态凭证**：凭证存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie；OIDC 访问令牌过期时用 refresh token 静默续期。
+- **声明式成员与访问管理（`#/users`）**：直接读写 `NamespaceAccess` CRD，管理空间级 `admin` / `runner` / `view` 成员、一键挂起（`suspended`）、一键递增 `revokeNonce` 轮换 ServiceAccount UID 立即吊销历史令牌，以及复制 `kubectl ws` 签发命令。
+- **无状态凭证**：凭证仅存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie 或服务端会话。
 
 ## 构建与本地开发
 

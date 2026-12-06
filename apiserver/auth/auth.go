@@ -14,44 +14,40 @@
 
 // Package auth handles caller authentication for the API server.
 //
-// It turns a bearer credential into an *identity.Principal (user + keyID)
-// used for auditing (annotation createdBy), idempotency scoping, and STS token
-// issuance. Upstream Kubernetes reads and writes run under kp-apiserver's own
-// ServiceAccount rather than per-caller RBAC impersonation; fine-grained multi-user
-// authorization can be enforced by an upstream identity provider issuing namespace-scoped JWTs.
+// It turns a bearer credential into an *identity.Principal used for auditing
+// (annotation created-by), namespace isolation, and STS token issuance.
 //
-// Three credentials resolve here: a static API key (kp_sk_...) from the
-// operator's key file, a console session token minted by /v1/auth/login for a
-// registry user, and a short-lived delegated Bearer JWT verified against a
-// trusted JWKS endpoint. All become the same
-// *identity.Principal, so nothing downstream knows which one a caller used.
+// Three credentials resolve here without any server-side session database:
+//  1. Bound Kubernetes ServiceAccount JWTs issued by the `workspace` subproject
+//     (`workspace-managers` Tier-1 platform admins and `workspace-accounts`
+//     Tier-2 `NamespaceAccess` / `kubectl ws access` tenant accounts),
+//     verified via Kubernetes `TokenReview` + live ServiceAccount / CRD state.
+//  2. Static API keys (`kp_sk_...`) from `--keys-file` for headless automation
+//     and scoped data-plane integrations (e.g. `metrics:read`).
+//  3. Delegated Bearer JWTs verified against `--trusted-jwks-url` (e.g. OIDC PKCE).
 package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// ErrNoStore is what New returns when nothing is configured.
-//
-// It is an error rather than a nil-store fallback on purpose: an earlier
-// version treated "no key store" as "every caller is an unrestricted
-// anonymous principal", so a default chart install served the whole platform
-// anonymously.
-var ErrNoStore = errors.New("apiserver: no API key store or trusted JWKS configured; pass --keys-file, --trusted-jwks-url, or --allow-anonymous")
+// ErrNoStore is what New returns when no credential source is configured.
+var ErrNoStore = errors.New("apiserver: no credential verifier configured; pass --keys-file, --trusted-jwks-url, workspace TokenReview client, or --allow-anonymous")
 
 // Options configures API server authentication.
 type Options struct {
 	// KeysFile is the YAML key store.
 	KeysFile string
+	// Workspace configures Kubernetes TokenReview authentication for bound
+	// ServiceAccount tokens managed by the workspace operator.
+	Workspace *WorkspaceAuthOptions
 	// TrustedJWKSURL validates short-lived Bearer JWTs minted by an upstream
 	// identity provider or control plane.
 	TrustedJWKSURL string
@@ -74,16 +70,13 @@ type Options struct {
 	// AllowAnonymous admits requests with no token. Only for a private
 	// network or behind an authenticating ingress.
 	AllowAnonymous bool
-	// SessionIssuer verifies console login tokens minted by
-	// POST /v1/auth/login. When nil, password sessions are not accepted.
-	SessionIssuer *sts.Issuer
 }
 
 // Store resolves bearer tokens to principals.
 type Store struct {
-	keys    *identity.Store
-	jwt     *jwksVerifier
-	session *sts.Issuer
+	keys      *identity.Store
+	workspace *workspaceVerifier
+	jwt       *jwksVerifier
 }
 
 // New builds the authenticator, failing closed.
@@ -92,7 +85,9 @@ func New(opts *Options) (*Store, error) {
 		opts = &Options{}
 	}
 
-	st := &Store{session: opts.SessionIssuer}
+	st := &Store{
+		workspace: newWorkspaceVerifier(opts.Workspace),
+	}
 	if strings.TrimSpace(opts.TrustedJWKSURL) != "" {
 		jv, err := newJWKSVerifier(&TrustedJWTOptions{
 			JWKSURL:         opts.TrustedJWKSURL,
@@ -118,9 +113,7 @@ func New(opts *Options) (*Store, error) {
 		}
 		st.keys = keys
 		return st, nil
-	case opts.AllowAnonymous || st.jwt != nil:
-		// A trusted JWKS verifier alone is a complete answer: an API server
-		// without static API keys leaves identity to delegated JWTs.
+	case opts.AllowAnonymous || st.jwt != nil || st.workspace != nil:
 		keys, _ := identity.NewStore(nil, opts.AllowAnonymous)
 		st.keys = keys
 		return st, nil
@@ -131,8 +124,9 @@ func New(opts *Options) (*Store, error) {
 
 // Authenticate resolves the bearer token in r.
 //
-// Delegated JWTs and long-lived API keys are both bearer credentials on the
-// wire; the format tells them apart safely.
+// Workspace ServiceAccount JWTs, delegated OIDC/JWKS JWTs, and static API keys
+// all travel as Authorization: Bearer credentials and are routed deterministically
+// by token structure and subject namespace.
 func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	if s == nil || s.keys == nil {
 		// Only reachable in tests that construct a Store directly; New never
@@ -140,12 +134,9 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 		return identity.Anonymous(), nil
 	}
 	token := Bearer(r)
-	if strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
-		if s.session != nil {
-			p, err := s.sessionPrincipal(token)
-			if err == nil {
-				return p, nil
-			}
+	if strings.Count(token, ".") == 2 && !strings.HasPrefix(token, identity.KeyPrefix) {
+		if s.workspace != nil && s.workspace.MatchesToken(token) {
+			return s.workspace.Verify(r.Context(), token)
 		}
 		if s.jwt != nil {
 			return s.jwt.Verify(r.Context(), token)
@@ -153,55 +144,6 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 		return nil, identity.ErrUnauthenticated
 	}
 	return s.keys.Authenticate(token)
-}
-
-// sessionPrincipal resolves a console session token against the live user
-// registry. The token proves the password check happened; the registry remains
-// the authority for role, namespace grant, and revocation.
-func (s *Store) sessionPrincipal(token string) (*identity.Principal, error) {
-	claims, err := s.session.VerifySession(token)
-	if err != nil {
-		return nil, err
-	}
-	key, ok := s.keys.ManagedKeyByUser(claims.Subject)
-	if !ok {
-		return nil, identity.ErrUnauthenticated
-	}
-	want := identity.PasswordFingerprint(key.PasswordHash)
-	if want == "" || subtle.ConstantTimeCompare([]byte(want), []byte(claims.Fingerprint)) != 1 {
-		return nil, identity.ErrUnauthenticated
-	}
-	p, ok := s.keys.PrincipalForManagedUser(claims.Subject)
-	if !ok {
-		return nil, identity.ErrKeyExpired
-	}
-	return p, nil
-}
-
-// SetManagedKeys replaces the API-managed key overlay (the users registry).
-// Bootstrap keys from the mounted key file are unaffected.
-func (s *Store) SetManagedKeys(keys []identity.Key) error {
-	if s == nil || s.keys == nil {
-		return nil
-	}
-	return s.keys.SetManagedKeys(keys)
-}
-
-// ManagedKeys returns the API-managed key overlay.
-func (s *Store) ManagedKeys() []identity.Key {
-	if s == nil || s.keys == nil {
-		return nil
-	}
-	return s.keys.ManagedKeys()
-}
-
-// ManagedKeyByUser returns the live registry entry for user, including its
-// password verifier. Bootstrap key-file entries never match.
-func (s *Store) ManagedKeyByUser(user string) (identity.Key, bool) {
-	if s == nil || s.keys == nil {
-		return identity.Key{}, false
-	}
-	return s.keys.ManagedKeyByUser(user)
 }
 
 // WatchKeys polls the key file every interval (default 5s) until ctx ends and

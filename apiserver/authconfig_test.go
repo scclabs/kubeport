@@ -59,7 +59,13 @@ func TestAuthConfigPublicModes(t *testing.T) {
 			var body struct {
 				Mode      string `json:"mode"`
 				Anonymous bool   `json:"anonymous"`
-				OIDC      *struct {
+				Password  *bool  `json:"password"`
+				Workspace *struct {
+					Enabled           bool   `json:"enabled"`
+					AccountsNamespace string `json:"accountsNamespace"`
+					ManagersNamespace string `json:"managersNamespace"`
+				} `json:"workspace"`
+				OIDC *struct {
 					Enabled  bool     `json:"enabled"`
 					Issuer   string   `json:"issuer"`
 					ClientID string   `json:"clientId"`
@@ -68,6 +74,14 @@ func TestAuthConfigPublicModes(t *testing.T) {
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode: %v (%s)", err, rec.Body.String())
+			}
+			if body.Password != nil {
+				t.Fatalf("password field must be absent; got %v", *body.Password)
+			}
+			if body.Workspace == nil || !body.Workspace.Enabled ||
+				body.Workspace.AccountsNamespace != "workspace-accounts" ||
+				body.Workspace.ManagersNamespace != "workspace-managers" {
+				t.Fatalf("workspace block = %+v, want enabled default namespaces", body.Workspace)
 			}
 			if body.Mode != tc.want {
 				t.Fatalf("mode = %q, want %q", body.Mode, tc.want)

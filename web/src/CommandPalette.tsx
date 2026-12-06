@@ -195,7 +195,14 @@ export function CommandPalette({
             locale === "zh"
               ? `切换账号：${acc.principal}`
               : `Switch account: ${acc.principal}`,
-          subtitle: acc.role ? tRole(acc.role) : acc.kind === "apikey" ? "API Key" : "Session",
+          subtitle:
+            acc.role
+              ? tRole(acc.role)
+              : acc.kind === "apikey"
+                ? "API Key"
+                : acc.kind === "workspace"
+                  ? "Workspace Token"
+                  : "OIDC",
           keywords: ["account", "user", "switch", "role", "login", "账号", "切换", "登录", acc.principal],
           visualId: "users",
           run: () => onSwitchAccount(acc),

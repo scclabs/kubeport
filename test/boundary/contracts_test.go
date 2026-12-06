@@ -504,3 +504,77 @@ func TestTenantAdminRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestTenantViewerRBACMatchesResourcePolicy keeps kubeport:namespace-viewer
+// strictly read-only across namespaced whitelisted kinds, with zero write verbs
+// and zero pods/exec.
+func TestTenantViewerRBACMatchesResourcePolicy(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "tenant-rbac-view.yaml"))
+	if err != nil {
+		t.Fatalf("read tenant-rbac-view.yaml: %v", err)
+	}
+	var body []string
+	inRules := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(line, "rules:"):
+			inRules = true
+		case inRules && strings.HasPrefix(strings.TrimSpace(line), "{{"):
+			inRules = false
+		case inRules:
+			body = append(body, line)
+		}
+	}
+	var rules []struct {
+		APIGroups []string `json:"apiGroups"`
+		Resources []string `json:"resources"`
+		Verbs     []string `json:"verbs"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(body, "\n")), &rules); err != nil {
+		t.Fatalf("parse tenant-rbac-view.yaml rules: %v", err)
+	}
+
+	got := map[string]string{}
+	for _, r := range rules {
+		verbs := append([]string(nil), r.Verbs...)
+		sort.Strings(verbs)
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				if g == "*" || res == "*" {
+					t.Errorf("tenant-rbac-view.yaml must not use wildcards (group %q resource %q)", g, res)
+				}
+				key := g + "/" + res
+				if _, dup := got[key]; dup {
+					t.Errorf("tenant-rbac-view.yaml grants %s more than once", key)
+				}
+				got[key] = strings.Join(verbs, ",")
+			}
+		}
+	}
+
+	const readVerbs = "get,list,watch"
+	want := map[string]string{
+		"/pods":     readVerbs,
+		"/pods/log": readVerbs,
+		"/events":   readVerbs,
+	}
+	for _, p := range contracts.Resources() {
+		if !p.Namespaced {
+			continue
+		}
+		key := p.Group + "/" + p.Resource
+		want[key] = readVerbs
+		want[key+"/status"] = "get"
+	}
+	for key, verbs := range want {
+		if got[key] != verbs {
+			t.Errorf("tenant-rbac-view.yaml %s verbs = %q, want %q", key, got[key], verbs)
+		}
+	}
+	for key := range got {
+		if _, ok := want[key]; !ok {
+			t.Errorf("tenant-rbac-view.yaml grants %s, which must not be granted to read-only viewers", key)
+		}
+	}
+}

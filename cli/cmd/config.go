@@ -68,11 +68,15 @@ func newConfigGetContexts(a *ui.Attributes) *cobra.Command {
 				if entry == nil {
 					entry = &ui.Context{}
 				}
+				effNS := entry.Namespace
+				if effNS == "" {
+					effNS = entry.Workspace
+				}
 				items = append(items, contextItem{
 					Name:      name,
 					Current:   name == cfg.CurrentContext,
 					ServerURL: entry.Endpoint(),
-					Workspace: entry.Workspace,
+					Workspace: effNS,
 					HasAPIKey: entry.APIKey != "",
 				})
 			}

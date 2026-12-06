@@ -108,8 +108,11 @@ export function LadderPanel({
         const ladder = Array.isArray(rawWorkerCounts)
           ? rawWorkerCounts.map((n) => Number(n)).filter((n) => Number.isFinite(n))
           : [];
-        const completed = Number(getPath(s, "status.completedSteps") ?? getPath(s, "status.currentStep") ?? 0) || 0;
-        const total = Number(getPath(s, "status.totalSteps") ?? ladder.length) || ladder.length;
+        const rawResults = getPath(s, "status.results");
+        const completed = Array.isArray(rawResults)
+          ? rawResults.length
+          : Number(getPath(s, "status.completedSteps") ?? getPath(s, "status.currentStep") ?? 0) || 0;
+        const total = ladder.length || Number(getPath(s, "status.totalSteps") ?? 0) || 0;
         const phase = String(getPath(s, "status.phase") ?? "Pending");
         return (
           <Card

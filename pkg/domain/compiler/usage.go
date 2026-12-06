@@ -110,13 +110,13 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 		costVal, _ := strconv.ParseFloat(costStr, 64)
 
 		addMetrics := func(m *domainv1.UsageMetrics) {
-			m.CPUCoreHours = round4(m.CPUCoreHours + cpuHrs)
-			m.MemoryGiBHours = round4(m.MemoryGiBHours + memHrs)
-			m.GPUHours = round4(m.GPUHours + gpuHrs)
-			m.RDMAHours = round4(m.RDMAHours + rdmaHrs)
-			m.StorageGiBHours = round4(m.StorageGiBHours + stoHrs)
-			m.RunningHours = round4(m.RunningHours + runHrs)
-			m.EstimatedCost = round4(m.EstimatedCost + costVal)
+			m.CPUCoreHours += cpuHrs
+			m.MemoryGiBHours += memHrs
+			m.GPUHours += gpuHrs
+			m.RDMAHours += rdmaHrs
+			m.StorageGiBHours += stoHrs
+			m.RunningHours += runHrs
+			m.EstimatedCost += costVal
 		}
 		addMetrics(&totals)
 
@@ -129,6 +129,7 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 		itName := usageInstanceType(u)
 
 		key := resKind + "/" + resName
+		bucketKind := resKind
 		switch groupBy {
 		case "kind":
 			if resKind != "" {
@@ -137,6 +138,7 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 				key = "Unknown"
 			}
 		case "instanceType":
+			bucketKind = ""
 			if itName != "" {
 				key = itName
 			} else {
@@ -146,15 +148,27 @@ func AggregateUsage(ns string, usages []unstructured.Unstructured, from, to *tim
 
 		b := buckets[key]
 		if b == nil {
-			b = &domainv1.UsageBucket{Key: key, Kind: resKind}
+			b = &domainv1.UsageBucket{Key: key, Kind: bucketKind}
 			buckets[key] = b
 		}
 		addMetrics(&b.Metrics)
 		b.Records++
 	}
 
+	roundMetrics := func(m *domainv1.UsageMetrics) {
+		m.CPUCoreHours = round4(m.CPUCoreHours)
+		m.MemoryGiBHours = round4(m.MemoryGiBHours)
+		m.GPUHours = round4(m.GPUHours)
+		m.RDMAHours = round4(m.RDMAHours)
+		m.StorageGiBHours = round4(m.StorageGiBHours)
+		m.RunningHours = round4(m.RunningHours)
+		m.EstimatedCost = round4(m.EstimatedCost)
+	}
+	roundMetrics(&totals)
+
 	outBuckets := make([]domainv1.UsageBucket, 0, len(buckets))
 	for _, b := range buckets {
+		roundMetrics(&b.Metrics)
 		outBuckets = append(outBuckets, *b)
 	}
 	sort.Slice(outBuckets, func(i, j int) bool {

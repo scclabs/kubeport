@@ -166,7 +166,11 @@ func (c *Client) DoRaw(ctx context.Context, method, reqPath string, rawBody []by
 	}
 	c.decorate(req)
 
-	resp, err := c.httpClient().Do(req)
+	hc := c.httpClient()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		hc = c.streamClient()
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return &ui.Error{
 			Code:      "SERVER_UNREACHABLE",
@@ -222,7 +226,11 @@ func (c *Client) Do(ctx context.Context, method, reqPath string, body, out any) 
 	}
 	c.decorate(req)
 
-	resp, err := c.httpClient().Do(req)
+	hc := c.httpClient()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		hc = c.streamClient()
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return &ui.Error{
 			Code:      "SERVER_UNREACHABLE",
@@ -302,7 +310,11 @@ func (c *Client) WebDAVList(ctx context.Context, baseURL, stsToken, remotePath s
 	}
 	req.Header.Set("Authorization", "Bearer "+stsToken)
 	req.Header.Set("Depth", "1")
-	resp, err := c.httpClient().Do(req)
+	hc := c.httpClient()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		hc = c.streamClient()
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, &ui.Error{Code: "FILESERVER_UNREACHABLE", Message: err.Error(), Retryable: true}
 	}
@@ -376,7 +388,23 @@ func joinWebDAVURL(baseURL, remotePath string) string {
 	if p == "" {
 		return b + "/"
 	}
-	return b + "/" + p
+	trailingSlash := strings.HasSuffix(p, "/")
+	parts := strings.Split(p, "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escaped = append(escaped, url.PathEscape(seg))
+	}
+	if len(escaped) == 0 {
+		return b + "/"
+	}
+	out := b + "/" + strings.Join(escaped, "/")
+	if trailingSlash {
+		out += "/"
+	}
+	return out
 }
 
 // Stream performs a request whose response is consumed as a byte stream.

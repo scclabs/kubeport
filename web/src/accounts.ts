@@ -164,9 +164,23 @@ export function removeAccount(idOrToken: string): SavedAccount[] {
   if (!key) {
     return storedAccounts();
   }
-  const next = storedAccounts().filter((a) => a.id !== key && a.token !== key);
+  const removedTokens = new Set<string>();
+  const next: SavedAccount[] = [];
+  for (const a of storedAccounts()) {
+    if (a.id === key || a.token === key) {
+      if (a.token) {
+        removedTokens.add(a.token);
+      }
+    } else {
+      next.push(a);
+    }
+  }
   for (const credential of listAccounts().items) {
-    if (credential.id === key || credential.token === key) {
+    if (
+      credential.id === key ||
+      credential.token === key ||
+      (credential.token !== undefined && removedTokens.has(credential.token))
+    ) {
       removeCredential(credential.id);
     }
   }

@@ -81,7 +81,12 @@ func ParseInstanceType(u *unstructured.Unstructured) (ParsedInstanceType, error)
 		gpuModel, _, _ = unstructured.NestedString(spec, "gpuType")
 	}
 	gpuMem, _, _ := unstructured.NestedInt64(spec, "gpuMemoryGiB")
-	rdma, _, _ := unstructured.NestedBool(spec, "rdma")
+	var rdma bool
+	if rdmaMap, found, _ := unstructured.NestedMap(spec, "rdma"); found && len(rdmaMap) > 0 {
+		rdma = true
+	} else {
+		rdma, _, _ = unstructured.NestedBool(spec, "rdma")
+	}
 	sysDisk, _, _ := unstructured.NestedInt64(spec, "systemDiskGiB")
 	disp, _, _ := unstructured.NestedString(spec, "displayName")
 	nsMap, _, _ := unstructured.NestedStringMap(spec, "nodeSelector")

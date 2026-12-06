@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -29,12 +30,13 @@ import (
 )
 
 type execRequest struct {
-	Command   []string `json:"command"`
-	Container string   `json:"container,omitempty"`
-	Pod       string   `json:"pod,omitempty"`
-	Role      string   `json:"role,omitempty"`
-	Rank      *int32   `json:"rank,omitempty"`
-	Replica   *int32   `json:"replica,omitempty"`
+	Command        []string `json:"command"`
+	Container      string   `json:"container,omitempty"`
+	Pod            string   `json:"pod,omitempty"`
+	Role           string   `json:"role,omitempty"`
+	Rank           *int32   `json:"rank,omitempty"`
+	Replica        *int32   `json:"replica,omitempty"`
+	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
 }
 
 const maxExecOutput = 4 << 20
@@ -65,7 +67,13 @@ func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped
 		writeErr(w, err)
 		return
 	}
-	resp := s.runExec(r.Context(), sc, pod, req.Container, req.Command)
+	execCtx := r.Context()
+	if req.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		execCtx, cancel = context.WithTimeout(execCtx, time.Duration(req.TimeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	resp := s.runExec(execCtx, sc, pod, req.Container, req.Command)
 	resp.Pod = pod.Name
 	writeJSON(w, http.StatusOK, resp)
 }

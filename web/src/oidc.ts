@@ -7,7 +7,7 @@
  * namespace-scoped Principal.
  */
 
-import { apiFetch, oidcDiscovery, type AuthConfig } from "./api";
+import { oidcDiscovery, type AuthConfig } from "./api";
 import { saveAccount, type Account } from "./auth";
 
 const PENDING_KEY = "kp.oidc.pending";
@@ -212,8 +212,8 @@ export async function completeOIDCLogin(search: string): Promise<CallbackResult>
 
 /** Verify a pasted API key before persisting it. */
 export async function verifyToken(token: string): Promise<import("./api").Whoami> {
-  const res = await apiFetch("/v1/whoami", {
-    headers: { Authorization: `Bearer ${token}` },
+  const res = await fetch("/v1/whoami", {
+    headers: { Accept: "application/json", Authorization: `Bearer ${token.trim()}` },
   });
   if (!res.ok) {
     let body = null;

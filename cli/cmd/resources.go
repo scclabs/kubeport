@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,6 +29,19 @@ import (
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/version"
 )
+
+func splitKindName(args []string) (kind, name string) {
+	switch len(args) {
+	case 2:
+		return strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
+	case 1:
+		k, n, ok := strings.Cut(strings.TrimSpace(args[0]), "/")
+		if ok {
+			return strings.TrimSpace(k), strings.TrimSpace(n)
+		}
+	}
+	return "", ""
+}
 
 // domainKinds is the closed set of higher-level workload resources that expose
 // pod log and exec sub-resources. The gateway intentionally has no generic
@@ -66,19 +80,22 @@ func NewLogsCommand(a *ui.Attributes) *cobra.Command {
 	var rank, replica int
 	var pod string
 	c := &cobra.Command{
-		Use:   "logs RESOURCE NAME",
+		Use:   "logs RESOURCE [NAME]",
 		Short: "Stream or fetch logs from a domain workload's pod",
 		Example: `  kpctl logs devbox/my-box -n acme --tail 100
   kpctl logs traintask/job-1 -n acme --rank 0 --follow
   kpctl logs inferenceservice/qwen -n acme --pod qwen-0`,
-		Args: cobra.ExactArgs(2),
+		Args: cobra.RangeArgs(1, 2),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			resArg, name := cmd.Flags().Args()[0], cmd.Flags().Args()[1]
+			resArg, name := splitKindName(cmd.Flags().Args())
+			if resArg == "" || name == "" {
+				return &ui.Error{Code: "INVALID_ARGS", Message: "expected `RESOURCE/NAME` or `RESOURCE NAME`"}
+			}
 			k, err := resolveDomainKind(resArg)
 			if err != nil {
 				return err
 			}
-			cl, err := apiclient.NewClient(a)
+			cl, err := requireNSClient(a)
 			if err != nil {
 				return err
 			}
@@ -134,7 +151,7 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 	var execTimeout time.Duration
 	var rank, replica int
 	c := &cobra.Command{
-		Use:   "exec RESOURCE NAME -- COMMAND [ARG...]",
+		Use:   "exec RESOURCE [NAME] -- COMMAND [ARG...]",
 		Short: "Execute a non-interactive command inside a domain workload's pod",
 		Example: `  kpctl exec devbox/my-box -n acme -- nvidia-smi
   kpctl exec traintask/job-1 -n acme --rank 0 -- ps aux`,
@@ -143,28 +160,33 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 			args := cmd.Flags().Args()
 			dashAt := cmd.ArgsLenAtDash()
 			var targetArgs, commandArgs []string
-			if dashAt >= 0 {
+			switch {
+			case dashAt >= 0:
 				targetArgs = args[:dashAt]
 				commandArgs = args[dashAt:]
-			} else {
+			case strings.Contains(args[0], "/"):
+				targetArgs = args[:1]
+				commandArgs = args[1:]
+			default:
 				targetArgs = args[:2]
 				commandArgs = args[2:]
 			}
-			if len(targetArgs) != 2 || len(commandArgs) == 0 {
+			resArg, name := splitKindName(targetArgs)
+			if resArg == "" || name == "" || len(commandArgs) == 0 {
 				return &ui.Error{
 					Code:    "INVALID_ARGS",
-					Message: "expected `RESOURCE NAME -- COMMAND [ARG...]`",
+					Message: "expected `RESOURCE/NAME -- COMMAND [ARG...]` or `RESOURCE NAME -- COMMAND [ARG...]`",
 				}
 			}
-			k, err := resolveDomainKind(targetArgs[0])
+			k, err := resolveDomainKind(resArg)
 			if err != nil {
 				return err
 			}
-			cl, err := apiclient.NewClient(a)
+			cl, err := requireNSClient(a)
 			if err != nil {
 				return err
 			}
-			path := resourceEndpointPath(cl, k, targetArgs[1]) + ":exec"
+			path := resourceEndpointPath(cl, k, name) + ":exec"
 			reqBody := map[string]any{
 				"command": commandArgs,
 			}
@@ -174,8 +196,16 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 			if pod != "" {
 				reqBody["pod"] = pod
 			}
+			ctx := cmd.Context()
 			if execTimeout > 0 {
-				reqBody["timeoutSeconds"] = int(execTimeout.Seconds())
+				secs := int(execTimeout.Seconds())
+				if secs < 1 {
+					secs = 1
+				}
+				reqBody["timeoutSeconds"] = secs
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, execTimeout)
+				defer cancel()
 			}
 			if cmd.Flags().Changed("rank") {
 				reqBody["rank"] = rank
@@ -184,7 +214,7 @@ func NewExecCommand(a *ui.Attributes) *cobra.Command {
 				reqBody["replica"] = replica
 			}
 			var out any
-			if err := cl.Post(cmd.Context(), path, reqBody, &out); err != nil {
+			if err := cl.Post(ctx, path, reqBody, &out); err != nil {
 				return err
 			}
 			return emit(a, out)

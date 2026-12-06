@@ -282,7 +282,7 @@ func (s *Server) router() http.Handler {
 			switch {
 			case ops != nil && rt.Aggregated != nil:
 				r.HandleFunc(nsBase+"/*", func(w http.ResponseWriter, req *http.Request) {
-					if isActionPath(req.URL.Path) {
+					if isActionTail(chi.URLParam(req, "*")) {
 						ops(w, req)
 						return
 					}
@@ -507,15 +507,15 @@ func (s *Server) serveConsoleFile(w http.ResponseWriter, req *http.Request) bool
 	return true
 }
 
-func isActionPath(p string) bool {
-	if strings.HasSuffix(p, "/logs") || strings.HasSuffix(p, "/exec") || strings.HasSuffix(p, "/diagnose") {
-		return true
+func isActionTail(tail string) bool {
+	trimmed := strings.Trim(tail, "/")
+	if trimmed == "" {
+		return false
 	}
-	trimmed := strings.TrimRight(p, "/")
-	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 {
-		return strings.Contains(trimmed[idx+1:], ":")
+	if name, act, ok := strings.Cut(trimmed, "/"); ok {
+		return name != "" && (act == "logs" || act == "exec" || act == "diagnose")
 	}
-	return false
+	return strings.Contains(trimmed, ":")
 }
 
 // MapError turns an error into the API server's error vocabulary.

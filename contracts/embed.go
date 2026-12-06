@@ -43,6 +43,7 @@ type CRDContract struct {
 	Plural      string
 	Singular    string
 	Namespaced  bool
+	HasStatus   bool
 	Description string
 	Schema      map[string]any
 }
@@ -72,6 +73,9 @@ type rawCRD struct {
 			Schema  struct {
 				OpenAPIV3Schema map[string]any `json:"openAPIV3Schema"`
 			} `json:"schema"`
+			Subresources struct {
+				Status map[string]any `json:"status"`
+			} `json:"subresources"`
 		} `json:"versions"`
 	} `json:"spec"`
 }
@@ -120,10 +124,12 @@ func parseEmbeddedCRDs() ([]CRDContract, error) {
 			}
 			version := ""
 			var schema map[string]any
+			hasStatus := false
 			for _, v := range crd.Spec.Versions {
 				if v.Storage || version == "" {
 					version = v.Name
 					schema = v.Schema.OpenAPIV3Schema
+					hasStatus = v.Subresources.Status != nil
 				}
 				if v.Storage {
 					break
@@ -146,6 +152,7 @@ func parseEmbeddedCRDs() ([]CRDContract, error) {
 				Plural:      crd.Spec.Names.Plural,
 				Singular:    crd.Spec.Names.Singular,
 				Namespaced:  crd.Spec.Scope == "Namespaced",
+				HasStatus:   hasStatus,
 				Description: strings.TrimSpace(desc),
 				Schema:      SanitizeOpenAPI31Schema(schema, true),
 			})

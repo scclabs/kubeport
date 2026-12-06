@@ -28,7 +28,7 @@ var crdFeatureBySubchart = map[string]string{
 	"devbox":        "devboxes",
 	"fileserver":    "fileSession",
 	"imgbuild":      "imageBuilds",
-	"infer":         "inferences",
+	"infersvc":      "inferences",
 	"metering":      "usage",
 	"modelhub":      "models",
 	"sshgw":         "sshRoutes",
@@ -189,8 +189,10 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 			item["patch"] = crdPatchOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc, patchEx, jsonPatchEx)
 			item["delete"] = crdDeleteOp("InstanceTypes", crd.Kind, crd.Plural, false, true, gvrDesc)
 		}
-		paths["/v1/instancetypes/{name}/status"] = map[string]any{
-			"get": crdStatusOp("InstanceTypes", crd.Kind, crd.Plural, false, gvrDesc),
+		if crd.HasStatus {
+			paths["/v1/instancetypes/{name}/status"] = map[string]any{
+				"get": crdStatusOp("InstanceTypes", crd.Kind, crd.Plural, false, gvrDesc),
+			}
 		}
 		return
 	}
@@ -220,8 +222,10 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 		}
 		paths[itemPath] = itemOps
 
-		paths[itemPath+"/status"] = map[string]any{
-			"get": crdStatusOp(tag, crd.Kind, crd.Plural, true, gvrDesc),
+		if crd.HasStatus {
+			paths[itemPath+"/status"] = map[string]any{
+				"get": crdStatusOp(tag, crd.Kind, crd.Plural, true, gvrDesc),
+			}
 		}
 
 		// Cluster-admin cross-namespace list & watch endpoint.
@@ -254,8 +258,10 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 		}
 		paths[itemPath] = itemOps
 
-		paths[itemPath+"/status"] = map[string]any{
-			"get": crdStatusOp(tag, crd.Kind, crd.Plural, false, gvrDesc),
+		if crd.HasStatus {
+			paths[itemPath+"/status"] = map[string]any{
+				"get": crdStatusOp(tag, crd.Kind, crd.Plural, false, gvrDesc),
+			}
 		}
 	}
 

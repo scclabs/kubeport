@@ -466,27 +466,43 @@ func (s *Store) getReadOnly(ctx context.Context, gvr schema.GroupVersionResource
 	return fresh, false, fErr
 }
 
-// ListFresh bypasses the informer cache and reads directly from kube-apiserver.
+// ListFresh bypasses the informer cache and reads directly from kube-apiserver,
+// paginating with Continue tokens so collections over 500 items are not truncated.
 func (s *Store) ListFresh(ctx context.Context, gvr schema.GroupVersionResource, ns string) ([]unstructured.Unstructured, error) {
 	if s.cfg.Dynamic == nil {
 		return nil, nil
 	}
 	ri := s.cfg.Dynamic.Resource(gvr)
-	var list *unstructured.UnstructuredList
-	var err error
-	if ns != "" {
-		list, err = ri.Namespace(ns).List(ctx, metav1.ListOptions{Limit: 500})
-	} else {
-		list, err = ri.List(ctx, metav1.ListOptions{Limit: 500})
+	var out []unstructured.Unstructured
+	var cont string
+	for {
+		opts := metav1.ListOptions{Limit: 500, Continue: cont}
+		var (
+			list *unstructured.UnstructuredList
+			err  error
+		)
+		if ns != "" {
+			list, err = ri.Namespace(ns).List(ctx, opts)
+		} else {
+			list, err = ri.List(ctx, opts)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			break
+		}
+		out = append(out, list.Items...)
+		cont = list.GetContinue()
+		if cont == "" {
+			break
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if list == nil {
+	if len(out) == 0 {
 		return nil, nil
 	}
-	sortUnstructuredByName(list.Items)
-	return list.Items, nil
+	sortUnstructuredByName(out)
+	return out, nil
 }
 
 // Get returns one unstructured object by gvr, namespace, and name using the

@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -252,11 +253,19 @@ export function App({ route }: { route: Route }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [blocked]);
 
+  const loadSeqRef = useRef(0);
+  const telemetrySeqRef = useRef(0);
+
   const loadTelemetry = useCallback(async () => {
+    const seq = ++telemetrySeqRef.current;
+    const canReadOverview = Boolean(workspace) || capabilities.canViewAllScopes;
     const [ovRes, poolsRes] = await Promise.allSettled([
-      getOverview(),
+      canReadOverview ? getOverview(workspace || undefined) : Promise.reject(new Error("workspace required")),
       listFleetResourcePools({ workspace: workspace || undefined }),
     ]);
+    if (seq !== telemetrySeqRef.current) {
+      return;
+    }
     let podsRunning: number | undefined;
     let podsTotal: number | undefined;
     if (ovRes.status === "fulfilled" && ovRes.value.pods) {
@@ -285,16 +294,21 @@ export function App({ route }: { route: Route }) {
       nodes: poolCount !== undefined ? nodes : undefined,
       poolCount,
     });
-  }, [workspace]);
+  }, [workspace, capabilities.canViewAllScopes]);
 
   const load = useCallback(async () => {
-    const hadKey = Boolean(storedKey());
+    const seq = ++loadSeqRef.current;
+    const tokenAtStart = storedKey();
+    const hadKey = Boolean(tokenAtStart);
     try {
       const [versionRes, whoRes, authRes] = await Promise.allSettled([
         serverVersion(),
         fetchWhoami(),
         authMethods(),
       ]);
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       const resolvedVersion = versionRes.status === "fulfilled" ? versionRes.value : undefined;
       if (resolvedVersion) {
         setVersion(resolvedVersion);
@@ -314,21 +328,26 @@ export function App({ route }: { route: Route }) {
         }
       }
       let overviewRes = (await Promise.allSettled([getOverview(scope || undefined)]))[0];
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       if (overviewRes.status === "rejected") {
         const firstErr = overviewRes.reason;
         if (scope && firstErr instanceof APIError && (firstErr.status === 400 || firstErr.status === 403)) {
           overviewRes = (await Promise.allSettled([getOverview()]))[0];
+          if (seq !== loadSeqRef.current) {
+            return;
+          }
         }
       }
-      const activeToken = storedKey();
-      if (who && activeToken) {
+      if (who && tokenAtStart && storedKey() === tokenAtStart) {
         const whoPrincipal = who.principal || who.user;
         if (whoPrincipal) {
           const whoCaps = getRoleCapabilities(who);
           const acctKind = storedAccountKind();
           upsertAccount({
             principal: whoPrincipal,
-            token: activeToken,
+            token: tokenAtStart,
             kind: acctKind === "workspace" ? "workspace" : isSession() ? "session" : "apikey",
             role: whoCaps.role,
             workspaces: who.workspaces,
@@ -348,6 +367,9 @@ export function App({ route }: { route: Route }) {
           listFleetKind("workspaces"),
           listClusters(),
         ]);
+        if (seq !== loadSeqRef.current) {
+          return;
+        }
         if (clRes.status === "fulfilled") {
           const clItems = (clRes.value.items ?? []).filter((c) => c.enabled !== false);
           setClusters(clItems);
@@ -410,8 +432,8 @@ export function App({ route }: { route: Route }) {
           setCluster(undefined);
           setOverviewClusters([]);
           setAuthRejected(hadKey);
-          if (hadKey && activeToken) {
-            markAccountInvalid(activeToken);
+          if (hadKey && tokenAtStart && storedKey() === tokenAtStart) {
+            markAccountInvalid(tokenAtStart);
           }
         } else {
           setAuthRejected(false);
@@ -420,7 +442,9 @@ export function App({ route }: { route: Route }) {
         setAllWorkspaces([]);
       }
     } finally {
-      setInitialized(true);
+      if (seq === loadSeqRef.current) {
+        setInitialized(true);
+      }
     }
   }, []);
 

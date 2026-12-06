@@ -84,8 +84,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     [clusterName, scopedWs],
   );
   const inventory = useAsync(
-    () => (clusterName ? getInventory() : Promise.resolve(undefined)),
-    [clusterName],
+    () => (clusterName && !needsWorkspace ? getInventory({ workspace: scopedWs }) : Promise.resolve(undefined)),
+    [clusterName, scopedWs, needsWorkspace],
   );
   const workloads = useAsync(async () => {
     if (!clusterName || needsWorkspace) {

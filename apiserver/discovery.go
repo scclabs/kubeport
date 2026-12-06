@@ -211,9 +211,16 @@ func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
 		s.liveOpenAPIMu.RUnlock()
 		return raw, etag
 	}
+	var liveSnap map[string]map[string]any
+	if len(s.liveSchemas) > 0 {
+		liveSnap = make(map[string]map[string]any, len(s.liveSchemas))
+		for k, v := range s.liveSchemas {
+			liveSnap[k] = v
+		}
+	}
 	s.liveOpenAPIMu.RUnlock()
 
-	doc := api.BuildWithOverrides(installed, s.liveSchemasSnapshot())
+	doc := api.BuildWithOverrides(installed, liveSnap)
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return []byte("{}"), ""
@@ -222,9 +229,11 @@ func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
 	newETag := `"` + hex.EncodeToString(sum[:8]) + `"`
 
 	s.liveOpenAPIMu.Lock()
-	s.installedOpenAPIKey = cacheKey
-	s.installedOpenAPIJSON = encoded
-	s.installedOpenAPIETag = newETag
+	if s.liveSchemaHash == schemaHash {
+		s.installedOpenAPIKey = cacheKey
+		s.installedOpenAPIJSON = encoded
+		s.installedOpenAPIETag = newETag
+	}
 	s.liveOpenAPIMu.Unlock()
 	return encoded, newETag
 }

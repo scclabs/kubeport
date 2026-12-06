@@ -389,7 +389,11 @@ func (s *Store) Len() int {
 }
 
 // SetNow overrides the clock used for expiresAt checks (tests only).
-func (s *Store) SetNow(now func() time.Time) { s.nowFunc = now }
+func (s *Store) SetNow(now func() time.Time) {
+	s.mu.Lock()
+	s.nowFunc = now
+	s.mu.Unlock()
+}
 
 // Authenticate resolves a bearer token to a principal in O(1).
 func (s *Store) Authenticate(token string) (*Principal, error) {
@@ -455,7 +459,7 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 		return false
 	}
 	if ns == "*" {
-		return slices.Contains(p.Namespaces, "*")
+		return p.IsClusterAdmin()
 	}
 	for _, pat := range p.Namespaces {
 		if MatchPattern(pat, ns) {
@@ -481,7 +485,7 @@ func (p *Principal) EffectiveRole() Role {
 	if p.Role != "" {
 		return p.Role
 	}
-	if slices.Contains(p.Namespaces, "*") {
+	if p.IsClusterAdmin() {
 		return RoleClusterAdmin
 	}
 	return RoleWorkspaceMember

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ActivityIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
-import { describe, usageTotals, type MetricTotal } from "../api";
+import { usageTotals, type MetricTotal } from "../api";
 import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { useI18n } from "../i18n";
@@ -232,7 +232,7 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => navigate({ view: "resource", tab: "devboxes", workspace: fleet.allWorkspaces[0].name })}
+                  onClick={() => navigate({ view: "metering", workspace: fleet.allWorkspaces[0].name })}
                 >
                   {t("common.open")}
                 </Button>
@@ -241,7 +241,7 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
           />
         ) : (
           <>
-            {usage.error ? <Notice kind="error" message={describe(usage.error).message} hint={describe(usage.error).hint} /> : null}
+            {usage.error ? <Notice kind="error" message={usage.error.message} hint={usage.error.hint} /> : null}
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
               {usage.pending && !usage.data

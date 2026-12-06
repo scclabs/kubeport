@@ -28,22 +28,27 @@ import (
 // domainCountGVRs lists every composed domain collection surfaced by the
 // overview endpoints. Counting reads the shared informer cache only.
 var domainCountGVRs = []struct {
-	key string
-	gvr schema.GroupVersionResource
+	key           string
+	gvr           schema.GroupVersionResource
+	clusterScoped bool
 }{
-	{"devboxes", cache.GVRDevBoxes},
-	{"imagebuilds", cache.GVRImageBuilds},
-	{"models", cache.GVRClusterModels},
-	{"traintasks", cache.GVRTrainTasks},
-	{"traintaskgroups", cache.GVRTrainTaskGroups},
-	{"benchmarks", cache.GVRBenchmarkSuites},
-	{"inferenceservices", cache.GVRInferenceSvcs},
+	{"devboxes", cache.GVRDevBoxes, false},
+	{"imagebuilds", cache.GVRImageBuilds, false},
+	{"models", cache.GVRClusterModels, true},
+	{"traintasks", cache.GVRTrainTasks, false},
+	{"traintaskgroups", cache.GVRTrainTaskGroups, false},
+	{"benchmarks", cache.GVRBenchmarkSuites, false},
+	{"inferenceservices", cache.GVRInferenceSvcs, false},
 }
 
 func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
 	counts := make(map[string]int, len(domainCountGVRs))
 	for _, entry := range domainCountGVRs {
-		n, err := s.cache.Count(ctx, entry.gvr, ns)
+		scopeNS := ns
+		if entry.clusterScoped {
+			scopeNS = ""
+		}
+		n, err := s.cache.Count(ctx, entry.gvr, scopeNS)
 		if err != nil {
 			continue
 		}

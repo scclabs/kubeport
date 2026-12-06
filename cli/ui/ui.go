@@ -374,8 +374,8 @@ func tableCellOrDash(s string) string {
 	if s == "" {
 		return "-"
 	}
-	if len(s) > 64 {
-		return s[:61] + "..."
+	if r := []rune(s); len(r) > 64 {
+		return string(r[:61]) + "..."
 	}
 	return s
 }

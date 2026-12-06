@@ -232,15 +232,20 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	}
 
 	localTransport, _ := rest.TransportFor(localCfg)
+	// Informer watches and streaming :logs?follow=true calls share dynClient/csClient;
+	// client-go Watch/Stream does not clear http.Client.Timeout, so keep Timeout=0
+	// and rely on per-request context deadlines instead.
+	streamCfg := rest.CopyConfig(localCfg)
+	streamCfg.Timeout = 0
 	var dynClient dynamic.Interface
 	var csClient kubernetes.Interface
 	if localTransport != nil {
-		baseHTTP := &http.Client{Transport: localTransport, Timeout: localCfg.Timeout}
-		dynClient, _ = dynamic.NewForConfigAndClient(localCfg, baseHTTP)
-		csClient, _ = kubernetes.NewForConfigAndClient(localCfg, baseHTTP)
+		baseHTTP := &http.Client{Transport: localTransport}
+		dynClient, _ = dynamic.NewForConfigAndClient(streamCfg, baseHTTP)
+		csClient, _ = kubernetes.NewForConfigAndClient(streamCfg, baseHTTP)
 	} else {
-		dynClient, _ = dynamic.NewForConfig(localCfg)
-		csClient, _ = kubernetes.NewForConfig(localCfg)
+		dynClient, _ = dynamic.NewForConfig(streamCfg)
+		csClient, _ = kubernetes.NewForConfig(streamCfg)
 	}
 
 	keys, err := auth.New(&auth.Options{

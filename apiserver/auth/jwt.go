@@ -302,6 +302,9 @@ func audMatches(raw any, want string) bool {
 
 func findKeyLocked(keys map[string]parsedJWK, noKidCounts map[string]int, kid, alg string) (key parsedJWK, ok, ambiguous bool) {
 	if kid != "" {
+		if strings.HasPrefix(kid, "\x00") {
+			return parsedJWK{}, false, false
+		}
 		k, exists := keys[kid]
 		if !exists || (k.alg != "" && k.alg != alg) {
 			return parsedJWK{}, false, false
@@ -433,10 +436,12 @@ func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error 
 			if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 				continue
 			}
-			if item.Kid == "" {
+			mapKey := item.Kid
+			if mapKey == "" {
 				noKidCounts["EdDSA"]++
+				mapKey = "\x00EdDSA"
 			}
-			parsed[item.Kid] = parsedJWK{alg: "EdDSA", ed: ed25519.PublicKey(pubBytes)}
+			parsed[mapKey] = parsedJWK{alg: "EdDSA", ed: ed25519.PublicKey(pubBytes)}
 		case "RSA":
 			if item.Alg != "" && item.Alg != "RS256" {
 				continue
@@ -461,10 +466,12 @@ func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error 
 			if e64 < 3 || e64%2 == 0 || e64 > math.MaxInt32 {
 				continue
 			}
-			if item.Kid == "" {
+			mapKey := item.Kid
+			if mapKey == "" {
 				noKidCounts["RS256"]++
+				mapKey = "\x00RS256"
 			}
-			parsed[item.Kid] = parsedJWK{
+			parsed[mapKey] = parsedJWK{
 				alg: "RS256",
 				rsa: &rsa.PublicKey{N: nVal, E: int(e64)},
 			}

@@ -89,21 +89,24 @@ func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Princip
 		if s.localTransport != nil {
 			baseNoImp := rest.CopyConfig(cfg)
 			baseNoImp.Impersonate = rest.ImpersonationConfig{}
+			baseNoImp.Timeout = 0
 			impRT := transport.NewImpersonatingRoundTripper(transport.ImpersonationConfig{
 				UserName: cfg.Impersonate.UserName,
 				UID:      cfg.Impersonate.UID,
 				Groups:   cfg.Impersonate.Groups,
 				Extra:    cfg.Impersonate.Extra,
 			}, s.localTransport)
-			httpClient := &http.Client{Transport: impRT, Timeout: cfg.Timeout}
+			httpClient := &http.Client{Transport: impRT}
 			dyn, err = dynamic.NewForConfigAndClient(baseNoImp, httpClient)
 			if err == nil {
 				cs, err = kubernetes.NewForConfigAndClient(baseNoImp, httpClient)
 			}
 		} else {
-			dyn, err = dynamic.NewForConfig(cfg)
+			noTimeoutCfg := rest.CopyConfig(cfg)
+			noTimeoutCfg.Timeout = 0
+			dyn, err = dynamic.NewForConfig(noTimeoutCfg)
 			if err == nil {
-				cs, err = kubernetes.NewForConfig(cfg)
+				cs, err = kubernetes.NewForConfig(noTimeoutCfg)
 			}
 		}
 		if err != nil {

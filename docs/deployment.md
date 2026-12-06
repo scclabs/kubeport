@@ -1,38 +1,88 @@
 # 部署指南（Helm 与启动参数）
 
-伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，聚合无状态 `kp-apiserver`、可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）与 12 个 OCI Subchart。全部 Subchart 均来自 `oci://ghcr.io/scclabs/charts`。
+伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，核心聚合 12 个来自 `oci://ghcr.io/scclabs/charts` 的独立 Kubernetes Operator Subchart，并提供按需开启（默认 `api.enabled=false`）的无状态管理网关 `kp-apiserver`、内嵌 Web 控制台与可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）。
 
-## 1. 准备 Key
+## 1. 前置节点底座（L0）按需独立安装
+
+`L0` 组件涉及宿主机 NRI/CSI 挂载、`kube-system` 命名空间专属 `system-node-critical` 优先级、PSA `privileged` 权限或集群级 `Node` 故障隔离，且在节点上呈全局单例共享关系，因此**不嵌入伞状 Chart 或使用方算子的 Subchart 依赖中**，而是与 CNI、GPU Operator 同级作为**独立 Helm Release** 按需前置部署：
 
 ```bash
-# 生成密钥与 keys.yaml 条目（只含 SHA-256，明文只交付一次）
-kpctl auth keygen --user internal-platform --namespaces '*'
-kpctl auth keygen --user acme-platform --key-id acme --namespaces acme \
-  --expires-at 2027-12-31T00:00:00Z --qps 10 --burst 20 --max-streams 10
+# 1. [推荐必装：使用 devbox 无特权根盘持久化时] 部署宿主机 OverlayFS NRI 插件（10-overlay-nri）
+helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri \
+  --version 0.1.1 \
+  --namespace kube-system
 
-kubectl create namespace kubeport-system
-kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
+# 2. [可选：需在 devbox 或 baseline Pod 内运行 docker / compose / build 时] 部署沙箱 Docker NRI 插件（20-docker-nri）
+helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri \
+  --version 0.2.3 \
+  --namespace kube-system
+
+# 3. [可选：基于 GPFS / VAST NFS / CephFS 共享文件系统提供 RWO ext4 块卷时] 部署 loop-csi 驱动
+helm upgrade --install loop-csi oci://ghcr.io/scclabs/charts/loop-csi \
+  --version 0.1.0 \
+  --namespace loop-csi-system --create-namespace
+
+# 4. [可选：联动 trainjob 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
+helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
+  --version 0.3.5 \
+  --namespace nodehealth-system --create-namespace
 ```
 
-## 2. 默认部署（网关 + 6 个发布子项目）
+## 2. 默认部署（L1 + L2 核心 Operator 套件）
+
+默认仅部署 6 个 L1/L2 核心与基础配套 Operator（`workspace`、`devbox`、`trainjob`、`infersvc`、`sshgw`、`voltrash`），不启动管理网关与控制台：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --version 0.8.0 \
   --namespace kubeport-system \
+  --create-namespace \
+  --wait --timeout 10m
+```
+
+如需一并开启 L3 / L4 扩展 Operator（或关闭部分默认算子），直接通过 `<subchart>.enabled=true/false` 覆盖：
+
+```bash
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.8.0 \
+  --namespace kubeport-system \
+  --set metering.enabled=true \
+  --set fileserver.enabled=true \
+  --set imgbuild.enabled=true \
+  --wait --timeout 10m
+```
+
+## 3. 开启可选管理网关与 Web 控制台（`api.enabled=true`）
+
+需要开启内嵌 Web 控制台（`/`）、OpenAPI Inspector（`/docs`）、REST 透传或 `kpctl` / MCP 接入时，显式设置 `api.enabled=true`（控制台说明见 [`docs/console.md`](./console.md)）。集群内默认启用 `workspace` ServiceAccount `TokenReview` 认证；若需外部静态 API Key 接入，可先生成 `keys.yaml` Secret：
+
+```bash
+# （可选）为外部平台或脚本准备静态 API Key（仅存 SHA-256，明文只交付一次）
+kpctl auth keygen --user internal-platform --namespaces '*'
+kpctl auth keygen --user acme-platform --key-id acme --namespaces acme \
+  --expires-at 2027-12-31T00:00:00Z --qps 10 --burst 20 --max-streams 10
+kubectl create namespace kubeport-system
+kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
+
+# 部署 Operator 套件并开启网关与 Web 控制台（若仅需纯 API 不开放前端，可加 --set api.enableConsole=false）
+helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
+  --version 0.8.0 \
+  --namespace kubeport-system \
+  --set api.enabled=true \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
   --wait --timeout 10m
 ```
 
-## 3. 仅网关模式
+## 4. 仅网关/控制台模式
 
-集群已单独维护 Operator 时，关闭默认开启的 6 个发布子项目：
+集群已独立维护各 Operator 时，可仅开启网关/控制台并关闭默认开启的 6 个子项目：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --version 0.8.0 \
   --namespace kubeport-system \
+  --set api.enabled=true \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
   --set workspace.enabled=false --set sshgw.enabled=false \
@@ -40,27 +90,30 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set trainjob.enabled=false --set infersvc.enabled=false
 ```
 
-## 4. 本地渲染校验
+## 5. 本地渲染校验
 
 ```bash
 helm dependency build charts/kubeport && helm lint charts/kubeport \
-  && helm template kp charts/kubeport -n kubeport-system >/dev/null
+  && helm template kp charts/kubeport -n kubeport-system >/dev/null \
+  && helm template kp charts/kubeport -n kubeport-system --set api.enabled=true >/dev/null
 ```
 
-## 5. Helm 配置项
+## 6. Helm 配置项
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `image.repository` / `image.tag` | `ghcr.io/scclabs/kubeport` / `""` | 镜像仓库与标签（空则跟随 `.Chart.AppVersion`） |
+| `<subchart>.enabled` | L1/L2 为 `true`，L3/L4 为 `false` | 12 个 Operator 子项目独立总开关（分级与版本见 [`ecosystem.md`](./ecosystem.md)） |
+| `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=false`） |
+| `api.enabled` | `false` | 是否启用可选的 `kp-apiserver` 管理网关与内嵌 Web 控制台 |
+| `api.enableConsole` | `true` | `api.enabled=true` 时是否启用 `/` Web 控制台与 `/docs` Inspector（`false` 为纯 API 模式） |
+| `image.repository` / `image.tag` | `ghcr.io/scclabs/kubeport` / `""` | 网关镜像仓库与标签（空则跟随 `.Chart.AppVersion`） |
 | `image.pullPolicy` | `IfNotPresent` | 拉取策略 |
-| `api.enabled` | `true` | 是否部署 `kp-apiserver` |
-| `api.imageTag` | `""` | 覆盖镜像标签 |
+| `api.imageTag` | `""` | 单独覆盖 `kp-apiserver` 镜像标签 |
 | `api.replicas` | `1` | 副本数；无状态可水平扩展，`> 1` 时必须提供 `api.sts.signingKeySecret`（否则渲染失败，避免各副本各自生成临时签名键） |
 | `api.listenAddr` | `:8080` | 监听地址 |
 | `api.clusterName` | `""` | 集群名（默认 `.Release.Name`） |
 | `api.displayName` / `api.region` | `""` | 展示名与区域标签 |
 | `api.externalURL` | `""` | 对外 URL，写入 OpenAPI `servers` 与 STS `iss` |
-| `api.enableConsole` | `true` | 是否启用 `/` 控制台与 `/docs` Inspector |
 | `api.oidc.issuer` / `clientId` / `scopes` / `redirectUri` | `""` / `""` / `[openid, profile, email]` / `""` | 控制台 OIDC 登录；`issuer` 与 `clientId` 同时非空才启用 |
 | `api.oidc.groupsClaim` / `namespacePrefix` / `adminGroup` | `groups` / `""` / `""` | JWT 组声明与命名空间/超管映射 |
 | `api.trustedJwtAudience` | `""` | 委派 JWT `aud` 校验 |
@@ -80,12 +133,10 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.service.type` / `api.service.port` | `ClusterIP` / `80` | Service |
 | `api.gateway.enabled` 等 | `false` | 生成 `gateway.networking.k8s.io/v1` `HTTPRoute`（`parentName`/`parentNamespace`/`sectionName`/`host`/`annotations`） |
 | `api.resources` | `100m/128Mi` → `1/512Mi` | 资源请求与上限 |
-| `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=false`） |
-| `<subchart>.enabled` | 发布 `true` / 实验性 `false` | 子项目总开关 |
 
 不开启 `api.k8sProxy.enabled` 时，`ClusterRole` 自动回收所有 CRD/PVC 写权限，仅保留 `fileservers` 心跳 `patch` 与 `pods/exec`。
 
-## 6. `kp-apiserver` 启动参数
+## 7. `kp-apiserver` 启动参数
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
@@ -108,6 +159,6 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `--sts-signing-key` | 空 | Ed25519 PKCS#8 私钥（文件路径或内联 PEM） |
 | `--external-url` | 空 | 对外 URL，作为 STS `iss` 与 OpenAPI `servers` |
 | `--caller-qps` / `--caller-burst` / `--caller-max-streams` | `0`（不限） | 按调用方限流与并发流上限 |
-| `--default-storage-class` / `--shared-storage-class` / `--default-registry` | 空 | 覆盖目录中报告的默认存储/镜像仓库 |
 | `--brand-name` / `--cli-binary` | `kubeport` / `kpctl` | 品牌名与错误提示中引用的 CLI 名 |
+| `--default-storage-class` / `--shared-storage-class` / `--default-registry` | 空 | 覆盖目录中报告的默认存储/镜像仓库 |
 | `--allow-anonymous` / `--debug` | `false` | 仅限本地调试 |

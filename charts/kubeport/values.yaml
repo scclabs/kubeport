@@ -17,12 +17,13 @@ image:
   tag: ""          # 为空时默认跟随 .Chart.AppVersion
   pullPolicy: IfNotPresent
 
-# 无状态单集群管理、鉴权、排障与白名单原生 CRD 聚合网关（kp-apiserver）。
-# 不参与业务逻辑翻译或后台协调：所有业务资源 CRUD 均由下游算子以原生 CRD 承接，
-# 网关仅提供身份鉴权、命名空间隔离、Ed25519 STS/JWKS、能力探测、脱敏目录、
-# 用量聚合、8 跳 Owner 图 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
+# 可选组件：无状态单集群管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI Inspector。
+# 默认关闭（api.enabled=false），伞状 Chart 默认仅部署 Kubernetes Operator 子项目。
+# 网关不参与业务逻辑翻译或后台协调：所有业务资源 CRUD 均由下游算子以原生 CRD 承接；
+# 按需设 api.enabled=true 开启身份鉴权、命名空间隔离、Web 控制台（/）、Inspector（/docs）、
+# Ed25519 STS/JWKS、脱敏目录、用量聚合、8 跳 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
 api:
-  enabled: true
+  enabled: false
   # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
   imageTag: ""
   # 未配置 api.sts.signingKeySecret 时默认 1 副本，保证临时 STS 密钥一致；
@@ -206,9 +207,9 @@ tolerations:
 # 生态独立算子 Subcharts（可通过 <name>.enabled=true/false 按需开关任意组件）
 # ---------------------------------------------------------------------------
 
-# --- 发布子项目（Helm 默认开启） ---
+# --- L1 核心底座与 L2 核心算力/基础配套（Helm 默认开启） ---
 
-# 1. 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
+# 1. [L1 · GA] 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
   # Pod 准入 Webhook：按 workspace.scclabs.dev/instance-type 注入规格并补默认 Kueue 队列；
@@ -220,49 +221,33 @@ workspace:
   webhook:
     enabled: true
 
-# 2. 基于 sshpiper 的多租户 SSH 网关算子
-sshgw:
-  enabled: true
-
-# 3. PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
-voltrash:
-  enabled: true
-
-# 4. 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
+# 2. [L2 · Beta] 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
 devbox:
   enabled: true
 
-# 5. 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
+# 3. [L2 · Beta] 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
 trainjob:
   enabled: true
 
-# 6. 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
+# 4. [L2 · Alpha] 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
 infersvc:
   enabled: true
 
-# --- 实验性子项目（Experimental，Helm 默认关闭） ---
+# 5. [L2 · Beta] 基于 sshpiper 的多租户 SSH 网关算子
+sshgw:
+  enabled: true
 
-# 7. 基于 dufs 的按需文件服务算子
-fileserver:
-  enabled: false
+# 6. [L2 · Beta] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
+voltrash:
+  enabled: true
 
-# 8. 基于无根 BuildKit 的集群内镜像构建算子
-imgbuild:
-  enabled: false
+# --- L3 可观测性与计量治理（Helm 默认关闭） ---
 
-# 9. 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
-modelhub:
-  enabled: false
-
-# 10. 基于申请配额与 UTC 窗口切片的算力/存储计量算子
+# 7. [L3 · Alpha] 基于申请配额与 UTC 窗口切片的算力/存储计量算子
 metering:
   enabled: false
 
-# 11. 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
-datadock:
-  enabled: false
-
-# 12. 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
+# 8. [L3 · Experimental] 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
 observability:
   enabled: false
   gateway:
@@ -273,3 +258,21 @@ observability:
         autoDiscoverSameRelease: true
   grafana:
     enabled: false
+
+# --- L4 研发工程与数据资产扩展（Helm 默认关闭） ---
+
+# 9. [L4 · Alpha] 基于 dufs 的按需文件服务算子
+fileserver:
+  enabled: false
+
+# 10. [L4 · Alpha] 基于无根 BuildKit 的集群内镜像构建算子
+imgbuild:
+  enabled: false
+
+# 11. [L4 · Alpha] 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
+modelhub:
+  enabled: false
+
+# 12. [L4 · Experimental] 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
+datadock:
+  enabled: false

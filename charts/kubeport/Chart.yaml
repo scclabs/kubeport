@@ -15,10 +15,10 @@
 apiVersion: v2
 name: kubeport
 description: |
-  KubePort 单集群伞状 Helm Chart：包含无状态 REST API 网关（kp-apiserver）与
-  内嵌运维控制台与 OpenAPI 3.1 Inspector，并聚合全套 12 个可独立开关的云原生 AI 算力生态
-  Operator Subchart（workspace、devbox、sshgw、fileserver、voltrash、imgbuild、
-  modelhub、metering、trainjob、infersvc、datadock、observability）。
+  KubePort 云原生 AI 算力 Kubernetes Operator 伞状 Helm Chart：聚合全套 12 个可独立开关的
+  自治 Operator Subchart（workspace、devbox、trainjob、infersvc、sshgw、voltrash、
+  fileserver、imgbuild、modelhub、metering、datadock、observability），并提供可选开启的
+  无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI 3.1 Inspector。
 type: application
 version: 0.8.0
 appVersion: "0.8.0"

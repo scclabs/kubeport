@@ -91,10 +91,12 @@ spec:
                           description: |-
                             Command is the startup command. The lines are joined and run by the
                             image's POSIX shell (`/bin/sh -c`), which re-executes it under `bash -lc`
-                            when the image provides bash. Images without any shell (distroless) are
-                            not supported. Exit code 0 means success, anything else means failure.
+                            when the image provides bash. Exit code 0 means success, anything else
+                            means failure. Required on TrainTask; defaults to all_reduce_perf when
+                            omitted in BenchmarkSuite.spec.template.
                           items:
                             type: string
+                          maxItems: 64
                           minItems: 1
                           type: array
                         description:
@@ -102,21 +104,10 @@ spec:
                             characters.
                           maxLength: 200
                           type: string
-                        desiredState:
-                          default: Running
-                          description: |-
-                            DesiredState stops or continues the task. Stopping releases workers and
-                            keeps RUN_ID; continuing resets both restart counters.
-                            Deprecated: use spec.suspend instead.
-                          enum:
-                          - Running
-                          - Stopped
-                          type: string
                         env:
                           description: |-
                             Env is injected into every worker pod as-is, including credentials, so do
-                            not place plaintext secrets in this user-readable field. The read-only UI
-                            does not render Env.
+                            not place plaintext secrets in this user-readable field.
                           items:
                             description: EnvVar represents an environment variable
                               present in a Container.
@@ -351,7 +342,7 @@ spec:
                               default: 40
                               description: |-
                                 MaxPreemptions is the platform-side re-queue budget consumed by preemptions
-                                (default 40). It is not part of the user-facing create form.
+                                (default 40).
                               format: int32
                               maximum: 1000
                               minimum: 0
@@ -388,7 +379,9 @@ spec:
                             type label configured with --gpu-node-label (e.g. a100, h100).
                           type: string
                         image:
-                          description: Image is the training container image.
+                          description: |-
+                            Image is the training container image (required on TrainTask; optional on
+                            templates when overridden by members).
                           minLength: 1
                           type: string
                         imagePullSecrets:
@@ -411,16 +404,13 @@ spec:
                                 type: string
                             type: object
                             x-kubernetes-map-type: atomic
+                          maxItems: 16
                           type: array
                         instanceTypeRef:
                           description: |-
                             InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-                            InstanceType flavor. The operator resolves it in memory: the flavor wins
-                            for resources (cpu/memory/gpusPerWorker/ephemeralStorage) and gpuType,
-                            contributes its nodeSelector and tolerations, and provides RDMA settings
-                            when workspace.scclabs.dev/rdma=true (or spec.rdma=true) is requested.
-                            The stored spec keeps the user's bytes and status records the resolved
-                            flavor and effective compute shape.
+                            InstanceType flavor. The operator resolves it in memory without mutating
+                            spec, and records the resolved flavor and effective shape in status.
                           maxLength: 63
                           type: string
                         masterPort:
@@ -431,10 +421,8 @@ spec:
                           minimum: 1024
                           type: integer
                         modelMounts:
-                          description: |-
-                            ModelMounts mounts warmed ModelHub caches read-only into every worker.
-                            Each entry resolves a ModelCache to its ready mount coordinates, so the
-                            task does not need to know the underlying claim.
+                          description: ModelMounts mounts warmed ModelHub caches read-only
+                            into every worker.
                           items:
                             description: ModelMountSpec references a warmed ModelHub
                               cache to mount read-only.
@@ -442,20 +430,30 @@ spec:
                               modelCache:
                                 description: ModelCache is the ModelCache name to
                                   mount.
+                                maxLength: 253
                                 minLength: 1
                                 type: string
                               mountPath:
                                 description: MountPath is where the cache is mounted;
                                   defaults to /models/<modelCache>.
+                                maxLength: 512
                                 pattern: ^/[^ ]*$
                                 type: string
                               namespace:
                                 description: Namespace of the ModelCache; defaults
                                   to the TrainTask namespace.
+                                maxLength: 63
                                 type: string
                             required:
                             - modelCache
                             type: object
+                            x-kubernetes-validations:
+                            - message: mountPath must be non-root, non-/dev/shm without
+                                '..'
+                              rule: '!has(self.mountPath) || (self.mountPath != ''/''
+                                && self.mountPath != ''/dev/shm'' && !self.mountPath.startsWith(''/dev/shm/'')
+                                && !self.mountPath.contains(''..''))'
+                          maxItems: 32
                           type: array
                         nodeSelector:
                           additionalProperties:
@@ -463,42 +461,6 @@ spec:
                           description: NodeSelector is merged into the worker node
                             selector.
                           type: object
-                        publicData:
-                          description: |-
-                            PublicData is an optional read-only platform dataset mount.
-                            Deprecated: use spec.sharedStorage with readOnly: true instead.
-                          properties:
-                            claimName:
-                              description: ClaimName is the PVC to mount.
-                              minLength: 1
-                              type: string
-                            mountPath:
-                              description: MountPath must be an absolute path.
-                              pattern: ^/[^ ]*$
-                              type: string
-                            readOnly:
-                              default: false
-                              description: ReadOnly mounts the volume read-only.
-                              type: boolean
-                            subPath:
-                              description: SubPath is an optional sub-directory of
-                                the volume.
-                              type: string
-                          required:
-                          - claimName
-                          - mountPath
-                          type: object
-                        queueName:
-                          description: |-
-                            QueueName is the Kueue LocalQueue in this namespace that admits the task.
-                            Deprecated: prefer the metadata label `kueue.x-k8s.io/queue-name`, which
-                            takes precedence over spec.queueName (matching devbox and workspace policy).
-                            When neither the label nor spec.queueName is set, the operator falls back
-                            to --default-queue-name (Helm defaultQueueName). Set spec.queueName to the
-                            literal "none" to opt one task out while a default queue is configured.
-                          maxLength: 63
-                          pattern: ^(none|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
-                          type: string
                         rdma:
                           description: |-
                             RDMA controls whether workers request hostNetwork and an RDMA device.
@@ -535,17 +497,19 @@ spec:
                           minimum: 1
                           type: integer
                         sharedStorage:
-                          description: SharedStorage is mounted read-write into every
-                            worker.
+                          description: SharedStorage mounts PVCs into every worker
+                            (read-write or read-only).
                           items:
                             description: StorageMount mounts a PVC into every worker.
                             properties:
                               claimName:
                                 description: ClaimName is the PVC to mount.
+                                maxLength: 253
                                 minLength: 1
                                 type: string
                               mountPath:
                                 description: MountPath must be an absolute path.
+                                maxLength: 512
                                 pattern: ^/[^ ]*$
                                 type: string
                               readOnly:
@@ -555,16 +519,26 @@ spec:
                               subPath:
                                 description: SubPath is an optional sub-directory
                                   of the volume.
+                                maxLength: 512
                                 type: string
                             required:
                             - claimName
                             - mountPath
                             type: object
+                            x-kubernetes-validations:
+                            - message: mountPath must be non-root, non-/dev/shm without
+                                '..'
+                              rule: self.mountPath != '/' && self.mountPath != '/dev/shm'
+                                && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')
+                            - message: subPath must be relative without '..'
+                              rule: '!has(self.subPath) || (!self.subPath.startsWith(''/'')
+                                && !self.subPath.contains(''..''))'
+                          maxItems: 32
                           type: array
                         suspend:
                           description: |-
-                            Suspend stops the underlying TrainJob without ending the task
-                            (equivalent to DesiredState=Stopped, kept for Jobs-style UX).
+                            Suspend stops the underlying TrainJob and releases workers without deleting
+                            the task; clearing Suspend resumes execution under the same RunID.
                           type: boolean
                         terminationGracePeriodSeconds:
                           description: |-
@@ -613,6 +587,7 @@ spec:
                                   If the operator is Exists, the value should be empty, otherwise just a regular string.
                                 type: string
                             type: object
+                          maxItems: 32
                           type: array
                         ttlSecondsAfterFinished:
                           description: |-
@@ -632,15 +607,14 @@ spec:
                           type: integer
                         workingDir:
                           description: WorkingDir sets the container's working directory.
+                          maxLength: 512
                           type: string
-                      required:
-                      - command
-                      - image
                       type: object
                   required:
                   - name
                   - spec
                   type: object
+                maxItems: 256
                 type: array
               suspend:
                 description: Suspend pauses active member tasks without deleting the
@@ -696,31 +670,22 @@ spec:
                     description: |-
                       Command is the startup command. The lines are joined and run by the
                       image's POSIX shell (`/bin/sh -c`), which re-executes it under `bash -lc`
-                      when the image provides bash. Images without any shell (distroless) are
-                      not supported. Exit code 0 means success, anything else means failure.
+                      when the image provides bash. Exit code 0 means success, anything else
+                      means failure. Required on TrainTask; defaults to all_reduce_perf when
+                      omitted in BenchmarkSuite.spec.template.
                     items:
                       type: string
+                    maxItems: 64
                     minItems: 1
                     type: array
                   description:
                     description: Description is a free-form note, at most 200 characters.
                     maxLength: 200
                     type: string
-                  desiredState:
-                    default: Running
-                    description: |-
-                      DesiredState stops or continues the task. Stopping releases workers and
-                      keeps RUN_ID; continuing resets both restart counters.
-                      Deprecated: use spec.suspend instead.
-                    enum:
-                    - Running
-                    - Stopped
-                    type: string
                   env:
                     description: |-
                       Env is injected into every worker pod as-is, including credentials, so do
-                      not place plaintext secrets in this user-readable field. The read-only UI
-                      does not render Env.
+                      not place plaintext secrets in this user-readable field.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.
@@ -953,7 +918,7 @@ spec:
                         default: 40
                         description: |-
                           MaxPreemptions is the platform-side re-queue budget consumed by preemptions
-                          (default 40). It is not part of the user-facing create form.
+                          (default 40).
                         format: int32
                         maximum: 1000
                         minimum: 0
@@ -990,7 +955,9 @@ spec:
                       type label configured with --gpu-node-label (e.g. a100, h100).
                     type: string
                   image:
-                    description: Image is the training container image.
+                    description: |-
+                      Image is the training container image (required on TrainTask; optional on
+                      templates when overridden by members).
                     minLength: 1
                     type: string
                   imagePullSecrets:
@@ -1013,16 +980,13 @@ spec:
                           type: string
                       type: object
                       x-kubernetes-map-type: atomic
+                    maxItems: 16
                     type: array
                   instanceTypeRef:
                     description: |-
                       InstanceTypeRef names a cluster-scoped workspace.scclabs.dev/v1alpha1
-                      InstanceType flavor. The operator resolves it in memory: the flavor wins
-                      for resources (cpu/memory/gpusPerWorker/ephemeralStorage) and gpuType,
-                      contributes its nodeSelector and tolerations, and provides RDMA settings
-                      when workspace.scclabs.dev/rdma=true (or spec.rdma=true) is requested.
-                      The stored spec keeps the user's bytes and status records the resolved
-                      flavor and effective compute shape.
+                      InstanceType flavor. The operator resolves it in memory without mutating
+                      spec, and records the resolved flavor and effective shape in status.
                     maxLength: 63
                     type: string
                   masterPort:
@@ -1033,71 +997,44 @@ spec:
                     minimum: 1024
                     type: integer
                   modelMounts:
-                    description: |-
-                      ModelMounts mounts warmed ModelHub caches read-only into every worker.
-                      Each entry resolves a ModelCache to its ready mount coordinates, so the
-                      task does not need to know the underlying claim.
+                    description: ModelMounts mounts warmed ModelHub caches read-only
+                      into every worker.
                     items:
                       description: ModelMountSpec references a warmed ModelHub cache
                         to mount read-only.
                       properties:
                         modelCache:
                           description: ModelCache is the ModelCache name to mount.
+                          maxLength: 253
                           minLength: 1
                           type: string
                         mountPath:
                           description: MountPath is where the cache is mounted; defaults
                             to /models/<modelCache>.
+                          maxLength: 512
                           pattern: ^/[^ ]*$
                           type: string
                         namespace:
                           description: Namespace of the ModelCache; defaults to the
                             TrainTask namespace.
+                          maxLength: 63
                           type: string
                       required:
                       - modelCache
                       type: object
+                      x-kubernetes-validations:
+                      - message: mountPath must be non-root, non-/dev/shm without
+                          '..'
+                        rule: '!has(self.mountPath) || (self.mountPath != ''/'' &&
+                          self.mountPath != ''/dev/shm'' && !self.mountPath.startsWith(''/dev/shm/'')
+                          && !self.mountPath.contains(''..''))'
+                    maxItems: 32
                     type: array
                   nodeSelector:
                     additionalProperties:
                       type: string
                     description: NodeSelector is merged into the worker node selector.
                     type: object
-                  publicData:
-                    description: |-
-                      PublicData is an optional read-only platform dataset mount.
-                      Deprecated: use spec.sharedStorage with readOnly: true instead.
-                    properties:
-                      claimName:
-                        description: ClaimName is the PVC to mount.
-                        minLength: 1
-                        type: string
-                      mountPath:
-                        description: MountPath must be an absolute path.
-                        pattern: ^/[^ ]*$
-                        type: string
-                      readOnly:
-                        default: false
-                        description: ReadOnly mounts the volume read-only.
-                        type: boolean
-                      subPath:
-                        description: SubPath is an optional sub-directory of the volume.
-                        type: string
-                    required:
-                    - claimName
-                    - mountPath
-                    type: object
-                  queueName:
-                    description: |-
-                      QueueName is the Kueue LocalQueue in this namespace that admits the task.
-                      Deprecated: prefer the metadata label `kueue.x-k8s.io/queue-name`, which
-                      takes precedence over spec.queueName (matching devbox and workspace policy).
-                      When neither the label nor spec.queueName is set, the operator falls back
-                      to --default-queue-name (Helm defaultQueueName). Set spec.queueName to the
-                      literal "none" to opt one task out while a default queue is configured.
-                    maxLength: 63
-                    pattern: ^(none|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
-                    type: string
                   rdma:
                     description: |-
                       RDMA controls whether workers request hostNetwork and an RDMA device.
@@ -1134,16 +1071,19 @@ spec:
                     minimum: 1
                     type: integer
                   sharedStorage:
-                    description: SharedStorage is mounted read-write into every worker.
+                    description: SharedStorage mounts PVCs into every worker (read-write
+                      or read-only).
                     items:
                       description: StorageMount mounts a PVC into every worker.
                       properties:
                         claimName:
                           description: ClaimName is the PVC to mount.
+                          maxLength: 253
                           minLength: 1
                           type: string
                         mountPath:
                           description: MountPath must be an absolute path.
+                          maxLength: 512
                           pattern: ^/[^ ]*$
                           type: string
                         readOnly:
@@ -1153,16 +1093,26 @@ spec:
                         subPath:
                           description: SubPath is an optional sub-directory of the
                             volume.
+                          maxLength: 512
                           type: string
                       required:
                       - claimName
                       - mountPath
                       type: object
+                      x-kubernetes-validations:
+                      - message: mountPath must be non-root, non-/dev/shm without
+                          '..'
+                        rule: self.mountPath != '/' && self.mountPath != '/dev/shm'
+                          && !self.mountPath.startsWith('/dev/shm/') && !self.mountPath.contains('..')
+                      - message: subPath must be relative without '..'
+                        rule: '!has(self.subPath) || (!self.subPath.startsWith(''/'')
+                          && !self.subPath.contains(''..''))'
+                    maxItems: 32
                     type: array
                   suspend:
                     description: |-
-                      Suspend stops the underlying TrainJob without ending the task
-                      (equivalent to DesiredState=Stopped, kept for Jobs-style UX).
+                      Suspend stops the underlying TrainJob and releases workers without deleting
+                      the task; clearing Suspend resumes execution under the same RunID.
                     type: boolean
                   terminationGracePeriodSeconds:
                     description: |-
@@ -1211,6 +1161,7 @@ spec:
                             If the operator is Exists, the value should be empty, otherwise just a regular string.
                           type: string
                       type: object
+                    maxItems: 32
                     type: array
                   ttlSecondsAfterFinished:
                     description: |-
@@ -1230,10 +1181,8 @@ spec:
                     type: integer
                   workingDir:
                     description: WorkingDir sets the container's working directory.
+                    maxLength: 512
                     type: string
-                required:
-                - command
-                - image
                 type: object
             type: object
             x-kubernetes-validations:

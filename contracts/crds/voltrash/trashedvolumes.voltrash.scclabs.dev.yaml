@@ -77,6 +77,7 @@ spec:
                 x-kubernetes-int-or-string: true
               claimName:
                 description: ClaimName is the original PersistentVolumeClaim name.
+                maxLength: 253
                 minLength: 1
                 type: string
               expireAt:
@@ -109,6 +110,7 @@ spec:
                 type: string
               volumeName:
                 description: VolumeName is the backing PersistentVolume name.
+                maxLength: 253
                 minLength: 1
                 type: string
             required:

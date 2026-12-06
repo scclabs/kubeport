@@ -51,7 +51,7 @@ type tagGroupSpec struct {
 var gatewayTagGroups = []tagGroupSpec{
 	{
 		name: "Platform & Auth", labelZh: "平台与鉴权", shortEn: "Platform", shortZh: "平台",
-		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceObservability", "MetricsTenant"},
+		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceQueue", "NamespaceObservability", "MetricsTenant"},
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",

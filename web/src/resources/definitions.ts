@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 34 whitelisted resources in
- * `contracts/policy.go` (33 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 35 whitelisted resources in
+ * `contracts/policy.go` (34 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -108,6 +108,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
       "workspaces",
       "namespaceaccesses",
       "namespacequotas",
+      "namespacequeues",
       "namespacenetworks",
       "namespaceregistries",
       "namespaceobservabilities",
@@ -408,7 +409,7 @@ export function poolMetrics(obj: unknown): {
 }
 
 export const RESOURCES: ResourceDef[] = [
-  // ==================== Workspace & Cluster Capacity (8) ====================
+  // ==================== Workspace & Cluster Capacity (9) ====================
   {
     id: "workspaces",
     kind: "Workspace",
@@ -503,6 +504,45 @@ export const RESOURCES: ResourceDef[] = [
       { path: "quota.maxMemory", label: "Memory (e.g. 1024Gi)", type: "text", placeholder: "256Gi" },
       { path: "quota.maxStorage", label: "Max storage", type: "text", placeholder: "1Ti" },
       { path: "quota.maxPods", label: "Max pods", type: "number", min: 0, integer: true },
+      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "namespacequeues",
+    kind: "NamespaceQueue",
+    singular: "namespacequeue",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Namespace queues",
+    category: "management",
+    namespaced: false,
+    adminOnly: true,
+    description:
+      "Standalone namespace Kueue queues, ResourcePool allowlist, and default queue/instance-type projection.",
+    columns: [
+      { label: "Default queue", mono: true, value: (o) => firstStr(o, "status.localQueue", "spec.defaultQueue") },
+      { label: "Default flavor", mono: true, value: (o) => str(o, "spec.defaultInstanceType") },
+      { label: "Pools", mono: true, value: (o) => str(o, "spec.resourcePools") },
+      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
+    ],
+    fields: [
+      {
+        path: "defaultQueue",
+        label: "Default queue",
+        type: "select",
+        options: ["ondemand", "spot"],
+        defaultValue: "ondemand",
+      },
+      { path: "defaultInstanceType", label: "Default instance type", type: "text", placeholder: "gpu-5090-1x" },
+      {
+        path: "instanceTypePolicy",
+        label: "Instance type policy",
+        type: "select",
+        options: ["Optional", "Strict"],
+        defaultValue: "Optional",
+      },
+      { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "pool-5090, pool-cpu" },
+      { path: "ondemandEnabled", label: "Enable OnDemand queue", type: "boolean", defaultValue: true },
+      { path: "spot.enabled", label: "Enable Spot queue", type: "boolean", defaultValue: true },
       { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
   },
@@ -1459,9 +1499,26 @@ export const RESOURCES: ResourceDef[] = [
     readOnly: true,
     description: "Immutable metered usage windows produced by ResourceMeters.",
     columns: [
-      { label: "Resource", mono: true, value: (o) => `${firstStr(o, "spec.resourceRef.kind")}/${firstStr(o, "spec.resourceRef.name")}` },
+      {
+        label: "Workload",
+        mono: true,
+        value: (o) => {
+          const wk = firstStr(o, "spec.workloadRef.kind", "spec.resourceRef.kind");
+          const wn = firstStr(o, "spec.workloadRef.name", "spec.resourceRef.name");
+          if (wk !== "—" && wn !== "—") return `${wk}/${wn}`;
+          return wk !== "—" ? wk : wn;
+        },
+      },
       { label: "Meter", mono: true, value: (o) => str(o, "spec.meterRef") },
-      { label: "Running hours", mono: true, value: (o) => str(o, "status.runningHours") },
+      {
+        label: "Active",
+        mono: true,
+        value: (o) => {
+          const sec = firstStr(o, "status.activeSeconds");
+          if (sec !== "—") return `${sec}s`;
+          return str(o, "status.runningHours");
+        },
+      },
       { label: "Window start", mono: true, value: (o) => firstStr(o, "spec.windowStart", "spec.timeRange.startTime") },
       { label: "Window end", mono: true, value: (o) => firstStr(o, "spec.windowEnd", "spec.timeRange.endTime") },
     ],
@@ -1474,11 +1531,12 @@ export const RESOURCES: ResourceDef[] = [
     apiVersion: "metering.scclabs.dev/v1alpha1",
     label: "Resource meters",
     category: "management",
-    namespaced: true,
+    namespaced: false,
     readOnly: true,
     description: "Metering rule: which resources are measured, at what interval, for how long.",
     columns: [
-      { label: "Resources", mono: true, value: (o) => str(o, "spec.resources") },
+      { label: "Resource types", mono: true, value: (o) => firstStr(o, "spec.selector.resourceTypes", "spec.resources") },
+      { label: "Namespaces", mono: true, value: (o) => str(o, "status.observedNamespaces") },
       { label: "Window", mono: true, value: (o) => str(o, "spec.windowDuration") },
       { label: "Interval", mono: true, value: (o) => str(o, "spec.collectionInterval") },
       { label: "Retention", mono: true, value: (o) => str(o, "spec.retentionPeriod") },

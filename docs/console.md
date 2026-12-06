@@ -18,7 +18,7 @@
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --create-namespace \
   --set api.enabled=true \
@@ -32,7 +32,7 @@ kpctl auth keygen --user internal-platform --namespaces '*'
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \
@@ -47,7 +47,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
-- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **34 个白名单资源**（33 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 12 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
+- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **35 个白名单资源**（34 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 12 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
 - **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`NamespaceAccess`）」入口。
 - **完全复用 `workspace` 原生登录与凭证体系**（不自建用户表或密码会话）：
   1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig -n <ns> <subject>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / `NamespaceAccess` 状态校验。

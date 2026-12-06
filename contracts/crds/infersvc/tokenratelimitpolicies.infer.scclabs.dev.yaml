@@ -4,10 +4,10 @@ kind: CustomResourceDefinition
 metadata:
   name: tokenratelimitpolicies.infer.scclabs.dev
   labels:
-    helm.sh/chart: infersvc-0.3.2
+    helm.sh/chart: infersvc-0.3.3
     app.kubernetes.io/name: infersvc
     app.kubernetes.io/instance: kp
-    app.kubernetes.io/version: "0.3.2"
+    app.kubernetes.io/version: "0.3.3"
     app.kubernetes.io/managed-by: Helm
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
@@ -90,9 +90,11 @@ spec:
                   properties:
                     eppPriorityLevel:
                       format: int32
+                      minimum: 0
                       type: integer
                     fairnessWeight:
                       format: int32
+                      minimum: 0
                       type: integer
                     limitsPerUser:
                       description: UserRateLimits configures per-user RPM, TPM, concurrent
@@ -100,15 +102,19 @@ spec:
                       properties:
                         maxConcurrentStreams:
                           format: int32
+                          minimum: 0
                           type: integer
                         maxOutputTokensPerRequest:
                           format: int32
+                          minimum: 0
                           type: integer
                         requestsPerMinute:
                           format: int32
+                          minimum: 0
                           type: integer
                         tokensPerMinute:
                           format: int64
+                          minimum: 0
                           type: integer
                       type: object
                     name:

@@ -73,7 +73,7 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Kind: "TokenRateLimitPolicy", Namespaced: true, Writes: true, AdminWriteOnly: true},
 
 	// metering.scclabs.dev — billing/usage records are strictly read-only.
-	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter", Namespaced: true},
+	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter"},
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Kind: "ResourceUsage", Namespaced: true},
 
 	// modelhub.scclabs.dev — cluster-scoped shared model catalog (admin-only).
@@ -103,6 +103,7 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacenetworks", Kind: "NamespaceNetwork", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceobservabilities", Kind: "NamespaceObservability", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequotas", Kind: "NamespaceQuota", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequeues", Kind: "NamespaceQueue", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceregistries", Kind: "NamespaceRegistry", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Kind: "ResourcePool", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Kind: "Workspace", Writes: true, AdminWriteOnly: true},

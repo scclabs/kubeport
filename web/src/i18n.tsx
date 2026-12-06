@@ -913,6 +913,7 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   workspaces: { zh: "工作空间", en: "Workspaces" },
   namespaceaccesses: { zh: "空间成员访问", en: "Namespace access" },
   namespacequotas: { zh: "命名空间配额", en: "Namespace quotas" },
+  namespacequeues: { zh: "命名空间队列", en: "Namespace queues" },
   namespacenetworks: { zh: "命名空间网络", en: "Namespace networks" },
   namespaceregistries: { zh: "命名空间镜像仓库", en: "Namespace registries" },
   namespaceobservabilities: { zh: "命名空间可观测性", en: "Namespace observability" },

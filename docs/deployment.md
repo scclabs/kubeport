@@ -9,22 +9,27 @@
 ```bash
 # 1. [推荐必装：使用 devbox 无特权根盘持久化时] 部署宿主机 OverlayFS NRI 插件（10-overlay-nri）
 helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri \
-  --version 0.1.1 \
+  --version 0.1.2 \
   --namespace kube-system
 
 # 2. [可选：需在 devbox 或 baseline Pod 内运行 docker / compose / build 时] 部署沙箱 Docker NRI 插件（20-docker-nri）
 helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri \
-  --version 0.2.3 \
+  --version 0.2.9 \
   --namespace kube-system
 
-# 3. [可选：基于 GPFS / VAST NFS / CephFS 共享文件系统提供 RWO ext4 块卷时] 部署 loop-csi 驱动
+# 3. [可选：为无特权容器挂载隔离 /proc / cgroup 资源视图时] 部署资源视图 NRI 插件（05-resview-nri）
+helm upgrade --install resview-nri oci://ghcr.io/scclabs/charts/resview-nri \
+  --version 0.1.4 \
+  --namespace kube-system
+
+# 4. [可选：基于 GPFS / VAST NFS / CephFS 共享文件系统提供 RWO ext4 块卷时] 部署 loop-csi 驱动
 helm upgrade --install loop-csi oci://ghcr.io/scclabs/charts/loop-csi \
-  --version 0.1.0 \
+  --version 0.1.1 \
   --namespace loop-csi-system --create-namespace
 
-# 4. [可选：联动 trainjob 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
+# 5. [可选：联动 trainjob 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
 helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
-  --version 0.3.5 \
+  --version 0.2.1 \
   --namespace nodehealth-system --create-namespace
 ```
 
@@ -34,7 +39,7 @@ helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --create-namespace \
   --wait --timeout 10m
@@ -44,7 +49,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --set metering.enabled=true \
   --set fileserver.enabled=true \
@@ -66,7 +71,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.ya
 
 # 部署 Operator 套件并开启网关与 Web 控制台（若仅需纯 API 不开放前端，可加 --set api.enableConsole=false）
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \
@@ -80,7 +85,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.8.0 \
+  --version 0.9.0 \
   --namespace kubeport-system \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \

@@ -1,39 +1,39 @@
 dependencies:
 - name: workspace
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.22.0
+  version: 0.23.0
 - name: devbox
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.8.2
+  version: 0.8.4
 - name: sshgw
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.6.1
+  version: 0.6.2
 - name: fileserver
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.6.2
+  version: 0.6.3
 - name: voltrash
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.5.1
+  version: 0.5.2
 - name: imgbuild
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.4.3
+  version: 0.4.4
 - name: modelhub
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.1
+  version: 0.2.2
 - name: metering
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.1
+  version: 0.3.0
 - name: trainjob
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.3.5
+  version: 0.4.1
 - name: infersvc
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.3.2
+  version: 0.3.3
 - name: datadock
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.1.1
+  version: 0.1.2
 - name: observability
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.1.0
-digest: sha256:a36a8eedbfa93513c6026101b5e5f3fb79411d559dac7ee945186d62deb62da5
-generated: "2026-12-06T00:09:44.246582+08:00"
+  version: 0.1.1
+digest: sha256:d5e145dbf02d1fc1e73f513b94639a0b3a84a35624b94127efa1147341f9da3e
+generated: "2026-12-06T23:44:15.460355+08:00"

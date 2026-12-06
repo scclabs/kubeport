@@ -48,6 +48,7 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "workspaces",
   "namespacenetworks",
   "namespacequotas",
+  "namespacequeues",
   "namespaceaccesses",
   "resourcepools",
   "instancetypes",
@@ -55,6 +56,7 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "clustermodelpools",
   "clusterdatasets",
   "clusterdatasetpools",
+  "resourcemeters",
 ]);
 
 /** Admin-writable namespaced kinds: editable by workspace admins, read-only for members/viewers. */

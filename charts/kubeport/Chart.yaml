@@ -20,8 +20,8 @@ description: |
   fileserver、imgbuild、modelhub、metering、datadock、observability），并提供可选开启的
   无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI 3.1 Inspector。
 type: application
-version: 0.8.0
-appVersion: "0.8.0"
+version: 0.9.0
+appVersion: "0.9.0"
 keywords:
   - kubernetes
   - apiserver
@@ -38,50 +38,50 @@ annotations:
   org.opencontainers.image.source: https://github.com/scclabs/kubeport
 dependencies:
   - name: workspace
-    version: "0.22.0"
+    version: "0.23.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: workspace.enabled
   - name: devbox
-    version: "0.8.2"
+    version: "0.8.4"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: devbox.enabled
   - name: sshgw
-    version: "0.6.1"
+    version: "0.6.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: sshgw.enabled
   - name: fileserver
-    version: "0.6.2"
+    version: "0.6.3"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: fileserver.enabled
   - name: voltrash
-    version: "0.5.1"
+    version: "0.5.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: voltrash.enabled
   - name: imgbuild
-    version: "0.4.3"
+    version: "0.4.4"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: imgbuild.enabled
   - name: modelhub
-    version: "0.2.1"
+    version: "0.2.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: modelhub.enabled
   - name: metering
-    version: "0.2.1"
+    version: "0.3.0"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: metering.enabled
   - name: trainjob
-    version: "0.3.5"
+    version: "0.4.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: trainjob.enabled
   - name: infersvc
-    version: "0.3.2"
+    version: "0.3.3"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: infersvc.enabled
   - name: datadock
-    version: "0.1.1"
+    version: "0.1.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: datadock.enabled
   - name: observability
-    version: "0.1.0"
+    version: "0.1.1"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: observability.enabled

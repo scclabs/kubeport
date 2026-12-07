@@ -8,7 +8,7 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
 
 ## 子项目分级与成熟度全景
 
-生态全部 **17 个子项目**按**架构基础性与平台重要性**划分为 `L0`–`L4` 五个层级，并按工程完备度与生产验证深度标识四档**成熟度**：
+生态全部 **17 个子项目**按**架构基础性与平台重要性**划分为 `L0`–`L4` 五个层级，并按工程完备度与生产验证深度标识三档**成熟度**：
 
 - **基础性与重要性分级（`L0`–`L4`）**
   - **L0 · 节点运行时与硬件底座**：宿主机 containerd NRI 插件、块存储 CSI 驱动与物理 GPU/RDMA 节点健康隔离算子，以独立 Chart 按节点形态部署。
@@ -16,38 +16,37 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
   - **L2 · 核心 AI 算力与基础配套**：交互式开发、分布式训练、大模型推理三大主力工作负载（`L2 核心算力`），以及支撑远程直连与持久化卷防误删的基础设施算子（`L2 基础配套`）。
   - **L3 · 可观测性与计量治理**：多租户指标凭据签发、VictoriaMetrics 隔离查询网关、托管 Grafana 编排与确定性资源计量，提供平台级监控隔离与成本核算底座。
   - **L4 · 研发工程与数据资产扩展**：集群内无根镜像构建、按需 WebDAV 文件传输、共享模型中心与公共数据集只读投影，面向研发流水线与资产分发按需选装。
-- **四档成熟度标准**
+- **三档成熟度标准**
   - **`GA`（规模生产验证）**：经多集群规模生产环境长期运行验证，核心控制循环、安全准入护栏与契约高度收敛稳定。
   - **`Beta`（生产就绪公测）**：核心编排、故障恢复与安全边界完备，已在生产/准生产环境持续验证，适合作为主力组件部署。
-  - **`Alpha`（功能可用演进）**：端到端主干功能可用，高级特性与 CRD 字段结构仍在快速迭代演进中。
-  - **`Experimental`（早期实验预览）**：新近孵化或刚完成独立拆分的早期组件，API 与实现可能随架构收敛调整，建议在测试环境评估开启。
+  - **`Alpha`（早期功能演进）**：端到端主干功能可用或处于早期孵化演进阶段，高级特性、CRD 契约与实现仍可能随架构收敛调整，建议按需在测试或受控环境评估启用。
 
 ### 1. Kubernetes Operator 子项目（`charts/kubeport` 伞状 Chart 聚合，共 12 个）
 
 | 子项目 | 分级 | 成熟度 | Chart 版本 | 默认开启 | 核心 CRD 与职责 |
 | --- | --- | --- | --- | --- | --- |
-| [`workspace`](https://github.com/scclabs/workspace) | **L1 治理底座** | `GA` | `0.23.0` | 是 | `Workspace`、`ResourcePool`、`InstanceType`、`NamespaceQueue`、`NamespaceAccess` 等 9 个 CRD：多租户命名空间与存量 Namespace 模块化治理（网络隔离、配额、Kueue 队列、两级 SA 授权、镜像仓库、监控发现）、GPU 池化规格目录与准入护栏 |
+| [`workspace`](https://github.com/scclabs/workspace) | **L1 治理底座** | `Beta` | `0.23.0` | 是 | `Workspace`、`ResourcePool`、`InstanceType`、`NamespaceQueue`、`NamespaceAccess` 等 9 个 CRD：多租户命名空间与存量 Namespace 模块化治理（网络隔离、配额、Kueue 队列、两级 SA 授权、镜像仓库、监控发现）、GPU 池化规格目录与准入护栏 |
 | [`devbox`](https://github.com/scclabs/devbox) | **L2 核心算力** | `Beta` | `0.8.4` | 是 | `DevBox`、`DevBoxCommit`、`DevBoxOperation`、`ImagePrewarm`：交互式 AI/GPU 开发环境，无特权根盘持久化、流式在线 OCI 镜像固化、闲置回收与 0-GPU 镜像预热 |
-| [`trainjob`](https://github.com/scclabs/trainjob) | **L2 核心算力** | `Beta` | `0.4.1` | 是 | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite`：基于 Kubeflow Trainer v2 与 Kueue 的分布式训练、成组排队、超参扫描、故障节点自动排除（联动 `nodehealth`）与 NCCL 压测 |
+| [`trainjob`](https://github.com/scclabs/trainjob) | **L2 核心算力** | `Alpha` | `0.4.1` | 是 | `TrainTask`、`TrainTaskGroup`、`BenchmarkSuite`：基于 Kubeflow Trainer v2 与 Kueue 的分布式训练、成组排队、超参扫描、故障节点自动排除（联动 `nodehealth`）与 NCCL 压测 |
 | [`infersvc`](https://github.com/scclabs/infersvc) | **L2 核心算力** | `Alpha` | `0.3.3` | 是 | `InferenceService`、`ModelRoute`、`LoRABinding`、`RolloutChannel`、`TokenRateLimitPolicy`：分布式推理与 MaaS 网关，支持单机/LWS 多机 Ray/PD 分离、`llm-d` EPP 路由、Multi-LoRA、RL 在线权重同步与 Token 限流 |
 | [`sshgw`](https://github.com/scclabs/sshgw) | **L2 基础配套** | `Beta` | `0.6.2` | 是 | `SSHGatewayClass`、`SSHGateway`、`SSHRoute`：基于 `sshpiper` 的多租户 SSH 反向代理网关，公钥鉴权、CIDR ACL 与源 IP 保留 |
 | [`voltrash`](https://github.com/scclabs/voltrash) | **L2 基础配套** | `Beta` | `0.5.2` | 是 | `TrashedVolume`：基于 PV `Retain` 托管的原生 PVC 回收站、租户自助恢复与到期自动清理 |
 | [`metering`](https://github.com/scclabs/metering) | **L3 可观测与计量** | `Alpha` | `0.3.0` | 否 | `ResourceMeter`、`ResourceUsage`：基于 KEP-753 申请量与 UTC 整点窗口切片的 CPU、内存、GPU、RDMA 及 PVC 确定性计费计量 |
-| [`observability`](https://github.com/scclabs/observability) | **L3 可观测与计量** | `Experimental` | `0.1.1` | 否 | `MetricsTenant`：命名空间级指标凭据签发、无状态 VictoriaMetrics 隔离查询网关与多租户 Grafana Org/数据源编排 |
+| [`observability`](https://github.com/scclabs/observability) | **L3 可观测与计量** | `Alpha` | `0.1.1` | 否 | `MetricsTenant`：命名空间级指标凭据签发、无状态 VictoriaMetrics 隔离查询网关与多租户 Grafana Org/数据源编排 |
 | [`fileserver`](https://github.com/scclabs/fileserver) | **L4 研发与资产扩展** | `Alpha` | `0.6.3` | 否 | `FileServer`：基于 `dufs` 的按需 HTTPS/WebDAV 文件服务、STS 前向鉴权与闲置自动缩容 |
 | [`imgbuild`](https://github.com/scclabs/imgbuild) | **L4 研发与资产扩展** | `Alpha` | `0.4.4` | 否 | `ImageBuild`：基于无根 BuildKit 的集群内安全容器镜像构建与推送 |
 | [`modelhub`](https://github.com/scclabs/modelhub) | **L4 研发与资产扩展** | `Alpha` | `0.2.2` | 否 | `ClusterModelPool`、`ClusterModel`：共享全闪存储与 Harbor（OCI v1.1 / ModelPack）模型资产注册、CAS 预热缓存与只读投影 |
-| [`datadock`](https://github.com/scclabs/datadock) | **L4 研发与资产扩展** | `Experimental` | `0.1.2` | 否 | `ClusterDatasetPool`、`ClusterDataset`：集群公共数据集只读 Shadow PV/PVC 投影与 Pod 挂载注入 |
+| [`datadock`](https://github.com/scclabs/datadock) | **L4 研发与资产扩展** | `Alpha` | `0.1.2` | 否 | `ClusterDatasetPool`、`ClusterDataset`：集群公共数据集只读 Shadow PV/PVC 投影与 Pod 挂载注入 |
 
 ### 2. 节点运行时、存储与硬件健康底座（独立 OCI Chart 部署，共 5 个）
 
 | 子项目 | 分级 | 成熟度 | Chart 版本 | 部署形态 | 职责 |
 | --- | --- | --- | --- | --- | --- |
 | [`overlay-nri`](https://github.com/scclabs/overlay-nri) | **L0 节点运行时底座** | `Beta` | `0.1.2` | `kube-system` NRI DaemonSet | 宿主机 containerd NRI（`10-overlay-nri`）+ OCI Hook，为 `DevBox` 及任意无特权容器提供全系统根盘 `userxattr` OverlayFS 持久化（零特权容器、零端口、兼容 `RuntimeDefault` Seccomp） |
-| [`docker-nri`](https://github.com/scclabs/docker-nri) | **L0 节点运行时底座** | `Alpha` | `0.2.9` | `kube-system` NRI DaemonSet | 宿主机 containerd NRI（`20-docker-nri`），在 PSA `baseline` 无特权护栏下为 Pod 提供沙箱化专属 Docker Engine（支持 `docker run`/`compose`/`build`、受控 `--gpus` 透传、容器存储池零拷贝与块盘持久化双模式） |
-| [`resview-nri`](https://github.com/scclabs/resview-nri) | **L0 节点运行时底座** | `Alpha` | `0.1.4` | `kube-system` NRI DaemonSet | 宿主机 containerd NRI 插件（`05-resview-nri`），为无特权容器挂载隔离的 `/proc` / cgroup 资源视图，使 `nproc`/`free`/`lscpu`/GPU 拓扑准确反映容器配额 |
+| [`docker-nri`](https://github.com/scclabs/docker-nri) | **L0 节点运行时底座** | `Beta` | `0.2.9` | `kube-system` NRI DaemonSet | 宿主机 containerd NRI（`20-docker-nri`），在 PSA `baseline` 无特权护栏下为 Pod 提供沙箱化专属 Docker Engine（支持 `docker run`/`compose`/`build`、受控 `--gpus` 透传、容器存储池零拷贝与块盘持久化双模式） |
+| [`resview-nri`](https://github.com/scclabs/resview-nri) | **L0 节点运行时底座** | `Beta` | `0.1.4` | `kube-system` NRI DaemonSet | 宿主机 containerd NRI 插件（`05-resview-nri`），为无特权容器挂载隔离的 `/proc` / cgroup 资源视图，使 `nproc`/`free`/`lscpu`/GPU 拓扑准确反映容器配额 |
 | [`loop-csi`](https://github.com/scclabs/loop-csi) | **L0 存储运行时底座** | `Alpha` | `0.1.1` | CSI Driver（`loop.csi.scclabs.dev`） | 在 GPFS / VAST NFS / CephFS 等共享文件系统之上通过稀疏 `disk.img` 提供本地 `ext4` 语义 RWO 卷，支持三重单写者锁、在线扩容与快照克隆 |
-| [`nodehealth`](https://github.com/scclabs/nodehealth) | **L0 硬件健康底座** | `Beta` | `0.2.1` | 独立集群级 Operator Chart | `nodehealth.scclabs.dev/v1alpha1`（`NodeReport`）：GPU/RDMA 计算节点故障疑似聚合、主动诊断体检与异常节点自动隔离（与租户网关 RBAC 物理隔离） |
+| [`nodehealth`](https://github.com/scclabs/nodehealth) | **L0 硬件健康底座** | `Alpha` | `0.2.1` | 独立集群级 Operator Chart | `nodehealth.scclabs.dev/v1alpha1`（`NodeReport`）：GPU/RDMA 计算节点故障疑似聚合、主动诊断体检与异常节点自动隔离（与租户网关 RBAC 物理隔离） |
 
 各子项目的架构关系、CRD 清单与上游依赖生态详见 [生态子项目说明](./docs/ecosystem.md)。
 

@@ -210,7 +210,7 @@ tolerations:
 
 # --- L1 核心底座与 L2 核心算力/基础配套（Helm 默认开启） ---
 
-# 1. [L1 · GA] 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
+# 1. [L1 · Beta] 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
   # Pod 准入 Webhook：按 workspace.scclabs.dev/instance-type 注入规格并补默认 Kueue 队列；
@@ -226,7 +226,7 @@ workspace:
 devbox:
   enabled: true
 
-# 3. [L2 · Beta] 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
+# 3. [L2 · Alpha] 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
 trainjob:
   enabled: true
 
@@ -248,7 +248,7 @@ voltrash:
 metering:
   enabled: false
 
-# 8. [L3 · Experimental] 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
+# 8. [L3 · Alpha] 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
 observability:
   enabled: false
   gateway:
@@ -274,6 +274,6 @@ imgbuild:
 modelhub:
   enabled: false
 
-# 12. [L4 · Experimental] 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
+# 12. [L4 · Alpha] 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
 datadock:
   enabled: false

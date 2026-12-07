@@ -295,13 +295,13 @@ function ResourceManager({
 
   useEffect(() => {
     setPage(1);
-  }, [filter, phaseFilter, clusterFilter]);
+  }, [filter, phaseFilter, clusterFilter, workspace]);
 
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
   const pagedItems = useMemo(() => {
-    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-    const safe = Math.min(Math.max(1, page), totalPages);
-    return items.slice((safe - 1) * pageSize, safe * pageSize);
-  }, [items, page, pageSize]);
+    return items.slice((safePage - 1) * pageSize, safePage * pageSize);
+  }, [items, safePage, pageSize]);
 
   const clusterScopePart = clusterFilter
     ? `${zh ? "集群" : "Cluster"}: ${clusterFilter}`
@@ -470,6 +470,7 @@ function ResourceManager({
     );
     return (
       <ResourceDetailPage
+        key={`${def.id}/${inspectNs}/${metaOf(inspecting.object).name}`}
         def={def}
         object={inspecting.object}
         initialTab={inspecting.tab}
@@ -658,7 +659,7 @@ function ResourceManager({
               items={pagedItems}
               totalCount={allItems.length}
               filteredTotal={items.length}
-              page={page}
+              page={safePage}
               pageSize={pageSize}
               onPageChange={setPage}
               onPageSizeChange={setPageSize}

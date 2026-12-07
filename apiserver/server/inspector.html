@@ -2271,13 +2271,13 @@ async function loadOverview() {
 // WORKLOAD_CARDS maps the /v1/overview.workloads keys to their domain tag so a
 // count card can jump straight into that domain's resource browser.
 const WORKLOAD_CARDS = [
-  { key: 'devboxes', tag: 'DevBoxes', en: 'DevBoxes', zh: '开发机' },
-  { key: 'imagebuilds', tag: 'ImageBuilds', en: 'Image Builds', zh: '镜像构建' },
-  { key: 'models', tag: 'Models', en: 'Models', zh: '模型' },
-  { key: 'traintasks', tag: 'TrainTasks', en: 'Train Tasks', zh: '训练任务' },
-  { key: 'traintaskgroups', tag: 'TrainTaskGroups', en: 'Train Groups', zh: '训练组' },
-  { key: 'benchmarks', tag: 'Benchmarks', en: 'Benchmarks', zh: '基准测试' },
-  { key: 'inferenceservices', tag: 'InferenceServices', en: 'Inference', zh: '推理服务' }
+  { key: 'devboxes', tag: 'DevBox', en: 'DevBoxes', zh: '开发机' },
+  { key: 'imagebuilds', tag: 'ImageBuild', en: 'Image Builds', zh: '镜像构建' },
+  { key: 'models', tag: 'ClusterModel', en: 'Models', zh: '模型' },
+  { key: 'traintasks', tag: 'TrainTask', en: 'Train Tasks', zh: '训练任务' },
+  { key: 'traintaskgroups', tag: 'TrainTaskGroup', en: 'Train Groups', zh: '训练组' },
+  { key: 'benchmarks', tag: 'BenchmarkSuite', en: 'Benchmarks', zh: '基准测试' },
+  { key: 'inferenceservices', tag: 'InferenceService', en: 'Inference', zh: '推理服务' }
 ];
 
 function renderOverviewWorkloads(counts) {
@@ -2686,9 +2686,13 @@ function exampleFromSchema(schema, seen = new Set(), depth = 0) {
   return {};
 }
 
-function isPublicEndpoint(path) {
+function isPublicEndpoint(pathOrEp) {
+  const path = typeof pathOrEp === 'string' ? pathOrEp : (pathOrEp && pathOrEp.path) || '';
+  if (pathOrEp && typeof pathOrEp === 'object' && pathOrEp.op && Array.isArray(pathOrEp.op.security) && pathOrEp.op.security.length === 0) {
+    return true;
+  }
   return path === '/healthz' || path === '/readyz' || path.endsWith('/.well-known/jwks.json')
-    || path.endsWith('/version') || path.endsWith('/openapi.json');
+    || path.endsWith('/version') || path.endsWith('/openapi.json') || path.endsWith('/auth/config');
 }
 
 function exampleNameForTag(tag) {
@@ -2838,7 +2842,7 @@ function renderEndpointDetail() {
   const hasIdem = ep.parameters.some(p => p.name === 'Idempotency-Key');
 
   const badges = [];
-  if (isPublicEndpoint(ep.path)) badges.push(`<span class="pill ok">${tr('Public (No Auth)', '公开接口（无需鉴权）')}</span>`);
+  if (isPublicEndpoint(ep)) badges.push(`<span class="pill ok">${tr('Public (No Auth)', '公开接口（无需鉴权）')}</span>`);
   else badges.push(`<span class="pill accent">Bearer Auth</span>`);
   if (scope) badges.push(`<span class="pill">${esc(scope)}</span>`);
   if (hasIdem) badges.push(`<span class="pill purple">Idempotency-Key (24h)</span>`);
@@ -2898,18 +2902,25 @@ function setDetailTab(tab) {
   renderEndpointDetail();
 }
 
+function hasHeaderCI(headers, name) {
+  const lower = name.toLowerCase();
+  return Object.keys(headers || {}).some(k => k.toLowerCase() === lower);
+}
+
 function buildCurlCommand(ep, url, headers, body) {
   const fullURL = location.origin + url;
   const tokenDisplay = store.token ? (state.maskTokenInCurl ? '<YOUR_TOKEN>' : store.token) : '<YOUR_TOKEN>';
   const curlLines = [`curl -X ${ep.method} "${fullURL}"`];
-  if (!isPublicEndpoint(ep.path)) {
+  if (!isPublicEndpoint(ep)) {
     curlLines.push(`  -H "Authorization: Bearer ${tokenDisplay}"`);
   }
   for (const [k, v] of Object.entries(headers)) {
     curlLines.push(`  -H "${k}: ${v}"`);
   }
   if (body) {
-    curlLines.push(`  -H "Content-Type: application/json"`);
+    if (!hasHeaderCI(headers, 'Content-Type')) {
+      curlLines.push(`  -H "Content-Type: application/json"`);
+    }
     curlLines.push(`  -d '${body.replace(/'/g, "'\\''")}'`);
   }
   return curlLines.join(' \\\n');
@@ -2917,11 +2928,11 @@ function buildCurlCommand(ep, url, headers, body) {
 
 function buildFetchSnippet(ep, url, headers, body) {
   const hObj = Object.assign({}, headers);
-  if (!isPublicEndpoint(ep.path)) {
+  if (!isPublicEndpoint(ep)) {
     const tokenDisplay = store.token ? (state.maskTokenInCurl ? '<YOUR_TOKEN>' : store.token) : '<YOUR_TOKEN>';
     hObj['Authorization'] = `Bearer ${tokenDisplay}`;
   }
-  if (body) hObj['Content-Type'] = 'application/json';
+  if (body && !hasHeaderCI(hObj, 'Content-Type')) hObj['Content-Type'] = 'application/json';
   const opts = { method: ep.method, headers: hObj };
   let optStr = JSON.stringify(opts, null, 2);
   if (body) {
@@ -3258,15 +3269,28 @@ function buildKpctlSnippet(ep) {
   const name = '<name>';
   const curlFallback = note => `# ${note}\ncurl -X ${ep.method} "${location.origin}${ep.path.replace('{namespace}', ns).replace('{name}', name)}" \\\n  -H "Authorization: Bearer <TOKEN>"`;
 
+  const pathKindFallback = (() => {
+    if (kind) return kind;
+    const m = ep.path.match(/\/([a-z0-9-]+)\/\{name\}:(logs|exec|diagnose)$/);
+    if (!m) return tag.toLowerCase();
+    const map = {
+      devboxes: 'devbox', imagebuilds: 'imagebuild', traintasks: 'traintask',
+      traintaskgroups: 'traintaskgroup', benchmarks: 'benchmark',
+      benchmarksuites: 'benchmark', inferenceservices: 'inferenceservice',
+      volumes: 'volume', persistentvolumeclaims: 'volume'
+    };
+    return map[m[1]] || m[1].replace(/s$/, '');
+  })();
+
   if (ep.path.endsWith(':logs')) {
-    if (['DevBoxes', 'ImageBuilds', 'TrainTasks', 'InferenceServices'].includes(tag)) return `${cli} logs ${name}${nsFlag} --tail 100 -f`;
-    return `kpctl logs ${kind}/${name}${nsFlag} --tail 100 -f`;
+    return `kpctl logs ${pathKindFallback}/${name}${nsFlag} --tail 100 -f`;
   }
   if (ep.path.endsWith(':exec')) {
-    if (['DevBoxes', 'TrainTasks', 'InferenceServices'].includes(tag)) return `${cli} exec ${name}${nsFlag} -- uname -a`;
-    return `kpctl exec ${kind}/${name}${nsFlag} -- uname -a`;
+    return `kpctl exec ${pathKindFallback}/${name}${nsFlag} -- uname -a`;
   }
-  if (ep.path.endsWith(':diagnose')) return `kpctl diagnose ${kind}/${name}${nsFlag}`;
+  if (ep.path.endsWith(':diagnose')) {
+    return `kpctl diagnose ${pathKindFallback}/${name}${nsFlag}`;
+  }
 
   switch (tag) {
     case 'Overview':
@@ -3644,7 +3668,7 @@ function renderNestedObjectNode(label, path, schema, obj, isReq, isPatch, depth)
     </summary>
     <div class="body-form-grid">${reqRows.join('')}</div>
     ${optRows.length ? `<details class="form-more">
-      <summary>${tr(`More fields in ${label} (${optRows.length})`, `${label} 更多可选字段 (${optRows.length})`)}</summary>
+      <summary>${tr(`More fields in ${esc(label)} (${optRows.length})`, `${esc(label)} 更多可选字段 (${optRows.length})`)}</summary>
       <div class="body-form-grid">${optRows.join('')}</div>
     </details>` : ''}
   </details>`;
@@ -4024,6 +4048,14 @@ function buildResolvedRequest() {
   const headers = {};
   const inputs = document.querySelectorAll('.ep-param-in');
 
+  const encodePathParam = (pName, rawVal) => {
+    if (!rawVal) return '{' + pName + '}';
+    if (pName === 'path' && ep.path.includes('/k8s/{path}')) {
+      return rawVal.replace(/^\/+/, '').split('/').map(seg => encodeURIComponent(seg)).join('/');
+    }
+    return encodeURIComponent(rawVal);
+  };
+
   if (inputs.length) {
     inputs.forEach(inp => {
       const idx = Number(inp.getAttribute('data-p-idx'));
@@ -4031,7 +4063,7 @@ function buildResolvedRequest() {
       if (!p) return;
       const val = inp.value.trim();
       if (p.in === 'path') {
-        urlPath = urlPath.replace('{' + p.name + '}', encodeURIComponent(val || ('{' + p.name + '}')));
+        urlPath = urlPath.replace('{' + p.name + '}', encodePathParam(p.name, val));
       } else if (p.in === 'query' && val !== '') {
         query.set(p.name, val);
       } else if (p.in === 'header' && val !== '') {
@@ -4041,7 +4073,7 @@ function buildResolvedRequest() {
   } else {
     ep.parameters.forEach(p => {
       if (p.in === 'path') {
-        urlPath = urlPath.replace('{' + p.name + '}', encodeURIComponent(defaultParamValue(p, ep.tag) || ('{' + p.name + '}')));
+        urlPath = urlPath.replace('{' + p.name + '}', encodePathParam(p.name, defaultParamValue(p, ep.tag)));
       }
     });
   }
@@ -4598,7 +4630,7 @@ function renderGuide() {
   const origin = location.origin;
   const ns = store.ws || 'default';
   const recipe1 = `curl -s "${origin}/v1/version"\ncurl -s "${origin}/v1/overview" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/capabilities" -H "Authorization: Bearer <TOKEN>"`;
-  const recipe2 = `# apiVersion and kind are optional on concise /v1/namespaces/{ns}/{plural} POST/PUT\ncurl -s -X POST "${origin}/v1/namespaces/${ns}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"metadata":{"name":"my-box"},"spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","instanceTypeRef":"gpu-5090-rdma-1x"}}'`;
+  const recipe2 = `# apiVersion and kind are optional on concise /v1/namespaces/{ns}/{plural} POST/PUT\ncurl -s -X POST "${origin}/v1/namespaces/${ns}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"metadata":{"name":"my-box","labels":{"workspace.scclabs.dev/instance-type":"gpu-5090-1x","kueue.x-k8s.io/queue-name":"ondemand"}},"spec":{"image":"nvcr.io/nvidia/pytorch:25.08-py3","rootDisk":{"size":"40Gi"}}}'`;
   const recipe3 = `# follow=true keeps the response open; Ctrl-C (or the Cancel button) stops it\ncurl -N "${origin}/v1/namespaces/${ns}/devboxes/my-box:logs?follow=true&tailLines=200" \\\n  -H "Authorization: Bearer <TOKEN>"`;
   const recipe4 = `kpctl capabilities\nkpctl types\nkpctl storageclass\nkpctl diagnose devbox/my-box -n ${ns}\nkpctl logs devbox my-box -n ${ns} -f\nKP_AGENT=1 kpctl mcp serve   # 7 adaptive STDIO MCP tools`;
   const devCmd = `# Full Go + UI hot reload (Go rebuild + inspector.html live reload):\nmake watch-api\n\n# With an API keys file or custom flags:\nmake watch-api KEYS_FILE=./keys.yaml LISTEN_ADDR=127.0.0.1:8080\nmake watch-api API_ARGS="--allow-anonymous"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
@@ -4712,7 +4744,10 @@ function switchTab(id, btn, syncHash = true) {
   document.querySelectorAll('#main-nav button').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === id));
   if (id === 'workloads' && state.resourceMode === 'live' && state.kinds.length) {
     const k = currentKindObj();
-    if (k && state.loadedWorkloadsKey !== `${k.kind}|${store.ws}`) fetchKind();
+    const ns = k && k.namespaced ? (store.ws || 'default') : '';
+    const nameEl = document.getElementById('kind-name');
+    const name = nameEl ? nameEl.value.trim() : '';
+    if (k && state.loadedWorkloadsKey !== `${k.tag}|${ns}|${name}`) fetchKind();
   }
   if (syncHash) {
     if (id === 'openapi' && state.selectedEpId) {

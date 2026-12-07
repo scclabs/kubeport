@@ -29,7 +29,6 @@ import {
   authMethods,
   createKind,
   deleteKind,
-  describe,
   listFull,
   patchKindMerge,
 } from "../api";
@@ -294,9 +293,11 @@ export function UsersView({ fleet, workspace }: ViewProps) {
     );
   }
 
+  const useCustomNs = customNsMode || namespaceOptions.length === 0;
+
   const handleAddSubject = () => {
     setFormError("");
-    const targetNs = (customNsMode ? customNsDraft : selectedNs).trim();
+    const targetNs = (useCustomNs ? customNsDraft : selectedNs).trim();
     if (!targetNs || targetNs.length > 63 || !NS_NAME_RE.test(targetNs)) {
       setFormError(
         zh
@@ -325,7 +326,7 @@ export function UsersView({ fleet, workspace }: ViewProps) {
       ...(existing?.subjects ?? []),
       { name: subName, role: newSubjectRole },
     ];
-    if (customNsMode) {
+    if (useCustomNs) {
       setSelectedNs(targetNs);
       setCustomNsMode(false);
       setCustomNsDraft("");
@@ -420,22 +421,22 @@ export function UsersView({ fleet, workspace }: ViewProps) {
         {accessList.error ? (
           <Notice
             kind="error"
-            message={describe(accessList.error).message}
-            hint={describe(accessList.error).hint}
+            message={accessList.error.message}
+            hint={accessList.error.hint}
           />
         ) : null}
         {upsertSubjects.error ? (
           <Notice
             kind="error"
-            message={describe(upsertSubjects.error).message}
-            hint={describe(upsertSubjects.error).hint}
+            message={upsertSubjects.error.message}
+            hint={upsertSubjects.error.hint}
           />
         ) : null}
         {deletePolicy.error ? (
           <Notice
             kind="error"
-            message={describe(deletePolicy.error).message}
-            hint={describe(deletePolicy.error).hint}
+            message={deletePolicy.error.message}
+            hint={deletePolicy.error.hint}
           />
         ) : null}
 
@@ -496,7 +497,7 @@ export function UsersView({ fleet, workspace }: ViewProps) {
                       : "+ Custom namespace"}
                 </button>
               </div>
-              {customNsMode || namespaceOptions.length === 0 ? (
+              {useCustomNs ? (
                 <Input
                   id="na-target-ns"
                   placeholder="team-a"

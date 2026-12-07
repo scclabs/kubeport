@@ -277,24 +277,34 @@ export function DiagnosePanel({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {diag.data.pods!.map((p) => (
-                      <TableRow key={p.name}>
-                        <TableCell className="font-mono text-xs">{p.name}</TableCell>
-                        <TableCell>
-                          <StatusBadge phase={p.phase || "Unknown"} />
-                        </TableCell>
-                        <TableCell>
-                          <Pill
-                            label={p.ready ? (zh ? "就绪" : "Ready") : zh ? "未就绪" : "NotReady"}
-                            tone={p.ready ? "ready" : "degraded"}
-                          />
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{p.restarts ?? 0}</TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {[p.reason, p.message].filter(Boolean).join(": ") || "—"}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {diag.data.pods!.map((p) => {
+                      const podReady =
+                        typeof p.ready === "boolean"
+                          ? p.ready
+                          : Boolean(p.containers && p.containers.length > 0 && p.containers.every((c) => c.ready));
+                      const podRestarts =
+                        typeof p.restarts === "number"
+                          ? p.restarts
+                          : (p.containers ?? []).reduce((sum, c) => sum + (c.restartCount ?? 0), 0);
+                      return (
+                        <TableRow key={p.name}>
+                          <TableCell className="font-mono text-xs">{p.name}</TableCell>
+                          <TableCell>
+                            <StatusBadge phase={p.phase || "Unknown"} />
+                          </TableCell>
+                          <TableCell>
+                            <Pill
+                              label={podReady ? (zh ? "就绪" : "Ready") : zh ? "未就绪" : "NotReady"}
+                              tone={podReady ? "ready" : "degraded"}
+                            />
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">{podRestarts}</TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {[p.reason, p.message].filter(Boolean).join(": ") || "—"}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </DataTable>

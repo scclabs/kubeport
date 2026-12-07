@@ -18,7 +18,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
 	"sort"
 	"strings"
 
@@ -123,17 +122,6 @@ func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 	s.liveOpenAPIJSON = rawDoc
 	s.liveOpenAPIETag = etag
 	s.liveOpenAPIMu.Unlock()
-}
-
-func (s *Server) liveSchemasSnapshot() map[string]map[string]any {
-	s.liveOpenAPIMu.RLock()
-	defer s.liveOpenAPIMu.RUnlock()
-	if len(s.liveSchemas) == 0 {
-		return nil
-	}
-	out := make(map[string]map[string]any, len(s.liveSchemas))
-	maps.Copy(out, s.liveSchemas)
-	return out
 }
 
 func (s *Server) cachedLiveOpenAPI() (raw []byte, etag string) {

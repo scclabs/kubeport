@@ -159,6 +159,12 @@ func TestScopesRestriction(t *testing.T) {
 	if scoped.IsClusterAdmin() {
 		t.Fatal("scope-restricted principal must never be treated as cluster admin")
 	}
+	if scoped.AllowsNamespace("*") {
+		t.Fatal("scope-restricted principal must not pass AllowsNamespace(\"*\")")
+	}
+	if scoped.EffectiveRole() == RoleClusterAdmin {
+		t.Fatalf("scope-restricted principal must not infer cluster-admin role, got %q", scoped.EffectiveRole())
+	}
 	if !scoped.AllowsScope("metrics:read") || scoped.AllowsScope("files:rw") || scoped.AllowsScope("") {
 		t.Fatalf("scoped principal scope matching failed: %+v", scoped)
 	}

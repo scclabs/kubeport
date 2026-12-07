@@ -108,7 +108,13 @@ export function ResourceCreatePage({
     });
     setFormError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def.id, workspace, workspaces, initialCluster, defaultsKey]);
+  }, [def.id, workspace, initialCluster, defaultsKey]);
+
+  useEffect(() => {
+    if (!targetWs && workspaces.length > 0) {
+      setTargetWs(workspace || workspaces[0]);
+    }
+  }, [workspace, workspaces, targetWs]);
 
   useEffect(() => {
     if (!targetCluster && clusterOptions.length > 0) {

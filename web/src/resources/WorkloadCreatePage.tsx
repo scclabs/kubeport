@@ -403,10 +403,24 @@ export function WorkloadCreatePage({
     return m;
   }, [instanceInventory]);
 
+  const effectiveFlavors = useMemo<FlavorItem[]>(() => {
+    if (flavors.length > 0) return flavors;
+    return instanceInventory.map((it) => ({
+      name: it.flavor,
+      displayName: it.displayName || it.flavor,
+      gpuCount: it.gpus ?? 0,
+      gpuType: it.gpuType ?? "",
+      cpu: it.cpu ?? "",
+      memoryGiB: it.memory ?? "",
+      rdma: Boolean(it.rdma),
+      pools: it.resourcePools ?? [],
+    }));
+  }, [flavors, instanceInventory]);
+
   const visibleFlavors = useMemo(() => {
-    if (!resourcePool) return flavors;
+    if (!resourcePool) return effectiveFlavors;
     const activePool = pools.find((p) => p.name === resourcePool);
-    const filtered = flavors.filter((f) => {
+    const filtered = effectiveFlavors.filter((f) => {
       if (
         activePool &&
         activePool.allowedFlavors.length > 0 &&
@@ -419,8 +433,8 @@ export function WorkloadCreatePage({
       }
       return true;
     });
-    return filtered.length > 0 ? filtered : flavors;
-  }, [flavors, pools, resourcePool]);
+    return filtered.length > 0 ? filtered : effectiveFlavors;
+  }, [effectiveFlavors, pools, resourcePool]);
 
   useEffect(() => {
     if (visibleFlavors.length === 0) return;
@@ -551,7 +565,6 @@ export function WorkloadCreatePage({
         command: cmdLines,
         workers: w,
         instanceTypeRef: instanceType.trim(),
-        ...(queue.trim() ? { queueName: queue.trim() } : {}),
         ...(workingDir.trim() ? { workingDir: workingDir.trim() } : {}),
         ...(displayName.trim() ? { description: displayName.trim().slice(0, 200) } : {}),
         ...(rdma ? { rdma: true } : {}),
@@ -633,9 +646,11 @@ export function WorkloadCreatePage({
 
     if (autoscaleEnabled) {
       const qDepth = Number(queueDepthThreshold);
+      const parsedMin = minReplicas.trim() === "" ? 1 : Number(minReplicas);
+      const parsedMax = maxReplicas.trim() === "" ? 4 : Number(maxReplicas);
       payload.autoscaling = {
-        minReplicas: Math.max(0, Number(minReplicas) || 1),
-        maxReplicas: Math.max(1, Number(maxReplicas) || 4),
+        minReplicas: Number.isInteger(parsedMin) && parsedMin >= 0 ? parsedMin : 1,
+        maxReplicas: Number.isInteger(parsedMax) && parsedMax >= 1 ? parsedMax : 4,
         ...(Number.isInteger(qDepth) && qDepth > 0
           ? { scaleUpQueueDepthThreshold: qDepth }
           : {}),
@@ -729,7 +744,7 @@ export function WorkloadCreatePage({
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const selectedFlavorObj = flavors.find((f) => f.name === instanceType);
+  const selectedFlavorObj = effectiveFlavors.find((f) => f.name === instanceType);
   const summaryItems = useMemo(() => {
     const items: Array<{ label: string; value: string }> = [];
     if (targetWs) items.push({ label: zh ? "工作空间" : "Workspace", value: targetWs });

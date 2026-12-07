@@ -156,5 +156,5 @@ export function isResourceTabVisible(resourceId: string, caps: RoleCapabilities)
 
 /** Default cluster tab when entering a cluster surface without an explicit tab. */
 export function defaultClusterTab(caps: RoleCapabilities): string {
-  return caps.isRegularUser ? "devboxes" : "resourcepools";
+  return caps.isPlatformAdmin ? "resourcepools" : "devboxes";
 }

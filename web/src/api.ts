@@ -19,9 +19,11 @@ import {
   decodeJwtClaims,
   isExpired,
   keyAccountId,
+  listAccounts,
   patchAccount,
   removeAccount,
   saveAccount,
+  setActiveAccount,
   subscribeAccounts,
   type Account,
 } from "./auth";
@@ -142,7 +144,7 @@ function headersFor(account: Account | undefined, init?: HeadersInit): Headers {
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
   }
-  if (account?.token) {
+  if (account?.token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${account.token}`);
   }
   return headers;
@@ -332,14 +334,26 @@ export interface DiagnoseEvent {
   lastSeen?: string;
 }
 
+export interface DiagnoseContainerStatus {
+  name: string;
+  ready: boolean;
+  restartCount: number;
+  state?: string;
+  reason?: string;
+  exitCode?: number;
+  previousCrashLog?: string[];
+}
+
 export interface DiagnosePodStatus {
   name: string;
   phase?: string;
   node?: string;
+  nodeName?: string;
   ready?: boolean;
   restarts?: number;
   reason?: string;
   message?: string;
+  containers?: DiagnoseContainerStatus[];
 }
 
 export interface DiagnoseResult {
@@ -499,6 +513,10 @@ export type InstanceTypeAvailabilityState = "available" | "queue_required" | "ex
 export interface InstanceTypeAvailability {
   cluster?: string;
   flavor: string;
+  displayName?: string;
+  cpu?: string;
+  memory?: string;
+  resourcePools?: string[];
   hardwareFamily: string;
   gpus?: number;
   gpuType?: string;
@@ -603,16 +621,19 @@ export function storeKey(key: string): void {
     }
     return;
   }
+  const existing = listAccounts().items.find((item) => item.token === trimmed);
+  if (existing) {
+    setActiveAccount(existing.id);
+    return;
+  }
   const jwt = decodeJwtClaims(trimmed);
   saveAccount({
     id: keyAccountId(trimmed),
     label: jwt ? "Workspace Token" : "API key",
     kind: jwt ? "workspace" : "key",
     token: trimmed,
-    user: currentAccount()?.user,
     expiresAt: jwt?.expiresAtMs,
   });
-  window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
 }
 
 export function subscribeKey(fn: () => void): () => void {
@@ -1158,6 +1179,10 @@ function inventoryItem(item: RawInstanceType): InstanceTypeAvailability {
   const startable = item.schedulableCount ?? 0;
   return {
     flavor: item.name,
+    displayName: item.displayName,
+    cpu: item.cpu,
+    memory: item.memory,
+    resourcePools: item.resourcePools,
     hardwareFamily: `${item.cpu ?? ""}/${item.memory ?? ""}`,
     gpus: item.gpus ?? 0,
     gpuType: item.gpuModel,
@@ -1223,6 +1248,7 @@ export async function getWorkspaceCapacity(workspace: string): Promise<Workspace
 /** usageTotals reads the namespace's metered usage for a window. */
 export async function usageTotals(workspace: string, from?: string, to?: string): Promise<UsageTotals> {
   const q = new URLSearchParams();
+  q.set("groupBy", "instanceType");
   if (from) q.set("from", from);
   if (to) q.set("to", to);
   const qs = q.toString();
@@ -1251,22 +1277,31 @@ export async function usageTotals(workspace: string, from?: string, to?: string)
       totals.push({ metric, quantity: String(value), records: raw.recordCount ?? 0 });
     }
   }
+  const byInstanceType: SpecUsageTotal[] = [];
+  for (const bucket of raw.buckets ?? []) {
+    for (const [key, metric] of metricMap) {
+      const value = bucket.metrics?.[key];
+      if (typeof value === "number" && value !== 0) {
+        byInstanceType.push({
+          instanceType: bucket.key ?? "",
+          metric,
+          quantity: String(value),
+          records: bucket.records ?? 0,
+        });
+      }
+    }
+  }
   return {
     workspace,
     from: raw.from,
     to: raw.to,
     totals,
-    byInstanceType: (raw.buckets ?? []).map((bucket) => ({
-      instanceType: bucket.key ?? "",
-      metric: bucket.kind ?? "",
-      quantity: String(bucket.metrics?.gpuHours ?? bucket.metrics?.cpuCoreHours ?? 0),
-      records: bucket.records ?? 0,
-    })),
+    byInstanceType,
     clusters: [
       {
         cluster: "",
         totals,
-        byInstanceType: [],
+        byInstanceType,
         recordCount: raw.recordCount ?? 0,
       },
     ],
@@ -1317,6 +1352,14 @@ export function describe(err: unknown): { message: string; hint?: string; code: 
   }
   if (err instanceof Error) {
     return { message: err.message, code: "ERROR" };
+  }
+  if (err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+    const e = err as { message: string; hint?: unknown; code?: unknown };
+    return {
+      message: e.message,
+      hint: typeof e.hint === "string" ? e.hint : undefined,
+      code: typeof e.code === "string" ? e.code : "ERROR",
+    };
   }
   return { message: String(err), code: "ERROR" };
 }

@@ -60,6 +60,10 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fast path for 3-part Ed25519 STS JWTs minted by /v1/sts/token.
+	// Only return immediately on success or explicit audience mismatch; any other
+	// verification error falls through to s.authenticate so Workspace SA JWTs and
+	// trusted OIDC/JWKS JWTs are verified properly (and invalid 3-part tokens still
+	// fail closed inside s.authenticate).
 	if s.sts != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
 		claims, err := s.sts.VerifyWithAudience(token, expectedAud)
 		if err != nil {
@@ -67,64 +71,63 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, api.Forbidden(err.Error(), "mint an STS token with matching audience via POST /v1/sts/token"))
 				return
 			}
-			writeErr(w, api.Unauthenticated("invalid STS token: "+err.Error(), "mint a fresh token via POST /v1/sts/token"))
+		} else {
+			if claims.Cluster != "" && claims.Cluster != s.cfg.ClusterName {
+				writeErr(w, api.Forbidden("STS token cluster "+claims.Cluster+" does not match "+s.cfg.ClusterName, ""))
+				return
+			}
+			if requiredScope != "" && !stsScopeAllows(claims.Scope, requiredScope) {
+				writeErr(w, api.Forbidden("STS token scope "+claims.Scope+" does not allow "+requiredScope, ""))
+				return
+			}
+			claimNS := strings.TrimSpace(claims.Namespace)
+			if claimNS == "" {
+				claimNS = strings.TrimSpace(claims.Workspace)
+			}
+			if reqNS != "" && claimNS != reqNS {
+				writeErr(w, api.Forbidden("STS token namespace "+claimNS+" does not match "+reqNS, ""))
+				return
+			}
+			ns := claimNS
+			if ns == "" {
+				ns = reqNS
+			}
+			if ns == "" {
+				writeErr(w, api.Forbidden("STS token has no namespace scope", ""))
+				return
+			}
+			if hasControlOrCRLF(ns) {
+				writeErr(w, api.Forbidden("STS token namespace contains invalid characters", ""))
+				return
+			}
+			if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
+				writeErr(w, err)
+				return
+			}
+			safeSub := sanitizeHeaderValue(claims.Subject)
+			safeNS := sanitizeHeaderValue(ns)
+			w.Header().Set("X-Kubeport-User", safeSub)
+			w.Header().Set("X-Kubeport-Namespace", safeNS)
+			w.Header().Set("X-Auth-Request-Namespace", safeNS)
+			w.Header().Set("X-Kubeport-Workspace", safeNS)
+			w.Header().Set("X-Kubeport-Role", "sts")
+			if claims.Audience != "" {
+				w.Header().Set("X-Kubeport-Audience", sanitizeHeaderValue(claims.Audience))
+			}
+			if claims.Scope != "" {
+				w.Header().Set("X-Kubeport-Scope", sanitizeHeaderValue(claims.Scope))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"authenticated": true,
+				"kind":          "sts-jwt",
+				"user":          claims.Subject,
+				"namespace":     ns,
+				"workspace":     ns,
+				"audience":      claims.Audience,
+				"scope":         claims.Scope,
+			})
 			return
 		}
-		if claims.Cluster != "" && claims.Cluster != s.cfg.ClusterName {
-			writeErr(w, api.Forbidden("STS token cluster "+claims.Cluster+" does not match "+s.cfg.ClusterName, ""))
-			return
-		}
-		if requiredScope != "" && !stsScopeAllows(claims.Scope, requiredScope) {
-			writeErr(w, api.Forbidden("STS token scope "+claims.Scope+" does not allow "+requiredScope, ""))
-			return
-		}
-		claimNS := strings.TrimSpace(claims.Namespace)
-		if claimNS == "" {
-			claimNS = strings.TrimSpace(claims.Workspace)
-		}
-		if reqNS != "" && claimNS != reqNS {
-			writeErr(w, api.Forbidden("STS token namespace "+claimNS+" does not match "+reqNS, ""))
-			return
-		}
-		ns := claimNS
-		if ns == "" {
-			ns = reqNS
-		}
-		if ns == "" {
-			writeErr(w, api.Forbidden("STS token has no namespace scope", ""))
-			return
-		}
-		if hasControlOrCRLF(ns) {
-			writeErr(w, api.Forbidden("STS token namespace contains invalid characters", ""))
-			return
-		}
-		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
-			writeErr(w, err)
-			return
-		}
-		safeSub := sanitizeHeaderValue(claims.Subject)
-		safeNS := sanitizeHeaderValue(ns)
-		w.Header().Set("X-Kubeport-User", safeSub)
-		w.Header().Set("X-Kubeport-Namespace", safeNS)
-		w.Header().Set("X-Auth-Request-Namespace", safeNS)
-		w.Header().Set("X-Kubeport-Workspace", safeNS)
-		w.Header().Set("X-Kubeport-Role", "sts")
-		if claims.Audience != "" {
-			w.Header().Set("X-Kubeport-Audience", sanitizeHeaderValue(claims.Audience))
-		}
-		if claims.Scope != "" {
-			w.Header().Set("X-Kubeport-Scope", sanitizeHeaderValue(claims.Scope))
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated": true,
-			"kind":          "sts-jwt",
-			"user":          claims.Subject,
-			"namespace":     ns,
-			"workspace":     ns,
-			"audience":      claims.Audience,
-			"scope":         claims.Scope,
-		})
-		return
 	}
 
 	// Standard API key or trusted JWT path.

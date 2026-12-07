@@ -504,9 +504,7 @@ func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[stri
 	}
 	action := strArg(args, "action")
 	scope := strArg(args, "scope")
-	if scope == "" {
-		scope = "files:rw"
-	} else if scope != "files:rw" && scope != "files:ro" {
+	if scope != "" && scope != "files:rw" && scope != "files:ro" {
 		return nil, fmt.Errorf("unsupported scope %q", scope)
 	}
 	switch action {
@@ -523,6 +521,9 @@ func callVolumeTransfer(ctx context.Context, cl *apiclient.Client, args map[stri
 		sess, err := cl.FileSession(ctx, "files:ro", 300)
 		if err != nil {
 			return nil, err
+		}
+		if sess.URL == "" {
+			return nil, fmt.Errorf("FileServer URL is empty (phase: %s)", sess.FileServerPhase)
 		}
 		entries, err := cl.WebDAVList(ctx, sess.URL, sess.AccessToken, remotePath)
 		if err != nil {

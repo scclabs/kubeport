@@ -39,7 +39,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/overview",
 		"/v1/instancetypes",
 		"/v1/instancetypes/{name}",
-		"/v1/instancetypes/{name}/status",
 		"/v1/namespaces/{namespace}/instancetypes",
 		"/v1/namespaces/{namespace}/instancetypes/{name}",
 		"/v1/storageclasses",
@@ -82,10 +81,37 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw",
 		"/v1/namespaces/{namespace}/volumes",
 		"/v1/namespaces/{namespace}/models",
+		"/v1/instancetypes/{name}/status",
+		"/v1/namespaces/{namespace}/trashedvolumes/{name}/status",
 	} {
 		if _, ok := paths[removed]; ok {
 			t.Fatalf("removed path %q must not be documented", removed)
 		}
+	}
+
+	// Inference subchart CRDs must expose x-feature: "inferences" on their OpenAPI tags.
+	allTags, _ := doc["tags"].([]map[string]any)
+	foundInferFeature := false
+	for _, tg := range allTags {
+		if tg["name"] == "InferenceService" && tg["x-feature"] == "inferences" {
+			foundInferFeature = true
+			break
+		}
+	}
+	if !foundInferFeature {
+		t.Fatal("expected InferenceService OpenAPI tag to carry x-feature=inferences")
+	}
+
+	// ServeJSONWithETag must support weak ETags, lists, "*", and override Cache-Control.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/openapi.json", http.NoBody)
+	req.Header.Set("If-None-Match", `W/"abc123", "other"`)
+	ServeJSONWithETag(rec, req, []byte(`{}`), `"abc123"`)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("weak ETag list status = %d, want 304", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "must-revalidate") {
+		t.Fatalf("expected revalidatable Cache-Control header, got %q", cc)
 	}
 
 	// Metering CRDs must remain strictly read-only.

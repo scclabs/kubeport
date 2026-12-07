@@ -190,15 +190,22 @@ func (s *Store) ResolveWorkloadPods(
 	}
 
 	if cs != nil {
-		podList, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 500})
-		if err != nil {
-			return nil, err
-		}
 		matched := make([]corev1.Pod, 0, 4)
-		for i := range podList.Items {
-			pod := &podList.Items[i]
-			if podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name) || podMatchesLabels(pod, kind, name) {
-				matched = append(matched, *pod)
+		var cont string
+		for {
+			podList, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+			if err != nil {
+				return nil, err
+			}
+			for i := range podList.Items {
+				pod := &podList.Items[i]
+				if podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name) || podMatchesLabels(pod, kind, name) {
+					matched = append(matched, *pod)
+				}
+			}
+			cont = podList.Continue
+			if cont == "" {
+				break
 			}
 		}
 		return matched, nil
@@ -223,7 +230,6 @@ func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, 
 			{kind: "StatefulSet", gvr: GVRStatefulSets},
 			{kind: "Deployment", gvr: GVRDeployments},
 			{kind: "Job", gvr: GVRJobs},
-			{kind: "CronJob", gvr: GVRCronJobs},
 			{kind: "TrainJob", group: "trainer.kubeflow.org", plural: "trainjobs", require: true, gvr: s.ResolveGVR("trainer.kubeflow.org", "trainjobs", schema.GroupVersionResource{Group: "trainer.kubeflow.org", Version: "v1alpha1", Resource: "trainjobs"})},
 			{kind: "JobSet", group: "jobset.x-k8s.io", plural: "jobsets", require: true, gvr: s.ResolveGVR("jobset.x-k8s.io", "jobsets", schema.GroupVersionResource{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"})},
 			{kind: "LeaderWorkerSet", group: "leaderworkerset.x-k8s.io", plural: "leaderworkersets", require: true, gvr: s.ResolveGVR("leaderworkerset.x-k8s.io", "leaderworkersets", schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"})},

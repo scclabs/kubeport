@@ -58,11 +58,12 @@ func ServeCachedOpenAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 // ServeJSONWithETag writes pre-serialized JSON bytes with ETag conditional GET
-// handling (304 Not Modified).
+// handling (304 Not Modified), supporting RFC 9110 weak ETags, lists, and "*".
 func ServeJSONWithETag(w http.ResponseWriter, r *http.Request, raw []byte, etag string) {
 	if etag != "" {
+		w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
 		w.Header().Set("ETag", etag)
-		if r != nil && strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+		if r != nil && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -70,6 +71,27 @@ func ServeJSONWithETag(w http.ResponseWriter, r *http.Request, raw []byte, etag 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func ifNoneMatchMatches(header, etag string) bool {
+	header = strings.TrimSpace(header)
+	if header == "" || etag == "" {
+		return false
+	}
+	if header == "*" {
+		return true
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for part := range strings.SplitSeq(header, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Handler serves the cached gateway OpenAPI 3.1 document.

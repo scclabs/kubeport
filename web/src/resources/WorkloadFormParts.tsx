@@ -809,7 +809,7 @@ export function WorkloadEnvEditor({
       <div className="ve-form-label">{zh ? "环境变量" : "Env Vars"}</div>
       <div className="ve-form-control">
         {envRows.map((row, idx) => (
-          <div key={`${row.key}-${idx}`} className="row" style={{ gap: 8, marginBottom: 8 }}>
+          <div key={idx} className="row" style={{ gap: 8, marginBottom: 8 }}>
             <input
               type="text"
               className="mono"

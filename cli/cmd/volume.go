@@ -142,7 +142,7 @@ func newVolumeCP(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{Code: "FILESERVER_NOT_READY", Message: "FileServer URL is empty (phase: " + sess.FileServerPhase + ")"}
 			}
 			if dstRemote {
-				remotePath := strings.Replace(dst, ":", "/", 1)
+				remotePath := splitRemoteVolumePath(dst)
 				f, openErr := os.Open(src)
 				if openErr != nil {
 					return &ui.Error{Code: "OPEN_FAILED", Message: openErr.Error()}
@@ -154,7 +154,7 @@ func newVolumeCP(a *ui.Attributes) *cobra.Command {
 				return emit(a, map[string]any{"uploaded": src, "remote": dst})
 			}
 
-			remotePath := strings.Replace(src, ":", "/", 1)
+			remotePath := splitRemoteVolumePath(src)
 			outFile, createErr := os.Create(dst)
 			if createErr != nil {
 				return &ui.Error{Code: "CREATE_FAILED", Message: createErr.Error()}
@@ -166,4 +166,16 @@ func newVolumeCP(a *ui.Attributes) *cobra.Command {
 			return emit(a, map[string]any{"downloaded": src, "local": dst})
 		}),
 	}
+}
+
+func splitRemoteVolumePath(arg string) string {
+	vol, rest, ok := strings.Cut(arg, ":")
+	if !ok {
+		return arg
+	}
+	trimmed := strings.TrimLeft(rest, "/")
+	if trimmed == "" {
+		return vol
+	}
+	return vol + "/" + trimmed
 }

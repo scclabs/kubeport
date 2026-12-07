@@ -98,6 +98,7 @@ Example:
 				entry.ServerURL, entry.APIKey = server, key
 				if ns != "" {
 					entry.Namespace = ns
+					entry.Workspace = ns
 				}
 				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
 					cfg.CurrentContext = targetCtx

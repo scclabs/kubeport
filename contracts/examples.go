@@ -49,7 +49,7 @@ var curatedExamples = map[string]curatedCRDExample{
 			"displayName":    "ImageNet-1K",
 			"poolRef":        "shared-datasets",
 			"defaultVersion": "v1",
-			"versions":       []any{map[string]any{"version": "v1"}},
+			"versions":       []any{map[string]any{"version": "v1", "state": "Ready"}},
 		},
 		patchSpec: map[string]any{"defaultVersion": "v2"},
 	},
@@ -136,9 +136,9 @@ var curatedExamples = map[string]curatedCRDExample{
 	"lorabindings": {
 		name: "qwen3-sft-lora",
 		spec: map[string]any{
-			"adapterArtifactRef":   "qwen3-lora-v1",
+			"adapterArtifactRef":   map[string]any{"name": "qwen3-lora-v1"},
 			"exposedModelName":     "qwen3-8b-sft",
-			"targetBaseServiceRef": "qwen3-8b",
+			"targetBaseServiceRef": map[string]any{"name": "qwen3-8b"},
 		},
 	},
 	"modelroutes": {
@@ -146,21 +146,21 @@ var curatedExamples = map[string]curatedCRDExample{
 		spec: map[string]any{
 			"modelName": "qwen3-8b",
 			"backends": []any{
-				map[string]any{"serviceRef": "qwen3-8b", "weight": 100},
+				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b"}, "weight": 100},
 			},
 		},
 		patchSpec: map[string]any{
 			"backends": []any{
-				map[string]any{"serviceRef": "qwen3-8b", "weight": 80},
-				map[string]any{"serviceRef": "qwen3-8b-canary", "weight": 20},
+				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b"}, "weight": 80},
+				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b-canary"}, "weight": 20},
 			},
 		},
 	},
 	"rolloutchannels": {
 		name: "qwen3-rl-rollout",
 		spec: map[string]any{
-			"trainTaskRef":      "sft-qwen3-8b",
-			"rolloutServiceRef": "qwen3-8b",
+			"trainTaskRef":      map[string]any{"name": "sft-qwen3-8b"},
+			"rolloutServiceRef": map[string]any{"name": "qwen3-8b"},
 		},
 	},
 	"tokenratelimitpolicies": {
@@ -223,6 +223,7 @@ var curatedExamples = map[string]curatedCRDExample{
 			"artifactType":   "FullWeight",
 			"category":       "LLM",
 			"defaultVersion": "v1.0",
+			"versions":       []any{map[string]any{"version": "v1.0", "state": "Ready"}},
 		},
 		patchSpec: map[string]any{"defaultVersion": "v1.1"},
 	},
@@ -250,7 +251,7 @@ var curatedExamples = map[string]curatedCRDExample{
 				map[string]any{
 					"matches":        []any{map[string]any{"username": "dev"}},
 					"authorizedKeys": []any{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey user@laptop"},
-					"backendRefs":    []any{map[string]any{"name": "pytorch-dev", "port": 22}},
+					"backendRefs":    []any{map[string]any{"name": "pytorch-dev", "port": 22, "username": "dev"}},
 				},
 			},
 		},
@@ -258,10 +259,12 @@ var curatedExamples = map[string]curatedCRDExample{
 	"benchmarksuites": {
 		name: "nccl-allreduce",
 		spec: map[string]any{
-			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
-			"instanceTypeRef": "gpu-5090-1x",
-			"workerCounts":    []any{1, 2},
-			"command":         []any{"all_reduce_perf", "-b", "8", "-e", "1G", "-f", "2"},
+			"workerCounts": []any{1, 2},
+			"template": map[string]any{
+				"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
+				"instanceTypeRef": "gpu-5090-1x",
+				"command":         []any{"all_reduce_perf", "-b", "8", "-e", "1G", "-f", "2"},
+			},
 		},
 	},
 	"traintaskgroups": {
@@ -271,6 +274,10 @@ var curatedExamples = map[string]curatedCRDExample{
 			"template": map[string]any{
 				"image":   "nvcr.io/nvidia/pytorch:25.08-py3",
 				"command": []any{"python", "train.py"},
+			},
+			"sweep": map[string]any{
+				"envKeys": []any{"LR"},
+				"values":  map[string]any{"LR": []any{"1e-4", "3e-4"}},
 			},
 		},
 		patchSpec: map[string]any{"suspend": true},
@@ -283,7 +290,7 @@ var curatedExamples = map[string]curatedCRDExample{
 			"instanceTypeRef": "gpu-5090-1x",
 			"command":         []any{"torchrun", "--nproc_per_node=1", "train.py"},
 		},
-		patchSpec: map[string]any{"desiredState": "Stopped"},
+		patchSpec: map[string]any{"suspend": true},
 	},
 	"trashedvolumes": {
 		name: "pvc-12345678",
@@ -485,8 +492,10 @@ func cloneAnyValue(v any) any {
 }
 
 // pruneToSchema removes any keys from obj that are not declared in schema's
-// properties (when schema declares an explicit properties map), ensuring
-// curated examples never emit fields removed by a newer live CRD schema.
+// properties (when schema declares an explicit properties map), recurses into
+// array items, and drops values whose Go kind conflicts with the schema type,
+// ensuring curated examples never emit fields removed or changed by a newer
+// live CRD schema.
 func pruneToSchema(obj, schema map[string]any) map[string]any {
 	if obj == nil || schema == nil {
 		return obj
@@ -501,13 +510,45 @@ func pruneToSchema(obj, schema map[string]any) map[string]any {
 		if !allowed {
 			continue
 		}
-		if childObj, ok := v.(map[string]any); ok {
-			out[k] = pruneToSchema(childObj, childSchema)
-			continue
+		if pruned, ok := pruneValueToSchema(v, childSchema); ok {
+			out[k] = pruned
 		}
-		out[k] = v
 	}
 	return out
+}
+
+func pruneValueToSchema(v any, schema map[string]any) (any, bool) {
+	if schema == nil {
+		return v, true
+	}
+	typ, _ := schema["type"].(string)
+	switch val := v.(type) {
+	case map[string]any:
+		if typ != "" && typ != "object" {
+			return nil, false
+		}
+		return pruneToSchema(val, schema), true
+	case []any:
+		if typ != "" && typ != "array" {
+			return nil, false
+		}
+		itemSchema, _ := schema["items"].(map[string]any)
+		if itemSchema == nil {
+			return val, true
+		}
+		pruned := make([]any, 0, len(val))
+		for _, item := range val {
+			if p, ok := pruneValueToSchema(item, itemSchema); ok {
+				pruned = append(pruned, p)
+			}
+		}
+		return pruned, true
+	default:
+		if typ == "object" || typ == "array" {
+			return nil, false
+		}
+		return v, true
+	}
 }
 
 // semanticStringExample synthesizes a realistic fallback string based on the

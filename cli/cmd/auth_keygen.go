@@ -68,6 +68,10 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 					Hint:    "pass the tenant namespace(s), or '*' for a cluster admin",
 				}
 			}
+			normNS, err := identity.NormalizeNamespaces(namespaces)
+			if err != nil {
+				return &ui.Error{Code: "BAD_ARGS", Message: "invalid --namespaces: " + err.Error()}
+			}
 			normScopes, err := identity.NormalizeScopes(scopes)
 			if err != nil {
 				return &ui.Error{Code: "BAD_ARGS", Message: "invalid --scopes: " + err.Error()}
@@ -75,7 +79,7 @@ api.keysSecret; kp-apiserver picks it up within seconds.`,
 			entry := identity.Key{Principal: identity.Principal{
 				User:       user,
 				KeyID:      keyID,
-				Namespaces: namespaces,
+				Namespaces: normNS,
 				Scopes:     normScopes,
 			}}
 			if qps > 0 || burst > 0 || maxStreams > 0 {

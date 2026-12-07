@@ -37,7 +37,14 @@ export function parseRoute(hash: string): Route {
       return { view: "overview", workspace: scoped };
     case "workspaces":
       // Workspaces are an admin-only resource tab in this console.
-      return { view: "resource", tab: "workspaces", workspace: scoped };
+      return {
+        view: "resource",
+        tab: "workspaces",
+        workspace: scoped,
+        ...(inspect ? { inspect } : {}),
+        ...(cluster ? { cluster } : {}),
+        ...(action ? { action } : {}),
+      };
     case "metering":
       return {
         view: "metering",

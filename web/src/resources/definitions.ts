@@ -599,17 +599,16 @@ export const RESOURCES: ResourceDef[] = [
         path: "pushSecret",
         label: "Push secret mode",
         type: "select",
-        options: ["None", "SameNamespace", "HarborRobot"],
+        options: ["None", "SameNamespace"],
         defaultValue: "None",
       },
       {
         path: "deletionPolicy",
         label: "Deletion policy",
         type: "select",
-        options: ["Retain", "DeleteIfEmpty"],
+        options: ["Retain", "Delete"],
         defaultValue: "Retain",
       },
-      { path: "projectQuota", label: "Project quota", type: "text", placeholder: "100Gi" },
     ],
   },
   {
@@ -691,7 +690,7 @@ export const RESOURCES: ResourceDef[] = [
     description: "Node pools grouping CPU or GPU capacity with provisioning tier (ondemand, tidal, iaas-spot) and hot spare.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Provisioning", mono: true, value: (o) => firstStr(o, "spec.provisioning") },
+      { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdma") ? "yes" : "no") },
       { label: "GPU model", mono: true, value: (o) => str(o, "spec.gpuModel") },
       {
         label: "GPUs (free/total)",
@@ -705,15 +704,8 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "H20 Pool" },
-      {
-        path: "provisioning",
-        label: "Provisioning tier",
-        type: "select",
-        defaultValue: "ondemand",
-        options: ["ondemand", "tidal", "iaas-spot"],
-      },
       { path: "gpuModel", label: "GPU model", type: "text", placeholder: "H20" },
-      { path: "gpusPerNode", label: "GPUs per node", type: "number", min: 0, integer: true },
+      { path: "rdma", label: "RDMA", type: "boolean", defaultValue: false },
       { path: "hotSpareNodes", label: "Hot spare nodes", type: "number", min: 0, integer: true },
       { path: "nodeSelector", label: "Node selector (JSON)", type: "json", placeholder: '{"gpu.scclabs.dev/pool":"h20"}' },
     ],
@@ -742,10 +734,8 @@ export const RESOURCES: ResourceDef[] = [
       { path: "memory", label: "Memory (e.g. 1024Gi)", type: "text", required: true, defaultValue: "32Gi", placeholder: "1024Gi" },
       { path: "gpu", label: "GPUs per node", type: "number", min: 0, integer: true, defaultValue: 0 },
       { path: "gpuModel", label: "GPU model", type: "text", placeholder: "H20" },
-      { path: "gpuMemory", label: "GPU memory", type: "text", placeholder: "96Gi" },
       { path: "ephemeralStorage", label: "Ephemeral storage", type: "text", placeholder: "500Gi" },
       { path: "rdma", label: "RDMA profile (JSON)", type: "json", placeholder: '{"mode":"IB","resources":{"rdma/ib":1}}' },
-      { path: "isResourceSpec", label: "Whole-node ResourceSpec", type: "boolean", defaultValue: false },
     ],
   },
 
@@ -814,8 +804,8 @@ export const RESOURCES: ResourceDef[] = [
       { path: "destination.tags", label: "Tags (CSV)", type: "csv", required: true, defaultValue: "latest", placeholder: "v1, latest" },
       { path: "consistency", label: "Consistency mode", type: "select", options: ["Sync", "Freeze", "OfflineOnly"], defaultValue: "Sync" },
       { path: "compression", label: "Compression", type: "select", options: ["zstd", "gzip", "zstd:chunked"], defaultValue: "zstd" },
-      { path: "rebase", label: "Rebase DevBox after commit", type: "boolean", defaultValue: false },
-      { path: "ttlHoursAfterFinished", label: "TTL hours after complete", type: "number", min: 0, integer: true },
+      { path: "rebaseDevBox", label: "Rebase DevBox after commit", type: "boolean", defaultValue: false },
+      { path: "ttlSecondsAfterFinished", label: "TTL seconds", type: "number", min: 0, integer: true },
     ],
   },
   {
@@ -830,7 +820,7 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "DevBox", mono: true, value: (o) => str(o, "spec.devBoxName") },
       { label: "Type", mono: true, value: (o) => str(o, "spec.type") },
-      { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
+      { label: "Image", mono: true, value: (o) => str(o, "spec.targetImage") },
     ],
     fields: [
       { path: "devBoxName", label: "DevBox name", type: "text", required: true },
@@ -843,14 +833,13 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "Restart",
       },
       {
-        path: "image",
+        path: "targetImage",
         label: "Target image",
         type: "text",
         required: true,
         placeholder: "registry.example.com/team-a/base:v2",
         showWhen: (v) => v.type === "Rebase",
       },
-      { path: "force", label: "Force during commit", type: "boolean", defaultValue: false },
       { path: "ttlSecondsAfterFinished", label: "TTL seconds", type: "number", min: 0, integer: true },
     ],
   },
@@ -971,7 +960,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "command", label: "Command", type: "argv", required: true, placeholder: "torchrun train.py --epochs 10" },
       { path: "workers", label: "Workers", type: "number", min: 1, integer: true, defaultValue: 1 },
       { path: "instanceTypeRef", label: "Instance type", type: "lookup", lookup: "instancetypes" },
-      { path: "queueName", label: "Queue name", type: "text", placeholder: "ondemand" },
       { path: "workingDir", label: "Working directory", type: "text", placeholder: "/workspace" },
       { path: "description", label: "Description", type: "textarea" },
       { path: "rdma", label: "RDMA", type: "boolean", defaultValue: false },
@@ -996,14 +984,12 @@ export const RESOURCES: ResourceDef[] = [
         label: "Jobs",
         mono: true,
         value: (o) =>
-          `${firstStr(o, "status.succeeded")}/${firstStr(o, "status.totalTasks")} (run ${firstStr(o, "status.active")})`,
+          `${firstStr(o, "status.succeededTasks")}/${firstStr(o, "status.totalTasks")} (run ${firstStr(o, "status.runningTasks")})`,
       },
-      { label: "Failure policy", mono: true, value: (o) => str(o, "spec.failurePolicy") },
       { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
       { path: "maxParallelism", label: "Max parallelism", type: "number", min: 1, integer: true, defaultValue: 2 },
-      { path: "failurePolicy", label: "Failure policy", type: "select", options: ["FailFast", "Continue"], defaultValue: "Continue" },
       {
         path: "template",
         label: "Template (JSON)",
@@ -1015,7 +1001,7 @@ export const RESOURCES: ResourceDef[] = [
         path: "sweep",
         label: "Sweep (JSON)",
         type: "json",
-        defaultValue: '{"strategy":"Grid","parameters":{"LR":["1e-4","5e-5"]}}',
+        defaultValue: '{"envKeys":["LR"],"values":{"LR":["1e-4","5e-5"]}}',
       },
       { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
@@ -1037,13 +1023,18 @@ export const RESOURCES: ResourceDef[] = [
       {
         label: "Step",
         mono: true,
-        value: (o) => `${firstStr(o, "status.completedSteps")}/${firstStr(o, "status.totalSteps")}`,
+        value: (o) => {
+          const results = getPath(o, "status.results");
+          const ladder = getPath(o, "spec.workerCounts");
+          const done = Array.isArray(results) ? results.length : "—";
+          const total = Array.isArray(ladder) ? ladder.length : "—";
+          return `${done}/${total}`;
+        },
       },
       { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
       { path: "workerCounts", label: "Worker counts (CSV)", type: "intcsv", required: true, defaultValue: "1,2,4" },
-      { path: "stepTimeoutSeconds", label: "Timeout (s)", type: "number", min: 60, integer: true, defaultValue: 1800 },
       {
         path: "template",
         label: "Template (JSON)",
@@ -1077,7 +1068,7 @@ export const RESOURCES: ResourceDef[] = [
         mono: true,
         value: (o) => `${firstStr(o, "status.readyReplicas")}/${firstStr(o, "spec.topology.replicas")}`,
       },
-      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.endpoint", "status.eppServiceName") },
+      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.eppServiceEndpoint", "status.endpoint", "status.inferencePoolName") },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text" },
@@ -1124,7 +1115,7 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Model", mono: true, value: (o) => str(o, "spec.modelName") },
       { label: "Visibility", mono: true, value: (o) => str(o, "spec.visibility") },
-      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.externalEndpoint", "status.clusterEndpoint") },
+      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.httpRouteName", "status.externalEndpoint", "status.clusterEndpoint") },
     ],
     fields: [
       { path: "modelName", label: "Model name", type: "text", required: true, placeholder: "qwen3-32b" },
@@ -1136,7 +1127,6 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
         defaultValue: '[{"serviceRef":{"name":"qwen3-svc"},"weight":100}]',
       },
-      { path: "rateLimitPolicyRef", label: "Rate limit policy", type: "text" },
     ],
   },
   {
@@ -1184,7 +1174,7 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Train task", mono: true, value: (o) => str(o, "spec.trainTaskRef.name") },
       { label: "Service", mono: true, value: (o) => str(o, "spec.rolloutServiceRef.name") },
       { label: "Protocol", mono: true, value: (o) => str(o, "spec.transport.protocol") },
-      { label: "Step", mono: true, value: (o) => str(o, "status.lastSyncedStep") },
+      { label: "Step", mono: true, value: (o) => firstStr(o, "status.activePolicyVersion", "status.totalSyncCount") },
     ],
     fields: [
       { path: "trainTaskRef", label: "Train task (JSON)", type: "json", required: true, defaultValue: '{"name":"rl-train"}' },
@@ -1205,16 +1195,23 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Default tier", mono: true, value: (o) => str(o, "spec.defaultTier") },
       { label: "Tiers", mono: true, value: (o) => countArr(o, "spec.tiers") },
-      { label: "Routes", mono: true, value: (o) => str(o, "status.attachedRoutes") },
+      { label: "Gateway", mono: true, value: (o) => str(o, "spec.targetGatewayRef.name") },
     ],
     fields: [
+      {
+        path: "targetGatewayRef",
+        label: "Target gateway (JSON)",
+        type: "json",
+        required: true,
+        defaultValue: '{"name":"default"}',
+      },
       { path: "defaultTier", label: "Default tier", type: "text", required: true, defaultValue: "standard" },
       {
         path: "tiers",
         label: "Tiers (JSON)",
         type: "json",
         required: true,
-        defaultValue: '[{"name":"standard","limitsPerUser":{"totalTokensPerMinute":100000,"requestsPerMinute":60}}]',
+        defaultValue: '[{"name":"standard","limitsPerUser":{"tokensPerMinute":100000,"requestsPerMinute":60}}]',
       },
     ],
   },
@@ -1241,6 +1238,14 @@ export const RESOURCES: ResourceDef[] = [
       { path: "displayName", label: "Display name", type: "text", required: true },
       { path: "poolRef", label: "Model pool", type: "lookup", lookup: "clustermodelpools", required: true },
       { path: "artifactType", label: "Artifact type", type: "select", options: ["FullWeight", "LoRAAdapter", "DraftModel"], defaultValue: "FullWeight" },
+      {
+        path: "baseModelRef",
+        label: "Base model (JSON)",
+        type: "json",
+        required: true,
+        defaultValue: '{"name":"qwen3-8b","version":"v1"}',
+        showWhen: (v) => v.artifactType === "LoRAAdapter" || v.artifactType === "DraftModel",
+      },
       { path: "category", label: "Category", type: "select", options: ["LLM", "VLM", "Embedding", "Reranker", "Audio", "Custom"], defaultValue: "LLM" },
       { path: "defaultVersion", label: "Default version", type: "text", placeholder: "v1" },
       {
@@ -1387,6 +1392,8 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "claimName", label: "Original claim name", type: "text", required: true },
       { path: "volumeName", label: "PV name", type: "text", required: true },
+      { path: "capacity", label: "Capacity", type: "text", required: true, defaultValue: "100Gi", placeholder: "100Gi" },
+      { path: "accessModes", label: "Access modes (CSV)", type: "csv", required: true, defaultValue: "ReadWriteOnce", placeholder: "ReadWriteOnce" },
       { path: "storageClassName", label: "Storage class", type: "text" },
       { path: "trashedAt", label: "Trashed at (RFC3339)", type: "text", required: true, defaultValue: "2026-01-01T00:00:00Z" },
       { path: "expireAt", label: "Expires at (RFC3339)", type: "text", required: true, defaultValue: "2026-01-08T00:00:00Z" },
@@ -1411,10 +1418,9 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "authMode", label: "Auth mode", type: "select", options: ["External", "Basic"], defaultValue: "External" },
-      { path: "replicas", label: "Replicas", type: "number", min: 0, max: 1, integer: true, defaultValue: 1 },
       { path: "idleTimeout", label: "Idle timeout", type: "text", defaultValue: "30m", placeholder: "30m" },
-      { path: "volumes", label: "Volumes (JSON)", type: "json", placeholder: '[{"name":"data","persistentVolumeClaim":{"claimName":"shared"}}]' },
-      { path: "volumeMounts", label: "Volume mounts (JSON)", type: "json", placeholder: '[{"name":"data","mountPath":"/data"}]' },
+      { path: "volumes", label: "Volumes (CSV)", type: "csv", placeholder: "shared, datasets" },
+      { path: "volumeMounts", label: "Volume mounts (JSON)", type: "json", placeholder: '[{"name":"data","claimName":"shared"}]' },
     ],
   },
 
@@ -1482,7 +1488,7 @@ export const RESOURCES: ResourceDef[] = [
         label: "Rules (JSON)",
         type: "json",
         required: true,
-        defaultValue: '[{"matches":[{"username":"dev"}],"backendRefs":[{"name":"my-devbox","port":22}]}]',
+        defaultValue: '[{"matches":[{"username":"dev"}],"authorizedKeys":["ssh-ed25519 AAAA... dev@host"],"backendRefs":[{"name":"my-devbox","port":22,"username":"root"}]}]',
       },
     ],
   },
@@ -1717,11 +1723,12 @@ export function buildApiPayload(
         setPath(payload, f.path, list);
       }
     } else if (f.type === "intcsv") {
-      const nums = text
+      const parts = text
         .split(",")
-        .map((s) => Number(s.trim()))
-        .filter((n) => !Number.isNaN(n));
-      if (nums.length === 0) {
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const nums = parts.map((s) => Number(s));
+      if (parts.length === 0 || nums.some((n) => !Number.isInteger(n))) {
         return {
           error: zh
             ? `${f.label} 必须为逗号分隔的整数列表。`

@@ -6,6 +6,16 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
 - **自治解耦、按需组装**：各子项目代码与发版完全独立，既可通过伞状 Chart 一键组合交付，也可在任意存量集群按需单独安装或裁减。
 - **控制台与网关按需可选**：伞状 Chart 默认仅部署 Operator 子项目（`api.enabled=false`）；需要可视化界面、统一 HTTP/OpenAPI 透传或 CLI/MCP 排障时，可按需开启无状态网关与内嵌控制台（详见[可选组件说明](#可选组件web-控制台api-网关与-kpctl)与子文档）。
 
+## 架构总览
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-overview-light.svg">
+  <img alt="KubePort 生态组织架构总览" src="./docs/architecture-overview-light.svg">
+</picture>
+
+> 上图与下文的分级/成熟度一一对应：接入层 → 可选管理面 `kp-apiserver` → 控制面，契约锁定 34 个 CRD，伞状 Chart 聚合 L1–L4 共 12 个 Operator，L0 节点底座独立部署。
+
 ## 子项目分级与成熟度全景
 
 生态全部 **17 个子项目**按**架构基础性与平台重要性**划分为 `L0`–`L4` 五个层级，并按工程完备度与生产验证深度标识三档**成熟度**：

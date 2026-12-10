@@ -1,0 +1,282 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="1710" viewBox="0 0 1180 1710" role="img" aria-label="KubePort 生态组织架构总览">
+<title>KubePort 生态组织架构总览</title>
+<desc>接入层、可选管理面 kp-apiserver、kube-apiserver 控制面、契约锁、12 个伞状 Operator（L1-L4）、5 个 L0 节点底座、上游依赖与研发红线。</desc>
+<text x="26.0" y="34.0" font-size="21" fill="#e6edf3" font-weight="750" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">KubePort 生态组织架构总览</text>
+<text x="26.0" y="67.8" font-size="12" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">单一无状态网关kp-apiserver（零业务逻辑/ 零外部DB）+ 12 个自治Operator（伞状Chart，锁定34 CRD）+ 5 个L0 节点底座（独立OCI Chart）+ CLI/MCP kpctl</text>
+<rect x="26.0" y="104.1" width="1128.0" height="110.4" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1"/>
+<rect x="38.0" y="116.1" width="46.0" height="19.0" rx="9.5" fill="#6e7b8b26" stroke="#6e7b8b88" stroke-width="1"/>
+<text x="61.0" y="125.6" font-size="10" font-weight="700" fill="#6e7b8b" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">接入层</text>
+<text x="92.0" y="125.6" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Clients / 调用方</text>
+<text x="213.6" y="126.1" font-size="10.5" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">均以 K8s 原生身份或显式白名单访问，不做业务翻译</text>
+<rect x="38.0" y="143.1" width="212.8" height="59.4" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="47.0" y="159.1" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">内部平台 / 外部客户</text>
+<text x="47.0" y="176.3" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">REST / OpenAPI 3.1 · Bearer API Key /</text>
+<text x="47.0" y="190.5" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">OIDC JWT</text>
+<rect x="260.8" y="143.1" width="212.8" height="45.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="269.8" y="159.1" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">边缘网关 ExtAuthz</text>
+<text x="269.8" y="176.3" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">调/v1/auth/verify 前置鉴权</text>
+<rect x="483.6" y="143.1" width="212.8" height="59.4" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="492.6" y="159.1" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">用户 Grafana</text>
+<text x="492.6" y="176.3" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">经vmgw 查指标（强制</text>
+<text x="492.6" y="190.5" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">extra_label=namespace）</text>
+<rect x="706.4" y="143.1" width="212.8" height="45.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="715.4" y="159.1" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">SSH 客户端</text>
+<text x="715.4" y="176.3" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">公钥鉴权→ sshgw 反向代理</text>
+<rect x="929.2" y="143.1" width="212.8" height="45.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="938.2" y="159.1" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">kubectl / Helm / GitOps</text>
+<text x="938.2" y="176.3" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">直接操作各Operator 原生CRD</text>
+<text x="590.0" y="234.5" font-size="11" fill="#6e7b8b" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▼   REST / K8s 原生   ▼</text>
+<rect x="26.0" y="248.5" width="1128.0" height="221.0" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1" stroke-dasharray="True"/>
+<rect x="38.0" y="260.5" width="66.0" height="19.0" rx="9.5" fill="#2dd4bf26" stroke="#2dd4bf88" stroke-width="1"/>
+<text x="71.0" y="270.0" font-size="10" font-weight="700" fill="#2dd4bf" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">可选管理面</text>
+<text x="112.0" y="270.0" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">kp-apiserver + Web 控制台（内嵌）</text>
+<rect x="994.5" y="260.5" width="147.5" height="19.0" rx="5" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="1068.3" y="270.0" font-size="9.5" fill="#6e7b8b" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认关闭 api.enabled=false</text>
+<text x="352.4" y="270.5" font-size="10.5" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">纯无状态，可水平扩展（多副本需共享 STS 签名键）</text>
+<rect x="38.0" y="287.5" width="688.0" height="170.0" rx="8" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<rect x="738.0" y="287.5" width="404.0" height="170.0" rx="8" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="52.0" cy="306.5" r="4" fill="#2dd4bf"/>
+<text x="61.0" y="306.5" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">请求链路</text>
+<rect x="48.0" y="321.5" width="39.5" height="19.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="67.8" y="331.0" font-size="10.5" fill="#e6edf3" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">auth</text>
+<text x="99.5" y="330.5" font-size="12" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">→</text>
+<rect x="113.5" y="321.5" width="101.7" height="19.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="164.4" y="331.0" font-size="10.5" fill="#e6edf3" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">namespace scope</text>
+<text x="227.2" y="330.5" font-size="12" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">→</text>
+<rect x="241.2" y="321.5" width="51.3" height="19.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="266.8" y="331.0" font-size="10.5" fill="#e6edf3" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">router</text>
+<rect x="48.0" y="348.5" width="141.2" height="18.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="55.0" y="357.5" font-size="10" fill="#8fd3ff" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">/v1/... management &amp; ops</text>
+<text x="353.0" y="357.5" font-size="9" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▶</text>
+<text x="368.0" y="357.5" font-size="10" fill="#9aa7b6" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">kube-apiserver 透传</text>
+<rect x="48.0" y="369.5" width="177.2" height="18.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="55.0" y="378.5" font-size="10" fill="#8fd3ff" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">/v1/[ns]{plural} + /v1/k8s/...</text>
+<text x="353.0" y="378.5" font-size="9" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▶</text>
+<text x="368.0" y="378.5" font-size="10" fill="#9aa7b6" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">白名单零翻译转发</text>
+<rect x="48.0" y="390.5" width="158.8" height="18.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="55.0" y="399.5" font-size="10" fill="#8fd3ff" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">informer 只读缓存 + compiler</text>
+<text x="353.0" y="399.5" font-size="9" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▶</text>
+<text x="368.0" y="399.5" font-size="10" fill="#9aa7b6" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">纯函数计算（零 IO）</text>
+<rect x="48.0" y="411.5" width="144.4" height="18.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="55.0" y="420.5" font-size="10" fill="#8fd3ff" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">:logs / :exec / :diagnose</text>
+<text x="353.0" y="420.5" font-size="9" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▶</text>
+<text x="368.0" y="420.5" font-size="10" fill="#9aa7b6" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">8 跳 ownerReferences 排障</text>
+<rect x="48.0" y="432.5" width="126.0" height="18.0" rx="4" fill="#00000059" stroke="#ffffff26" stroke-width="1"/>
+<text x="55.0" y="441.5" font-size="10" fill="#8fd3ff" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">volumes:file-session</text>
+<text x="353.0" y="441.5" font-size="9" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▶</text>
+<text x="368.0" y="441.5" font-size="10" fill="#9aa7b6" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">唤醒 FileServer + 签 WebDAV JWT</text>
+<text x="48.0" y="465.7" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">鉴权：workspace SA TokenReview · 静态API Key · OIDC JWKS · Ed25519 STS · K8s Impersonation · 四档角色· fail-closed</text>
+<circle cx="752.0" cy="306.5" r="4" fill="#2dd4bf"/>
+<text x="761.0" y="306.5" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">kpctl</text>
+<text x="748.0" y="329.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">运维CLI · 排障客户端</text>
+<text x="748.0" y="344.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">KP_AGENT=1 机器模式</text>
+<text x="748.0" y="359.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">7 个STDIO MCP 工具（capabilities 自适应）</text>
+<text x="748.0" y="376.5" font-size="9.3" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">cmd/kpctl · cli/</text>
+<text x="590.0" y="489.5" font-size="11" fill="#6e7b8b" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▼   零翻译透传 / 只读订阅   ▼</text>
+<rect x="26.0" y="503.5" width="1128.0" height="110.4" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1"/>
+<rect x="38.0" y="515.5" width="46.0" height="19.0" rx="9.5" fill="#6e7b8b26" stroke="#6e7b8b88" stroke-width="1"/>
+<text x="61.0" y="525.0" font-size="10" font-weight="700" fill="#6e7b8b" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">控制面</text>
+<text x="92.0" y="525.0" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">kube-apiserver</text>
+<text x="209.8" y="525.5" font-size="10.5" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">网关仅持白名单 RBAC；严禁 secrets / nodes / RBAC / admission / certificates / leases</text>
+<rect x="38.0" y="542.5" width="361.3" height="45.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="47.0" y="558.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">原生 CRD CRUD</text>
+<text x="47.0" y="575.7" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">各Operator Watch 自己的CRD</text>
+<rect x="409.3" y="542.5" width="361.3" height="59.4" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="418.3" y="558.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">非敏感核心资源只读缓存</text>
+<text x="418.3" y="575.7" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Namespace / Pod / Service / PVC / Event / Node / ConfigMap /</text>
+<text x="418.3" y="589.9" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">StorageClass</text>
+<rect x="780.7" y="542.5" width="361.3" height="45.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<text x="789.7" y="558.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Kueue / LWS / Gateway API / Envoy AI Gateway</text>
+<text x="789.7" y="575.7" font-size="10" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">上游依赖控制器</text>
+<rect x="26.0" y="623.9" width="1128.0" height="30.0" rx="8" fill="#5aa9ff14" stroke="#5aa9ff66" stroke-width="1"/>
+<rect x="38.0" y="636.9" width="56.0" height="19.0" rx="9.5" fill="#5aa9ff26" stroke="#5aa9ff88" stroke-width="1"/>
+<text x="66.0" y="646.4" font-size="10" font-weight="700" fill="#5aa9ff" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">契约脊梁</text>
+<text x="106.0" y="646.3" font-size="11.5" fill="#e6edf3" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">contracts/ — 编译期嵌入34 个CRD 快照+ policy.go 白名单归类表</text>
+<text x="1131.0" y="645.9" font-size="10" fill="#6e7b8b" font-weight="400" text-anchor="end" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">生成物禁改 · make sync-crds &amp;&amp; make verify-crds</text>
+<rect x="26.0" y="663.9" width="1128.0" height="572.2" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1"/>
+<rect x="38.0" y="675.9" width="67.2" height="19.0" rx="9.5" fill="#6e7b8b26" stroke="#6e7b8b88" stroke-width="1"/>
+<text x="71.6" y="685.4" font-size="10" font-weight="700" fill="#6e7b8b" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">伞状 Chart</text>
+<text x="113.2" y="685.4" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">charts/kubeport → 12 个自治 Operator Subchart（34 CRD）</text>
+<text x="513.5" y="685.9" font-size="10.5" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">每个 &lt;subchart&gt;.enabled 独立启停</text>
+<rect x="38.0" y="702.9" width="27.2" height="19.0" rx="9.5" fill="#5aa9ff26" stroke="#5aa9ff88" stroke-width="1"/>
+<text x="51.6" y="712.4" font-size="10" font-weight="700" fill="#5aa9ff" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">L1</text>
+<text x="73.2" y="712.4" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">多租户与算力治理底座</text>
+<rect x="1088.0" y="702.9" width="54.0" height="19.0" rx="5" fill="#3fb95022" stroke="#3fb95088" stroke-width="1"/>
+<text x="1115.0" y="712.4" font-size="9.5" fill="#3fb950" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认开启</text>
+<rect x="38.0" y="729.9" width="1104.0" height="67.6" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="747.4" r="4" fill="#d29922"/>
+<text x="60.0" y="747.4" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">workspace</text>
+<rect x="1067.7" y="739.4" width="65.3" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="1100.4" y="747.4" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.23.0</text>
+<text x="47.0" y="766.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">命名空间模块化治理· GPU 池化· Kueue 队列· 两级SA 授权· baseline PSA 准入护栏</text>
+<text x="47.0" y="784.1" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">9 CRD · workspace.scclabs.dev/v1alpha1</text>
+<rect x="38.0" y="806.5" width="27.2" height="19.0" rx="9.5" fill="#3fb95026" stroke="#3fb95088" stroke-width="1"/>
+<text x="51.6" y="816.0" font-size="10" font-weight="700" fill="#3fb950" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">L2</text>
+<text x="73.2" y="816.0" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">核心 AI 算力 + 基础配套</text>
+<rect x="1088.0" y="806.5" width="54.0" height="19.0" rx="5" fill="#3fb95022" stroke="#3fb95088" stroke-width="1"/>
+<text x="1115.0" y="816.0" font-size="9.5" fill="#3fb950" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认开启</text>
+<rect x="38.0" y="833.5" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="851.0" r="4" fill="#d29922"/>
+<text x="60.0" y="851.0" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">devbox</text>
+<rect x="330.1" y="843.0" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="360.2" y="851.0" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.8.4</text>
+<text x="47.0" y="869.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">交互式GPU 开发环境· 无特权根盘持久化· 流式OCI 固化· 闲置回收</text>
+<text x="47.0" y="887.7" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">4 CRD</text>
+<rect x="409.3" y="833.5" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="422.3" cy="851.0" r="4" fill="#58a6ff"/>
+<text x="431.3" y="851.0" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">trainjob</text>
+<rect x="696.4" y="843.0" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="729.0" y="851.0" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.4.1</text>
+<text x="418.3" y="869.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Kubeflow Trainer v2 + Kueue 分布式训练· 超参扫描· 容错· 故障排除</text>
+<text x="418.3" y="887.7" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">3 CRD</text>
+<rect x="780.7" y="833.5" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="793.7" cy="851.0" r="4" fill="#58a6ff"/>
+<text x="802.7" y="851.0" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">infersvc</text>
+<rect x="1067.7" y="843.0" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="1100.4" y="851.0" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.3.3</text>
+<text x="789.7" y="869.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">MaaS 推理网关· LWS 多机/ PD 分离· llm-d EPP · Multi-LoRA · Token</text>
+<text x="789.7" y="884.5" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">限流</text>
+<text x="789.7" y="902.3" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">5 CRD</text>
+<rect x="38.0" y="925.7" width="361.3" height="67.6" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="943.2" r="4" fill="#d29922"/>
+<text x="60.0" y="943.2" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">sshgw</text>
+<rect x="330.1" y="935.2" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="360.2" y="943.2" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.6.2</text>
+<text x="47.0" y="962.1" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">sshpiper 多租户SSH 反向代理· 公钥· CIDR ACL · 源IP 保留</text>
+<text x="47.0" y="979.9" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">3 CRD</text>
+<rect x="409.3" y="925.7" width="361.3" height="67.6" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="422.3" cy="943.2" r="4" fill="#d29922"/>
+<text x="431.3" y="943.2" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">voltrash</text>
+<rect x="701.4" y="935.2" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="731.5" y="943.2" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.5.2</text>
+<text x="418.3" y="962.1" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">PV Retain PVC 回收站· 租户自助恢复· 到期清理</text>
+<text x="418.3" y="979.9" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">1 CRD</text>
+<rect x="38.0" y="1002.3" width="27.2" height="19.0" rx="9.5" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="51.6" y="1011.8" font-size="10" font-weight="700" fill="#d29922" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">L3</text>
+<text x="73.2" y="1011.8" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">可观测性与计量治理</text>
+<rect x="1088.0" y="1002.3" width="54.0" height="19.0" rx="5" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="1115.0" y="1011.8" font-size="9.5" fill="#6e7b8b" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认关闭</text>
+<rect x="38.0" y="1029.3" width="547.0" height="67.6" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="1046.8" r="4" fill="#58a6ff"/>
+<text x="60.0" y="1046.8" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">metering</text>
+<rect x="510.7" y="1038.8" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="543.4" y="1046.8" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.3.0</text>
+<text x="47.0" y="1065.7" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">KEP-753 申请量· UTC 整点窗口切片· CPU/内存/GPU/RDMA/PVC 确定性计量</text>
+<text x="47.0" y="1083.5" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">2 CRD</text>
+<rect x="595.0" y="1029.3" width="547.0" height="67.6" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="608.0" cy="1046.8" r="4" fill="#58a6ff"/>
+<text x="617.0" y="1046.8" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">observability</text>
+<rect x="1067.7" y="1038.8" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="1100.4" y="1046.8" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.1.1</text>
+<text x="604.0" y="1065.7" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">指标凭据签发· VictoriaMetrics 隔离查询网关· 托管Grafana Org/数据源编排</text>
+<text x="604.0" y="1083.5" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">1 CRD</text>
+<rect x="38.0" y="1105.9" width="27.2" height="19.0" rx="9.5" fill="#a371f726" stroke="#a371f788" stroke-width="1"/>
+<text x="51.6" y="1115.4" font-size="10" font-weight="700" fill="#a371f7" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">L4</text>
+<text x="73.2" y="1115.4" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">研发工程与数据资产扩展</text>
+<rect x="1088.0" y="1105.9" width="54.0" height="19.0" rx="5" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="1115.0" y="1115.4" font-size="9.5" fill="#6e7b8b" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认关闭</text>
+<rect x="38.0" y="1132.9" width="268.5" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="1150.4" r="4" fill="#58a6ff"/>
+<text x="60.0" y="1150.4" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">imgbuild</text>
+<rect x="232.2" y="1142.4" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="264.9" y="1150.4" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.4.4</text>
+<text x="47.0" y="1169.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">无根BuildKit 集群内镜像构建与推送</text>
+<text x="47.0" y="1187.1" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">1 CRD</text>
+<rect x="316.5" y="1132.9" width="268.5" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="329.5" cy="1150.4" r="4" fill="#58a6ff"/>
+<text x="338.5" y="1150.4" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">fileserver</text>
+<rect x="510.7" y="1142.4" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="543.4" y="1150.4" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.6.3</text>
+<text x="325.5" y="1169.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">dufs 按需HTTPS/WebDAV · STS 前向鉴权· 闲置自动</text>
+<text x="325.5" y="1183.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">缩容</text>
+<text x="325.5" y="1201.7" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">1 CRD</text>
+<rect x="595.0" y="1132.9" width="268.5" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="608.0" cy="1150.4" r="4" fill="#58a6ff"/>
+<text x="617.0" y="1150.4" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">modelhub</text>
+<rect x="789.2" y="1142.4" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="821.9" y="1150.4" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.2.2</text>
+<text x="604.0" y="1169.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Harbor（OCI / ModelPack）模型注册· CAS 预热· 只</text>
+<text x="604.0" y="1183.9" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">读投影</text>
+<text x="604.0" y="1201.7" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">2 CRD</text>
+<rect x="873.5" y="1132.9" width="268.5" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="886.5" cy="1150.4" r="4" fill="#58a6ff"/>
+<text x="895.5" y="1150.4" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">datadock</text>
+<rect x="1067.7" y="1142.4" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="1100.4" y="1150.4" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.1.2</text>
+<text x="882.5" y="1169.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">公共数据集只读Shadow PV/PVC 投影· Pod 挂载注入</text>
+<text x="882.5" y="1187.1" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">2 CRD</text>
+<text x="590.0" y="1256.1" font-size="11" fill="#6e7b8b" font-weight="400" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">▼   L0 独立 Helm Release（宿主机 / kube-system / 集群级权限）   ▼</text>
+<rect x="26.0" y="1270.1" width="1128.0" height="225.4" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1" stroke-dasharray="True"/>
+<rect x="38.0" y="1282.1" width="27.2" height="19.0" rx="9.5" fill="#f0883e26" stroke="#f0883e88" stroke-width="1"/>
+<text x="51.6" y="1291.6" font-size="10" font-weight="700" fill="#f0883e" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">L0</text>
+<text x="73.2" y="1291.6" font-size="13.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">节点运行时 · 存储 · 硬件健康底座</text>
+<text x="293.1" y="1292.1" font-size="10.5" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">不嵌入伞状 Chart；与 CNI / GPU Operator 同级按需前置部署</text>
+<rect x="38.0" y="1309.1" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="1326.6" r="4" fill="#d29922"/>
+<text x="60.0" y="1326.6" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">overlay-nri</text>
+<rect x="330.1" y="1318.6" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="360.2" y="1326.6" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.1.2</text>
+<text x="47.0" y="1345.5" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">kube-system NRI DaemonSet（10-overlay-nri）+ OCI Hook ·</text>
+<text x="47.0" y="1360.1" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">userxattr OverlayFS 持久化根盘</text>
+<text x="47.0" y="1377.9" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">独立OCI Chart</text>
+<rect x="409.3" y="1309.1" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="422.3" cy="1326.6" r="4" fill="#d29922"/>
+<text x="431.3" y="1326.6" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">docker-nri</text>
+<rect x="701.4" y="1318.6" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="731.5" y="1326.6" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.2.9</text>
+<text x="418.3" y="1345.5" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">kube-system NRI DaemonSet（20-docker-nri）· Pod 专属沙箱</text>
+<text x="418.3" y="1360.1" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Docker Engine（baseline 无特权）</text>
+<text x="418.3" y="1377.9" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">独立OCI Chart</text>
+<rect x="780.7" y="1309.1" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="793.7" cy="1326.6" r="4" fill="#d29922"/>
+<text x="802.7" y="1326.6" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">resview-nri</text>
+<rect x="1072.8" y="1318.6" width="60.2" height="16.0" rx="4" fill="#d2992226" stroke="#d2992288" stroke-width="1"/>
+<text x="1102.9" y="1326.6" font-size="9" fill="#d29922" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 0.1.4</text>
+<text x="789.7" y="1345.5" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">kube-system NRI DaemonSet（05-resview-nri）· 隔离/proc /</text>
+<text x="789.7" y="1360.1" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">cgroup 资源视图</text>
+<text x="789.7" y="1377.9" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">独立OCI Chart</text>
+<rect x="38.0" y="1401.3" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="51.0" cy="1418.8" r="4" fill="#58a6ff"/>
+<text x="60.0" y="1418.8" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">loop-csi</text>
+<rect x="325.1" y="1410.8" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="357.7" y="1418.8" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.1.1</text>
+<text x="47.0" y="1437.7" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">CSI Driver loop.csi.scclabs.dev · 共享FS 上稀疏disk.img 提供RWO</text>
+<text x="47.0" y="1452.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">ext4 · 三重单写者锁</text>
+<text x="47.0" y="1470.1" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">独立OCI Chart</text>
+<rect x="409.3" y="1401.3" width="361.3" height="82.2" rx="7" fill="#ffffff0d" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="422.3" cy="1418.8" r="4" fill="#58a6ff"/>
+<text x="431.3" y="1418.8" font-size="12.5" fill="#e6edf3" font-weight="680" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">nodehealth</text>
+<rect x="696.4" y="1410.8" width="65.3" height="16.0" rx="4" fill="#58a6ff26" stroke="#58a6ff88" stroke-width="1"/>
+<text x="729.0" y="1418.8" font-size="9" fill="#58a6ff" font-weight="700" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 0.2.1</text>
+<text x="418.3" y="1437.7" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">集群级Operator · NodeReport · GPU/RDMA 故障主动诊断+ 自动隔离（与</text>
+<text x="418.3" y="1452.3" font-size="10.3" fill="#9aa7b6" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">租户网关RBAC 物理隔离）</text>
+<text x="418.3" y="1470.1" font-size="9.3" fill="#6e7b8b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="start">独立OCI Chart</text>
+<rect x="26.0" y="1505.5" width="1128.0" height="124.4" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1"/>
+<rect x="38.0" y="1517.5" width="360.0" height="100.4" rx="8" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="50.0" y="1536.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">上游依赖生态</text>
+<text x="50.0" y="1555.9" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Kueue · LeaderWorkerSet · Gateway API / Inference Extension /</text>
+<text x="50.0" y="1570.5" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">llm-d · Envoy AI Gateway · Kubeflow Trainer v2 · JobSet ·</text>
+<text x="50.0" y="1585.1" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">Cilium · KEDA · vLLM/SGLang/Triton · containerd NRI / Docker</text>
+<text x="50.0" y="1599.7" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">/ BuildKit · Harbor / ModelPack · sshpiper · dufs</text>
+<rect x="410.0" y="1517.5" width="360.0" height="100.4" rx="8" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="422.0" y="1536.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">不可协商红线</text>
+<text x="422.0" y="1555.9" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">① 零业务逻辑（无Reconciler / SSA / Lease）② 新CRD 必须白名单归类</text>
+<text x="422.0" y="1570.5" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">③ 敏感资源永不透传④ 无裸Pod 路由⑤ 鉴权fail-closed ⑥ 审计注解只写</text>
+<text x="422.0" y="1585.1" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">一次⑦ crds/ 生成物禁改</text>
+<rect x="782.0" y="1517.5" width="360.0" height="100.4" rx="8" fill="#ffffff0a" stroke="#ffffff26" stroke-width="1"/>
+<text x="794.0" y="1536.5" font-size="11.5" fill="#e6edf3" font-weight="650" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">代码分层（test/boundary 强制）</text>
+<text x="794.0" y="1555.9" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">pkg/ ↛ apiserver/cli；pkg/domain/ 纯函数↛</text>
+<text x="794.0" y="1570.5" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">client-go/http/exec · apiserver/ ↛ cli/controller-runtime ·</text>
+<text x="794.0" y="1585.1" font-size="10.3" fill="#6e7b8b" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif" text-anchor="start">cmd/ = kp-apiserver + kpctl</text>
+<rect x="26.0" y="1639.9" width="1128.0" height="44.0" rx="10" fill="#ffffff08" stroke="#ffffff26" stroke-width="1"/>
+<circle cx="42.0" cy="1657.9" r="4" fill="#3fb950"/>
+<text x="51.0" y="1657.9" font-size="10.3" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">GA 规模生产验证</text>
+<circle cx="153.6" cy="1657.9" r="4" fill="#d29922"/>
+<text x="162.6" y="1657.9" font-size="10.3" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Beta 生产就绪公测</text>
+<circle cx="276.8" cy="1657.9" r="4" fill="#58a6ff"/>
+<text x="285.8" y="1657.9" font-size="10.3" fill="#6e7b8b" font-weight="400" text-anchor="start" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">Alpha 早期演进</text>
+<rect x="381.1" y="1649.9" width="166.1" height="17.0" rx="8.5" fill="#3fb95026" stroke="#3fb95088" stroke-width="1"/>
+<text x="464.2" y="1658.4" font-size="9.5" font-weight="700" fill="#3fb950" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认开启 L1+L2（6 个 Operator）</text>
+<rect x="569.2" y="1649.9" width="166.1" height="17.0" rx="8.5" fill="#6e7b8b26" stroke="#6e7b8b88" stroke-width="1"/>
+<text x="652.3" y="1658.4" font-size="9.5" font-weight="700" fill="#6e7b8b" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">默认关闭 L3+L4（6 个 Operator）</text>
+</svg>

@@ -47,14 +47,16 @@ var resourcePolicies = []ResourcePolicy{
 	// Core — namespace-scoped PVCs for volume lifecycle.
 	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Kind: "PersistentVolumeClaim", Namespaced: true, Writes: true, Actions: []string{"diagnose"}},
 
-	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only).
+	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only) and tenant datasets.
 	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools", Kind: "ClusterDatasetPool", Writes: true, AdminWriteOnly: true},
 	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets", Kind: "ClusterDataset", Writes: true, AdminWriteOnly: true},
+	{Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "datasets", Kind: "Dataset", Namespaced: true, Writes: true},
 
 	// devbox.scclabs.dev
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes", Kind: "DevBox", Namespaced: true, Writes: true, Actions: workloadActions},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxcommits", Kind: "DevBoxCommit", Namespaced: true, Writes: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxoperations", Kind: "DevBoxOperation", Namespaced: true, Writes: true},
+	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxtemplates", Kind: "DevBoxTemplate", Writes: true, AdminWriteOnly: true},
 	{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Kind: "ImagePrewarm", Writes: true, AdminWriteOnly: true},
 
 	// fileserver.scclabs.dev — the per-namespace WebDAV singleton is provisioned by
@@ -75,17 +77,25 @@ var resourcePolicies = []ResourcePolicy{
 	// metering.scclabs.dev — billing/usage records are strictly read-only.
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter"},
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Kind: "ResourceUsage", Namespaced: true},
+	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusagesummaries", Kind: "ResourceUsageSummary", Namespaced: true},
 
-	// modelhub.scclabs.dev — cluster-scoped shared model catalog (admin-only).
+	// modelhub.scclabs.dev — cluster-scoped shared catalog & sync/warmup (admin-only), plus tenant private models.
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodelpools", Kind: "ClusterModelPool", Writes: true, AdminWriteOnly: true},
 	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels", Kind: "ClusterModel", Writes: true, AdminWriteOnly: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "models", Kind: "Model", Namespaced: true, Writes: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelsyncjobs", Kind: "ModelSyncJob", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelwarmups", Kind: "ModelWarmup", Writes: true, AdminWriteOnly: true},
 
-	// obs.scclabs.dev — per-namespace MetricsTenant singleton (workspace-admin writable, member read-only).
+	// obs.scclabs.dev — MetricsTenant/MetricsView are admin-writable; TenantAlertRule is tenant-writable.
 	{Group: "obs.scclabs.dev", Version: "v1alpha1", Resource: "metricstenants", Kind: "MetricsTenant", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "obs.scclabs.dev", Version: "v1alpha1", Resource: "metricsviews", Kind: "MetricsView", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "obs.scclabs.dev", Version: "v1alpha1", Resource: "tenantalertrules", Kind: "TenantAlertRule", Namespaced: true, Writes: true},
 
-	// sshgw.scclabs.dev — gateway infrastructure is admin-writable; routes are namespace-writable.
+	// sshgw.scclabs.dev — gateway infrastructure and access policies/grants are admin-writable; routes are namespace-writable.
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshaccesspolicies", Kind: "SSHAccessPolicy", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgatewayclasses", Kind: "SSHGatewayClass", Writes: true, AdminWriteOnly: true},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways", Kind: "SSHGateway", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshreferencegrants", Kind: "SSHReferenceGrant", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Kind: "SSHRoute", Namespaced: true, Writes: true},
 
 	// trainjob.scclabs.dev
@@ -105,8 +115,10 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequotas", Kind: "NamespaceQuota", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequeues", Kind: "NamespaceQueue", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceregistries", Kind: "NamespaceRegistry", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacestorages", Kind: "NamespaceStorage", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Kind: "ResourcePool", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Kind: "Workspace", Writes: true, AdminWriteOnly: true},
+	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspacetemplates", Kind: "WorkspaceTemplate", Writes: true, AdminWriteOnly: true},
 }
 
 // Resources returns a defensive copy of the whitelisted resource policy table.

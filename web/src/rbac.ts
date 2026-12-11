@@ -44,16 +44,20 @@ export interface RoleCapabilities {
 /** Cluster-scoped infrastructure kinds hidden from every non-cluster-admin sidebar. */
 const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageprewarms",
+  "devboxtemplates",
   "sshgatewayclasses",
   "workspaces",
+  "workspacetemplates",
   "namespacenetworks",
   "namespacequotas",
   "namespacequeues",
+  "namespacestorages",
   "namespaceaccesses",
   "resourcepools",
   "instancetypes",
   "clustermodels",
   "clustermodelpools",
+  "modelwarmups",
   "clusterdatasets",
   "clusterdatasetpools",
   "resourcemeters",
@@ -63,10 +67,14 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
 const WORKSPACE_ADMIN_NAV = new Set([
   "fileservers",
   "sshgateways",
+  "sshaccesspolicies",
+  "sshreferencegrants",
   "tokenratelimitpolicies",
+  "modelsyncjobs",
   "namespaceregistries",
   "namespaceobservabilities",
   "metricstenants",
+  "metricsviews",
 ]);
 
 /** Kinds whose sidebar visibility is handled via dedicated groups. */

@@ -73,6 +73,14 @@ spec:
                 items:
                   type: string
                 type: array
+              egressAllowNamespaces:
+                description: |-
+                  egressAllowNamespaces lists additional Kubernetes Namespace names this namespace
+                  may initiate egress connections to.
+                items:
+                  type: string
+                maxItems: 64
+                type: array
               egressDenyCIDRs:
                 description: egressDenyCIDRs lists outbound IP/CIDR blocklist entries
                   (deny always overrides allow).
@@ -80,14 +88,29 @@ spec:
                   type: string
                 type: array
               egressMode:
-                default: AllowAll
-                description: 'egressMode controls outbound traffic: AllowAll (default),
-                  Allowlist, or DenyAll.'
+                description: |-
+                  egressMode controls outbound traffic: AllowAll (default when unset), Allowlist, or DenyAll.
+                  It intentionally carries no OpenAPI default: an API-server default would be
+                  applied before template merging and would silently override
+                  WorkspaceTemplate.spec.defaults.network.egressMode. The reconcilers treat an
+                  empty value as AllowAll after merging.
                 enum:
                 - AllowAll
                 - Allowlist
                 - DenyAll
                 type: string
+              egressProfiles:
+                description: |-
+                  egressProfiles references platform-owned named egress allowlist groups defined
+                  in workspace-platform network.egressProfiles.
+                items:
+                  maxLength: 63
+                  minLength: 1
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                  type: string
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: set
               gatewayAccessMode:
                 default: Shared
                 description: gatewayAccessMode controls whether this workspace accepts
@@ -104,6 +127,11 @@ spec:
                   type: string
                 maxItems: 64
                 type: array
+              injectProxy:
+                description: |-
+                  injectProxy enables zero-CRD HTTP_PROXY/HTTPS_PROXY/NO_PROXY injection into Pods
+                  when a referenced egressProfile defines an httpProxy endpoint.
+                type: boolean
               isolateCrossWorkspace:
                 description: isolateCrossWorkspace blocks east-west traffic between
                   distinct Workspaces (defaults to true when nil).
@@ -115,11 +143,6 @@ spec:
               rule: (!has(self.egressMode) || self.egressMode != 'DenyAll') || ((!has(self.egressAllowCIDRs)
                 || size(self.egressAllowCIDRs) == 0) && (!has(self.egressAllowDomains)
                 || size(self.egressAllowDomains) == 0))
-            - message: egressAllowCIDRs and egressAllowDomains must be empty when
-                egressMode is DenyAll
-              rule: self.egressMode != 'DenyAll' || (!has(self.egressAllowCIDRs) ||
-                size(self.egressAllowCIDRs) == 0) && (!has(self.egressAllowDomains)
-                || size(self.egressAllowDomains) == 0)
           status:
             description: NamespaceNetworkStatus defines the observed state of NamespaceNetwork.
             properties:

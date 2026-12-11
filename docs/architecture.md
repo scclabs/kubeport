@@ -1,6 +1,6 @@
 # 架构与边界
 
-KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与成熟度见 [`ecosystem.md`](./ecosystem.md)）。本仓库除通过伞状 Chart 统一锁定 34 个 CRD 契约外，还提供**按需可选开启（默认 `api.enabled=false`）**的纯无状态、零外部数据库、零业务逻辑管理网关 `kp-apiserver`（含内嵌 Web 控制台）与运维 CLI `kpctl`。
+KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与成熟度见 [`ecosystem.md`](./ecosystem.md)）。本仓库除通过伞状 Chart 统一锁定 46 个 CRD 契约外，还提供**按需可选开启（默认 `api.enabled=false`）**的纯无状态、零外部数据库、零业务逻辑管理网关 `kp-apiserver`（含内嵌 Web 控制台）与运维 CLI `kpctl`。
 
 ```
                          ┌──────────────────────────────┐

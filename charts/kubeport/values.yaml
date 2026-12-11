@@ -76,6 +76,7 @@ api:
       - obs.scclabs.dev
     writeResources:
       - workspaces
+      - workspacetemplates
       - instancetypes
       - resourcepools
       - namespacenetworks
@@ -83,21 +84,31 @@ api:
       - namespacequeues
       - namespaceaccesses
       - namespaceregistries
+      - namespacestorages
       - namespaceobservabilities
       - metricstenants
+      - metricsviews
+      - tenantalertrules
       - clusterdatasets
       - clusterdatasetpools
+      - datasets
       - devboxes
       - devboxcommits
       - devboxoperations
+      - devboxtemplates
       - imageprewarms
+      - sshaccesspolicies
       - sshgatewayclasses
       - sshgateways
+      - sshreferencegrants
       - sshroutes
       - fileservers
       - imagebuilds
       - clustermodelpools
       - clustermodels
+      - models
+      - modelsyncjobs
+      - modelwarmups
       - traintasks
       - traintaskgroups
       - benchmarksuites

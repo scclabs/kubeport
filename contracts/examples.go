@@ -53,6 +53,16 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"defaultVersion": "v2"},
 	},
+	"datasets": {
+		name: "fine-tune-corpus",
+		spec: map[string]any{
+			"displayName":    "Fine-tune Corpus",
+			"poolRef":        "shared-datasets",
+			"defaultVersion": "v1",
+			"versions":       []any{map[string]any{"version": "v1", "state": "Ready"}},
+		},
+		patchSpec: map[string]any{"defaultVersion": "v2"},
+	},
 	"devboxes": {
 		name: "pytorch-dev",
 		// Workspace namespaces admit a DevBox only with an InstanceType and a
@@ -87,6 +97,18 @@ var curatedExamples = map[string]curatedCRDExample{
 			"devBoxName": "pytorch-dev",
 			"type":       "Restart",
 		},
+	},
+	"devboxtemplates": {
+		name: "pytorch-gpu-standard",
+		spec: map[string]any{
+			"displayName": "PyTorch GPU Standard",
+			"description": "Pre-configured PyTorch development environment with 40Gi root disk",
+			"defaults": map[string]any{
+				"image":    "nvcr.io/nvidia/pytorch:25.08-py3",
+				"rootDisk": map[string]any{"size": "40Gi"},
+			},
+		},
+		patchSpec: map[string]any{"displayName": "PyTorch GPU Standard (Updated)"},
 	},
 	"imageprewarms": {
 		name: "prewarm-pytorch",
@@ -199,6 +221,16 @@ var curatedExamples = map[string]curatedCRDExample{
 			"windowEnd":   "2026-12-01T01:00:00Z",
 		},
 	},
+	"resourceusagesummaries": {
+		name: "summary-2026-12-01",
+		spec: map[string]any{
+			"meterRef":    "cluster-default",
+			"windowStart": "2026-12-01T00:00:00Z",
+			"windowEnd":   "2026-12-02T00:00:00Z",
+			"groupBy":     []any{"Workload"},
+			"workloadRef": map[string]any{"kind": "DevBox", "name": "pytorch-dev"},
+		},
+	},
 	"clustermodelpools": {
 		name: "public-models",
 		spec: map[string]any{
@@ -227,6 +259,48 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"defaultVersion": "v1.1"},
 	},
+	"models": {
+		name: "team-qwen-lora",
+		spec: map[string]any{
+			"displayName":    "Team Qwen LoRA",
+			"poolRef":        "public-models",
+			"artifactType":   "LoRAAdapter",
+			"category":       "LLM",
+			"defaultVersion": "v1.0",
+			"versions":       []any{map[string]any{"version": "v1.0", "state": "Ready"}},
+		},
+		patchSpec: map[string]any{"defaultVersion": "v1.1"},
+	},
+	"modelsyncjobs": {
+		name: "sync-qwen3-8b",
+		spec: map[string]any{
+			"modelName":   "qwen3-8b",
+			"displayName": "Qwen3 8B",
+			"poolRef":     "public-models",
+			"version":     "v1.0",
+			"source": map[string]any{
+				"provider": "HuggingFace",
+				"repoID":   "Qwen/Qwen3-8B",
+			},
+			"rwVolumeSource": map[string]any{
+				"nfs": map[string]any{"server": "10.0.0.10", "path": "/exports/models/published"},
+			},
+		},
+		patchSpec: map[string]any{"ttlSecondsAfterFinished": 3600},
+	},
+	"modelwarmups": {
+		name: "warmup-qwen3-8b",
+		spec: map[string]any{
+			"namespace": "kubeport-system",
+			"mode":      "PageCache",
+			"modelRef": map[string]any{
+				"kind":    "ClusterModel",
+				"name":    "qwen3-8b",
+				"version": "v1.0",
+			},
+		},
+		patchSpec: map[string]any{"ttlSecondsAfterFinished": 600},
+	},
 	"sshgatewayclasses": {
 		name: "default-ssh",
 		spec: map[string]any{
@@ -253,6 +327,27 @@ var curatedExamples = map[string]curatedCRDExample{
 					"authorizedKeys": []any{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey user@laptop"},
 					"backendRefs":    []any{map[string]any{"name": "pytorch-dev", "port": 22, "username": "dev"}},
 				},
+			},
+		},
+	},
+	"sshaccesspolicies": {
+		name: "office-allowlist",
+		spec: map[string]any{
+			"mode": "AllowList",
+			"allowedCIDRs": []any{
+				map[string]any{"cidr": "10.0.0.0/8", "comment": "Corporate VPN"},
+			},
+		},
+		patchSpec: map[string]any{"disabled": true},
+	},
+	"sshreferencegrants": {
+		name: "allow-shared-ssh",
+		spec: map[string]any{
+			"from": []any{
+				map[string]any{"group": "sshgw.scclabs.dev", "kind": "SSHRoute", "namespace": "team-ops"},
+			},
+			"to": []any{
+				map[string]any{"group": "", "kind": "Service", "name": "pytorch-dev"},
 			},
 		},
 	},
@@ -361,6 +456,37 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"rotateID": "2026-12-05"},
 	},
+	"metricsviews": {
+		name: "org-readonly",
+		spec: map[string]any{
+			"namespaces": []any{"team-a", "team-b"},
+			"grafana": map[string]any{
+				"enabled":        true,
+				"defaultRole":    "Viewer",
+				"deletionPolicy": "Retain",
+			},
+		},
+		patchSpec: map[string]any{"suspend": true},
+	},
+	"tenantalertrules": {
+		name: "gpu-high-temp",
+		spec: map[string]any{
+			"interval": "1m",
+			"groups": []any{
+				map[string]any{
+					"name": "gpu-health",
+					"rules": []any{
+						map[string]any{
+							"alert": "GPUHighTemperature",
+							"expr":  "DCGM_FI_DEV_GPU_TEMP > 85",
+							"for":   "5m",
+						},
+					},
+				},
+			},
+		},
+		patchSpec: map[string]any{"interval": "2m"},
+	},
 	"namespacequotas": {
 		name: "team-a",
 		spec: map[string]any{
@@ -401,6 +527,21 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"pushSecret": "SameNamespace"},
 	},
+	"namespacestorages": {
+		name: "team-a",
+		spec: map[string]any{
+			"storagePools": []any{"ceph-fs"},
+			"volumes": []any{
+				map[string]any{
+					"name":             "shared-work",
+					"size":             "100Gi",
+					"storageClassName": "ceph-fs",
+					"accessMode":       "ReadWriteMany",
+				},
+			},
+		},
+		patchSpec: map[string]any{"storagePools": []any{"ceph-fs", "block-nvme"}},
+	},
 	"resourcepools": {
 		name: "pool-5090",
 		spec: map[string]any{
@@ -418,6 +559,26 @@ var curatedExamples = map[string]curatedCRDExample{
 			"resourcePools": []any{"pool-5090"},
 		},
 		patchSpec: map[string]any{"displayName": "Team A (AI Lab)"},
+	},
+	"workspacetemplates": {
+		name: "gpu-standard",
+		spec: map[string]any{
+			"displayName": "GPU Standard Tier",
+			"description": "Default quota and network baseline for GPU workspaces",
+			"defaults": map[string]any{
+				"quota": map[string]any{
+					"maxCPU":     "64",
+					"maxMemory":  "256Gi",
+					"maxGPUs":    8,
+					"maxStorage": "1Ti",
+				},
+				"network": map[string]any{
+					"isolateCrossWorkspace": true,
+					"egressMode":            "AllowAll",
+				},
+			},
+		},
+		patchSpec: map[string]any{"displayName": "GPU Standard Tier (Updated)"},
 	},
 }
 

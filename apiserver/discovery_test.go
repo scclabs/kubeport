@@ -135,7 +135,6 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 	}
 	for _, p := range []string{
 		"/v1/raw/namespaces/{namespace}/devboxes",
-		"/v1/namespaces/{namespace}/models",
 		"/v1/namespaces/{namespace}/volumes",
 		"/v1/kinds",
 		"/v1/apply",

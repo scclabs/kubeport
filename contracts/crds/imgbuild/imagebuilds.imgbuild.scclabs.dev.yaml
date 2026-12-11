@@ -32,8 +32,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          ImageBuild builds an image from a Dockerfile with BuildKit in the build
-          namespace of its project and pushes it to the project registry.
+          ImageBuild builds an image from a Dockerfile with the zero-privilege
+          imgbuild-executor in the build namespace of its namespace and pushes it to
+          the registry.
         properties:
           apiVersion:
             description: |-
@@ -56,16 +57,14 @@ spec:
             description: spec defines the desired state of ImageBuild
             properties:
               destination:
-                description: |-
-                  destination is the repository and the tags the image is pushed to in the
-                  project registry.
+                description: destination is the repository and the tags the image
+                  is pushed to.
                 properties:
                   credentialsSecretRef:
                     description: |-
                       credentialsSecretRef optionally names the kubernetes.io/dockerconfigjson Secret
-                      used to push this image (for example to an external registry). The controller
-                      looks for it in the build namespace first, falling back to the ImageBuild's
-                      namespace for backwards compatibility.
+                      in the build namespace (<namespace>-build) used to push this image. It
+                      defaults to imgbuild-registry. Only the push container mounts it.
                     maxLength: 253
                     type: string
                   registry:
@@ -74,8 +73,7 @@ spec:
                     maxLength: 256
                     type: string
                   repository:
-                    description: repository is the image repository, without the registry
-                      or the project.
+                    description: repository is the image repository, below <registry>/<prefix><namespace>.
                     maxLength: 200
                     pattern: ^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$
                     type: string
@@ -138,6 +136,15 @@ spec:
                     required:
                     - url
                     type: object
+                    x-kubernetes-validations:
+                    - message: git url must not contain embedded credentials
+                      rule: '!self.url.contains(''@'')'
+                    - message: contextPath must be a relative path without '..'
+                      rule: '!has(self.contextPath) || (!self.contextPath.startsWith(''/'')
+                        && !self.contextPath.split(''/'').exists(s, s == ''..''))'
+                    - message: dockerfilePath must be a relative path without '..'
+                      rule: '!has(self.dockerfilePath) || (!self.dockerfilePath.startsWith(''/'')
+                        && !self.dockerfilePath.split(''/'').exists(s, s == ''..''))'
                   script:
                     description: script is a POSIX shell script run as root on top
                       of baseImage when no Dockerfile is set.
@@ -149,6 +156,8 @@ spec:
                     is required
                   rule: has(self.git) || has(self.dockerfile) || (has(self.baseImage)
                     && has(self.script))
+                - message: baseImage and script must be set together
+                  rule: has(self.baseImage) == has(self.script)
             required:
             - destination
             - source

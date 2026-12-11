@@ -72,6 +72,63 @@ spec:
                 description: gpuModel records the normalized accelerator family slug
                   (e.g. "h800", "5090", "cpu").
                 type: string
+              healthCheck:
+                description: |-
+                  healthCheck optionally excludes hardware-degraded member nodes (Xid/ECC errors,
+                  NVLink/RDMA link-down) from sellable capacity and optionally auto-taints them.
+                properties:
+                  autoTaintUnhealthy:
+                    description: |-
+                      autoTaintUnhealthy adds workspace.scclabs.dev/hardware-unhealthy:NoSchedule to
+                      unhealthy member nodes and removes it once the node recovers. Defaults to false so
+                      the operator only excludes capacity without interrupting running workloads.
+                    type: boolean
+                  unhealthyNodeConditions:
+                    description: unhealthyNodeConditions lists Node status conditions
+                      that flag a node unhealthy.
+                    items:
+                      description: |-
+                        ResourcePoolNodeCondition selects Node status conditions that flag a member node
+                        as hardware-unhealthy (e.g. NVIDIA Xid errors or NVLink/RDMA link-down written by
+                        Node Problem Detector or an external inspection agent).
+                      properties:
+                        status:
+                          default: "True"
+                          description: status is the condition status that flags the
+                            node unhealthy.
+                          enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                          type: string
+                        type:
+                          description: type is the Node condition type (e.g. "GpuXidError",
+                            "RdmaLinkDown").
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - type
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - type
+                    x-kubernetes-list-type: map
+                  unhealthyNodeLabels:
+                    additionalProperties:
+                      type: string
+                    description: unhealthyNodeLabels lists node label key/value pairs
+                      that flag a node unhealthy.
+                    maxProperties: 8
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: healthCheck must declare unhealthyNodeConditions, unhealthyNodeLabels,
+                    or enable autoTaintUnhealthy
+                  rule: (has(self.unhealthyNodeConditions) && size(self.unhealthyNodeConditions)
+                    > 0) || (has(self.unhealthyNodeLabels) && size(self.unhealthyNodeLabels)
+                    > 0) || (has(self.autoTaintUnhealthy) && self.autoTaintUnhealthy)
               hotSpareNodes:
                 description: |-
                   hotSpareNodes overrides the N+1 hot-spare node reserve deducted from sellable
@@ -118,6 +175,33 @@ spec:
                 - key
                 - effect
                 x-kubernetes-list-type: map
+              topologyLevels:
+                description: |-
+                  topologyLevels optionally lists node label keys ordered from broadest to narrowest
+                  (e.g. ["nvidia.com/superpod-su", "kubernetes.io/hostname"]) from which
+                  CohortProjectionReconciler projects a Kueue Topology for Topology-Aware Scheduling.
+                items:
+                  maxLength: 317
+                  minLength: 1
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: topologyLevels entries must be unique non-whitespace node
+                    label keys
+                  rule: self.all(l, !l.contains(' ')) && self.all(l, self.filter(x,
+                    x == l).size() == 1)
+              topologyName:
+                description: |-
+                  topologyName optionally references an existing Kueue Topology, or overrides the
+                  name of the Kueue Topology projected from topologyLevels. When topologyLevels is
+                  set and topologyName is empty, the controller projects a Topology named
+                  naming.PoolTopologyName(pool.Name). When only topologyName is set, the projected
+                  ResourceFlavor references that existing external Kueue Topology.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
             type: object
           status:
             description: status defines the observed state of ResourcePool.
@@ -190,6 +274,14 @@ spec:
                 description: freeGPU is the unrequested GPUs on schedulable nodes.
                 format: int32
                 type: integer
+              freeGPUBuckets:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                description: |-
+                  freeGPUBuckets aggregates the number of schedulable nodes by discrete free GPU
+                  count bucket (e.g. "0", "1", "2", "4", "8") so large pools remain compact under etcd limits.
+                type: object
               healthyNodes:
                 description: healthyNodes counts Ready matched nodes.
                 format: int32
@@ -257,6 +349,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - node
                 x-kubernetes-list-type: map
+              nodeSlotsTruncated:
+                description: |-
+                  nodeSlotsTruncated reports that nodeSlots was capped to keep the ResourcePool status
+                  safely below etcd's object size limit; consult freeGPUBuckets for cluster-wide counts.
+                type: boolean
               observedGeneration:
                 description: observedGeneration is the last reconciled generation.
                 format: int64
@@ -286,6 +383,21 @@ spec:
                 type: integer
               totalNodes:
                 description: totalNodes counts all matched nodes.
+                format: int32
+                type: integer
+              unhealthyNodeNames:
+                description: |-
+                  unhealthyNodeNames lists up to 20 hardware-unhealthy node names for fast triage;
+                  the full set is exported through workspace_resourcepool_unhealthy_nodes.
+                items:
+                  type: string
+                maxItems: 20
+                type: array
+                x-kubernetes-list-type: atomic
+              unhealthyNodes:
+                description: |-
+                  unhealthyNodes counts matched nodes flagged by spec.healthCheck or carrying the
+                  workspace.scclabs.dev/hardware-unhealthy taint.
                 format: int32
                 type: integer
             type: object

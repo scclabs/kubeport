@@ -51,27 +51,27 @@ type tagGroupSpec struct {
 var gatewayTagGroups = []tagGroupSpec{
 	{
 		name: "Platform & Auth", labelZh: "平台与鉴权", shortEn: "Platform", shortZh: "平台",
-		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "NamespaceAccess", "NamespaceQuota", "NamespaceQueue", "NamespaceObservability", "MetricsTenant"},
+		tags: []string{"Overview", "Auth", "Capabilities", "System", "Workspace", "WorkspaceTemplate", "NamespaceAccess", "NamespaceQuota", "NamespaceQueue", "NamespaceStorage", "NamespaceObservability", "MetricsTenant", "MetricsView", "TenantAlertRule"},
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
-		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "DevBoxOperation", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService"},
+		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "DevBoxOperation", "DevBoxTemplate", "TrainTask", "TrainTaskGroup", "BenchmarkSuite", "InferenceService"},
 	},
 	{
 		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",
-		tags: []string{"StorageClasses", "PersistentVolumeClaim", "TrashedVolume", "FileServer", "ClusterDataset", "ClusterDatasetPool"},
+		tags: []string{"StorageClasses", "PersistentVolumeClaim", "TrashedVolume", "FileServer", "ClusterDataset", "ClusterDatasetPool", "Dataset"},
 	},
 	{
 		name: "Artifacts & Models", labelZh: "镜像与模型", shortEn: "Models", shortZh: "模型",
-		tags: []string{"ImageBuild", "ImagePrewarm", "NamespaceRegistry", "ClusterModelPool", "ClusterModel", "LoRABinding"},
+		tags: []string{"ImageBuild", "ImagePrewarm", "NamespaceRegistry", "ClusterModelPool", "ClusterModel", "Model", "ModelSyncJob", "ModelWarmup", "LoRABinding"},
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
-		tags: []string{"NamespaceNetwork", "SSHGatewayClass", "SSHGateway", "SSHRoute", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
+		tags: []string{"NamespaceNetwork", "SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",
-		tags: []string{"Usage", "ResourceMeter", "ResourceUsage"},
+		tags: []string{"Usage", "ResourceMeter", "ResourceUsage", "ResourceUsageSummary"},
 	},
 	{
 		name: "Operations", labelZh: "排障与透传", shortEn: "Ops", shortZh: "运维",

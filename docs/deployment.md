@@ -9,27 +9,27 @@
 ```bash
 # 1. [推荐必装：使用 devbox 无特权根盘持久化时] 部署宿主机 OverlayFS NRI 插件（10-overlay-nri）
 helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri \
-  --version 0.1.2 \
+  --version 0.3.1 \
   --namespace kube-system
 
 # 2. [可选：需在 devbox 或 baseline Pod 内运行 docker / compose / build 时] 部署沙箱 Docker NRI 插件（20-docker-nri）
 helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri \
-  --version 0.2.9 \
+  --version 0.6.0 \
   --namespace kube-system
 
 # 3. [可选：为无特权容器挂载隔离 /proc / cgroup 资源视图时] 部署资源视图 NRI 插件（05-resview-nri）
 helm upgrade --install resview-nri oci://ghcr.io/scclabs/charts/resview-nri \
-  --version 0.1.4 \
+  --version 0.3.0 \
   --namespace kube-system
 
 # 4. [可选：基于 GPFS / VAST NFS / CephFS 共享文件系统提供 RWO ext4 块卷时] 部署 loop-csi 驱动
 helm upgrade --install loop-csi oci://ghcr.io/scclabs/charts/loop-csi \
-  --version 0.1.1 \
+  --version 0.2.1 \
   --namespace loop-csi-system --create-namespace
 
 # 5. [可选：联动 trainjob 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
 helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
-  --version 0.2.1 \
+  --version 0.3.0 \
   --namespace nodehealth-system --create-namespace
 ```
 

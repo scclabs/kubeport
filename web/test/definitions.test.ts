@@ -338,7 +338,13 @@ describe("categories, tab groups and RBAC", () => {
 
     const networkGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "network");
     expect(networkGroup?.category).toBe("network");
-    expect(networkGroup?.tabs).toEqual(["sshgateways", "sshgatewayclasses", "sshroutes"]);
+    expect(networkGroup?.tabs).toEqual([
+      "sshgateways",
+      "sshgatewayclasses",
+      "sshroutes",
+      "sshaccesspolicies",
+      "sshreferencegrants",
+    ]);
 
     const routingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "routing");
     expect(routingGroup?.category).toBe("network");
@@ -362,14 +368,14 @@ describe("categories, tab groups and RBAC", () => {
     }
   });
 
-  it("ships all 35 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(35);
+  it("ships all 47 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(47);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();
     expect(consoleResources).toEqual(policyResources);
 
-    for (const id of ["resourceusages", "resourcemeters"]) {
+    for (const id of ["resourceusages", "resourceusagesummaries", "resourcemeters"]) {
       expect(def(id).readOnly).toBe(true);
     }
   });

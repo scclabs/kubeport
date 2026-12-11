@@ -4,10 +4,10 @@ kind: CustomResourceDefinition
 metadata:
   name: rolloutchannels.infer.scclabs.dev
   labels:
-    helm.sh/chart: infersvc-0.3.3
+    helm.sh/chart: infersvc-0.4.1
     app.kubernetes.io/name: infersvc
     app.kubernetes.io/instance: kp
-    app.kubernetes.io/version: "0.3.3"
+    app.kubernetes.io/version: "0.4.1"
     app.kubernetes.io/managed-by: Helm
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
@@ -60,8 +60,8 @@ spec:
           metadata:
             type: object
           spec:
-            description: RolloutChannelSpec couples an upstream TrainTask RL actor
-              to a RLRollout InferenceService.
+            description: RolloutChannelSpec couples an upstream RL actor workload
+              to an RLRollout InferenceService.
             properties:
               rolloutServiceRef:
                 description: ObjectRef identifies a namespaced Kubernetes object.
@@ -80,6 +80,14 @@ spec:
               targetPolicyVersion:
                 description: TargetPolicyVersion triggers a new synchronized policy
                   barrier when updated.
+                type: string
+              trainTaskAPIGroup:
+                description: TrainTaskAPIGroup optionally overrides the upstream actor
+                  API group (default trainjob.scclabs.dev).
+                type: string
+              trainTaskKind:
+                description: TrainTaskKind optionally overrides the upstream actor
+                  Kind (default TrainTask).
                 type: string
               trainTaskRef:
                 description: ObjectRef identifies a namespaced Kubernetes object.

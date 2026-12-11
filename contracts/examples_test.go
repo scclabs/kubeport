@@ -78,8 +78,11 @@ func TestCuratedExamplesMatchPinnedCRDSchemas(t *testing.T) {
 	if byPlural["instancetypes"].HasStatus {
 		t.Fatal("instancetypes has subresources: {} so HasStatus must be false")
 	}
-	if byPlural["trashedvolumes"].HasStatus {
-		t.Fatal("trashedvolumes has subresources: {} so HasStatus must be false")
+	if byPlural["devboxtemplates"].HasStatus {
+		t.Fatal("devboxtemplates has subresources: {} so HasStatus must be false")
+	}
+	if !byPlural["trashedvolumes"].HasStatus {
+		t.Fatal("trashedvolumes has subresources.status so HasStatus must be true")
 	}
 	if !byPlural["devboxes"].HasStatus {
 		t.Fatal("devboxes has subresources.status so HasStatus must be true")

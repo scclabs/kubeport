@@ -26,6 +26,10 @@ spec:
     - jsonPath: .status.parents[0].conditions[?(@.type=='Accepted')].status
       name: Accepted
       type: string
+    - jsonPath: .status.parents[0].conditions[?(@.type=='ResolvedRefs')].status
+      name: ResolvedRefs
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -33,9 +37,10 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          SSHRoute attaches SSH connections to a backend Service in its namespace,
-          modelled on the Gateway API routes. It lets an SSH client with one of the
-          listed keys log in to the sshd behind the Service.
+          SSHRoute attaches SSH connections to a backend Service (in its namespace, or
+          in another namespace permitted by an SSHReferenceGrant), modelled on the
+          Gateway API routes. It lets an SSH client with one of the listed keys log in
+          to the sshd behind the Service.
         properties:
           apiVersion:
             description: |-
@@ -57,6 +62,15 @@ spec:
           spec:
             description: spec defines the desired state of SSHRoute
             properties:
+              disabled:
+                description: disabled temporarily suspends the entire route without
+                  deleting it.
+                type: boolean
+              expiresAt:
+                description: expiresAt automatically suspends the route once the timestamp
+                  passes.
+                format: date-time
+                type: string
               parentRefs:
                 description: parentRefs are the gateways the route attaches to.
                 items:
@@ -65,15 +79,21 @@ spec:
                   properties:
                     name:
                       description: name of the SSHGateway.
+                      maxLength: 253
                       minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
                     namespace:
-                      description: namespace of the SSHGateway. Defaults to the route's
+                      description: namespace of the SSHGateway. Defaults to the gateway
                         namespace.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     sectionName:
                       description: sectionName is the listener of the gateway. Defaults
                         to every listener.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                   required:
                   - name
@@ -89,22 +109,83 @@ spec:
                   properties:
                     allowedCIDRs:
                       description: |-
-                        allowedCIDRs restricts incoming client source IPs/CIDRs via OpenSSH
-                        authorized_keys `from=` patterns. Empty allows all sources not in deniedCIDRs.
+                        allowedCIDRs restricts incoming client source IPv4/IPv6 CIDRs, enforced
+                        fail-closed by the sshgw proxy. Empty allows all sources not matched by
+                        deniedCIDRs.
                       items:
+                        maxLength: 64
                         type: string
                       maxItems: 64
                       type: array
                     authorizedKeys:
                       description: |-
-                        authorizedKeys are the OpenSSH public keys allowed to log in as the
-                        matched usernames. Passwords are never offered, so at least one key is
-                        required. Keys with options (from=, command=) and certificates are
-                        rejected.
+                        authorizedKeys are inline OpenSSH public keys allowed to log in as the
+                        matched usernames. Passwords are never offered, so at least one key must
+                        be provided via authorizedKeys or authorizedKeysFrom. Keys with options
+                        (from=, command=) and certificates are rejected.
                       items:
+                        maxLength: 16384
+                        pattern: ^[^\r\n]*$
                         type: string
                       maxItems: 64
-                      minItems: 1
+                      type: array
+                    authorizedKeysFrom:
+                      description: |-
+                        authorizedKeysFrom references ConfigMaps or Secrets in the route's
+                        namespace containing OpenSSH public keys (one per line).
+                      items:
+                        description: |-
+                          SSHAuthorizedKeysSource references a ConfigMap or Secret key containing
+                          OpenSSH public keys (one per line, blank lines and '#' comments ignored).
+                        properties:
+                          configMapRef:
+                            description: configMapRef selects a key from a ConfigMap
+                              in the SSHRoute's namespace.
+                            properties:
+                              key:
+                                default: authorized_keys
+                                description: |-
+                                  key in the ConfigMap or Secret data holding an authorized_keys block.
+                                  Defaults to "authorized_keys".
+                                maxLength: 253
+                                type: string
+                              name:
+                                description: name of the ConfigMap or Secret in the
+                                  same namespace as the SSHRoute.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          secretRef:
+                            description: secretRef selects a key from a Secret in
+                              the SSHRoute's namespace.
+                            properties:
+                              key:
+                                default: authorized_keys
+                                description: |-
+                                  key in the ConfigMap or Secret data holding an authorized_keys block.
+                                  Defaults to "authorized_keys".
+                                maxLength: 253
+                                type: string
+                              name:
+                                description: name of the ConfigMap or Secret in the
+                                  same namespace as the SSHRoute.
+                                maxLength: 253
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: exactly one of configMapRef or secretRef must be
+                            set
+                          rule: has(self.configMapRef) != has(self.secretRef)
+                      maxItems: 16
                       type: array
                     backendRefs:
                       description: backendRefs is the backend. Exactly one is supported.
@@ -112,14 +193,32 @@ spec:
                         description: SSHBackendRef is the Service a matched connection
                           is forwarded to.
                         properties:
+                          hostKey:
+                            description: |-
+                              hostKey is an optional OpenSSH public host key line (e.g. "ssh-ed25519 AAAA...")
+                              that pins the sshd behind the Service directly without requiring a
+                              <name>-hostkey Secret. Only public keys are accepted.
+                            maxLength: 16384
+                            type: string
                           name:
                             description: |-
-                              name of the Service in the route's namespace that exposes an sshd. The
-                              Secret <name>-hostkey holds the SSH host key of that sshd; the gateway pins it.
+                              name of the Service that exposes an sshd. When hostKey is omitted, the
+                              Secret <name>-hostkey in the backend namespace holds the SSH host key of
+                              that sshd and the gateway pins it.
                             maxLength: 63
                             minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                          namespace:
+                            description: |-
+                              namespace of the backend Service. Defaults to the SSHRoute's namespace.
+                              Cross-namespace references require a matching SSHReferenceGrant in the
+                              target namespace.
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                             type: string
                           port:
+                            default: 22
                             description: port of the sshd behind the Service. Defaults
                               to 22.
                             format: int32
@@ -129,7 +228,8 @@ spec:
                           username:
                             description: |-
                               username is the account the gateway logs in to the backend as. The
-                              backend must accept the platform identity key for it.
+                              backend must accept the gateway identity key for it.
+                            maxLength: 32
                             pattern: ^[a-z_][a-z0-9_-]{0,31}$
                             type: string
                         required:
@@ -141,12 +241,18 @@ spec:
                       type: array
                     deniedCIDRs:
                       description: |-
-                        deniedCIDRs blocks incoming client source IPs/CIDRs via negated OpenSSH
-                        authorized_keys `from=` patterns (takes precedence over allowedCIDRs).
+                        deniedCIDRs blocks incoming client source IPv4/IPv6 CIDRs, enforced
+                        fail-closed by the sshgw proxy (takes precedence over allowedCIDRs).
                       items:
+                        maxLength: 64
                         type: string
                       maxItems: 64
                       type: array
+                    disabled:
+                      description: |-
+                        disabled temporarily excludes this rule from the gateway routing table
+                        without deleting it.
+                      type: boolean
                     matches:
                       description: matches are the usernames the rule answers to.
                       items:
@@ -157,6 +263,7 @@ spec:
                             description: |-
                               username the client logs in as. The gateway routes on this name, so it
                               must be unique across the routes of a gateway.
+                            maxLength: 32
                             pattern: ^[a-z_][a-z0-9_-]{0,31}$
                             type: string
                         required:
@@ -165,11 +272,25 @@ spec:
                       maxItems: 16
                       minItems: 1
                       type: array
+                    requireHardwareKey:
+                      description: |-
+                        requireHardwareKey restricts public-key authentication for this rule to
+                        FIDO2/U2F hardware-backed key types (sk-ssh-ed25519@openssh.com and
+                        sk-ecdsa-sha2-nistp256@openssh.com) with mandatory user-presence touch.
+                      type: boolean
                   required:
-                  - authorizedKeys
                   - backendRefs
                   - matches
                   type: object
+                  x-kubernetes-validations:
+                  - message: at least one of authorizedKeys or authorizedKeysFrom
+                      must be non-empty
+                    rule: (has(self.authorizedKeys) && size(self.authorizedKeys) >
+                      0) || (has(self.authorizedKeysFrom) && size(self.authorizedKeysFrom)
+                      > 0)
+                  - message: matches must not contain duplicate usernames
+                    rule: '!has(self.matches) || self.matches.all(m, self.matches.exists_one(n,
+                      n.username == m.username))'
                 maxItems: 16
                 minItems: 1
                 type: array
@@ -269,15 +390,21 @@ spec:
                       properties:
                         name:
                           description: name of the SSHGateway.
+                          maxLength: 253
                           minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                           type: string
                         namespace:
                           description: namespace of the SSHGateway. Defaults to the
-                            route's namespace.
+                            gateway namespace.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         sectionName:
                           description: sectionName is the listener of the gateway.
                             Defaults to every listener.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                       required:
                       - name

@@ -71,8 +71,10 @@ while read -r name version repository _rest; do
   fi
 
   # Render with every CRD install switch enabled so the extraction does not
-  # depend on a chart's default values.
-  if ! helm template kp "$chart_dir" --include-crds \
+  # depend on a chart's default values. Skip JSON schema validation because
+  # subcharts with strict values.schema.json (e.g. CRDs under crds/) reject
+  # unrelated toggle keys.
+  if ! helm template kp "$chart_dir" --include-crds --skip-schema-validation \
       --set crds.install=true --set crd.enabled=true \
       >"$TMP/$name.rendered.yaml" 2>"$TMP/$name.render.log"; then
     echo "sync-crds: failed to render $name $version" >&2

@@ -51,6 +51,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "resourcepools":
       return { color: "green", glyph: <CloudNodeGlyph /> };
     case "devboxes":
+    case "devboxtemplates":
       return { color: "blue", glyph: <CodeBoxGlyph /> };
     case "trainjobs":
     case "trainingjobs":
@@ -95,19 +96,26 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "billing":
       return { color: "green", glyph: <PriceTagGlyph /> };
     case "workspaces":
+    case "workspacetemplates":
     case "namespacequotas":
     case "namespacequeues":
+    case "namespacestorages":
       return { color: "blue", glyph: <FolderGlyph /> };
     case "namespaceaccesses":
       return { color: "blue", glyph: <UsersGlyph /> };
     case "namespacenetworks":
+    case "sshaccesspolicies":
+    case "sshreferencegrants":
       return { color: "blue", glyph: <ShieldCheckGlyph /> };
     case "namespaceregistries":
     case "imageprewarms":
       return { color: "orange", glyph: <ContainerShipGlyph /> };
     case "namespaceobservabilities":
     case "metricstenants":
+    case "metricsviews":
+    case "tenantalertrules":
     case "resourceusages":
+    case "resourceusagesummaries":
     case "resourcemeters":
       return { color: "amber", glyph: <MonitorWaveGlyph /> };
     case "trashedvolumes":
@@ -116,6 +124,9 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "amber", glyph: <DriveGlyph /> };
     case "clustermodels":
     case "clustermodelpools":
+    case "models":
+    case "modelsyncjobs":
+    case "modelwarmups":
       return { color: "purple", glyph: <ModelHubGlyph /> };
     case "clusterdatasets":
     case "clusterdatasetpools":

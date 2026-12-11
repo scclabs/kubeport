@@ -80,9 +80,9 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 	for _, removed := range []string{
 		"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw",
 		"/v1/namespaces/{namespace}/volumes",
-		"/v1/namespaces/{namespace}/models",
 		"/v1/instancetypes/{name}/status",
-		"/v1/namespaces/{namespace}/trashedvolumes/{name}/status",
+		"/v1/devboxtemplates/{name}/status",
+		"/v1/namespaces/{namespace}/sshreferencegrants/{name}/status",
 	} {
 		if _, ok := paths[removed]; ok {
 			t.Fatalf("removed path %q must not be documented", removed)

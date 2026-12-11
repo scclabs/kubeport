@@ -648,7 +648,6 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		"/v1/apply",
 		"/v1/kinds",
 		"/v1/namespaces/team-a/volumes",
-		"/v1/namespaces/team-a/models",
 	} {
 		code, _ = doJSON(t, gw, http.MethodGet, retired, intAdminSecret, nil, nil)
 		if code != http.StatusNotFound {

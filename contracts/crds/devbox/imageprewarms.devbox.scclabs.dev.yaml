@@ -94,6 +94,11 @@ spec:
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: spec.imagePullSecrets must not reference managed DevBox
+                    hostkey, registry, or auth Secrets
+                  rule: self.all(s, !s.name.endsWith('-hostkey') && !s.name.endsWith('-registry')
+                    && !s.name.endsWith('-auth'))
               maxConcurrency:
                 default: 5
                 description: maxConcurrency caps the number of nodes pulling the image
@@ -116,7 +121,8 @@ spec:
               tolerations:
                 description: |-
                   tolerations are attached to the pre-warm Pods so tainted GPU nodes can
-                  be warmed.
+                  be warmed. Wildcard Exists tolerations and control-plane node tolerations
+                  are forbidden.
                 items:
                   description: |-
                     The pod this Toleration is attached to tolerates any taint that matches
@@ -156,6 +162,11 @@ spec:
                   type: object
                 maxItems: 64
                 type: array
+                x-kubernetes-validations:
+                - message: spec.tolerations must have a non-empty key and must not
+                    tolerate control-plane nodes
+                  rule: self.all(t, has(t.key) && size(t.key) > 0 && !(t.key in ['node-role.kubernetes.io/control-plane',
+                    'node-role.kubernetes.io/master']))
               ttlHoursAfterComplete:
                 description: |-
                   ttlHoursAfterComplete automatically deletes this ImagePrewarm after it

@@ -1,8 +1,29 @@
-import { useEffect, useState } from "react";
-import { createKind, type ListResponse, type ManagedCluster, type ProjectedObject } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  createImageRobot,
+  createKind,
+  deleteImageArtifact,
+  deleteImageRobot,
+  describe,
+  getClusterCapabilities,
+  getImageQuota,
+  listImageArtifacts,
+  listImageRepositories,
+  listImageRobots,
+  type CreatedImageRobot,
+  type ImageArtifact,
+  type ImageQuota,
+  type ImageRepository,
+  type ImageRobot,
+  type ImageRobotAccess,
+  type ListResponse,
+  type ManagedCluster,
+  type ProjectedObject,
+} from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice } from "../ui";
 import { PageSection } from "@/components/console/page";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -170,7 +191,7 @@ export function Builds({
 
   return (
     <PageSection
-      title={zh ? "提交镜像构建任务 (ImageBuild · Rootless BuildKit)" : "Submit an ImageBuild (Rootless BuildKit)"}
+      title={zh ? "提交镜像构建任务 (ImageBuild · 零特权用户态执行器)" : "Submit an ImageBuild (Zero-Privilege Userspace Executor)"}
       actions={
         <Tabs
           value={mode}
@@ -367,4 +388,428 @@ export function buildTarget(item: ProjectedObject): string {
   const reg = spec?.destination?.registry ?? "";
   const path = reg ? `${reg}/${repo}` : repo;
   return tag ? `${path}:${tag}` : path;
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) {
+    return "∞";
+  }
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let val = n;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val >= 10 || i === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[i]}`;
+}
+
+export function HarborRegistryPanel({
+  workspace,
+  canMutate,
+}: {
+  workspace: string;
+  canMutate: boolean;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const [enabled, setEnabled] = useState(false);
+  const [tab, setTab] = useState<"repos" | "tokens">("repos");
+  const [quota, setQuota] = useState<ImageQuota | null>(null);
+  const [repos, setRepos] = useState<ImageRepository[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState("");
+  const [artifacts, setArtifacts] = useState<ImageArtifact[]>([]);
+  const [robots, setRobots] = useState<ImageRobot[]>([]);
+  const [ociPrefix, setOCIPrefix] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const [tokenName, setTokenName] = useState("");
+  const [tokenDesc, setTokenDesc] = useState("");
+  const [tokenAccess, setTokenAccess] = useState<ImageRobotAccess>("write");
+  const [tokenDays, setTokenDays] = useState("30");
+  const [minted, setMinted] = useState<CreatedImageRobot | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getClusterCapabilities()
+      .then((caps) => {
+        if (active) {
+          setEnabled(Boolean(caps.features?.images));
+        }
+      })
+      .catch(() => {
+        if (active) setEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!enabled || !workspace) {
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
+    try {
+      const [repoRes, robotRes, quotaRes] = await Promise.all([
+        listImageRepositories(workspace, { page: 1, pageSize: 50 }),
+        listImageRobots(workspace),
+        getImageQuota(workspace).catch(() => null),
+      ]);
+      setRepos(repoRes.items ?? []);
+      setRobots(robotRes.items ?? []);
+      setOCIPrefix(robotRes.ociPrefix || "");
+      setQuota(quotaRes);
+    } catch (err) {
+      setLoadError(describe(err).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [enabled, workspace]);
+
+  useEffect(() => {
+    setSelectedRepo("");
+    setArtifacts([]);
+    setMinted(null);
+    void refresh();
+  }, [refresh]);
+
+  const loadArtifactsFor = useCallback(
+    async (repo: string) => {
+      setSelectedRepo(repo);
+      try {
+        const res = await listImageArtifacts(workspace, repo, { page: 1, pageSize: 50 });
+        setArtifacts(res.items ?? []);
+      } catch (err) {
+        notify(describe(err).message, "error");
+      }
+    },
+    [workspace],
+  );
+
+  const mint = useMutation(
+    (payload: { name: string; description?: string; access: ImageRobotAccess; durationDays: number }) =>
+      createImageRobot(workspace, payload),
+    (created) => {
+      setMinted(created);
+      setTokenName("");
+      setTokenDesc("");
+      notify(zh ? `已签发推送令牌 ${created.shortName}` : `Minted push token ${created.shortName}`, "success");
+      void refresh();
+    },
+  );
+
+  const revoke = useMutation(
+    (robotId: number) => deleteImageRobot(workspace, robotId),
+    () => {
+      notify(zh ? "已吊销外部访问令牌" : "Revoked external robot token", "success");
+      void refresh();
+    },
+  );
+
+  const removeArtifact = useMutation(
+    ({ repo, ref }: { repo: string; ref: string }) => deleteImageArtifact(workspace, repo, ref),
+    (_, vars) => {
+      notify(zh ? `已删除镜像制品 ${vars.repo}:${vars.ref}` : `Deleted artifact ${vars.repo}:${vars.ref}`, "success");
+      void loadArtifactsFor(vars.repo);
+      void refresh();
+    },
+  );
+
+  if (!enabled || !workspace) {
+    return null;
+  }
+
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => notify(zh ? `已复制${label}` : `Copied ${label}`, "success"),
+      () => notify(zh ? "复制失败，请手动选中复制" : "Copy failed; select manually", "error"),
+    );
+  };
+
+  const submitToken = () => {
+    const trimmed = tokenName.trim();
+    const days = Number.parseInt(tokenDays, 10) || 30;
+    if (!trimmed) {
+      notify(zh ? "请输入令牌名称（小写字母、数字、连字符）" : "Enter a token name (lowercase, digits, hyphens)", "error");
+      return;
+    }
+    mint.run(`mint image robot ${trimmed}`, {
+      name: trimmed,
+      description: tokenDesc.trim() || undefined,
+      access: tokenAccess,
+      durationDays: days,
+    });
+  };
+
+  return (
+    <PageSection
+      title={zh ? "私有镜像仓库与集群外推送令牌 (Harbor)" : "Private Image Registry & External Push Tokens (Harbor)"}
+      actions={
+        <div className="flex items-center gap-2">
+          <Tabs
+            value={tab}
+            onValueChange={(v) => {
+              if (v === "repos" || v === "tokens") setTab(v);
+            }}
+          >
+            <TabsList>
+              <TabsTrigger value="repos">
+                {zh ? `私有仓库 (${repos.length})` : `Repositories (${repos.length})`}
+              </TabsTrigger>
+              <TabsTrigger value="tokens">
+                {zh ? `外部推送令牌 (${robots.length})` : `Push Tokens (${robots.length})`}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => void refresh()}>
+            {zh ? "刷新" : "Refresh"}
+          </Button>
+        </div>
+      }
+    >
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {ociPrefix ? (
+          <Badge variant="outline" className="font-mono">
+            {ociPrefix}
+          </Badge>
+        ) : null}
+        {quota ? (
+          <span>
+            {zh ? "存储用量：" : "Storage: "}
+            <strong className="font-mono text-foreground">{formatBytes(quota.storageUsed)}</strong>
+            {" / "}
+            <span className="font-mono">{quota.storageHard < 0 ? (zh ? "不限" : "unlimited") : formatBytes(quota.storageHard)}</span>
+          </span>
+        ) : null}
+      </div>
+
+      {loadError ? (
+        <Notice
+          kind="error"
+          message={zh ? "加载 Harbor 镜像信息失败" : "Failed to load Harbor registry data"}
+          hint={loadError}
+        />
+      ) : null}
+
+      {tab === "repos" ? (
+        <div className="flex flex-col gap-3">
+          {repos.length === 0 ? (
+            <p className="m-0 text-xs text-muted-foreground">
+              {zh
+                ? "当前工作空间 Harbor 项目暂无私有镜像仓库。可通过 ImageBuild、DevBoxCommit 或签发外部推送令牌后 docker push 上传。"
+                : "No private repositories yet. Push images via ImageBuild, DevBoxCommit, or an external push token."}
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {repos.map((r) => (
+                <Button
+                  key={r.name}
+                  variant={selectedRepo === r.name ? "default" : "outline"}
+                  size="sm"
+                  className="font-mono"
+                  onClick={() => void loadArtifactsFor(r.name)}
+                >
+                  {r.name} ({r.artifactCount})
+                </Button>
+              ))}
+            </div>
+          )}
+
+          {selectedRepo ? (
+            <div className="rounded-md border border-border p-3">
+              <div className="mb-2 text-xs font-medium">
+                {zh ? `仓库 ${selectedRepo} 的制品列表` : `Artifacts in ${selectedRepo}`}
+              </div>
+              {artifacts.length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">{zh ? "暂无制品" : "No artifacts"}</p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {artifacts.map((art) => {
+                    const primaryRef = art.tags?.[0] || art.digest;
+                    return (
+                      <div
+                        key={art.digest}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(art.tags ?? []).length > 0 ? (
+                              art.tags!.map((tag) => (
+                                <Badge key={tag} variant="secondary" className="font-mono">
+                                  {tag}
+                                </Badge>
+                              ))
+                            ) : (
+                              <Badge variant="outline" className="font-mono">
+                                untagged
+                              </Badge>
+                            )}
+                            <span className="font-mono text-muted-foreground">{art.digest.slice(0, 19)}</span>
+                            <span className="text-muted-foreground">{formatBytes(art.size)}</span>
+                          </div>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {art.taggedRefs?.[0] || art.imageRef}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => copyText(art.taggedRefs?.[0] || art.imageRef, zh ? "镜像地址" : "image ref")}
+                          >
+                            {zh ? "复制地址" : "Copy ref"}
+                          </Button>
+                          {canMutate ? (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              disabled={removeArtifact.pending}
+                              onClick={() =>
+                                removeArtifact.run(`delete artifact ${selectedRepo}:${primaryRef}`, {
+                                  repo: selectedRepo,
+                                  ref: primaryRef,
+                                })
+                              }
+                            >
+                              {zh ? "删除" : "Delete"}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {canMutate ? (
+            <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="kp-robot-name">{zh ? "令牌名称 (自动加 kp-)" : "Token name (kp- prefix)"}</Label>
+                <Input
+                  id="kp-robot-name"
+                  className="font-mono"
+                  placeholder="ci-deploy"
+                  value={tokenName}
+                  disabled={mint.pending}
+                  onChange={(e) => setTokenName(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="kp-robot-desc">{zh ? "用途备注（可选）" : "Description (optional)"}</Label>
+                <Input
+                  id="kp-robot-desc"
+                  placeholder={zh ? "本地推送 / GitHub Actions" : "Local push / GitHub Actions"}
+                  value={tokenDesc}
+                  disabled={mint.pending}
+                  onChange={(e) => setTokenDesc(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="kp-robot-access">{zh ? "权限范围" : "Access"}</Label>
+                <select
+                  id="kp-robot-access"
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                  value={tokenAccess}
+                  disabled={mint.pending}
+                  onChange={(e) => setTokenAccess(e.target.value as ImageRobotAccess)}
+                >
+                  <option value="write">{zh ? "读写 (pull + push)" : "Read & Write (pull + push)"}</option>
+                  <option value="read">{zh ? "只读 (pull)" : "Read-only (pull)"}</option>
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="kp-robot-days">{zh ? "有效天数" : "Duration (days)"}</Label>
+                <Input
+                  id="kp-robot-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={tokenDays}
+                  disabled={mint.pending}
+                  onChange={(e) => setTokenDays(e.target.value)}
+                />
+              </div>
+              <div>
+                <Button disabled={mint.pending} onClick={submitToken}>
+                  {mint.pending ? (zh ? "签发中…" : "Minting…") : zh ? "签发推送令牌" : "Mint token"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {mint.error ? (
+            <Notice kind="error" message={zh ? "签发推送令牌失败" : "Failed to mint push token"} hint={errorLine(mint.error)} />
+          ) : null}
+
+          {minted ? (
+            <div className="rounded-md border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <strong>
+                  {zh
+                    ? "令牌已签发（密钥仅展示一次，请立即保存）："
+                    : "Token minted (secret shown once — copy it now):"}
+                </strong>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => copyText(minted.dockerLoginCommand, zh ? "docker login 命令" : "docker login command")}
+                >
+                  {zh ? "复制 docker login" : "Copy docker login"}
+                </Button>
+              </div>
+              <pre className="m-0 overflow-x-auto rounded bg-background/80 p-2 font-mono text-[11px]">
+                {`${minted.dockerLoginCommand}\ndocker tag <local-image> ${minted.ociPrefix}/<repo>:<tag>\ndocker push ${minted.ociPrefix}/<repo>:<tag>`}
+              </pre>
+            </div>
+          ) : null}
+
+          {robots.length === 0 ? (
+            <p className="m-0 text-xs text-muted-foreground">
+              {zh
+                ? "当前工作空间尚无集群外推送令牌（仅展示由 kubeport 签发的 kp-* Project Robot，不会暴露集群内部 pull 机器人）。"
+                : "No external push tokens yet (only kubeport-managed kp-* Project Robots are listed)."}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {robots.map((rob) => (
+                <div
+                  key={rob.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 px-2.5 py-2 text-xs"
+                >
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-medium">{rob.name}</span>
+                      <Badge variant={rob.access === "write" ? "default" : "secondary"}>{rob.access}</Badge>
+                      {rob.creator ? <span className="text-muted-foreground">by {rob.creator}</span> : null}
+                    </div>
+                    <span className="text-muted-foreground">
+                      {rob.description ? `${rob.description} · ` : ""}
+                      {rob.expiresAt ? `${zh ? "过期时间" : "Expires"}: ${rob.expiresAt}` : ""}
+                    </span>
+                  </div>
+                  {canMutate ? (
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={revoke.pending}
+                      onClick={() => revoke.run(`revoke robot ${rob.id}`, rob.id)}
+                    >
+                      {zh ? "吊销" : "Revoke"}
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </PageSection>
+  );
 }

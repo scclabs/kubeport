@@ -208,3 +208,140 @@ type DiagnoseResponse struct {
 	Events     []EventDiagnosis `json:"events,omitempty"`
 	Hints      []string         `json:"hints,omitempty"`
 }
+
+// ImageScanSummary summarizes Trivy vulnerability counts on an OCI artifact.
+type ImageScanSummary struct {
+	Status   string `json:"status,omitempty"`
+	Total    int    `json:"total,omitempty"`
+	Critical int    `json:"critical,omitempty"`
+	High     int    `json:"high,omitempty"`
+	Medium   int    `json:"medium,omitempty"`
+	Low      int    `json:"low,omitempty"`
+}
+
+// PublicImageView represents one entry in the platform public image catalog.
+type PublicImageView struct {
+	Repository       string            `json:"repository"`
+	Tag              string            `json:"tag,omitempty"`
+	Digest           string            `json:"digest"`
+	ImageRef         string            `json:"imageRef"`
+	TaggedRef        string            `json:"taggedRef,omitempty"`
+	DisplayName      string            `json:"displayName,omitempty"`
+	Description      string            `json:"description,omitempty"`
+	Category         string            `json:"category,omitempty"`
+	Framework        string            `json:"framework,omitempty"`
+	FrameworkVersion string            `json:"frameworkVersion,omitempty"`
+	CUDA             string            `json:"cuda,omitempty"`
+	Python           string            `json:"python,omitempty"`
+	MinDriverVersion string            `json:"minDriverVersion,omitempty"`
+	Size             int64             `json:"size"`
+	PushTime         string            `json:"pushTime,omitempty"`
+	Scan             *ImageScanSummary `json:"scan,omitempty"`
+}
+
+// PublicImageListResponse returns filtered public catalog images.
+type PublicImageListResponse struct {
+	Items []PublicImageView `json:"items"`
+	Total int               `json:"total"`
+}
+
+// ImageQuotaResponse reports Harbor project storage and artifact quota usage.
+type ImageQuotaResponse struct {
+	Project      string `json:"project"`
+	StorageHard  int64  `json:"storageHard"`
+	StorageUsed  int64  `json:"storageUsed"`
+	ArtifactHard int64  `json:"artifactHard,omitempty"`
+	ArtifactUsed int64  `json:"artifactUsed,omitempty"`
+}
+
+// ImageRepositoryView summarizes one private Harbor repository inside a tenant project.
+type ImageRepositoryView struct {
+	Name          string `json:"name"`
+	FullName      string `json:"fullName"`
+	ArtifactCount int64  `json:"artifactCount"`
+	PullCount     int64  `json:"pullCount"`
+	UpdateTime    string `json:"updateTime,omitempty"`
+}
+
+// ImageRepositoryListResponse lists paginated repositories inside a tenant Harbor project.
+type ImageRepositoryListResponse struct {
+	Project  string                `json:"project"`
+	Items    []ImageRepositoryView `json:"items"`
+	Total    int                   `json:"total"`
+	Page     int                   `json:"page"`
+	PageSize int                   `json:"pageSize"`
+}
+
+// ImageArtifactView describes one OCI artifact (digest, tags, metadata, scan summary).
+type ImageArtifactView struct {
+	Repository  string            `json:"repository"`
+	Digest      string            `json:"digest"`
+	Tags        []string          `json:"tags,omitempty"`
+	ImageRef    string            `json:"imageRef"`
+	TaggedRefs  []string          `json:"taggedRefs,omitempty"`
+	Size        int64             `json:"size"`
+	PushTime    string            `json:"pushTime,omitempty"`
+	Labels      []string          `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Scan        *ImageScanSummary `json:"scan,omitempty"`
+}
+
+// ImageArtifactListResponse lists paginated artifacts inside a Harbor repository.
+type ImageArtifactListResponse struct {
+	Project    string              `json:"project"`
+	Repository string              `json:"repository"`
+	Items      []ImageArtifactView `json:"items"`
+	Total      int                 `json:"total"`
+	Page       int                 `json:"page"`
+	PageSize   int                 `json:"pageSize"`
+}
+
+// ImageRobotView summarizes one kubeport-managed project-level Harbor robot token (never includes secret).
+type ImageRobotView struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	ShortName    string `json:"shortName"`
+	Project      string `json:"project"`
+	Description  string `json:"description,omitempty"`
+	Creator      string `json:"creator,omitempty"`
+	Access       string `json:"access" enum:"read,write"`
+	Disabled     bool   `json:"disabled,omitempty"`
+	DurationDays int64  `json:"durationDays,omitempty"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	ExpiresAt    string `json:"expiresAt,omitempty"`
+}
+
+// ImageRobotListResponse lists external push/pull robot tokens minted for a tenant Harbor project.
+type ImageRobotListResponse struct {
+	Project   string           `json:"project"`
+	Registry  string           `json:"registry"`
+	OCIPrefix string           `json:"ociPrefix"`
+	Items     []ImageRobotView `json:"items"`
+	Total     int              `json:"total"`
+}
+
+// ImageRobotCreateRequest mints a scoped project-level Harbor robot token for external docker login/push/pull.
+type ImageRobotCreateRequest struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Access       string `json:"access,omitempty" enum:"read,write"`
+	DurationDays int    `json:"durationDays,omitempty"`
+}
+
+// ImageRobotCreateResponse returns the minted project robot metadata and one-time secret.
+type ImageRobotCreateResponse struct {
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	ShortName          string `json:"shortName"`
+	Project            string `json:"project"`
+	Description        string `json:"description,omitempty"`
+	Creator            string `json:"creator,omitempty"`
+	Access             string `json:"access" enum:"read,write"`
+	DurationDays       int64  `json:"durationDays,omitempty"`
+	CreatedAt          string `json:"createdAt,omitempty"`
+	ExpiresAt          string `json:"expiresAt,omitempty"`
+	Secret             string `json:"secret"`
+	Registry           string `json:"registry"`
+	OCIPrefix          string `json:"ociPrefix"`
+	DockerLoginCommand string `json:"dockerLoginCommand"`
+}

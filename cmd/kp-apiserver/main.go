@@ -72,18 +72,27 @@ func main() {
 
 		oidcRedirectURI = flag.String("oidc-redirect-uri", envOr("KP_APISERVER_OIDC_REDIRECT_URI", ""), "optional public redirect_uri (defaults to <console>/auth/callback)")
 
-		trustedJWTAdmin     = flag.Bool("trusted-jwt-allow-admin", envBoolOr("KP_APISERVER_TRUSTED_JWT_ALLOW_ADMIN", false), "accept delegated JWTs whose namespaces claim is [\"*\"] (cluster admin)")
-		enableImpersonation = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
-		enableK8sProxy      = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
-		systemNamespace     = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps")
-		defaultStorageClass = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass reported in catalogs")
-		sharedStorageClass  = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
-		defaultRegistry     = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix reported by /v1/capabilities")
-		keysReload          = flag.Duration("keys-reload-interval", envDurationOr("KP_APISERVER_KEYS_RELOAD_INTERVAL", 5*time.Second), "how often --keys-file is re-read for hot key rotation (negative disables)")
-		callerQPS           = flag.Float64("caller-qps", envFloatOr("KP_APISERVER_CALLER_QPS", 0), "default per-caller sustained request rate (0 disables; keys may override via rateLimit)")
-		callerBurst         = flag.Int("caller-burst", int(envFloatOr("KP_APISERVER_CALLER_BURST", 0)), "default per-caller burst (0 derives 2x QPS)")
-		callerMaxStreams    = flag.Int("caller-max-streams", int(envFloatOr("KP_APISERVER_CALLER_MAX_STREAMS", 0)), "default per-caller concurrent watch/logs/exec streams (0 disables)")
-		debug               = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
+		trustedJWTAdmin            = flag.Bool("trusted-jwt-allow-admin", envBoolOr("KP_APISERVER_TRUSTED_JWT_ALLOW_ADMIN", false), "accept delegated JWTs whose namespaces claim is [\"*\"] (cluster admin)")
+		enableImpersonation        = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
+		enableK8sProxy             = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
+		systemNamespace            = flag.String("system-namespace", envOr("KP_APISERVER_SYSTEM_NAMESPACE", wellknown.DefaultSystemNS), "namespace holding platform ConfigMaps")
+		defaultStorageClass        = flag.String("default-storage-class", envOr("KP_APISERVER_DEFAULT_STORAGE_CLASS", ""), "override default block StorageClass reported in catalogs")
+		sharedStorageClass         = flag.String("shared-storage-class", envOr("KP_APISERVER_SHARED_STORAGE_CLASS", ""), "override shared ReadWriteMany StorageClass (empty auto-detects a class)")
+		defaultRegistry            = flag.String("default-registry", envOr("KP_APISERVER_DEFAULT_REGISTRY", ""), "override default OCI registry prefix reported by /v1/capabilities")
+		harborURL                  = flag.String("harbor-url", envOr("KP_HARBOR_URL", ""), "Harbor v2 base URL enabling image catalog, repository management, and scoped push/pull robot tokens")
+		harborUsername             = flag.String("harbor-username", envOr("KP_HARBOR_USERNAME", ""), "Harbor dedicated non-admin platform System Robot username")
+		harborPassword             = flag.String("harbor-password", envOr("KP_HARBOR_PASSWORD", ""), "Harbor dedicated non-admin platform System Robot password")
+		harborCAFile               = flag.String("harbor-ca-file", envOr("KP_HARBOR_CA_FILE", ""), "optional PEM Root CA bundle path for Harbor TLS verification")
+		harborInsecure             = flag.Bool("harbor-insecure", envBoolOr("KP_HARBOR_INSECURE", false), "skip TLS certificate verification when connecting to Harbor")
+		harborPublicProject        = flag.String("harbor-public-project", envOr("KP_HARBOR_PUBLIC_PROJECT", "public"), "Harbor project serving the platform public image catalog")
+		harborProjectPrefix        = flag.String("harbor-project-prefix", envOr("KP_HARBOR_PROJECT_PREFIX", ""), "optional prefix applied when mapping Kubernetes namespaces to Harbor project names")
+		harborRobotDefaultDuration = flag.Int("harbor-robot-default-duration-days", envIntOr("KP_HARBOR_ROBOT_DEFAULT_DURATION_DAYS", 30), "default lifetime in days for minted external docker push/pull robot tokens")
+		harborRobotMaxDuration     = flag.Int("harbor-robot-max-duration-days", envIntOr("KP_HARBOR_ROBOT_MAX_DURATION_DAYS", 365), "maximum lifetime in days for minted external docker push/pull robot tokens")
+		keysReload                 = flag.Duration("keys-reload-interval", envDurationOr("KP_APISERVER_KEYS_RELOAD_INTERVAL", 5*time.Second), "how often --keys-file is re-read for hot key rotation (negative disables)")
+		callerQPS                  = flag.Float64("caller-qps", envFloatOr("KP_APISERVER_CALLER_QPS", 0), "default per-caller sustained request rate (0 disables; keys may override via rateLimit)")
+		callerBurst                = flag.Int("caller-burst", int(envFloatOr("KP_APISERVER_CALLER_BURST", 0)), "default per-caller burst (0 derives 2x QPS)")
+		callerMaxStreams           = flag.Int("caller-max-streams", int(envFloatOr("KP_APISERVER_CALLER_MAX_STREAMS", 0)), "default per-caller concurrent watch/logs/exec streams (0 disables)")
+		debug                      = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
 
@@ -156,13 +165,22 @@ func main() {
 
 		OIDCRedirectURI: *oidcRedirectURI,
 
-		TrustedJWTAllowAdmin: *trustedJWTAdmin,
-		EnableImpersonation:  *enableImpersonation,
-		DisableK8sProxy:      !*enableK8sProxy,
-		SystemNamespace:      *systemNamespace,
-		DefaultStorageClass:  *defaultStorageClass,
-		SharedStorageClass:   *sharedStorageClass,
-		DefaultRegistry:      *defaultRegistry,
+		TrustedJWTAllowAdmin:           *trustedJWTAdmin,
+		EnableImpersonation:            *enableImpersonation,
+		DisableK8sProxy:                !*enableK8sProxy,
+		SystemNamespace:                *systemNamespace,
+		DefaultStorageClass:            *defaultStorageClass,
+		SharedStorageClass:             *sharedStorageClass,
+		DefaultRegistry:                *defaultRegistry,
+		HarborURL:                      *harborURL,
+		HarborUsername:                 *harborUsername,
+		HarborPassword:                 *harborPassword,
+		HarborCAFile:                   *harborCAFile,
+		HarborInsecure:                 *harborInsecure,
+		HarborPublicProject:            *harborPublicProject,
+		HarborProjectPrefix:            *harborProjectPrefix,
+		HarborRobotDefaultDurationDays: *harborRobotDefaultDuration,
+		HarborRobotMaxDurationDays:     *harborRobotMaxDuration,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)
@@ -223,6 +241,13 @@ func envOr(key, fallback string) string {
 
 func envFloatOr(key string, fallback float64) float64 {
 	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64); err == nil {
+		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil {
 		return v
 	}
 	return fallback

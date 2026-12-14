@@ -175,6 +175,29 @@ spec:
             {{- if .Values.api.defaultRegistry }}
             - --default-registry={{ .Values.api.defaultRegistry }}
             {{- end }}
+            {{- with .Values.api.harbor }}
+            {{- if .url }}
+            - --harbor-url={{ .url }}
+            {{- if .publicProject }}
+            - --harbor-public-project={{ .publicProject }}
+            {{- end }}
+            {{- if .projectPrefix }}
+            - --harbor-project-prefix={{ .projectPrefix }}
+            {{- end }}
+            {{- if .insecureSkipVerify }}
+            - --harbor-insecure=true
+            {{- end }}
+            {{- if .caConfigMap }}
+            - --harbor-ca-file=/etc/kubeport/harbor-ca/{{ .caConfigMapKey | default "ca.crt" }}
+            {{- end }}
+            {{- if .robotDefaultDurationDays }}
+            - --harbor-robot-default-duration-days={{ .robotDefaultDurationDays }}
+            {{- end }}
+            {{- if .robotMaxDurationDays }}
+            - --harbor-robot-max-duration-days={{ .robotMaxDurationDays }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             - --keys-reload-interval={{ .Values.api.keysReloadInterval | default "5s" }}
@@ -225,7 +248,7 @@ spec:
             {{- if .Values.api.allowAnonymous }}
             - --allow-anonymous=true
             {{- end }}
-          {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
+          {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) (and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.existingSecret) }}
           env:
             {{- if .Values.api.externalURL }}
             - name: KP_APISERVER_EXTERNAL_URL
@@ -238,12 +261,31 @@ spec:
                   name: {{ .Values.api.sts.signingKeySecret }}
                   key: {{ .Values.api.sts.signingKeySecretKey | default "sts.key" }}
             {{- end }}
+            {{- if and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.existingSecret }}
+            - name: KP_HARBOR_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.harbor.existingSecret }}
+                  key: {{ .Values.api.harbor.usernameKey | default "username" }}
+            - name: KP_HARBOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.harbor.existingSecret }}
+                  key: {{ .Values.api.harbor.passwordKey | default "password" }}
+            {{- end }}
           {{- end }}
-          {{- if .Values.api.keysSecret }}
+          {{- if or .Values.api.keysSecret (and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.caConfigMap) }}
           volumeMounts:
+            {{- if .Values.api.keysSecret }}
             - name: api-keys
               mountPath: /etc/kubeport/keys
               readOnly: true
+            {{- end }}
+            {{- if and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.caConfigMap }}
+            - name: harbor-ca
+              mountPath: /etc/kubeport/harbor-ca
+              readOnly: true
+            {{- end }}
           {{- end }}
           {{- $apiPort := ((.Values.api.listenAddr | default ":8080" | toString | splitList ":" | last) | default "8080") | int }}
           ports:
@@ -262,12 +304,20 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if .Values.api.keysSecret }}
+      {{- if or .Values.api.keysSecret (and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.caConfigMap) }}
       volumes:
+        {{- if .Values.api.keysSecret }}
         - name: api-keys
           secret:
             secretName: {{ .Values.api.keysSecret }}
             optional: false
+        {{- end }}
+        {{- if and .Values.api.harbor .Values.api.harbor.url .Values.api.harbor.caConfigMap }}
+        - name: harbor-ca
+          configMap:
+            name: {{ .Values.api.harbor.caConfigMap }}
+            optional: false
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

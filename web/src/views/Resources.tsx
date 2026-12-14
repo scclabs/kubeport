@@ -60,7 +60,7 @@ import {
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet, ViewProps } from "../viewprops";
-import { Builds } from "./ImageCenter";
+import { Builds, HarborRegistryPanel } from "./ImageCenter";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -394,7 +394,7 @@ function ResourceManager({
   const hasInsetPanel =
     (isPoolView && allItems.length > 0) ||
     (def.id === "benchmarksuites" && allItems.length > 0) ||
-    (def.id === "imagebuilds" && canMutate);
+    def.id === "imagebuilds";
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
 
@@ -559,6 +559,9 @@ function ResourceManager({
                 ) : null}
                 {def.id === "benchmarksuites" ? (
                   <LadderPanel full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
+                ) : null}
+                {def.id === "imagebuilds" && workspace ? (
+                  <HarborRegistryPanel workspace={workspace} canMutate={canMutate} />
                 ) : null}
                 {def.id === "imagebuilds" && canMutate ? (
                   <Builds

@@ -33,6 +33,18 @@ func DomainComponentSchemas() map[string]any {
 		FileSessionResponse{},
 		UsageQueryResponse{},
 		DiagnoseResponse{},
+		ImageScanSummary{},
+		PublicImageView{},
+		PublicImageListResponse{},
+		ImageQuotaResponse{},
+		ImageRepositoryView{},
+		ImageRepositoryListResponse{},
+		ImageArtifactView{},
+		ImageArtifactListResponse{},
+		ImageRobotView{},
+		ImageRobotListResponse{},
+		ImageRobotCreateRequest{},
+		ImageRobotCreateResponse{},
 	}
 	out := make(map[string]any, len(types))
 	seen := make(map[reflect.Type]bool, len(types))
@@ -183,6 +195,16 @@ var fieldDescriptions = map[string]string{
 	"DiagnoseResponse.hints":              "Suggested remediation steps.",
 	"PodDiagnosis.containers":             "Container-level state and crash logs.",
 	"ContainerDiagnosis.previousCrashLog": "Tail of the previous container instance's logs.",
+
+	"ImageQuotaResponse.project":                  "Target Harbor project name backing this namespace.",
+	"ImageQuotaResponse.storageHard":              "Storage quota limit in bytes (-1 means unlimited).",
+	"ImageQuotaResponse.storageUsed":              "Current storage consumption in bytes.",
+	"ImageRobotCreateRequest.name":                "Token name suffix (lowercase [a-z0-9._-], automatically prefixed with kp-).",
+	"ImageRobotCreateRequest.access":              "Repository access level on this single project: read (pull) or write (pull+push).",
+	"ImageRobotCreateRequest.durationDays":        "Token lifetime in days (bounded by gateway max duration).",
+	"ImageRobotCreateResponse.secret":             "One-time Harbor robot secret; never returned again after creation.",
+	"ImageRobotCreateResponse.ociPrefix":          "Full OCI repository prefix for docker tag/push (e.g. harbor.example.com/team-a).",
+	"ImageRobotCreateResponse.dockerLoginCommand": "Ready-to-run docker login command using the minted robot account.",
 }
 
 // describeField returns the description for a struct field, preferring the

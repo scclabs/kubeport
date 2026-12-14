@@ -27,7 +27,20 @@
 | `GET /v1/storageclasses[/{name}]` | 管理员 / 命名空间 | 脱敏存储目录（永不返回 CSI `parameters`），按 `Workspace.spec.storagePools` 过滤 |
 | `GET /v1/namespaces/{ns}/usage` | 命名空间 | 计量聚合；`?from=`、`?to=`（RFC3339）与 `?groupBy=workload\|kind\|instanceType` |
 
-镜像仓库不由网关代理：每个 Workspace / Namespace 由 `workspace` 算子管理同名 Harbor project，连接信息（`status.registry` 的 `phase`、`project`、`ociPrefix`、`consoleURL`、`apiURL`、`storageQuotaBytes`）经 overview 或 `NamespaceRegistry` 透传。
+## 2.5 Harbor 镜像管理与集群外推送令牌
+
+配置 `--harbor-url`（Helm `api.harbor.*`）并提供独立的非 Admin 平台 System Robot（仅 `project:read`、`quota:read`、`repository:list/read/pull/push`、`artifact:read/list/delete`、`tag:list/delete`、`scan:read`、`robot:CRUD`，零 `project:create/delete/update` 权限；凭据经 Pod `secretKeyRef` 环境变量注入，`kp-apiserver` 的 `ClusterRole` 保持零 K8s `secrets` 权限）后开启；`/v1/capabilities` 自动上报 `modules.harbor=true`、`features.images=true`、`features.imageRobots=true` 并推导 `defaults.registry`。未配置时返回 `503 CAPABILITY_DISABLED`。Harbor Project 生命周期与集群内默认拉取凭据仍由 `workspace` 算子托管，网关仅做无状态镜像运维与外部令牌签发。
+
+| 方法与路径 | 作用域 / 权限 | 说明 |
+| --- | --- | --- |
+| `GET /v1/images/public` | 认证调用方 | 聚合 Harbor 公共项目镜像目录（进程内缓存 30s），解析 `image.scclabs.dev/*` 注解与 Trivy 扫描摘要；支持 `?category=`、`?framework=`、`?cuda=`、`?q=` |
+| `GET /v1/namespaces/{ns}/image-quota` | 命名空间只读+ | 查询对应租户 Harbor 项目的存储与制品配额及当前用量（优先取 `Workspace.status.registry.project`，回退为 `projectPrefix + ns`） |
+| `GET /v1/namespaces/{ns}/image-repositories` | 命名空间只读+ | 分页列出租户 Harbor 项目下的私有镜像仓库（`?page=`、`?pageSize=` 最大 100、`?q=`） |
+| `GET /v1/namespaces/{ns}/image-repositories/{repo}/artifacts` | 命名空间只读+ | 列出指定私有仓库（支持多级路径如 `alice%2Fdevbox`）的 OCI 制品、Tag、注解与扫描摘要 |
+| `GET \| DELETE /v1/namespaces/{ns}/image-repositories/{repo}/artifacts/{ref}` | `GET` 只读+ / `DELETE` 需写权限 | 按合法 OCI Tag 或 `sha256:<64-hex>` Digest 查询或删除制品（拒绝 `workspace-viewer`，删除记入网关审计日志） |
+| `GET /v1/namespaces/{ns}/image-robots` | 命名空间只读+ | 列出由 `kubeport` 签发（`kp-<project>-` 托管前缀且单项目作用域）的该项目外部访问令牌元数据（绝不返回 secret，隐藏 `workspace` 集群内 pull 机器人与平台系统机器人） |
+| `POST /v1/namespaces/{ns}/image-robots` | 命名空间写权限 | 为当前租户 Harbor 项目签发单项目作用域 Robot（`kp-<project>-<name>`，`access: read\|write`，仅 `repository: pull` 或 `pull+push`，强制有限有效期并写入创建人标识）；一次性返回 `secret`、`ociPrefix` 与 `dockerLoginCommand` |
+| `DELETE /v1/namespaces/{ns}/image-robots/{robotId}` | 命名空间写权限 | 吊销外部访问令牌；删除前三重校验（单项目作用域且归属当前租户、具 `kp-<project>-` 托管前缀、权限严格限于 `repository: pull/push`），防跨项目 IDOR 与误删集群内部机器人 |
 
 ## 3. 排障与数据面会话
 

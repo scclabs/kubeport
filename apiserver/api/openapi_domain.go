@@ -73,6 +73,90 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 			map[string]any{"200": jsonResponse("Aggregated usage.", schemaRef("UsageQueryResponse"))}),
 	}
 
+	paths["/v1/images/public"] = map[string]any{
+		"get": operationWithDesc("Images", "list_public_images", "List platform public images",
+			"Returns curated images from the configured Harbor public project (cached for 30s).",
+			[]any{
+				queryParamEx("category", "filter by image.scclabs.dev/category", "training"),
+				queryParamEx("framework", "filter by framework (e.g. pytorch, vllm)", "pytorch"),
+				queryParamEx("cuda", "filter by CUDA version", "12.4"),
+				queryParam("q", "case-insensitive substring search"),
+			},
+			map[string]any{"200": jsonResponse("Public image catalog.", schemaRef("PublicImageListResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/image-quota"] = map[string]any{
+		"get": operationWithDesc("Images", "get_namespace_image_quota", "Get namespace Harbor project quota",
+			"Queries storage and artifact quota/usage for the tenant Harbor project using the gateway's dedicated non-admin platform System Robot.",
+			[]any{namespacePathParam()},
+			map[string]any{"200": jsonResponse("Harbor project quota.", schemaRef("ImageQuotaResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/image-repositories"] = map[string]any{
+		"get": operationWithDesc("Images", "list_namespace_image_repositories", "List private Harbor repositories",
+			"Lists OCI repositories inside the tenant Harbor project.",
+			[]any{
+				namespacePathParam(),
+				queryParamEx("page", "1-based page number", 1),
+				queryParamEx("pageSize", "items per page (max 100)", 20),
+				queryParam("q", "repository name substring filter"),
+			},
+			map[string]any{"200": jsonResponse("Private image repositories.", schemaRef("ImageRepositoryListResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/image-repositories/{repository}/artifacts"] = map[string]any{
+		"get": operationWithDesc("Images", "list_namespace_image_artifacts", "List OCI artifacts in a private repository",
+			"Lists tags, digests, metadata, and Trivy scan summaries for a tenant Harbor repository.",
+			[]any{
+				namespacePathParam(),
+				pathParam("repository", "OCI repository path relative to the Harbor project (percent-encode slashes, e.g. alice%2Fdevbox)"),
+				queryParamEx("page", "1-based page number", 1),
+				queryParamEx("pageSize", "items per page (max 100)", 20),
+				queryParam("q", "tag substring filter"),
+			},
+			map[string]any{"200": jsonResponse("OCI artifacts.", schemaRef("ImageArtifactListResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/image-repositories/{repository}/artifacts/{reference}"] = map[string]any{
+		"get": operationWithDesc("Images", "get_namespace_image_artifact", "Get one OCI artifact by tag or digest",
+			"Fetches one OCI artifact from the tenant Harbor repository.",
+			[]any{
+				namespacePathParam(),
+				pathParam("repository", "OCI repository path relative to the Harbor project"),
+				pathParam("reference", "OCI tag or sha256:<64-hex> digest"),
+			},
+			map[string]any{"200": jsonResponse("OCI artifact.", schemaRef("ImageArtifactView"))}),
+		"delete": operationWithDesc("Images", "delete_namespace_image_artifact", "Delete one OCI artifact by tag or digest",
+			"Deletes an OCI artifact from the tenant Harbor repository (requires namespace write role; audited).",
+			[]any{
+				namespacePathParam(),
+				pathParam("repository", "OCI repository path relative to the Harbor project"),
+				pathParam("reference", "OCI tag or sha256:<64-hex> digest"),
+			},
+			map[string]any{"200": jsonResponse("Deletion receipt.", map[string]any{"type": "object"})}),
+	}
+	paths["/v1/namespaces/{namespace}/image-robots"] = map[string]any{
+		"get": operationWithDesc("Images", "list_namespace_image_robots", "List external docker push/pull robot tokens",
+			"Lists kubeport-managed project-level Harbor robot tokens (kp-* prefix) for the tenant project without exposing secrets.",
+			[]any{namespacePathParam()},
+			map[string]any{"200": jsonResponse("Managed project robot tokens.", schemaRef("ImageRobotListResponse"))}),
+		"post": operationWithDescAndExample("Images", "create_namespace_image_robot", "Mint an external docker push/pull robot token",
+			"Creates a scoped single-project Harbor Project Robot (kp-* prefix, pull or pull+push only) for external docker login/push/pull and returns the one-time secret.",
+			[]any{namespacePathParam()},
+			jsonRequestBody("#/components/schemas/ImageRobotCreateRequest", map[string]any{
+				"name":         "ci-deploy",
+				"description":  "GitHub Actions push token",
+				"access":       "write",
+				"durationDays": 30,
+			}),
+			map[string]any{"201": jsonResponse("Minted robot token with one-time secret.", schemaRef("ImageRobotCreateResponse"))}),
+	}
+	paths["/v1/namespaces/{namespace}/image-robots/{robotId}"] = map[string]any{
+		"delete": operationWithDesc("Images", "delete_namespace_image_robot", "Revoke an external docker push/pull robot token",
+			"Revokes a kubeport-managed project-level Harbor robot token after verifying single-project ownership and kp-* prefix.",
+			[]any{
+				namespacePathParam(),
+				pathParam("robotId", "Numeric Harbor robot ID owned by this namespace project"),
+			},
+			map[string]any{"200": jsonResponse("Revocation receipt.", map[string]any{"type": "object"})}),
+	}
+
 	paths["/v1/namespaces/{namespace}/volumes:file-session"] = map[string]any{
 		"post": operationWithDescAndExample("Troubleshooting", "Mint short-lived FileServer STS session",
 			"Wake existing FileServer/default and mint Ed25519 STS JWT.",
@@ -94,6 +178,7 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time GPU fragmentation-aware slot availability (GET) and admin CRD management (POST/PUT/PATCH/DELETE)", "x-scope": "Cluster or Namespace", "x-cli": "kpctl types", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes", "x-viewSchema": "InstanceTypeView", "x-createSchema": "InstanceType"},
 		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kpctl storageclass", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses", "x-viewSchema": "StorageClassView"},
 		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
+		map[string]any{"name": "Images", "description": "Stateless Harbor v2 public image catalog, private repository browser/delete, quota, and scoped external docker push/pull Project Robot tokens", "x-scope": "Cluster or Namespace", "x-feature": "images"},
 		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
 	)
 }

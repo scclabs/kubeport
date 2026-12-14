@@ -98,6 +98,7 @@ type StoreConfig struct {
 	DefaultStorageCls string
 	SharedStorageCls  string
 	DefaultRegistry   string
+	HarborEnabled     bool
 	EnableVolTrash    *bool
 	Kinds             *kinds.Catalog
 	Dynamic           dynamic.Interface
@@ -883,6 +884,8 @@ var featureRules = []featureRule{
 		{"datadock.scclabs.dev", "clusterdatasetpools"},
 	}},
 	{name: "observability", probes: []kindRef{{"obs.scclabs.dev", "metricstenants"}}},
+	{name: "images"},
+	{name: "imageRobots"},
 	{name: "diagnose", always: true},
 }
 
@@ -919,6 +922,7 @@ var moduleRules = []moduleRule{
 		{"datadock.scclabs.dev", "clusterdatasetpools"},
 	}},
 	{name: "observability", probes: []kindRef{{"obs.scclabs.dev", "metricstenants"}}},
+	{name: "harbor"},
 	{name: "kueue", group: "kueue.x-k8s.io"},
 	{name: "trainer", group: "trainer.kubeflow.org"},
 	{name: "jobset", group: "jobset.x-k8s.io"},
@@ -941,6 +945,8 @@ func (s *Store) featureActive(ctx context.Context, rule featureRule) bool {
 	switch {
 	case rule.always:
 		return true
+	case rule.name == "images" || rule.name == "imageRobots":
+		return s.cfg.HarborEnabled
 	case rule.config:
 		return s.detectVolTrash(ctx, s.cfg.SystemNamespace)
 	}
@@ -960,6 +966,8 @@ func (s *Store) Capabilities(ctx context.Context) domainv1.CapabilitiesResponse 
 	modules := make(map[string]bool, len(moduleRules))
 	for _, rule := range moduleRules {
 		switch {
+		case rule.name == "harbor":
+			modules[rule.name] = s.cfg.HarborEnabled
 		case rule.config:
 			modules[rule.name] = s.detectVolTrash(ctx, pc.SystemNamespace)
 		case rule.group != "":

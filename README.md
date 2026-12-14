@@ -44,7 +44,7 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
 | [`metering`](https://github.com/scclabs/metering) | **L3 可观测与计量** | `Alpha` | `0.6.0` | 否 | `ResourceMeter`、`ResourceUsage`、`ResourceUsageSummary`：基于 KEP-753 申请量与 UTC 整点窗口切片的 CPU、内存、GPU、RDMA 及 PVC 确定性计费计量与汇总 |
 | [`observability`](https://github.com/scclabs/observability) | **L3 可观测与计量** | `Alpha` | `0.2.0` | 否 | `MetricsTenant`、`MetricsView`、`TenantAlertRule`：命名空间级指标凭据签发、无状态 VictoriaMetrics 隔离查询网关、多空间只读视图、租户告警规则与多租户 Grafana Org/数据源编排 |
 | [`fileserver`](https://github.com/scclabs/fileserver) | **L4 研发与资产扩展** | `Alpha` | `0.6.3` | 否 | `FileServer`：基于 `dufs` 的按需 HTTPS/WebDAV 文件服务、STS 前向鉴权与闲置自动缩容 |
-| [`imgbuild`](https://github.com/scclabs/imgbuild) | **L4 研发与资产扩展** | `Alpha` | `0.5.0` | 否 | `ImageBuild`：基于无根 BuildKit 的集群内安全容器镜像构建与推送 |
+| [`imgbuild`](https://github.com/scclabs/imgbuild) | **L4 研发与资产扩展** | `Alpha` | `0.5.0` | 否 | `ImageBuild`、`ImageBuildTemplate`：基于零特权用户态执行器（`restricted` PSS、三阶段特权拆分）的集群内安全容器镜像构建与推送 |
 | [`modelhub`](https://github.com/scclabs/modelhub) | **L4 研发与资产扩展** | `Alpha` | `0.3.0` | 否 | `ClusterModelPool`、`ClusterModel`、`Model`、`ModelSyncJob`、`ModelWarmup`：共享全闪存储与 Harbor（OCI v1.1 / ModelPack）模型资产注册、声明式同步、CAS 预热缓存与只读投影 |
 | [`datadock`](https://github.com/scclabs/datadock) | **L4 研发与资产扩展** | `Alpha` | `0.2.0` | 否 | `ClusterDatasetPool`、`ClusterDataset`、`Dataset`：集群公共与租户私有数据集只读 Shadow PV/PVC 投影与 Pod 挂载注入 |
 

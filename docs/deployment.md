@@ -125,6 +125,10 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `api.impersonation.enabled` | `false` | 开启 User Impersonation 并渲染 `tenant-rbac.yaml`、`tenant-rbac-admin.yaml` 与 `tenant-rbac-view.yaml` |
 | `api.k8sProxy.enabled` | `true` | 白名单 CRD 聚合与 `/v1/k8s/...` 透传 |
 | `api.defaultStorageClass` / `api.sharedStorageClass` / `api.defaultRegistry` | `""` | 默认存储类、共享 RWX 存储类与镜像仓库前缀 |
+| `api.harbor.url` / `publicProject` / `projectPrefix` | `""` / `public` / `""` | 可选 Harbor v2 镜像代理与外部推送令牌（Project Robot）管理地址、公共项目名与租户项目前缀（空即 1:1 对应命名空间） |
+| `api.harbor.existingSecret` / `usernameKey` / `passwordKey` | `""` / `username` / `password` | 平台专用非 Admin Harbor System Robot 凭据 Secret（经 Pod `secretKeyRef` 环境变量注入，零 K8s `secrets` ClusterRole 权限） |
+| `api.harbor.caConfigMap` / `caConfigMapKey` / `insecureSkipVerify` | `""` / `ca.crt` / `false` | 可选 Harbor 自定义 Root CA ConfigMap 挂载与 TLS 校验开关 |
+| `api.harbor.robotDefaultDurationDays` / `robotMaxDurationDays` | `30` / `365` | 外部 `docker push`/`pull` Project Robot 令牌的默认与最大有效天数 |
 | `api.storageClasses` | `[]` | 存储目录白名单（`name`/`displayName`/`accessModes`）；空则暴露全部并脱敏 |
 | `api.rbac.writeAPIGroups` / `writeResources` / `readOnlyAPIGroups` | 见 `values.yaml` | `ClusterRole` 权限白名单（严禁 `secrets`/RBAC/`leases`） |
 | `api.keysSecret` / `api.keysSecretKey` | `""` / `keys.yaml` | 静态 Key Secret 名称与键名（可选；集群内默认启用 `workspace` ServiceAccount `TokenReview` 认证） |
@@ -166,4 +170,8 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 | `--caller-qps` / `--caller-burst` / `--caller-max-streams` | `0`（不限） | 按调用方限流与并发流上限 |
 | `--brand-name` / `--cli-binary` | `kubeport` / `kpctl` | 品牌名与错误提示中引用的 CLI 名 |
 | `--default-storage-class` / `--shared-storage-class` / `--default-registry` | 空 | 覆盖目录中报告的默认存储/镜像仓库 |
+| `--harbor-url` / `--harbor-username` / `--harbor-password` | 空 | 可选 Harbor v2 地址与平台专用非 Admin System Robot 凭据（支持 `KP_HARBOR_*` 环境变量） |
+| `--harbor-ca-file` / `--harbor-insecure` | 空 / `false` | 可选 Harbor Root CA 证书文件路径与跳过 TLS 校验开关 |
+| `--harbor-public-project` / `--harbor-project-prefix` | `public` / 空 | 公共镜像项目名与租户命名空间映射前缀 |
+| `--harbor-robot-default-duration-days` / `--harbor-robot-max-duration-days` | `30` / `365` | 外部推送令牌默认与最大有效天数 |
 | `--allow-anonymous` / `--debug` | `false` | 仅限本地调试 |

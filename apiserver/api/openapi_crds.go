@@ -63,7 +63,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Artifacts & Models", labelZh: "镜像与模型", shortEn: "Models", shortZh: "模型",
-		tags: []string{"ImageBuild", "ImagePrewarm", "NamespaceRegistry", "ClusterModelPool", "ClusterModel", "Model", "ModelSyncJob", "ModelWarmup", "LoRABinding"},
+		tags: []string{"Images", "ImageBuild", "ImagePrewarm", "NamespaceRegistry", "ClusterModelPool", "ClusterModel", "Model", "ModelSyncJob", "ModelWarmup", "LoRABinding"},
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",

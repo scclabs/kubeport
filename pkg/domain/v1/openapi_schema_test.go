@@ -29,6 +29,13 @@ func TestDomainComponentSchemasPopulated(t *testing.T) {
 		"FileSessionResponse",
 		"UsageQueryResponse",
 		"DiagnoseResponse",
+		"PublicImageListResponse",
+		"ImageQuotaResponse",
+		"ImageRepositoryListResponse",
+		"ImageArtifactListResponse",
+		"ImageRobotListResponse",
+		"ImageRobotCreateRequest",
+		"ImageRobotCreateResponse",
 	} {
 		raw, ok := schemas[want].(map[string]any)
 		if !ok {

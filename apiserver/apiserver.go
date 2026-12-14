@@ -34,6 +34,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
 	"github.com/scclabs/kubeport/apiserver/handlers"
+	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
 	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
@@ -129,6 +130,25 @@ type Config struct {
 	SharedStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix reported by /v1/capabilities.
 	DefaultRegistry string
+	// HarborURL enables the stateless Harbor v2 image catalog, private repository
+	// browser/delete, and scoped Project Robot external push/pull token endpoints.
+	HarborURL string
+	// HarborUsername and HarborPassword hold the dedicated non-admin platform
+	// System Robot credentials injected via environment/secretKeyRef.
+	HarborUsername string
+	HarborPassword string
+	// HarborCAFile optionally points to a PEM Root CA bundle for Harbor TLS verification.
+	HarborCAFile string
+	// HarborInsecure skips TLS verification when talking to Harbor (dev/private CA only).
+	HarborInsecure bool
+	// HarborPublicProject names the Harbor project serving platform public images (default "public").
+	HarborPublicProject string
+	// HarborProjectPrefix optionally prefixes per-namespace Harbor projects (default "").
+	HarborProjectPrefix string
+	// HarborRobotDefaultDurationDays sets the default lifetime in days for minted external tokens (default 30).
+	HarborRobotDefaultDurationDays int
+	// HarborRobotMaxDurationDays caps the lifetime in days for minted external tokens (default 365).
+	HarborRobotMaxDurationDays int
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
@@ -269,12 +289,35 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		return nil, err
 	}
 
+	var harborClient *harbor.Client
+	if cfg.HarborURL != "" {
+		var hErr error
+		harborClient, hErr = harbor.NewClient(&harbor.Config{
+			URL:                      cfg.HarborURL,
+			Username:                 cfg.HarborUsername,
+			Password:                 cfg.HarborPassword,
+			CAFile:                   cfg.HarborCAFile,
+			Insecure:                 cfg.HarborInsecure,
+			PublicProject:            cfg.HarborPublicProject,
+			ProjectPrefix:            cfg.HarborProjectPrefix,
+			RobotDefaultDurationDays: cfg.HarborRobotDefaultDurationDays,
+			RobotMaxDurationDays:     cfg.HarborRobotMaxDurationDays,
+		})
+		if hErr != nil {
+			return nil, hErr
+		}
+		if cfg.DefaultRegistry == "" {
+			cfg.DefaultRegistry = harborClient.RegistryHost()
+		}
+	}
+
 	cacheStore := cache.NewStore(&cache.StoreConfig{
 		ClusterName:       cfg.ClusterName,
 		SystemNamespace:   cfg.SystemNamespace,
 		DefaultStorageCls: cfg.DefaultStorageClass,
 		SharedStorageCls:  cfg.SharedStorageClass,
 		DefaultRegistry:   cfg.DefaultRegistry,
+		HarborEnabled:     harborClient != nil,
 		EnableVolTrash:    cfg.EnableVolTrash,
 		Kinds:             kindCat,
 		Dynamic:           dynClient,
@@ -300,11 +343,19 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		ClusterName:  cfg.ClusterName,
 		CLIBinary:    cfg.CLIBinary,
 		Cache:        cacheStore,
+		Harbor:       harborClient,
 		STS:          stsIssuer,
 		Log:          log,
 		Authenticate: s.authenticate,
 		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
 			return s.requireNamespaceExists(ctx, cluster, ns)
+		},
+		ResolveHarborProject: func(ctx context.Context, ns string) string {
+			ws := s.workspaceSummary(ctx, ns)
+			if ws == nil {
+				return ""
+			}
+			return unstructuredNestedString(ws, "status", "registry", "project")
 		},
 		SyncDiscovery: s.syncDiscovery,
 		DynamicFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error) {

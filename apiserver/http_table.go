@@ -49,10 +49,14 @@ func (s *Server) Routes() server.Routes {
 		Overview:          s.overview,
 		NamespaceOverview: s.namespaceOverview,
 
-		InstanceTypes:  s.handlers.InstanceTypes,
-		StorageClasses: s.handlers.StorageClasses,
-		Usage:          s.handlers.Usage,
-		Volumes:        s.handlers.VolumeOps,
+		InstanceTypes:     s.handlers.InstanceTypes,
+		StorageClasses:    s.handlers.StorageClasses,
+		Usage:             s.handlers.Usage,
+		Volumes:           s.handlers.VolumeOps,
+		PublicImages:      s.handlers.PublicImages,
+		ImageQuota:        s.handlers.ImageQuota,
+		ImageRepositories: s.handlers.ImageRepositories,
+		ImageRobots:       s.handlers.ImageRobots,
 
 		DevBoxes:          s.handlers.WorkloadOps("devboxes"),
 		ImageBuilds:       s.handlers.WorkloadOps("imagebuilds"),

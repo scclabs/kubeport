@@ -62,11 +62,15 @@ type Routes struct {
 	Overview          http.HandlerFunc
 	NamespaceOverview http.HandlerFunc
 
-	// Read-only management catalogs, metering aggregation, and troubleshooting ops.
+	// Read-only management catalogs, Harbor image proxy/tokens, metering aggregation, and troubleshooting ops.
 	InstanceTypes     http.HandlerFunc
 	StorageClasses    http.HandlerFunc
 	Usage             http.HandlerFunc
 	Volumes           http.HandlerFunc
+	PublicImages      http.HandlerFunc
+	ImageQuota        http.HandlerFunc
+	ImageRepositories http.HandlerFunc
+	ImageRobots       http.HandlerFunc
 	DevBoxes          http.HandlerFunc
 	ImageBuilds       http.HandlerFunc
 	TrainTasks        http.HandlerFunc
@@ -220,6 +224,9 @@ func (s *Server) router() http.Handler {
 			r.HandleFunc("/storageclasses", rt.StorageClasses)
 			r.HandleFunc("/storageclasses/{name}", rt.StorageClasses)
 		}
+		if rt.PublicImages != nil {
+			r.HandleFunc("/images/public", rt.PublicImages)
+		}
 
 		// Management & troubleshooting ops keyed by whitelisted plural resource.
 		opsByResource := map[string]http.HandlerFunc{
@@ -246,6 +253,17 @@ func (s *Server) router() http.Handler {
 			}
 			if rt.Usage != nil {
 				r.HandleFunc(prefix+"/usage", rt.Usage)
+			}
+			if rt.ImageQuota != nil {
+				r.HandleFunc(prefix+"/image-quota", rt.ImageQuota)
+			}
+			if rt.ImageRepositories != nil {
+				r.HandleFunc(prefix+"/image-repositories", rt.ImageRepositories)
+				r.HandleFunc(prefix+"/image-repositories/*", rt.ImageRepositories)
+			}
+			if rt.ImageRobots != nil {
+				r.HandleFunc(prefix+"/image-robots", rt.ImageRobots)
+				r.HandleFunc(prefix+"/image-robots/{robotId}", rt.ImageRobots)
 			}
 			if rt.Volumes != nil {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)

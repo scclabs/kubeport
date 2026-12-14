@@ -85,8 +85,21 @@ func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
 	if !caps.Modules["workspace"] || !caps.Modules["devbox"] || !caps.Modules["fileserver"] || !caps.Modules["voltrash"] {
 		t.Fatalf("expected enabled modules, got %+v", caps.Modules)
 	}
-	if caps.Modules["infersvc"] || caps.Modules["trainjob"] {
-		t.Fatalf("expected disabled modules infersvc/trainjob, got %+v", caps.Modules)
+	if caps.Modules["infersvc"] || caps.Modules["trainjob"] || caps.Modules["harbor"] {
+		t.Fatalf("expected disabled modules infersvc/trainjob/harbor, got %+v", caps.Modules)
+	}
+	if caps.Features["images"] || caps.Features["imageRobots"] {
+		t.Fatalf("expected disabled harbor features when HarborEnabled=false, got %+v", caps.Features)
+	}
+	stHarbor := NewStore(&StoreConfig{
+		ClusterName:   "bz1-dev1",
+		HarborEnabled: true,
+		Kinds:         cat,
+		Dynamic:       dyn,
+	})
+	capsHarbor := stHarbor.Capabilities(t.Context())
+	if !capsHarbor.Modules["harbor"] || !capsHarbor.Features["images"] || !capsHarbor.Features["imageRobots"] {
+		t.Fatalf("expected harbor module and features enabled, got modules=%+v features=%+v", capsHarbor.Modules, capsHarbor.Features)
 	}
 	if caps.Defaults.StorageClass != "block-nvme" || caps.Defaults.SharedStorageClass != "shared-vast-cs" || caps.Defaults.TrashRetention != "48h" {
 		t.Fatalf("unexpected defaults: %+v", caps.Defaults)

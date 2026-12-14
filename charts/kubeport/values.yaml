@@ -48,6 +48,22 @@ api:
   defaultStorageClass: ""
   sharedStorageClass: ""
   defaultRegistry: ""
+  # 可选：无状态 Harbor v2 镜像目录、私有仓库浏览/删除与外部 docker push/pull 单项目 Robot 令牌签发。
+  # 使用独立非 Admin 平台 System Robot（仅 project:read、quota:read、repository:list/read/pull/push、
+  # artifact:read/list/delete、tag:list/delete、scan:read、robot:CRUD；零 project CRUD），
+  # 凭据经 existingSecret 的 env secretKeyRef 注入，kp-apiserver ClusterRole 仍保持零 secrets 权限。
+  harbor:
+    url: ""
+    publicProject: "public"
+    projectPrefix: ""
+    insecureSkipVerify: false
+    caConfigMap: ""
+    caConfigMapKey: "ca.crt"
+    existingSecret: ""
+    usernameKey: "username"
+    passwordKey: "password"
+    robotDefaultDurationDays: 30
+    robotMaxDurationDays: 365
   # 存储类目录（GET /v1/[namespaces/{ns}/]storageclasses）。为空时自动发现
   # 集群全部 StorageClass；非空时仅暴露此处声明的类，并可覆写展示名与访问模式。
   # storageClasses:

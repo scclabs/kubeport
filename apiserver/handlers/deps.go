@@ -29,6 +29,7 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/cache"
+	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -39,10 +40,12 @@ type Deps struct {
 	ClusterName            string
 	CLIBinary              string
 	Cache                  *cache.Store
+	Harbor                 *harbor.Client
 	STS                    *sts.Issuer
 	Log                    *slog.Logger
 	Authenticate           func(r *http.Request) (*identity.Principal, error)
 	RequireNamespaceExists func(ctx context.Context, cluster, ns string) error
+	ResolveHarborProject   func(ctx context.Context, ns string) string
 	SyncDiscovery          func(ctx context.Context, force bool)
 	DynamicFor             func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error)
 	ClientsetFor           func(ctx context.Context, p *identity.Principal, cluster, ns string) (kubernetes.Interface, error)
@@ -141,8 +144,11 @@ func (h *Handler) writeErr(w http.ResponseWriter, err error) {
 	api.WriteErr(w, err, h.deps.MapError)
 }
 
-func (h *Handler) writeJSON(w http.ResponseWriter, _ int, v any) {
-	api.WriteJSON(w, http.StatusOK, v)
+func (h *Handler) writeJSON(w http.ResponseWriter, status int, v any) {
+	if status == 0 {
+		status = http.StatusOK
+	}
+	api.WriteJSON(w, status, v)
 }
 
 func nameAndAction(r *http.Request) (name, action string) {

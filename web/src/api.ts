@@ -1332,6 +1332,182 @@ export function listFleetResourcePools(params?: {
   return listFleetKind("resourcepools", params);
 }
 
+// ---------------------------------------------------------------------------
+// Cluster capabilities & Harbor image registry / external push robot tokens
+// ---------------------------------------------------------------------------
+
+export interface ClusterCapabilities {
+  cluster: string;
+  modules: Record<string, boolean>;
+  features: Record<string, boolean>;
+  defaults?: {
+    storageClass?: string;
+    sharedStorageClass?: string;
+    trashRetention?: string;
+    registry?: string;
+  };
+}
+
+export interface ImageScanSummary {
+  status?: string;
+  total?: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
+}
+
+export interface ImageQuota {
+  project: string;
+  storageHard: number;
+  storageUsed: number;
+  artifactHard?: number;
+  artifactUsed?: number;
+}
+
+export interface ImageRepository {
+  name: string;
+  fullName: string;
+  artifactCount: number;
+  pullCount: number;
+  updateTime?: string;
+}
+
+export interface ImageRepositoryList {
+  project: string;
+  items: ImageRepository[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface ImageArtifact {
+  repository: string;
+  digest: string;
+  tags?: string[];
+  imageRef: string;
+  taggedRefs?: string[];
+  size: number;
+  pushTime?: string;
+  scan?: ImageScanSummary;
+}
+
+export interface ImageArtifactList {
+  project: string;
+  repository: string;
+  items: ImageArtifact[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export type ImageRobotAccess = "read" | "write";
+
+export interface ImageRobot {
+  id: number;
+  name: string;
+  shortName: string;
+  project: string;
+  description?: string;
+  creator?: string;
+  access: ImageRobotAccess;
+  disabled?: boolean;
+  durationDays?: number;
+  createdAt?: string;
+  expiresAt?: string;
+}
+
+export interface ImageRobotList {
+  project: string;
+  registry: string;
+  ociPrefix: string;
+  items: ImageRobot[];
+  total: number;
+}
+
+export interface CreatedImageRobot extends ImageRobot {
+  secret: string;
+  registry: string;
+  ociPrefix: string;
+  dockerLoginCommand: string;
+}
+
+export function getClusterCapabilities(): Promise<ClusterCapabilities> {
+  return requestJSON<ClusterCapabilities>("/v1/capabilities");
+}
+
+export function getImageQuota(workspace: string): Promise<ImageQuota> {
+  return requestJSON<ImageQuota>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-quota`,
+  );
+}
+
+export function listImageRepositories(
+  workspace: string,
+  params?: { page?: number; pageSize?: number; q?: string },
+): Promise<ImageRepositoryList> {
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJSON<ImageRepositoryList>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-repositories${suffix}`,
+  );
+}
+
+export function listImageArtifacts(
+  workspace: string,
+  repository: string,
+  params?: { page?: number; pageSize?: number; q?: string },
+): Promise<ImageArtifactList> {
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.pageSize) qs.set("pageSize", String(params.pageSize));
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJSON<ImageArtifactList>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-repositories/${encodeURIComponent(repository)}/artifacts${suffix}`,
+  );
+}
+
+export function deleteImageArtifact(
+  workspace: string,
+  repository: string,
+  reference: string,
+): Promise<{ deleted: boolean }> {
+  return requestJSON<{ deleted: boolean }>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-repositories/${encodeURIComponent(repository)}/artifacts/${encodeURIComponent(reference)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listImageRobots(workspace: string): Promise<ImageRobotList> {
+  return requestJSON<ImageRobotList>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-robots`,
+  );
+}
+
+export function createImageRobot(
+  workspace: string,
+  body: { name: string; description?: string; access?: ImageRobotAccess; durationDays?: number },
+): Promise<CreatedImageRobot> {
+  return requestJSON<CreatedImageRobot>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-robots`,
+    { method: "POST", body },
+  );
+}
+
+export function deleteImageRobot(
+  workspace: string,
+  robotId: number,
+): Promise<{ deleted: boolean }> {
+  return requestJSON<{ deleted: boolean }>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-robots/${encodeURIComponent(String(robotId))}`,
+    { method: "DELETE" },
+  );
+}
+
 /** listClusters answers the single cluster the gateway serves. */
 export async function listClusters(): Promise<ListResponse<ManagedCluster>> {
   const version = await serverVersion().catch(() => undefined);

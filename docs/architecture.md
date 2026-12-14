@@ -23,6 +23,7 @@ KubePort 生态的核心业务编排、准入策略、默认值与生命周期�
 | CRD 聚合与 OpenAPI 3.1 | 编译期嵌入 `contracts/crds/` 自动生成强类型契约（并支持集群实时 Schema 覆写）；简洁路径 `/v1/[namespaces/{ns}/]{plural}` 与 `/v1/k8s/...` 零翻译透传 | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
 | 业务编排与默认值 | **不参与**（无编译器、无 SSA 编排、无 Reconciler、无 Lease） | 各算子原生实现实例规格、路由投影、预热、挂载、卷护栏与生命周期 |
 | 只读聚合与脱敏目录 | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass`、碎片感知 `InstanceType` 槽位、`ResourceUsage` 聚合 | 提供底层 CR / Node / Pod / StorageClass 状态 |
+| 无状态 Harbor 镜像与推送令牌代理（可选） | 使用独立非 Admin 平台 System Robot 代理公共目录、租户仓库/制品浏览与删除、配额查询及 `kp-*` 单项目外部 `docker push/pull` Robot 签发/吊销（零 DB、零 K8s `secrets` RBAC） | `workspace` 托管 Harbor Project 生命周期与集群内默认拉取凭据；`imgbuild`/`devbox` 各自持独立推送身份 |
 | 跨多级拓扑排障 | 8 跳 `ownerReferences` 图 `:logs`/`:exec`/`:diagnose` | 维护标准 `ownerReferences`、标签与状态条件 |
 | 数据面 STS | `volumes:file-session`（唤醒 `FileServer/default` 并签发 WebDAV JWT） | `fileserver` 维护 `FileServer` 生命周期与 RWX PVC 发现 |
 

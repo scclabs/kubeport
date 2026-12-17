@@ -1,6 +1,6 @@
 # 部署指南（Helm 与启动参数）
 
-伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，核心聚合 12 个来自 `oci://ghcr.io/scclabs/charts` 的独立 Kubernetes Operator Subchart，并提供按需开启（默认 `api.enabled=false`）的无状态管理网关 `kp-apiserver`、内嵌 Web 控制台与可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）。
+伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)，核心聚合 12 个来自 `oci://ghcr.io/scclabs/charts` 的独立 Kubernetes Operator Subchart（内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD），并提供默认关闭（`api.enabled=false`）、作为产品设计参考与按需排障使用的无状态管理面 `kp-apiserver`、内嵌 Web 控制台与可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）。
 
 ## 1. 前置节点底座（L0）按需独立安装
 
@@ -56,9 +56,9 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --wait --timeout 10m
 ```
 
-## 3. 开启可选管理网关与 Web 控制台（`api.enabled=true`）
+## 3. 开启可选参考管理面与 Web 控制台（`api.enabled=true`）
 
-需要开启内嵌 Web 控制台（`/`）、OpenAPI Inspector（`/docs`）、REST 透传或 `kpctl` / MCP 接入时，显式设置 `api.enabled=true`（控制台说明见 [`docs/console.md`](./console.md)）。集群内默认启用 `workspace` ServiceAccount `TokenReview` 认证；若需外部静态 API Key 接入，可先生成 `keys.yaml` Secret：
+需要开启内嵌 Web 控制台（`/`）、OpenAPI Inspector（`/docs`）用于产品设计参考，或需要 REST 透传与 `kpctl` / MCP 排障时，显式设置 `api.enabled=true`（说明见 [`docs/console.md`](./console.md)）。集群内默认启用 `workspace` ServiceAccount `TokenReview` 认证；若需静态 API Key，可先生成 `keys.yaml` Secret：
 
 ```bash
 # （可选）为外部平台或脚本准备静态 API Key（仅存 SHA-256，明文只交付一次）

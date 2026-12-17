@@ -56,7 +56,6 @@ apiserver/
   namespace_scope.go   作用域校验与存在性检查
   kindapi.go           K8s 错误映射
   stream.go / exec.go  日志流与非交互执行
-  authverify.go        /v1/auth/verify
   login.go / users.go  密码登录与托管用户注册表
   v1.go                capabilities/STS/JWKS
   http_table.go        路由表装配

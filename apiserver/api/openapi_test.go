@@ -32,7 +32,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/version",
 		"/v1/capabilities",
 		"/v1/whoami",
-		"/v1/auth/verify",
 		"/v1/sts/token",
 		"/v1/openapi.json",
 		"/v1/overview",

@@ -1,25 +1,27 @@
 # 架构与边界
 
-KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与 CRD API 版本见 [`ecosystem.md`](./ecosystem.md)）。本仓库除通过伞状 Chart 统一锁定 37 个 CRD 契约外，还提供**按需可选开启（默认 `api.enabled=false`）**的纯无状态、零外部数据库、零业务逻辑管理网关 `kp-apiserver`（含内嵌 Web 控制台）与运维 CLI `kpctl`。
+KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与 CRD API 版本见 [`ecosystem.md`](./ecosystem.md)）。**内部平台与外部客户直接对接 `kube-apiserver` 与原生 CRD**；本仓库除通过伞状 Chart 统一锁定 37 个 CRD 契约外，还提供**默认关闭（`api.enabled=false`）、用于产品设计参考与按需排障**的可选无状态管理面 `kp-apiserver`（含内嵌 Web 控制台）与 `kpctl`。
 
 ```
-                         ┌──────────────────────────────┐
-内部平台 / 外部客户 ───▶ │ kp-apiserver                 │
-边缘网关 (ExtAuthz) ───▶ │  auth → ns scope → router    │
-                        │   ├── /v1 management & ops   │──▶ kube-apiserver (透传)
-                        │   ├── /v1 CRD 聚合 (k8sproxy)│──▶ kube-apiserver (透传)
-                        │   └── informer 只读缓存      │──▶ 本地计算 (pkg/domain)
-                        └──────────────┬───────────────┘
-                                       │  :logs / :exec / volumes:file-session
-用户 Grafana ───▶ vmgw ── /v1/auth/verify ──▶ kp-apiserver
-                  └─▶ VictoriaMetrics（强制 extra_label=namespace）
+内部平台 / 外部客户 ──────────────────────────────┐
+kubectl / Helm / GitOps ──────────────────────────┼──▶ kube-apiserver (原生 CRD CRUD & Watch)
+                                                  │
+                       ┌──────────────────────────┤
+产品参考 / Web / kpctl │  kp-apiserver（可选参考） │
+  （api.enabled=false） │   ├── /v1 management & ops   │──▶ kube-apiserver (白名单透传)
+                       │   ├── /v1 CRD 聚合 (k8sproxy)│──▶ kube-apiserver (零翻译透传)
+                       │   └── informer 只读缓存      │──▶ 本地计算 (pkg/domain)
+                       └──────────────┬───────────────┘
+                                      │  :logs / :exec / volumes:file-session
+
+用户 Grafana ───▶ vmgw（MetricsTenant 原生凭据）───▶ VictoriaMetrics（强制 extra_label=namespace）
 ```
 
 ## 1. 职责划分
 
 | 维度 | `kubeport`（本仓库） | 下游 Operator / 上游平台 |
 | --- | --- | --- |
-| 认证与授权 | 原生 `workspace` ServiceAccount `TokenReview`、静态 API Key、OIDC JWKS JWT、四档角色、命名空间作用域、K8s Impersonation、Ed25519 STS、`/v1/auth/verify` | 消费 JWKS / `X-Kubeport-*` 头 |
+| 认证与授权 | 原生 `workspace` ServiceAccount `TokenReview`、静态 API Key、OIDC JWKS JWT、四档角色、命名空间作用域、K8s Impersonation、Ed25519 STS / JWKS | 消费 JWKS 或直接对接 K8s 原生 RBAC / SA Token |
 | CRD 聚合与 OpenAPI 3.1 | 编译期嵌入 `contracts/crds/` 自动生成强类型契约（并支持集群实时 Schema 覆写）；简洁路径 `/v1/[namespaces/{ns}/]{plural}` 与 `/v1/k8s/...` 零翻译透传 | 以 `contracts/crds/` 为唯一契约执行声明式 CRUD |
 | 业务编排与默认值 | **不参与**（无编译器、无 SSA 编排、无 Reconciler、无 Lease） | 各算子原生实现实例规格、路由投影、预热、挂载、卷护栏与生命周期 |
 | 只读聚合与脱敏目录 | `/v1/capabilities`、`/v1/overview`、脱敏 `StorageClass`、碎片感知 `InstanceType` 槽位、`ResourceUsage` 聚合 | 提供底层 CR / Node / Pod / StorageClass 状态 |

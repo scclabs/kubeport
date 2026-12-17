@@ -94,141 +94,6 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	}
 }
 
-func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
-	k8sSrv := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	srv := newTestHTTPServer(t, s)
-
-	// 1. Unauthenticated returns 401.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", ""); st != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated /v1/auth/verify = %d, want 401", st)
-	}
-
-	// 2. Authorized API key via X-Api-Key succeeds and echoes namespace headers.
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Api-Key", westSecret)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("X-Api-Key /v1/auth/verify = %d, want 200", resp.StatusCode)
-	}
-	if resp.Header.Get("X-Kubeport-Namespace") != "team-a" ||
-		resp.Header.Get("X-Auth-Request-Namespace") != "team-a" ||
-		resp.Header.Get("X-Kubeport-Workspace") != "team-a" ||
-		resp.Header.Get("X-Kubeport-User") == "" {
-		t.Fatalf("missing identity headers: %v", resp.Header)
-	}
-
-	// 3. Scoped Ed25519 STS JWT succeeds for its namespace and is rejected for another.
-	st, body := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
-		"namespace": "team-a",
-		"scope":     "files:rw",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("mint STS token = %d %s", st, body)
-	}
-	var tokResp struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &tokResp); err != nil || tokResp.AccessToken == "" {
-		t.Fatalf("decode STS token: %v (%s)", err, body)
-	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", tokResp.AccessToken); st != http.StatusOK {
-		t.Fatalf("STS JWT /v1/auth/verify team-a = %d, want 200", st)
-	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-b", tokResp.AccessToken); st != http.StatusForbidden {
-		t.Fatalf("STS JWT /v1/auth/verify team-b = %d, want 403", st)
-	}
-
-	// 4. Missing namespace clears forwarding headers cleanly.
-	reqSpoof, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify", http.NoBody)
-	reqSpoof.Header.Set("Authorization", "Bearer "+testSecret)
-	respSpoof, err := http.DefaultClient.Do(reqSpoof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = respSpoof.Body.Close()
-	if got := respSpoof.Header.Values("X-Kubeport-Namespace"); len(got) == 0 || got[0] != "" {
-		t.Fatalf("/v1/auth/verify without namespace must clear header, got %v", got)
-	}
-
-	// 5. require_namespace=true rejects missing namespace.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?require_namespace=true", testSecret); st != http.StatusBadRequest {
-		t.Fatalf("/v1/auth/verify?require_namespace=true without namespace = %d, want 400", st)
-	}
-
-	// 6. STS audience and scope enforcement prevent cross-service token replay.
-	st, body = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
-		"namespace": "team-a",
-		"audience":  "grafana",
-		"scope":     "metrics:read",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("mint grafana STS token = %d %s", st, body)
-	}
-	var grafanaTok struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &grafanaTok); err != nil || grafanaTok.AccessToken == "" {
-		t.Fatalf("decode grafana STS token: %v (%s)", err, body)
-	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=grafana&scope=metrics:read", grafanaTok.AccessToken); st != http.StatusOK {
-		t.Fatalf("STS matching audience+scope = %d, want 200", st)
-	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=fileserver", grafanaTok.AccessToken); st != http.StatusForbidden {
-		t.Fatalf("STS mismatched audience = %d, want 403", st)
-	}
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&audience=grafana&scope=files:rw", grafanaTok.AccessToken); st != http.StatusForbidden {
-		t.Fatalf("STS mismatched scope = %d, want 403", st)
-	}
-
-	// 7. A query value cannot override the gateway-set constraint header.
-	reqSwap, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		srv.URL+"/v1/auth/verify?namespace=team-a&audience=grafana", http.NoBody)
-	reqSwap.Header.Set("Authorization", "Bearer "+grafanaTok.AccessToken)
-	reqSwap.Header.Set("X-Kubeport-Expected-Audience", "fileserver")
-	respSwap, err := http.DefaultClient.Do(reqSwap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = respSwap.Body.Close()
-	if respSwap.StatusCode != http.StatusBadRequest {
-		t.Fatalf("conflicting audience header/query = %d, want 400", respSwap.StatusCode)
-	}
-	// 8. ?require_namespace=false cannot switch off the gateway header.
-	reqNS, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		srv.URL+"/v1/auth/verify?require_namespace=false", http.NoBody)
-	reqNS.Header.Set("Authorization", "Bearer "+testSecret)
-	reqNS.Header.Set("X-Kubeport-Require-Namespace", "true")
-	respNS, err := http.DefaultClient.Do(reqNS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = respNS.Body.Close()
-	if respNS.StatusCode != http.StatusBadRequest {
-		t.Fatalf("require_namespace override = %d, want 400", respNS.StatusCode)
-	}
-	// 9. Conflicting X-Kubeport-Namespace header and ?namespace= query must be rejected.
-	reqNSConflict, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
-	reqNSConflict.Header.Set("Authorization", "Bearer "+westSecret)
-	reqNSConflict.Header.Set("X-Kubeport-Namespace", "team-b")
-	respNSConflict, err := http.DefaultClient.Do(reqNSConflict)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = respNSConflict.Body.Close()
-	if respNSConflict.StatusCode != http.StatusBadRequest {
-		t.Fatalf("conflicting namespace header/query = %d, want 400", respNSConflict.StatusCode)
-	}
-}
-
 func TestScopedMetricsKeyCannotAccessControlPlane(t *testing.T) {
 	const metricsKey = "kp_sk_metrics_readonly_test_key"
 	k8sSrv := newFakeLocalAPIServer(t)
@@ -264,23 +129,6 @@ func TestScopedMetricsKeyCannotAccessControlPlane(t *testing.T) {
 	st, body := getStatus(t, srv, "/v1/whoami", metricsKey)
 	if st != http.StatusOK || !strings.Contains(string(body), `"metrics:read"`) {
 		t.Fatalf("GET /v1/whoami with metrics:read key = %d %s", st, body)
-	}
-
-	// /v1/auth/verify without ?scope= must fail closed for scope-restricted keys.
-	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a", metricsKey); st != http.StatusForbidden {
-		t.Fatalf("/v1/auth/verify without scope = %d (%s), want 403", st, body)
-	}
-	// /v1/auth/verify with mismatched scope must return 403.
-	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&scope=files:rw&require_namespace=true", metricsKey); st != http.StatusForbidden {
-		t.Fatalf("/v1/auth/verify mismatched scope = %d (%s), want 403", st, body)
-	}
-	// /v1/auth/verify with wrong namespace must return 403.
-	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-b&scope=metrics:read&require_namespace=true", metricsKey); st != http.StatusForbidden {
-		t.Fatalf("/v1/auth/verify wrong namespace = %d (%s), want 403", st, body)
-	}
-	// /v1/auth/verify with matching scope and namespace succeeds.
-	if st, body := getStatus(t, srv, "/v1/auth/verify?namespace=team-a&scope=metrics:read&require_namespace=true", metricsKey); st != http.StatusOK {
-		t.Fatalf("/v1/auth/verify matching scope+namespace = %d (%s), want 200", st, body)
 	}
 }
 
@@ -347,7 +195,7 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 	}
 }
 
-func TestVolumeFileSessionScopeAllowlistAndAuthVerifyCRLF(t *testing.T) {
+func TestVolumeFileSessionScopeAllowlist(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if serveNamespaceGet(w, r, nil) {
@@ -365,13 +213,12 @@ func TestVolumeFileSessionScopeAllowlistAndAuthVerifyCRLF(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "runner", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 		{Principal: identity.Principal{User: "viewer", Role: identity.RoleWorkspaceViewer, Namespaces: []string{"team-a"}}, Hash: identity.HashToken(viewerSecret)},
-		{Principal: identity.Principal{User: "evil\r\nX-Injected: 1", Namespaces: []string{"team-a"}}, Hash: identity.HashToken("kp_sk_evil_user")},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	s.RegisterKind(kinds.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
 	srv := newTestHTTPServer(t, s)
 
-	// 1. Arbitrary scopes on volumes:file-session must be rejected with 400.
+	// Arbitrary scopes on volumes:file-session must be rejected with 400.
 	for _, badScope := range []string{"*", "admin:all", "metrics:read", "files:admin"} {
 		st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", westSecret, map[string]any{"scope": badScope})
 		if st != http.StatusBadRequest {
@@ -384,23 +231,5 @@ func TestVolumeFileSessionScopeAllowlistAndAuthVerifyCRLF(t *testing.T) {
 	}
 	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", viewerSecret, map[string]any{"scope": "files:ro"}); st != http.StatusOK {
 		t.Fatalf("viewer files:ro = %d (%s), want 200", st, body)
-	}
-
-	// 2. /v1/auth/verify rejects CRLF in namespace query and sanitizes CRLF in echoed headers.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?namespace=team-a%0d%0aX-Evil:1", westSecret); st != http.StatusBadRequest {
-		t.Fatalf("CRLF in ?namespace= = %d, want 400", st)
-	}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
-	req.Header.Set("Authorization", "Bearer kp_sk_evil_user")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if got := resp.Header.Get("X-Kubeport-User"); strings.ContainsAny(got, "\r\n") {
-		t.Fatalf("X-Kubeport-User leaked CRLF: %q", got)
-	}
-	if resp.Header.Get("X-Injected") != "" {
-		t.Fatalf("header injection succeeded: %v", resp.Header)
 	}
 }

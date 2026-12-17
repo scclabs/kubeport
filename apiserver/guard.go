@@ -116,15 +116,7 @@ func (g *guard) Middleware(next http.Handler) http.Handler {
 		sw := &auditWriter{ResponseWriter: w, status: http.StatusOK}
 		var p *identity.Principal
 		if hasCredential(r) {
-			authReq := r
-			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && r.URL.Path == "/v1/auth/verify" {
-				if apiKey := strings.TrimSpace(r.Header.Get("X-Api-Key")); apiKey != "" {
-					authReq = r.Clone(r.Context())
-					authReq.Header = r.Header.Clone()
-					authReq.Header.Set("Authorization", "Bearer "+apiKey)
-				}
-			}
-			if resolved, err := g.auth(authReq); err == nil && resolved != nil {
+			if resolved, err := g.auth(r); err == nil && resolved != nil {
 				p = resolved
 				r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, p))
 			}
@@ -303,10 +295,6 @@ func (g *guard) audit(r *http.Request, p *identity.Principal, status int, stream
 	if p != nil {
 		caller = p.QualifiedUser()
 	}
-	if strings.HasPrefix(path, "/v1/auth/verify") && !denied {
-		// Edge forward-auth callbacks are high volume and read-only.
-		return
-	}
 	g.log.Info("apiserver: audit",
 		"requestId", middleware.GetReqID(r.Context()),
 		"caller", caller,
@@ -335,15 +323,14 @@ func namespaceFromPath(r *http.Request) string {
 }
 
 func hasCredential(r *http.Request) bool {
-	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") ||
-		strings.TrimSpace(r.Header.Get("X-Api-Key")) != ""
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 // isScopedKeyAllowedPath lists the only /v1 paths a scope-restricted data-plane
 // key (e.g. scopes: ["metrics:read"]) may call on kp-apiserver.
 func isScopedKeyAllowedPath(path string) bool {
 	switch path {
-	case "/v1/auth/verify", "/v1/whoami", "/v1/version", "/v1/.well-known/jwks.json":
+	case "/v1/whoami", "/v1/version", "/v1/.well-known/jwks.json":
 		return true
 	default:
 		return false

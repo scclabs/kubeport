@@ -4032,7 +4032,7 @@ function formatTryBody() {
 function acceptsWorkspaceHeader(ep) {
   if (!ep || ep.path.includes('{namespace}') || ep.path.includes('{workspace}')) return false;
   if ((ep.parameters || []).some(p => p.in === 'header' && (p.name === 'X-Kubeport-Namespace' || p.name === 'X-Kubeport-Workspace'))) return true;
-  return ep.path === '/v1/overview' || ep.path === '/v1/auth/verify';
+  return ep.path === '/v1/overview';
 }
 
 function buildResolvedRequest() {
@@ -4634,8 +4634,8 @@ function renderGuide() {
     <div class="callout mb-16">
       <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
       ${zh
-        ? '纯无状态、零外部数据库、零业务逻辑的单集群管理、鉴权、排障与白名单 CRD 聚合网关。46 个锁定算子 CRD 与核心 PVC 均自动生成强类型 OpenAPI 3.1 契约，经简洁路径 /v1/[namespaces/{ns}/]{plural}（及 /v1/k8s/... 别名）零翻译转发；永不暴露 secrets、pods、nodes、namespaces 与 RBAC。'
-        : 'Pure stateless, zero-database, zero-business-logic single-cluster management, auth, troubleshooting, and whitelisted CRD aggregation gateway. All 46 pinned operator CRDs plus core PVCs (47 resources total) publish strongly-typed OpenAPI 3.1 contracts under concise /v1/[namespaces/{ns}/]{plural} paths (and /v1/k8s/... aliases) with zero field translation; secrets, pods, nodes, namespaces, and RBAC are never exposed.'}
+        ? '纯无状态、零外部数据库、零业务逻辑的单集群管理、鉴权、排障与白名单 CRD 聚合网关。37 个锁定算子 CRD 与核心 PVC 均自动生成强类型 OpenAPI 3.1 契约，经简洁路径 /v1/[namespaces/{ns}/]{plural}（及 /v1/k8s/... 别名）零翻译转发；永不暴露 secrets、pods、nodes、namespaces 与 RBAC。'
+        : 'Pure stateless, zero-database, zero-business-logic single-cluster management, auth, troubleshooting, and whitelisted CRD aggregation gateway. All 37 pinned operator CRDs plus core PVCs (38 resources total) publish strongly-typed OpenAPI 3.1 contracts under concise /v1/[namespaces/{ns}/]{plural} paths (and /v1/k8s/... aliases) with zero field translation; secrets, pods, nodes, namespaces, and RBAC are never exposed.'}
     </div>
 
     <div class="guide-grid mb-16">
@@ -4644,7 +4644,7 @@ function renderGuide() {
         <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px" class="soft">
           <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '由 --keys-file 配置，适用于平台服务、CI、Agent 与脚本。' : 'configured via --keys-file; ideal for internal platforms, CI, agents, and scripts.'}</li>
           <li><b>Trusted JWT / STS JWT</b>: ${zh ? '由 --trusted-jwks-url 校验，或通过 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'verified through --trusted-jwks-url, or minted as short-lived Ed25519 tokens via POST /v1/sts/token.'}</li>
-          <li><code class="inline">X-Kubeport-Namespace</code>: ${zh ? '为 /v1/overview、/v1/auth/verify 等无路径命名空间接口指定目标命名空间。' : 'selects the target namespace for path-less routes such as /v1/overview and /v1/auth/verify.'}</li>
+          <li><code class="inline">X-Kubeport-Namespace</code>: ${zh ? '为 /v1/overview 等无路径命名空间接口指定目标命名空间。' : 'selects the target namespace for path-less routes such as /v1/overview.'}</li>
           <li><code class="inline">X-Kubeport-Cluster</code>: ${zh ? '必须与网关所属集群一致，否则返回 404 NOT_FOUND。' : 'must match the gateway cluster; a mismatch returns 404 NOT_FOUND.'}</li>
           <li><code class="inline">X-Request-Id</code>: ${zh ? '每个响应自动回写请求 ID，并与 k8sproxy 审计日志关联。' : 'returned on every response and correlated with k8sproxy audit logs.'}</li>
         </ul>

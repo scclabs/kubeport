@@ -47,14 +47,14 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
-- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **47 个白名单资源**（46 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 12 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
-- **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`NamespaceAccess`）」入口。
+- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **38 个白名单资源**（37 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 12 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
+- **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`#/users`）」入口。
 - **完全复用 `workspace` 原生登录与凭证体系**（不自建用户表或密码会话）：
-  1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig -n <ns> <subject>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / `NamespaceAccess` 状态校验。
+  1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig <subject> -w <ws>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / 冻结 / 到期与 `Workspace` 状态校验。
   2. **静态 API Key**：`Authorization: Bearer <kp_sk_...>`（用于外部控制面对接或无头脚本）。
   3. **无状态 OIDC Authorization Code + PKCE**：浏览器直连企业 IdP，网关仅按 JWKS 验签；`--oidc-issuer` 与 `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 client secret）。
   4. **匿名模式**：仅限本地 `--allow-anonymous` 调试。
-- **声明式成员与访问管理（`#/users`）**：直接读写 `NamespaceAccess` CRD，管理空间级 `admin` / `runner` / `view` 成员、一键挂起（`suspended`）、一键递增 `revokeNonce` 轮换 ServiceAccount UID 立即吊销历史令牌，以及复制 `kubectl ws` 签发命令。
+- **原生访问命令工作台（`#/users`）**：面向集群管理员按目标工作空间、角色（`admin` / `runner` / `edit` / `view`）与主体类型（`ServiceAccount` / OIDC `User`/`Group`）一键生成可复制的 `kubectl ws access` / `kubectl ws platform` 授权、冻结与吊销命令（网关自身始终保持零 K8s `secrets`/RBAC 写权限）。
 - **无状态凭证**：凭证仅存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie 或服务端会话。
 
 ## 3. 前端构建与本地开发

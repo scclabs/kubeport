@@ -368,8 +368,8 @@ describe("categories, tab groups and RBAC", () => {
     }
   });
 
-  it("ships all 47 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(47);
+  it("ships all 38 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(38);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();
@@ -407,15 +407,15 @@ describe("categories, tab groups and RBAC", () => {
 
     // Admin-writable namespaced kinds allow workspace-admin, block runner/viewer.
     expect(canMutateResource(def("fileservers"), wsAdminCaps, "team-a")).toBe(true);
-    expect(canMutateResource(def("namespaceregistries"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("metricstenants"), wsAdminCaps, "team-a")).toBe(true);
     expect(canMutateResource(def("fileservers"), userCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("sshgateways"), wsAdminCaps, "team-a")).toBe(true);
     expect(canMutateResource(def("sshgateways"), userCaps, "team-a")).toBe(false);
 
     // Cluster-scoped kinds are cluster-admin only (even for workspace-admin).
     expect(canMutateResource(def("resourcepools"), adminCaps)).toBe(true);
-    expect(canMutateResource(def("namespaceaccesses"), adminCaps)).toBe(true);
-    expect(canMutateResource(def("namespaceaccesses"), wsAdminCaps, "team-a")).toBe(false);
+    expect(canMutateResource(def("workspacetemplates"), adminCaps)).toBe(true);
+    expect(canMutateResource(def("workspacetemplates"), wsAdminCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("resourcepools"), userCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("instancetypes"), userCaps, "team-a")).toBe(false);
 

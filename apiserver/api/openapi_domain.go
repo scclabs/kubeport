@@ -169,9 +169,6 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 		"get": operation("Troubleshooting", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParamEx("shared-data")},
 			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
 	}
-	// CLI compatibility alias for BenchmarkSuite troubleshooting.
-	addDiagnosePath(paths, "/v1/namespaces/{namespace}/benchmarks", "Troubleshooting", "BenchmarkSuite")
-	addLogsExecPaths(paths, "/v1/namespaces/{namespace}/benchmarks", "Troubleshooting", "BenchmarkSuite")
 
 	*tags = append(*tags,
 		map[string]any{"name": "Capabilities", "description": "Live CRD capability probing and platform defaults", "x-scope": "Cluster-scoped", "x-cli": "kpctl capabilities"},
@@ -204,40 +201,4 @@ func registerK8sProxyOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	*tags = append(*tags,
 		map[string]any{"name": "KubernetesProxy", "description": "Raw /v1/k8s/{api,apis}/... passthrough alias for native CRDs & PVCs", "x-scope": "Cluster or Namespace"},
 	)
-}
-
-func addDiagnosePath(paths map[string]any, basePath, tag, kindLabel string) {
-	paths[basePath+"/{name}:diagnose"] = map[string]any{
-		"get": operation(tag, "Diagnose "+kindLabel+" (Conditions + Kueue + Pods/CrashLog + Events)",
-			[]any{namespacePathParam(), nameParam()},
-			map[string]any{"200": jsonResponse("4-dimensional diagnosis.", schemaRef("DiagnoseResponse"))}),
-	}
-}
-
-func addLogsExecPaths(paths map[string]any, basePath, tag, kindLabel string) {
-	paths[basePath+"/{name}:logs"] = map[string]any{
-		"get": operation(tag, "Stream or fetch "+kindLabel+" container logs",
-			[]any{
-				namespacePathParam(),
-				nameParam(),
-				queryParam("pod", "explicit pod name override"),
-				queryParamEx("container", "container name", "main"),
-				queryParamEx("tailLines", "number of trailing lines", "100"),
-				boolQueryParam("follow", "stream live log output"),
-				boolQueryParam("previous", "read previous terminated container logs"),
-				queryParamEx("role", "worker role for multi-pod workloads", "worker"),
-				queryParamEx("rank", "worker rank for multi-pod workloads", "0"),
-				queryParamEx("replica", "replica index", "0"),
-			},
-			map[string]any{"200": map[string]any{
-				"description": "Log text stream.",
-				"content":     map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}},
-			}}),
-	}
-	paths[basePath+"/{name}:exec"] = map[string]any{
-		"post": operationWithDescAndExample(tag, "Execute command in "+kindLabel+" pod", "Execute a non-interactive command inside an owned container.", "",
-			[]any{namespacePathParam(), nameParam()},
-			jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"nvidia-smi"}}),
-			map[string]any{"200": jsonResponse("Command stdout, stderr, and exit code.", schemaRef("ExecResponse"))}),
-	}
 }

@@ -425,11 +425,7 @@ export function ResourceDetailPage({
 
             {!readOnly &&
             (def.id === "traintasks" ||
-              def.id === "traintaskgroups" ||
-              def.id === "benchmarksuites" ||
-              def.id === "workspaces" ||
-              def.id === "namespacequotas" ||
-              def.id === "namespacequeues") ? (
+              def.id === "workspaces") ? (
               <Button
                 variant="outline"
                 size="sm"

@@ -66,10 +66,6 @@ func resolveDiagnosePlural(kindArg string) string {
 		return "inferenceservices"
 	case "ib", "image", "imagebuild", "imagebuilds":
 		return "imagebuilds"
-	case "ttg", "traintaskgroup", "traintaskgroups", "group":
-		return "traintaskgroups"
-	case "bench", "benchmark", "benchmarks", "benchmarksuite", "benchmarksuites":
-		return "benchmarks"
 	case "vol", "volume", "volumes", "pvc", "persistentvolumeclaim":
 		return "volumes"
 	default:

@@ -74,13 +74,12 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 	}
 	adminSA := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-alice",
+			Name:      "wsa-team-a-alice",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-alice-1"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "admin",
 			},
@@ -91,13 +90,12 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 	}
 	runnerSA := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-bob",
+			Name:      "wsa-team-a-bob",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-bob-1"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "runner",
 			},
@@ -108,13 +106,12 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 	}
 	viewSA := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-eve",
+			Name:      "wsa-team-a-eve",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-eve-1"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "view",
 			},
@@ -149,18 +146,18 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 
 	cs := k8sfake.NewSimpleClientset(platformSA, adminSA, runnerSA, viewSA, imperativeSA, unmanagedSA)
 	tokPlatform := makeSAToken(t, "workspace-managers", "wsm-ops", now)
-	tokAdmin := makeSAToken(t, "workspace-accounts", "wsn-team-a-alice", now)
-	tokRunner := makeSAToken(t, "workspace-accounts", "wsn-team-a-bob", now)
-	tokViewer := makeSAToken(t, "workspace-accounts", "wsn-team-a-eve", now)
+	tokAdmin := makeSAToken(t, "workspace-accounts", "wsa-team-a-alice", now)
+	tokRunner := makeSAToken(t, "workspace-accounts", "wsa-team-a-bob", now)
+	tokViewer := makeSAToken(t, "workspace-accounts", "wsa-team-a-eve", now)
 	tokImperative := makeSAToken(t, "workspace-accounts", "wsa-ml-lab-carol", now)
 	tokRogue := makeSAToken(t, "workspace-accounts", "rogue", now)
 	tokKubeSystem := makeSAToken(t, "kube-system", "default", now)
 
 	tokenMap := map[string]authenticationv1.UserInfo{
 		tokPlatform:   {Username: "system:serviceaccount:workspace-managers:wsm-ops", UID: "uid-platform-1"},
-		tokAdmin:      {Username: "system:serviceaccount:workspace-accounts:wsn-team-a-alice", UID: "uid-alice-1"},
-		tokRunner:     {Username: "system:serviceaccount:workspace-accounts:wsn-team-a-bob", UID: "uid-bob-1"},
-		tokViewer:     {Username: "system:serviceaccount:workspace-accounts:wsn-team-a-eve", UID: "uid-eve-1"},
+		tokAdmin:      {Username: "system:serviceaccount:workspace-accounts:wsa-team-a-alice", UID: "uid-alice-1"},
+		tokRunner:     {Username: "system:serviceaccount:workspace-accounts:wsa-team-a-bob", UID: "uid-bob-1"},
+		tokViewer:     {Username: "system:serviceaccount:workspace-accounts:wsa-team-a-eve", UID: "uid-eve-1"},
 		tokImperative: {Username: "system:serviceaccount:workspace-accounts:wsa-ml-lab-carol", UID: "uid-carol-1"},
 		tokRogue:      {Username: "system:serviceaccount:workspace-accounts:rogue", UID: "uid-rogue"},
 	}
@@ -181,20 +178,6 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 	})
 
 	scheme := runtime.NewScheme()
-	naObj := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "NamespaceAccess",
-			"metadata":   map[string]any{"name": "team-a"},
-			"spec": map[string]any{
-				"subjects": []any{
-					map[string]any{"name": "alice", "role": "admin"},
-					map[string]any{"name": "bob", "role": "runner"},
-					map[string]any{"name": "eve", "role": "view"},
-				},
-			},
-		},
-	}
 	wsObj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "workspace.scclabs.dev/v1alpha1",
@@ -204,7 +187,7 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 			"status":     map[string]any{"namespace": "ns-ml-lab"},
 		},
 	}
-	dyn := dynamicfake.NewSimpleDynamicClient(scheme, naObj, wsObj)
+	dyn := dynamicfake.NewSimpleDynamicClient(scheme, wsObj)
 
 	st, err := New(&Options{
 		Workspace: &WorkspaceAuthOptions{
@@ -236,13 +219,13 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 		t.Fatalf("platform principal = %+v, err = %v", pPlatform, err)
 	}
 
-	// Tier-2 NamespaceAccess admin -> workspace-admin on team-a.
+	// Tier-2 native SA admin -> workspace-admin on team-a.
 	pAdmin, err := authReq(tokAdmin)
 	if err != nil || !pAdmin.IsWorkspaceAdmin("team-a") || pAdmin.IsClusterAdmin() || pAdmin.User != "alice" {
 		t.Fatalf("admin principal = %+v, err = %v", pAdmin, err)
 	}
 
-	// Tier-2 NamespaceAccess runner -> workspace-member on team-a; second call hits TokenReview cache.
+	// Tier-2 native SA runner -> workspace-member on team-a; second call hits TokenReview cache.
 	before := reviewCalls.Load()
 	pRunner, err := authReq(tokRunner)
 	if err != nil || pRunner.EffectiveRole() != identity.RoleWorkspaceMember || !pRunner.CanWriteNamespace("team-a") {
@@ -255,7 +238,7 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 		t.Fatalf("TokenReview calls = %d, want 1 (cached)", got)
 	}
 
-	// Rotating SA UID (revokeNonce) invalidates cached token immediately!
+	// Rotating SA UID (`kubectl ws access revoke`) invalidates cached token immediately!
 	rotatedBob := runnerSA.DeepCopy()
 	rotatedBob.UID = types.UID("uid-bob-rotated-2")
 	if _, err := cs.CoreV1().ServiceAccounts("workspace-accounts").Update(t.Context(), rotatedBob, metav1.UpdateOptions{}); err != nil {
@@ -265,28 +248,54 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 		t.Fatalf("expected revoked UID token to fail, got err = %v", err)
 	}
 
-	// Tier-2 NamespaceAccess view -> workspace-viewer (read-only).
+	// Tier-2 native SA view -> workspace-viewer (read-only).
 	pViewer, err := authReq(tokViewer)
 	if err != nil || pViewer.EffectiveRole() != identity.RoleWorkspaceViewer || pViewer.CanWriteNamespace("team-a") || !pViewer.AllowsNamespace("team-a") {
 		t.Fatalf("viewer principal = %+v, err = %v", pViewer, err)
 	}
 
-	// Imperative Workspace account resolves status.namespace from Workspace CR.
+	// Workspace-owned account resolves status.namespace from Workspace CR and respects Workspace suspend.
 	pImp, err := authReq(tokImperative)
 	if err != nil || !pImp.AllowsNamespace("ns-ml-lab") || pImp.User != "carol" {
 		t.Fatalf("imperative workspace principal = %+v, err = %v", pImp, err)
 	}
 
-	// Suspending subject on NamespaceAccess blocks token immediately.
-	naUpdated := naObj.DeepCopy()
-	_ = unstructured.SetNestedSlice(naUpdated.Object, []any{
-		map[string]any{"name": "alice", "role": "admin", "suspended": true},
-	}, "spec", "subjects")
-	if _, err := dyn.Resource(gvrNamespaceAccesses).Update(t.Context(), naUpdated, metav1.UpdateOptions{}); err != nil {
+	// Suspending the SA via workspace.scclabs.dev/suspended blocks token immediately.
+	suspendedAlice := adminSA.DeepCopy()
+	suspendedAlice.Annotations[annSuspended] = "true"
+	if _, err := cs.CoreV1().ServiceAccounts("workspace-accounts").Update(t.Context(), suspendedAlice, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := authReq(tokAdmin); !errors.Is(err, identity.ErrUnauthenticated) {
-		t.Fatalf("suspended NamespaceAccess subject should fail, got err = %v", err)
+		t.Fatalf("suspended SA should fail, got err = %v", err)
+	}
+
+	// Freezing access via workspace.scclabs.dev/access-frozen or expiring via expires-at blocks token immediately.
+	frozenEve := viewSA.DeepCopy()
+	frozenEve.Annotations[annAccessFrozen] = "true"
+	if _, err := cs.CoreV1().ServiceAccounts("workspace-accounts").Update(t.Context(), frozenEve, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authReq(tokViewer); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("access-frozen SA should fail, got err = %v", err)
+	}
+	expiredEve := viewSA.DeepCopy()
+	expiredEve.Annotations[annExpiresAt] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if _, err := cs.CoreV1().ServiceAccounts("workspace-accounts").Update(t.Context(), expiredEve, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authReq(tokViewer); !errors.Is(err, identity.ErrKeyExpired) {
+		t.Fatalf("expired SA should return ErrKeyExpired, got err = %v", err)
+	}
+
+	// Suspending the owning Workspace CR blocks tokens referencing it.
+	wsSuspended := wsObj.DeepCopy()
+	_ = unstructured.SetNestedField(wsSuspended.Object, true, "spec", "suspend")
+	if _, err := dyn.Resource(gvrWorkspaces).Update(t.Context(), wsSuspended, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authReq(tokImperative); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("suspended Workspace should reject token, got err = %v", err)
 	}
 
 	// Unmanaged SA in workspace-accounts and SA in kube-system must fail closed.
@@ -306,13 +315,12 @@ func TestWorkspaceVerifyDetachesCancelledCallerContext(t *testing.T) {
 	now := time.Now().Add(time.Hour).Unix()
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-bob",
+			Name:      "wsa-team-a-bob",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-bob-detach"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "runner",
 			},
@@ -320,7 +328,7 @@ func TestWorkspaceVerifyDetachesCancelledCallerContext(t *testing.T) {
 		},
 	}
 	cs := k8sfake.NewClientset(sa)
-	tok := makeSAToken(t, "workspace-accounts", "wsn-team-a-bob", now)
+	tok := makeSAToken(t, "workspace-accounts", "wsa-team-a-bob", now)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -335,24 +343,14 @@ func TestWorkspaceVerifyDetachesCancelledCallerContext(t *testing.T) {
 		tr.Status = authenticationv1.TokenReviewStatus{
 			Authenticated: true,
 			User: authenticationv1.UserInfo{
-				Username: "system:serviceaccount:workspace-accounts:wsn-team-a-bob",
+				Username: "system:serviceaccount:workspace-accounts:wsa-team-a-bob",
 				UID:      "uid-bob-detach",
 			},
 		}
 		return true, tr, nil
 	})
 
-	naObj := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "NamespaceAccess",
-			"metadata":   map[string]any{"name": "team-a"},
-			"spec": map[string]any{
-				"subjects": []any{map[string]any{"name": "bob", "role": "runner"}},
-			},
-		},
-	}
-	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), naObj)
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	st, err := New(&Options{
 		Workspace: &WorkspaceAuthOptions{
 			Clientset: cs,

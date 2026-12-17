@@ -126,7 +126,7 @@ func TestDiscoveryFeedsDomainCapabilitiesOnly(t *testing.T) {
 		"/v1/namespaces/{namespace}/devboxes",
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/fileservers",
-		"/v1/namespaces/{namespace}/traintaskgroups/{name}:diagnose",
+		"/v1/namespaces/{namespace}/traintasks/{name}:diagnose",
 		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[p]; !ok {

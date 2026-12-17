@@ -124,8 +124,8 @@ func TestCapabilityAdaptiveFilteringAndOpsCalls(t *testing.T) {
 
 func TestDiagnosePluralCoversEveryAdvertisedKind(t *testing.T) {
 	for _, kind := range []string{
-		"DevBox", "TrainTask", "TrainTaskGroup", "BenchmarkSuite",
-		"InferenceService", "ImageBuild", "Volume", "devbox", "traintaskgroup", "benchmark", "pvc",
+		"DevBox", "TrainTask",
+		"InferenceService", "ImageBuild", "Volume", "devbox", "traintask", "pvc",
 	} {
 		if _, ok := diagnosePlural(kind); !ok {
 			t.Errorf("diagnosePlural(%q) is not routed; the tool schema advertises it", kind)

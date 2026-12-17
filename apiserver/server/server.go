@@ -74,8 +74,6 @@ type Routes struct {
 	DevBoxes          http.HandlerFunc
 	ImageBuilds       http.HandlerFunc
 	TrainTasks        http.HandlerFunc
-	TrainTaskGroups   http.HandlerFunc
-	Benchmarks        http.HandlerFunc
 	InferenceServices http.HandlerFunc
 
 	// K8sProxy is the whitelisted zero-translation Kubernetes passthrough
@@ -233,8 +231,6 @@ func (s *Server) router() http.Handler {
 			"devboxes":               rt.DevBoxes,
 			"imagebuilds":            rt.ImageBuilds,
 			"traintasks":             rt.TrainTasks,
-			"traintaskgroups":        rt.TrainTaskGroups,
-			"benchmarksuites":        rt.Benchmarks,
 			"inferenceservices":      rt.InferenceServices,
 			"persistentvolumeclaims": rt.Volumes,
 		}
@@ -268,10 +264,6 @@ func (s *Server) router() http.Handler {
 			if rt.Volumes != nil {
 				r.HandleFunc(prefix+"/volumes:file-session", rt.Volumes)
 				r.HandleFunc(prefix+"/volumes/*", rt.Volumes)
-			}
-			if rt.Benchmarks != nil {
-				// CLI compatibility alias alongside /benchmarksuites/*.
-				r.HandleFunc(prefix+"/benchmarks/*", rt.Benchmarks)
 			}
 		}
 		mountNamespace("/namespaces/{namespace}")

@@ -41,14 +41,13 @@ func TestCuratedExamplesMatchPinnedCRDSchemas(t *testing.T) {
 		t.Fatalf("rolloutchannels trainTaskRef = %T, want map", rc["trainTaskRef"])
 	}
 
-	// Verify BenchmarkSuite nests template and TrainTaskGroup sets sweep.
-	bs := ExampleObject(byPlural["benchmarksuites"])["spec"].(map[string]any)
-	if tmpl, ok := bs["template"].(map[string]any); !ok || tmpl["image"] == "" {
-		t.Fatalf("benchmarksuites spec.template missing image: %#v", bs)
+	// Verify TrainTask uses training.scclabs.dev/v1alpha1 and preserves spec.image.
+	ttObj := ExampleObject(byPlural["traintasks"])
+	if ttObj["apiVersion"] != "training.scclabs.dev/v1alpha1" {
+		t.Fatalf("traintasks apiVersion = %v, want training.scclabs.dev/v1alpha1", ttObj["apiVersion"])
 	}
-	tg := ExampleObject(byPlural["traintaskgroups"])["spec"].(map[string]any)
-	if _, ok := tg["sweep"].(map[string]any); !ok {
-		t.Fatalf("traintaskgroups spec.sweep missing: %#v", tg)
+	if ttSpec, ok := ttObj["spec"].(map[string]any); !ok || ttSpec["image"] == "" {
+		t.Fatalf("traintasks spec missing image: %#v", ttObj["spec"])
 	}
 
 	// Verify ClusterModel & ClusterDataset defaultVersion has state=Ready.

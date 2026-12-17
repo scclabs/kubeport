@@ -70,7 +70,7 @@ type Config struct {
 	// rotation/revocation (default 5s; negative disables reloading).
 	KeysReloadInterval time.Duration
 	// WorkspaceAccountsNamespace holds Tier-2 workspace ServiceAccounts
-	// reconciled by NamespaceAccess / `kubectl ws access` (default "workspace-accounts").
+	// managed by `kubectl ws access` / `pkg/access` (default "workspace-accounts").
 	WorkspaceAccountsNamespace string
 	// WorkspaceManagersNamespace holds Tier-1 platform admin ServiceAccounts
 	// managed by `kubectl ws platform` (default "workspace-managers").

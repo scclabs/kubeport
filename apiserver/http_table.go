@@ -61,8 +61,6 @@ func (s *Server) Routes() server.Routes {
 		DevBoxes:          s.handlers.WorkloadOps("devboxes"),
 		ImageBuilds:       s.handlers.WorkloadOps("imagebuilds"),
 		TrainTasks:        s.handlers.WorkloadOps("traintasks"),
-		TrainTaskGroups:   s.handlers.WorkloadOps("traintaskgroups"),
-		Benchmarks:        s.handlers.WorkloadOps("benchmarks"),
 		InferenceServices: s.handlers.WorkloadOps("inferenceservices"),
 
 		// Whitelisted zero-translation Kubernetes aggregation (/v1/{resource},

@@ -266,7 +266,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 				"namespaces":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Namespaces this credential may target ([\"*\"] means cluster-wide)."},
 				"scopes":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional data-plane scope restrictions (e.g. [\"metrics:read\"])."},
 				"isClusterAdmin": map[string]any{"type": "boolean", "description": "Whether the credential carries cluster-admin scope."},
-				"canManageUsers": map[string]any{"type": "boolean", "description": "Whether the caller may manage workspace NamespaceAccess resources."},
+				"canManageUsers": map[string]any{"type": "boolean", "description": "Whether the caller holds cluster-admin workspace access administration scope."},
 			},
 			"required": []string{"user", "principal"},
 		},
@@ -334,7 +334,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"properties": map[string]any{
 				"cluster":    schemaRef("ClusterInfo"),
 				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces in the cluster (cluster admins only; omitted for namespace-scoped callers)."},
-				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, traintaskgroups, benchmarks, inferenceservices."},
+				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, inferenceservices."},
 				"volumes":    map[string]any{"type": "integer", "description": "Active (non-trashed, non-system) data volumes."},
 				"pods":       schemaRef("PodCounts"),
 				"workspace":  schemaRef("WorkspaceSummary"),

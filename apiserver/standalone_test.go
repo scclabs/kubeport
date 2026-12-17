@@ -103,8 +103,8 @@ func registerTestCRDs(s *Server) {
 		Plural: "workspaces", Aliases: []string{"ws"},
 	}
 	trainKind := kinds.Kind{
-		Name: "trainjob", Kind: "TrainJob", Group: "trainjob.scclabs.dev", Version: "v1alpha1",
-		Plural: "trainjobs", Namespaced: true, Aliases: []string{"tj"},
+		Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1",
+		Plural: "traintasks", Namespaced: true, Aliases: []string{"tt"},
 	}
 	s.RegisterKind(devboxKind)
 	s.RegisterKind(wsKind)

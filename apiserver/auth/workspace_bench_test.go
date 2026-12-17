@@ -25,7 +25,6 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -37,13 +36,12 @@ func TestWorkspaceVerifySingleflightCoalescesConcurrentTokenReviews(t *testing.T
 	now := time.Now().Add(time.Hour).Unix()
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-bob",
+			Name:      "wsa-team-a-bob",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-bob-sf"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "runner",
 			},
@@ -51,7 +49,7 @@ func TestWorkspaceVerifySingleflightCoalescesConcurrentTokenReviews(t *testing.T
 		},
 	}
 	cs := k8sfake.NewClientset(sa)
-	tok := makeSAToken(t, "workspace-accounts", "wsn-team-a-bob", now)
+	tok := makeSAToken(t, "workspace-accounts", "wsa-team-a-bob", now)
 
 	var reviewCalls atomic.Int32
 	gate := make(chan struct{})
@@ -62,24 +60,14 @@ func TestWorkspaceVerifySingleflightCoalescesConcurrentTokenReviews(t *testing.T
 		tr.Status = authenticationv1.TokenReviewStatus{
 			Authenticated: true,
 			User: authenticationv1.UserInfo{
-				Username: "system:serviceaccount:workspace-accounts:wsn-team-a-bob",
+				Username: "system:serviceaccount:workspace-accounts:wsa-team-a-bob",
 				UID:      "uid-bob-sf",
 			},
 		}
 		return true, tr, nil
 	})
 
-	naObj := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "NamespaceAccess",
-			"metadata":   map[string]any{"name": "team-a"},
-			"spec": map[string]any{
-				"subjects": []any{map[string]any{"name": "bob", "role": "runner"}},
-			},
-		},
-	}
-	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), naObj)
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	st, err := New(&Options{
 		Workspace: &WorkspaceAuthOptions{
 			Clientset: cs,
@@ -122,13 +110,12 @@ func BenchmarkWorkspaceVerify_Cached(b *testing.B) {
 	now := time.Now().Add(time.Hour).Unix()
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "wsn-team-a-bob",
+			Name:      "wsa-team-a-bob",
 			Namespace: "workspace-accounts",
 			UID:       types.UID("uid-bob-bench"),
 			Labels: map[string]string{
 				labelManagedBy:       "workspace",
 				labelIdentityTier:    "tenant",
-				labelOwnerKind:       "NamespaceAccess",
 				labelAccessNamespace: "team-a",
 				labelAccessRole:      "runner",
 			},
@@ -136,29 +123,19 @@ func BenchmarkWorkspaceVerify_Cached(b *testing.B) {
 		},
 	}
 	cs := k8sfake.NewClientset(sa)
-	tok := makeSAToken(&testing.T{}, "workspace-accounts", "wsn-team-a-bob", now)
+	tok := makeSAToken(&testing.T{}, "workspace-accounts", "wsa-team-a-bob", now)
 	cs.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		tr := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
 		tr.Status = authenticationv1.TokenReviewStatus{
 			Authenticated: true,
 			User: authenticationv1.UserInfo{
-				Username: "system:serviceaccount:workspace-accounts:wsn-team-a-bob",
+				Username: "system:serviceaccount:workspace-accounts:wsa-team-a-bob",
 				UID:      "uid-bob-bench",
 			},
 		}
 		return true, tr, nil
 	})
-	naObj := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "NamespaceAccess",
-			"metadata":   map[string]any{"name": "team-a"},
-			"spec": map[string]any{
-				"subjects": []any{map[string]any{"name": "bob", "role": "runner"}},
-			},
-		},
-	}
-	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), naObj)
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	st, err := New(&Options{
 		Workspace: &WorkspaceAuthOptions{
 			Clientset: cs,

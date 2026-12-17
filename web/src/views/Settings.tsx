@@ -4,11 +4,13 @@ import {
   authMethods,
   describe,
   logout,
+  mintSTSToken,
   storeKey,
   storedKey,
   subscribeKey,
   verifyToken,
   type AuthMethods,
+  type STSTokenResponse,
   type VersionInfo,
 } from "../api";
 import {
@@ -27,7 +29,9 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
 import { useI18n, type LangMode } from "../i18n";
@@ -457,7 +461,7 @@ export function LoginPanel({
   );
 }
 
-export function SettingsView({ fleet, embedded }: ViewProps & { embedded?: boolean }) {
+export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
   const { t } = useI18n();
   const [bannerOpen, setBannerOpen] = useState(true);
   const [activeAnchor, setActiveAnchor] = useState("cfg-signin");
@@ -528,7 +532,7 @@ export function SettingsView({ fleet, embedded }: ViewProps & { embedded?: boole
             <PreferencesCard id="cfg-prefs" />
             <APIServerCard id="cfg-gateway" fleet={fleet} />
             <PlatformCapabilitiesCard id="cfg-caps" fleet={fleet} />
-            <CLICard id="cfg-cli" />
+            <CLICard id="cfg-cli" fleet={fleet} workspace={workspace} />
           </div>
 
           <nav className="ve-anchor-rail" aria-label={t("settings.title")}>
@@ -770,6 +774,7 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const zh = locale === "zh";
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -781,7 +786,7 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
     [],
   );
 
-  const save = (raw: string) => {
+  const save = async (raw: string) => {
     setError("");
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -790,18 +795,53 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
       setSaved("cleared");
       return;
     }
+    setBusy(true);
     try {
       const extracted = extractCredentialFromInput(trimmed);
       if (!extracted) {
         setError(t("auth.enterAccountErr"));
         return;
       }
+      const verified = await verifyToken(extracted.token);
+      if (!verified) {
+        setError(
+          zh
+            ? "网关未识别该凭证，请确认已配置鉴权。"
+            : "The gateway did not authenticate this credential.",
+        );
+        return;
+      }
+      const caps = getRoleCapabilities(verified);
+      const principal = verified.principal || verified.user || extracted.claims?.saName || "authenticated";
+      const expiresAt =
+        extracted.claims?.exp && Number.isFinite(extracted.claims.exp)
+          ? new Date(extracted.claims.exp * 1000).toISOString()
+          : undefined;
+      upsertAccount({
+        principal,
+        token: extracted.token,
+        kind: extracted.kind === "workspace" ? "workspace" : "apikey",
+        role: caps.role,
+        workspaces: verified.workspaces,
+        expiresAt,
+        invalid: false,
+      });
+      if (!caps.canViewAllScopes) {
+        const preferredNs =
+          extracted.namespace && verified.workspaces?.includes(extracted.namespace)
+            ? extracted.namespace
+            : verified.workspaces?.[0] ?? "";
+        storeWorkspace(preferredNs);
+      }
       setValue(extracted.token);
       storeKey(extracted.token);
       setSaved("stored");
       navigate(landingRoute(fleet.version));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const d = describe(err);
+      setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -815,7 +855,7 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   return (
     <ConfigSection
       id={id}
-      visualId="namespaceaccesses"
+      visualId="users"
       title={t("settings.apiKeyCard")}
       configured={Boolean(value)}
       actions={
@@ -830,20 +870,20 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
               ev.target.value = "";
               if (!file) return;
               const text = await file.text();
-              save(text);
+              await save(text);
             }}
           />
-          <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => fileRef.current?.click()}>
             <UploadIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{zh ? "导入 Kubeconfig" : "Import kubeconfig"}</span>
           </Button>
           {value ? (
-            <Button variant="outline" size="sm" onClick={() => void clear()}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void clear()}>
               {t("common.clear")}
             </Button>
           ) : null}
-          <Button size="sm" onClick={() => save(value)}>
-            {t("common.save")}
+          <Button size="sm" disabled={busy} onClick={() => void save(value)}>
+            {busy ? t("auth.signingIn") : t("common.save")}
           </Button>
         </>
       }
@@ -907,6 +947,19 @@ function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] })
       title={t("settings.gatewayCard")}
       configured={Boolean(version && !authRejected)}
       statusLabel={version ? t("layer.l1Short") : t("settings.gwNotReached")}
+      actions={
+        version ? (
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" render={<a href="/docs" target="_blank" rel="noreferrer" />}>
+              <DocBookIcon />
+              <span>{zh ? "OpenAPI 文档" : "API Docs"}</span>
+            </Button>
+            <Button variant="ghost" size="sm" render={<a href="/v1/openapi.json" target="_blank" rel="noreferrer" />}>
+              <span className="font-mono text-xs">openapi.json</span>
+            </Button>
+          </div>
+        ) : undefined
+      }
     >
       {error && !version ? (
         <APIServerError message={error} />
@@ -914,6 +967,12 @@ function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] })
         <DetailGrid columns={3}>
           <DetailItem label={t("settings.gwCluster")} value={clusterLabel} mono />
           <DetailItem label={t("settings.gwVersion")} value={version.version ?? "—"} mono />
+          {version.commit ? (
+            <DetailItem label="Commit" value={version.commit.slice(0, 12)} mono />
+          ) : null}
+          {version.buildDate ? (
+            <DetailItem label={zh ? "构建时间" : "Built"} value={version.buildDate} mono />
+          ) : null}
           {localCluster?.kubernetesVersion ? (
             <DetailItem
               label={zh ? "Kubernetes 版本" : "Kubernetes"}
@@ -948,63 +1007,193 @@ function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] })
   );
 }
 
-function PlatformCapabilitiesCard({ id }: { id: string; fleet?: ViewProps["fleet"] }) {
-  const { t } = useI18n();
-  const rows: Array<{
-    label: string;
-    badge: string;
-    tone?: "ready" | "live" | "degraded";
-  }> = [
-    {
-      label: t("settings.capRow1"),
-      badge: t("settings.capActive"),
-      tone: "ready",
-    },
-    {
-      label: t("settings.capRow2"),
-      badge: t("settings.capActive"),
-      tone: "ready",
-    },
-    {
-      label: t("settings.capRow4"),
-      badge: t("settings.capActive"),
-      tone: "ready",
-    },
-    {
-      label: t("settings.capRow5"),
-      badge: t("settings.capEdge"),
-      tone: "live",
-    },
-    {
-      label: t("settings.capRow6"),
-      badge: t("settings.capL3"),
-      tone: "live",
-    },
-  ];
+function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet?: ViewProps["fleet"] }) {
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
+  const clusterCaps = fleet?.clusterCapabilities;
+  const moduleEntries = useMemo(
+    () =>
+      clusterCaps
+        ? Object.entries(clusterCaps.modules).sort(([a], [b]) => a.localeCompare(b))
+        : [],
+    [clusterCaps],
+  );
+  const featureEntries = useMemo(
+    () =>
+      clusterCaps
+        ? Object.entries(clusterCaps.features).sort(([a], [b]) => a.localeCompare(b))
+        : [],
+    [clusterCaps],
+  );
+  const defaults = clusterCaps?.defaults;
+  const installedCount = moduleEntries.filter(([, on]) => on).length;
 
   return (
     <ConfigSection
       id={id}
       visualId="overview"
       title={t("settings.capCard")}
-      configured
-      statusLabel={t("layer.l1Short")}
+      configured={Boolean(clusterCaps)}
+      statusLabel={
+        clusterCaps
+          ? zh
+            ? `已探测 ${installedCount}/${moduleEntries.length} 模块`
+            : `${installedCount}/${moduleEntries.length} modules`
+          : t("layer.l1Short")
+      }
     >
-      <div className="divide-y divide-border/60">
-        {rows.map((r) => (
-          <div key={r.label} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-            <span className="text-[13px] text-foreground">{r.label}</span>
-            <Pill label={r.badge} tone={r.tone} />
+      {clusterCaps ? (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium text-muted-foreground">
+              {zh ? "集群算子与生态模块 (/v1/capabilities · modules)" : "Installed Operator & Ecosystem Modules"}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {moduleEntries.map(([name, active]) => (
+                <Badge
+                  key={name}
+                  variant={active ? "secondary" : "outline"}
+                  className={`font-mono text-[11px] ${active ? "" : "opacity-50"}`.trim()}
+                >
+                  {active ? "● " : "○ "}
+                  {name}
+                </Badge>
+              ))}
+            </div>
           </div>
-        ))}
-      </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium text-muted-foreground">
+              {zh ? "网关特性开关 (features)" : "Enabled Gateway Features"}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {featureEntries.map(([name, active]) => (
+                <Badge
+                  key={name}
+                  variant={active ? "info" : "outline"}
+                  className={`font-mono text-[11px] ${active ? "" : "opacity-50"}`.trim()}
+                >
+                  {name}
+                </Badge>
+              ))}
+            </div>
+          </div>
+
+          {defaults &&
+          (defaults.storageClass ||
+            defaults.sharedStorageClass ||
+            defaults.registry ||
+            defaults.trashRetention ||
+            defaults.ingressDomain ||
+            defaults.sshGatewayName) ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-xs font-medium text-muted-foreground">
+                {zh ? "平台默认值 (defaults)" : "Platform Defaults"}
+              </div>
+              <DetailGrid columns={3}>
+                {defaults.storageClass ? (
+                  <DetailItem label={zh ? "默认存储类" : "StorageClass"} value={defaults.storageClass} mono />
+                ) : null}
+                {defaults.sharedStorageClass ? (
+                  <DetailItem label={zh ? "共享存储类" : "Shared StorageClass"} value={defaults.sharedStorageClass} mono />
+                ) : null}
+                {defaults.registry ? (
+                  <DetailItem label={zh ? "镜像仓库" : "Registry"} value={defaults.registry} mono />
+                ) : null}
+                {defaults.trashRetention ? (
+                  <DetailItem label={zh ? "回收站保留期" : "Trash Retention"} value={defaults.trashRetention} mono />
+                ) : null}
+                {defaults.ingressDomain ? (
+                  <DetailItem
+                    label={zh ? "入口域名" : "Ingress Domain"}
+                    value={
+                      defaults.ingressPort
+                        ? `${defaults.ingressDomain}:${defaults.ingressPort}`
+                        : defaults.ingressDomain
+                    }
+                    mono
+                  />
+                ) : null}
+                {defaults.sshGatewayName ? (
+                  <DetailItem
+                    label={zh ? "SSH 网关" : "SSH Gateway"}
+                    value={
+                      defaults.sshGatewayNamespace
+                        ? `${defaults.sshGatewayNamespace}/${defaults.sshGatewayName}`
+                        : defaults.sshGatewayName
+                    }
+                    mono
+                  />
+                ) : null}
+              </DetailGrid>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="divide-y divide-border/60">
+          {[
+            { label: t("settings.capRow1"), badge: t("settings.capActive"), tone: "ready" as const },
+            { label: t("settings.capRow2"), badge: t("settings.capActive"), tone: "ready" as const },
+            { label: t("settings.capRow4"), badge: t("settings.capActive"), tone: "ready" as const },
+            { label: t("settings.capRow5"), badge: t("settings.capEdge"), tone: "live" as const },
+            { label: t("settings.capRow6"), badge: t("settings.capL3"), tone: "live" as const },
+          ].map((r) => (
+            <div key={r.label} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+              <span className="text-[13px] text-foreground">{r.label}</span>
+              <Pill label={r.badge} tone={r.tone} />
+            </div>
+          ))}
+        </div>
+      )}
     </ConfigSection>
   );
 }
 
-function CLICard({ id }: { id: string }) {
+function CLICard({
+  id,
+  fleet,
+  workspace,
+}: {
+  id: string;
+  fleet: ViewProps["fleet"];
+  workspace: string;
+}) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
+  const [stsWs, setStsWs] = useState(() => workspace || fleet.workspaces[0] || "");
+  const [stsAudience, setStsAudience] = useState("ssh-gateway");
+  const [stsScope, setStsScope] = useState("ssh:connect");
+  const [stsTTL, setStsTTL] = useState("900");
+  const [stsBusy, setStsBusy] = useState(false);
+  const [stsError, setStsError] = useState("");
+  const [stsResult, setStsResult] = useState<STSTokenResponse | null>(null);
+
+  useEffect(() => {
+    if (!stsWs && (workspace || fleet.workspaces[0])) {
+      setStsWs(workspace || fleet.workspaces[0] || "");
+    }
+  }, [stsWs, workspace, fleet.workspaces]);
+
+  const handleMintSTS = async () => {
+    setStsError("");
+    setStsBusy(true);
+    try {
+      const ttl = Number.parseInt(stsTTL, 10);
+      const res = await mintSTSToken(stsWs, {
+        audience: stsAudience.trim() || undefined,
+        scope: stsScope.trim() || undefined,
+        ttlSeconds: Number.isFinite(ttl) && ttl > 0 ? ttl : undefined,
+      });
+      setStsResult(res);
+      notify(zh ? "已签发短期数据面 STS 令牌" : "Minted short-lived data-plane STS token", "success");
+    } catch (err) {
+      const d = describe(err);
+      setStsError(d.hint ? `${d.message} — ${d.hint}` : d.message);
+    } finally {
+      setStsBusy(false);
+    }
+  };
+
   const snippet =
     "# 1. Mint a bound Workspace ServiceAccount token via kubectl ws / TokenRequest\n" +
     "TOKEN=$(kubectl -n workspace-accounts create token wsn-<workspace>-<subject> --duration=12h)\n\n" +
@@ -1037,9 +1226,127 @@ function CLICard({ id }: { id: string }) {
         </Button>
       }
     >
-      <pre className="m-0 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
-        {snippet}
-      </pre>
+      <div className="flex flex-col gap-4">
+        <pre className="m-0 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+          {snippet}
+        </pre>
+
+        <div className="rounded-lg border border-border/80 bg-muted/20 p-3.5">
+          <div className="mb-2 text-xs font-medium text-foreground">
+            {zh
+              ? "签发短期数据面 STS 令牌 (POST /v1/sts/token · Ed25519 JWT)"
+              : "Mint Short-Lived Data-Plane STS Token (POST /v1/sts/token · Ed25519 JWT)"}
+          </div>
+          <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="sts-ws" className="text-xs">
+                {zh ? "工作空间" : "Workspace"}
+              </Label>
+              {fleet.workspaces.length > 0 ? (
+                <NativeSelect
+                  id="sts-ws"
+                  value={stsWs}
+                  disabled={stsBusy}
+                  onChange={(e) => setStsWs(e.target.value)}
+                >
+                  {fleet.capabilities.isPlatformAdmin ? (
+                    <option value="">{zh ? "（不限定命名空间）" : "(cluster-wide)"}</option>
+                  ) : null}
+                  {fleet.workspaces.map((ws) => (
+                    <option key={ws} value={ws}>
+                      {ws}
+                    </option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <Input
+                  id="sts-ws"
+                  className="h-8 font-mono text-xs"
+                  placeholder="team-a"
+                  value={stsWs}
+                  disabled={stsBusy}
+                  onChange={(e) => setStsWs(e.target.value)}
+                />
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="sts-aud" className="text-xs">
+                {zh ? "受众 (audience)" : "Audience"}
+              </Label>
+              <Input
+                id="sts-aud"
+                className="h-8 font-mono text-xs"
+                placeholder="ssh-gateway / fileserver / metrics"
+                value={stsAudience}
+                disabled={stsBusy}
+                onChange={(e) => setStsAudience(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="sts-scope" className="text-xs">
+                {zh ? "作用域 (scope)" : "Scope"}
+              </Label>
+              <Input
+                id="sts-scope"
+                className="h-8 font-mono text-xs"
+                placeholder={fleet.capabilities.isWorkspaceViewer ? "files:ro / metrics:read" : "files:rw / ssh:connect"}
+                value={stsScope}
+                disabled={stsBusy}
+                onChange={(e) => setStsScope(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="sts-ttl" className="text-xs">
+                {zh ? "有效期（秒）" : "TTL (seconds)"}
+              </Label>
+              <Input
+                id="sts-ttl"
+                type="number"
+                min={60}
+                max={3600}
+                className="h-8 font-mono text-xs"
+                value={stsTTL}
+                disabled={stsBusy}
+                onChange={(e) => setStsTTL(e.target.value)}
+              />
+            </div>
+            <div>
+              <Button size="sm" className="w-full" disabled={stsBusy} onClick={() => void handleMintSTS()}>
+                {stsBusy ? (zh ? "签发中…" : "Minting…") : zh ? "签发 STS JWT" : "Mint STS JWT"}
+              </Button>
+            </div>
+          </div>
+
+          {stsError ? (
+            <div className="mt-2.5">
+              <Notice kind="error" message={stsError} />
+            </div>
+          ) : null}
+
+          {stsResult ? (
+            <div className="mt-2.5 flex flex-col gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/5 p-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {stsResult.tokenType} · {stsResult.expiresIn}s
+                  {stsResult.expiresAt ? ` · ${zh ? "到期" : "expires"} ${stsResult.expiresAt}` : ""}
+                  {stsResult.kid ? ` · kid=${stsResult.kid}` : ""}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void copyText(stsResult.accessToken, zh ? "STS 令牌" : "STS token")}
+                >
+                  <CopyIcon />
+                  <span>{zh ? "复制 JWT" : "Copy JWT"}</span>
+                </Button>
+              </div>
+              <pre className="m-0 overflow-x-auto rounded bg-background/80 p-2 font-mono text-[11px] break-all whitespace-pre-wrap">
+                {stsResult.accessToken}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      </div>
     </PageSection>
   );
 }

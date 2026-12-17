@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ActivityIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
-import { usageTotals, type MetricTotal } from "../api";
+import { usageTotals, type MetricTotal, type UsageGroupBy } from "../api";
 import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { useI18n } from "../i18n";
@@ -31,6 +31,7 @@ const METRIC_ORDER = [
   "rdma-hours",
   "storage-gib-hours",
   "running-hours",
+  "estimated-cost",
 ];
 
 function metricLabel(locale: string, metric: string): string {
@@ -48,6 +49,8 @@ function metricLabel(locale: string, metric: string): string {
       return zh ? "存储 GiB·时" : "Storage GiB·h";
     case "running-hours":
       return zh ? "运行时长 (h)" : "Running Hours";
+    case "estimated-cost":
+      return zh ? "估算费用" : "Estimated Cost";
     default:
       return metric;
   }
@@ -98,22 +101,33 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
   const [preset, setPreset] = useState<RangePreset>("30d");
+  const [groupBy, setGroupBy] = useState<UsageGroupBy>("instanceType");
+  const [refreshTick, setRefreshTick] = useState(0);
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
 
   const scope = workspace || "";
   const window = useMemo(() => {
+    void refreshTick;
     if (preset === "custom") {
       return { from: rfc3339(customFrom), to: rfc3339(customTo) };
     }
     const p = presetWindow(preset);
     return { from: p.from, to: p.to };
-  }, [preset, customFrom, customTo]);
+  }, [preset, customFrom, customTo, refreshTick]);
 
   const usage = useAsync(
-    () => (scope ? usageTotals(scope, window.from, window.to) : Promise.resolve(undefined)),
-    [scope, window.from, window.to],
+    () => (scope ? usageTotals(scope, window.from, window.to, groupBy) : Promise.resolve(undefined)),
+    [scope, window.from, window.to, groupBy],
   );
+
+  const handleRefresh = () => {
+    if (preset !== "custom") {
+      setRefreshTick((n) => n + 1);
+    } else {
+      usage.reload();
+    }
+  };
 
   const totals = useMemo(() => {
     const map = new Map<string, MetricTotal>();
@@ -166,7 +180,7 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
               <ExternalLinkIcon className="h-3.5 w-3.5" aria-hidden="true" />
               {t("metering.records")}
             </Button>
-            <Button variant="outline" size="sm" disabled={usage.pending} onClick={usage.reload}>
+            <Button variant="outline" size="sm" disabled={usage.pending} onClick={handleRefresh}>
               <RefreshCwIcon className={usage.pending ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
               {t("common.refresh")}
             </Button>
@@ -221,6 +235,27 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
               </span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11.5px] text-muted-foreground">
+              {zh ? "分组维度：" : "Group by:"}
+            </span>
+            {(
+              [
+                { id: "instanceType", label: zh ? "实例规格" : "Instance Type" },
+                { id: "workload", label: zh ? "工作负载" : "Workload" },
+                { id: "kind", label: zh ? "资源类型" : "Kind" },
+              ] as const
+            ).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={`ve-pill-btn ${groupBy === g.id ? "active" : ""}`.trim()}
+                onClick={() => setGroupBy(g.id)}
+              >
+                <span>{g.label}</span>
+              </button>
+            ))}
+          </div>
         </PageToolbar>
 
         {scope === "" ? (
@@ -262,12 +297,32 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
             </div>
 
             <div className="flex flex-col gap-2">
-              <h2 className="text-[13px] font-semibold text-foreground">{t("metering.bySpecTitle")}</h2>
+              <h2 className="text-[13px] font-semibold text-foreground">
+                {groupBy === "workload"
+                  ? zh
+                    ? "按工作负载聚合明细"
+                    : "Usage Breakdown by Workload"
+                  : groupBy === "kind"
+                    ? zh
+                      ? "按资源类型聚合明细"
+                      : "Usage Breakdown by Kind"
+                    : t("metering.bySpecTitle")}
+              </h2>
               <DataTable>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>{t("metering.colInstanceType")}</TableHead>
+                      <TableHead>
+                        {groupBy === "workload"
+                          ? zh
+                            ? "工作负载"
+                            : "Workload"
+                          : groupBy === "kind"
+                            ? zh
+                              ? "资源类型"
+                              : "Kind"
+                            : t("metering.colInstanceType")}
+                      </TableHead>
                       <TableHead>{t("metering.metric")}</TableHead>
                       <TableHead className="text-right">{t("metering.colQuantity")}</TableHead>
                       <TableHead className="text-right">{t("metering.colRecords")}</TableHead>
@@ -284,8 +339,15 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                       </TableEmpty>
                     ) : (
                       byInstanceType.map((row, idx) => (
-                        <TableRow key={`${row.instanceType}-${row.metric}-${idx}`}>
-                          <TableCell className="font-mono text-xs">{row.instanceType || "—"}</TableCell>
+                        <TableRow key={`${row.instanceType}-${row.kind ?? ""}-${row.metric}-${idx}`}>
+                          <TableCell className="font-mono text-xs">
+                            <span>{row.instanceType || "—"}</span>
+                            {row.kind ? (
+                              <Badge variant="outline" className="ml-2 font-mono text-[10.5px]">
+                                {row.kind}
+                              </Badge>
+                            ) : null}
+                          </TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">
                             {row.metric ? metricLabel(locale, row.metric) : "—"}
                           </TableCell>
@@ -306,12 +368,11 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
             <p className="text-xs text-muted-foreground">
               {zh ? (
                 <>
-                  原始计量流水可在 <a className="underline" href={rawRecordsHref}>计量记录</a> 中查看；本页只聚合展示，不含任何计费字段。
+                  原始计量流水可在 <a className="underline" href={rawRecordsHref}>计量记录</a> 中查看；当集群计量器配置了单价估算时同步展示估算费用。
                 </>
               ) : (
                 <>
-                  Raw records live under <a className="underline" href={rawRecordsHref}>Metering records</a>. This page only
-                  aggregates quantities and carries no billing fields.
+                  Raw records live under <a className="underline" href={rawRecordsHref}>Metering records</a>. Estimated cost is shown when metering records carry cost fields.
                 </>
               )}
             </p>

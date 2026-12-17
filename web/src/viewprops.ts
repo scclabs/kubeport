@@ -6,7 +6,14 @@
  * not.
  */
 
-import type { Cluster, ClusterOverviewItem, ManagedCluster, VersionInfo, Whoami } from "./api";
+import type {
+  Cluster,
+  ClusterCapabilities,
+  ClusterOverviewItem,
+  ManagedCluster,
+  VersionInfo,
+  Whoami,
+} from "./api";
 import type { Route } from "./router";
 import type { RoleCapabilities } from "./rbac";
 
@@ -43,6 +50,10 @@ export interface Fleet {
   version?: VersionInfo;
   whoami?: Whoami;
   capabilities: RoleCapabilities;
+  /** Live cluster operator modules, features, and platform defaults from `/v1/capabilities`. */
+  clusterCapabilities?: ClusterCapabilities;
+  /** Read-only summary of the active workspace returned by `/v1/overview?namespace=...`. */
+  workspaceSummary?: Record<string, unknown>;
   /** All workspaces accessible to the current user. */
   allWorkspaces: WorkspaceSummary[];
   /** Workspace names currently in scope. */

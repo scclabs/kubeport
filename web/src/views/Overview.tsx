@@ -29,6 +29,7 @@ import {
 } from "../ui";
 import { PauseIcon, PlayIcon, RefreshIcon, NavBadge, resourceVisual } from "../icons";
 import { useI18n } from "../i18n";
+import { isClusterFeatureEnabled, isResourceEnabledByCluster } from "../rbac";
 import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions";
 import { Page, PageBody, PageSection } from "@/components/console/page";
 import {
@@ -76,32 +77,42 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const { t, tRes, locale } = useI18n();
   const cluster = fleet.cluster;
   const clusterName = cluster?.name ?? fleet.version?.cluster ?? "";
+  const clusterCaps = fleet.clusterCapabilities;
   const scopedWs = workspace || undefined;
   const needsWorkspace = !workspace && !fleet.capabilities.canViewAllScopes;
+  const canReadPools =
+    fleet.capabilities.isPlatformAdmin && isResourceEnabledByCluster("resourcepools", clusterCaps);
+  const devboxesEnabled = isResourceEnabledByCluster("devboxes", clusterCaps);
+  const traintasksEnabled = isResourceEnabledByCluster("traintasks", clusterCaps);
+  const inferencesEnabled = isResourceEnabledByCluster("inferenceservices", clusterCaps);
+  const inventoryEnabled = isClusterFeatureEnabled("instanceTypes", clusterCaps);
 
   const pools = useAsync(
-    () => (clusterName ? listFleetResourcePools({ workspace: scopedWs }) : Promise.resolve(null)),
-    [clusterName, scopedWs],
+    () => (clusterName && canReadPools ? listFleetResourcePools({ workspace: scopedWs }) : Promise.resolve(null)),
+    [clusterName, scopedWs, canReadPools],
   );
   const inventory = useAsync(
-    () => (clusterName && !needsWorkspace ? getInventory({ workspace: scopedWs }) : Promise.resolve(undefined)),
-    [clusterName, scopedWs, needsWorkspace],
+    () =>
+      clusterName && !needsWorkspace && inventoryEnabled
+        ? getInventory({ workspace: scopedWs })
+        : Promise.resolve(undefined),
+    [clusterName, scopedWs, needsWorkspace, inventoryEnabled],
   );
   const workloads = useAsync(async () => {
     if (!clusterName || needsWorkspace) {
       return { devboxes: [], traintasks: [], inferenceservices: [] };
     }
     const [devRes, trainRes, inferRes] = await Promise.allSettled([
-      listFleetKind("devboxes", { workspace: scopedWs }),
-      listFleetKind("traintasks", { workspace: scopedWs }),
-      listFleetKind("inferenceservices", { workspace: scopedWs }),
+      devboxesEnabled ? listFleetKind("devboxes", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
+      traintasksEnabled ? listFleetKind("traintasks", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
+      inferencesEnabled ? listFleetKind("inferenceservices", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
     ]);
     return {
       devboxes: devRes.status === "fulfilled" ? devRes.value.items ?? [] : [],
       traintasks: trainRes.status === "fulfilled" ? trainRes.value.items ?? [] : [],
       inferenceservices: inferRes.status === "fulfilled" ? inferRes.value.items ?? [] : [],
     };
-  }, [clusterName, scopedWs, needsWorkspace]);
+  }, [clusterName, scopedWs, needsWorkspace, devboxesEnabled, traintasksEnabled, inferencesEnabled]);
 
   const poolEntries = useMemo(() => pools.data?.items ?? [], [pools.data]);
   const poolList = useMemo(() => poolEntries.map((it) => it.object), [poolEntries]);
@@ -185,7 +196,9 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       const o = entry.object;
       const m = metaOf(o);
       const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
-      const desired = Number(getPath(o, "spec.topology.replicas") ?? getPath(o, "spec.replicas") ?? 1);
+      const desired = Number(
+        getPath(o, "status.desiredReplicas") ?? getPath(o, "spec.topology.replicas") ?? 1,
+      );
       rows.push({
         tab: "inferenceservices",
         kindLabel: tRes("inferenceservices", "InferenceService"),
@@ -233,37 +246,59 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     href({ view: "resource", tab, workspace: scopedWs, action: "create" });
 
   const quickEntries = [
-    {
-      key: "devboxes",
-      title: tRes("devboxes", "DevBoxes"),
-      desc: t("overview.qaDevBoxSub"),
-      href: tabLink("devboxes"),
-      createHref: createLink("devboxes"),
-      count: needsWorkspace ? undefined : devCount,
-    },
-    {
-      key: "traintasks",
-      title: tRes("traintasks", "Training Jobs"),
-      desc: t("overview.qaTrainSub"),
-      href: tabLink("traintasks"),
-      createHref: createLink("traintasks"),
-      count: needsWorkspace ? undefined : trainCount,
-    },
-    {
-      key: "inferenceservices",
-      title: tRes("inferenceservices", "Inference Services"),
-      desc: t("overview.qaInferSub"),
-      href: tabLink("inferenceservices"),
-      createHref: createLink("inferenceservices"),
-      count: needsWorkspace ? undefined : inferCount,
-    },
+    ...(devboxesEnabled
+      ? [
+          {
+            key: "devboxes",
+            title: tRes("devboxes", "DevBoxes"),
+            desc: t("overview.qaDevBoxSub"),
+            href: tabLink("devboxes"),
+            createHref: createLink("devboxes"),
+            count: needsWorkspace ? undefined : devCount,
+          },
+        ]
+      : []),
+    ...(traintasksEnabled
+      ? [
+          {
+            key: "traintasks",
+            title: tRes("traintasks", "Training Jobs"),
+            desc: t("overview.qaTrainSub"),
+            href: tabLink("traintasks"),
+            createHref: createLink("traintasks"),
+            count: needsWorkspace ? undefined : trainCount,
+          },
+        ]
+      : []),
+    ...(inferencesEnabled
+      ? [
+          {
+            key: "inferenceservices",
+            title: tRes("inferenceservices", "Inference Services"),
+            desc: t("overview.qaInferSub"),
+            href: tabLink("inferenceservices"),
+            createHref: createLink("inferenceservices"),
+            count: needsWorkspace ? undefined : inferCount,
+          },
+        ]
+      : []),
   ];
+
+  const workloadFootParts = [
+    devboxesEnabled ? `${tRes("devboxes")} ${devCount}` : "",
+    traintasksEnabled ? `${tRes("traintasks")} ${trainCount}` : "",
+    inferencesEnabled ? `${tRes("inferenceservices")} ${inferCount}` : "",
+  ].filter(Boolean);
 
   const { telemetry } = fleet;
 
   const clusterCount = fleet.clusters?.length ?? 0;
   const onlineClusters = (fleet.overviewClusters ?? []).filter((c) => c.reachable).length;
-  const showClusterCol = clusterCount > 0 || workloadRows.some((w) => Boolean(w.cluster));
+  const showClusterCol = clusterCount > 1 || workloadRows.some((w) => Boolean(w.cluster));
+  const startableFlavors = useMemo(
+    () => (inventory.data?.instanceTypes ?? []).filter((it) => it.startable > 0),
+    [inventory.data],
+  );
 
   return (
     <Page>
@@ -317,7 +352,18 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         {fleet.error ? <Notice kind="error" message={fleet.error} /> : null}
 
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-          {poolStats.gpusTotal > 0 ? (
+          {!canReadPools ? (
+            <Metric
+              label={t("overview.kpiStartable")}
+              value={String(startableFlavors.reduce((acc, it) => acc + it.startable, 0))}
+              icon={<CpuIcon className="h-3.5 w-3.5" aria-hidden="true" />}
+              foot={
+                locale === "zh"
+                  ? `${startableFlavors.length}/${inventory.data?.instanceTypes?.length ?? 0} 种规格可启动`
+                  : `${startableFlavors.length}/${inventory.data?.instanceTypes?.length ?? 0} flavors schedulable`
+              }
+            />
+          ) : poolStats.gpusTotal > 0 ? (
             <Metric
               label={t("overview.kpiGpu")}
               value={`${poolStats.gpusUsed}/${poolStats.gpusTotal}`}
@@ -343,7 +389,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
             foot={
               needsWorkspace
                 ? t("cluster.wsRequiredTitle")
-                : `${tRes("devboxes")} ${devCount} · ${tRes("traintasks")} ${trainCount} · ${tRes("inferenceservices")} ${inferCount} (${locale === "zh" ? `共 ${totalWorkloads}` : `${totalWorkloads} total`})`
+                : `${workloadFootParts.join(" · ")}${workloadFootParts.length > 0 ? " " : ""}(${locale === "zh" ? `共 ${totalWorkloads}` : `${totalWorkloads} total`})`
             }
           />
           <Metric
@@ -364,6 +410,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           />
         </div>
 
+        {quickEntries.length > 0 ? (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {quickEntries.map((item) => {
             const { color, glyph } = resourceVisual(item.key);
@@ -412,12 +459,19 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
             );
           })}
         </div>
+        ) : null}
 
         <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]">
           <PageSection
-            title={t("overview.sectionPools")}
+            title={
+              canReadPools
+                ? t("overview.sectionPools")
+                : locale === "zh"
+                  ? "可启动实例规格与空间算力"
+                  : "Available Instance Types & Workspace Capacity"
+            }
             actions={
-              clusterName ? (
+              clusterName && canReadPools ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -430,11 +484,49 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
               ) : null
             }
           >
-            {pools.pending && !pools.data ? (
+            {canReadPools && pools.pending && !pools.data ? (
               <div className="flex flex-col gap-2.5">
                 <Skeleton className="h-16 w-full rounded-lg" />
                 <Skeleton className="h-16 w-full rounded-lg" />
               </div>
+            ) : !canReadPools ? (
+              inventory.pending && !inventory.data ? (
+                <div className="flex flex-col gap-2.5">
+                  <Skeleton className="h-14 w-full rounded-lg" />
+                  <Skeleton className="h-14 w-full rounded-lg" />
+                </div>
+              ) : startableFlavors.length === 0 ? (
+                <Empty
+                  flat
+                  title={t("empty.noData")}
+                  body={
+                    locale === "zh"
+                      ? "当前工作空间暂未探测到可启动实例规格。"
+                      : "No schedulable instance types available for this workspace yet."
+                  }
+                />
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {startableFlavors.slice(0, 8).map((it) => (
+                    <div
+                      key={it.flavor}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-foreground">{it.displayName || it.flavor}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          {(it.gpus ?? 0) > 0 ? `${it.gpus}× ${it.gpuType || "GPU"} · ` : ""}
+                          {it.cpu ?? "—"} CPU · {it.memory ?? "—"}
+                          {it.rdma ? " · RDMA" : ""}
+                        </div>
+                      </div>
+                      <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
+                        {locale === "zh" ? `可启动 ${it.startable}` : `${it.startable} schedulable`}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )
             ) : poolEntries.length === 0 ? (
               <Empty flat title={t("empty.noData")} body={t("overview.noPoolsBody")} />
             ) : (
@@ -444,28 +536,22 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                   const m = metaOf(p);
                   const pm = poolMetrics(p);
                   const disp = String(getPath(p, "spec.displayName") ?? m.name);
-                  const mode = String(getPath(p, "spec.provisioning") ?? getPath(p, "spec.mode") ?? "");
-                  const rdma = Boolean(
-                    getPath(p, "spec.rdmaEnabled") ??
-                      getPath(p, "spec.rdma.enabled") ??
-                      getPath(p, "spec.rdma"),
-                  );
-                  const startableRaw = getPath(p, "status.startableCounts");
-                  const crdSlots: Array<[string, number]> =
-                    startableRaw && typeof startableRaw === "object" && !Array.isArray(startableRaw)
-                      ? Object.entries(startableRaw as Record<string, unknown>)
-                          .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
-                          .filter(([, n]) => n > 0)
-                      : [];
+                  const gpuModel = String(getPath(p, "spec.gpuModel") ?? "");
+                  const rdma = Boolean(getPath(p, "spec.rdma"));
+                  const freeBuckets = getPath(p, "status.freeGPUBuckets") as Record<string, unknown> | undefined;
                   const invSlots = (
                     (entry.cluster ? flavorByPool.get(`${entry.cluster}/${m.name}`) : undefined) ??
                     flavorByPool.get(m.name) ??
                     []
                   ).filter((f) => f.startable > 0);
                   const slotChips =
-                    crdSlots.length > 0
-                      ? crdSlots.map(([flavor, count]) => ({ flavor, count }))
-                      : invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }));
+                    invSlots.length > 0
+                      ? invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }))
+                      : freeBuckets && typeof freeBuckets === "object"
+                        ? Object.entries(freeBuckets)
+                            .map(([k, v]) => ({ flavor: `${k}-GPU`, count: Number(v ?? 0) }))
+                            .filter((x) => x.count > 0)
+                        : [];
 
                   return (
                     <div
@@ -488,6 +574,11 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                           </a>
                           <div className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
                             {m.name} · {pm.totalNodes} {locale === "zh" ? "节点" : "nodes"}
+                            {pm.unhealthyNodes > 0
+                              ? locale === "zh"
+                                ? ` · ${pm.unhealthyNodes} 异常`
+                                : ` · ${pm.unhealthyNodes} unhealthy`
+                              : ""}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -497,7 +588,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                               tone="live"
                             />
                           ) : null}
-                          {mode ? <Pill label={mode} /> : null}
+                          {gpuModel ? <Pill label={gpuModel} /> : null}
                           {rdma ? <Badge variant="outline">RDMA</Badge> : null}
                         </div>
                       </div>
@@ -505,8 +596,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                         <Meter
                           label={
                             locale === "zh"
-                              ? `GPU 已分配（空闲 ${pm.freeGPU} 卡）`
-                              : `GPUs allocated (${pm.freeGPU} free)`
+                              ? `GPU 已分配（空闲 ${pm.freeGPU} 卡${pm.hotSpareGPU > 0 ? ` · 热备 ${pm.hotSpareGPU}` : ""}）`
+                              : `GPUs allocated (${pm.freeGPU} free${pm.hotSpareGPU > 0 ? ` · ${pm.hotSpareGPU} spare` : ""})`
                           }
                           used={pm.allocatedGPU}
                           total={pm.totalGPU}

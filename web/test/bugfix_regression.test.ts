@@ -2,16 +2,42 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   apiFetch,
   describe as describeError,
+  execWorkload,
+  fetchLogs,
   getInventory,
+  listPublicImages,
+  listStorageClasses,
+  mintSTSToken,
   storeKey,
   subscribeKey,
   usageTotals,
+  type ClusterCapabilities,
 } from "../src/api";
 import { removeAccount, storedAccounts, upsertAccount } from "../src/accounts";
 import { currentAccount, listAccounts, saveAccount } from "../src/auth";
-import { defaultClusterTab, getRoleCapabilities } from "../src/rbac";
-import { buildManifest, initialFormValues, RESOURCE_BY_ID } from "../src/resources/definitions";
+import {
+  defaultClusterTab,
+  getRoleCapabilities,
+  isResourceAvailable,
+  isResourceEnabledByCluster,
+} from "../src/rbac";
+import {
+  buildManifest,
+  findTabGroupForResource,
+  initialFormValues,
+  phaseOf,
+  poolMetrics,
+  RESOURCE_BY_ID,
+  RESOURCE_TAB_GROUPS,
+  RESOURCES,
+  validateName,
+} from "../src/resources/definitions";
 import { parseRoute } from "../src/router";
+import {
+  fallbackOverviewScope,
+  isRecoverableWorkspaceError,
+  resolveInitialOverviewScope,
+} from "../src/workspace";
 
 function installBrowserEnv() {
   const storageMap = new Map<string, string>();
@@ -345,5 +371,235 @@ describe("web console bugfix regressions", () => {
     // InferenceService Endpoint column reads status.eppServiceEndpoint
     const isCol = RESOURCE_BY_ID.inferenceservices.columns.find((c) => c.label === "Endpoint")!;
     expect(isCol.value({ status: { eppServiceEndpoint: "epp-qwen.team-a.svc:9002" } })).toBe("epp-qwen.team-a.svc:9002");
+  });
+
+  it("recovers from stale remembered workspace (404/403/400) after login", () => {
+    const admin = { platformAdmin: true, isClusterAdmin: true, workspaces: ["*"] };
+    const tenant = { platformAdmin: false, isClusterAdmin: false, workspaces: ["team-a", "team-b"] };
+
+    // Platform admin keeps remembered workspace initially, then falls back to all workspaces on 404/403/400.
+    expect(resolveInitialOverviewScope("modelbest", admin)).toBe("modelbest");
+    expect(fallbackOverviewScope("modelbest", { status: 404 }, admin)).toBe("");
+    expect(fallbackOverviewScope("modelbest", { status: 403 }, admin)).toBe("");
+    expect(fallbackOverviewScope("modelbest", { status: 400 }, admin)).toBe("");
+    expect(fallbackOverviewScope("modelbest", { status: 401 }, admin)).toBeUndefined();
+    expect(fallbackOverviewScope("modelbest", { status: 500 }, admin)).toBeUndefined();
+    expect(fallbackOverviewScope("", { status: 404 }, admin)).toBeUndefined();
+
+    // Workspace-scoped user clamps stale remembered workspace to an allowed one, and falls back to another allowed ws on 404.
+    expect(resolveInitialOverviewScope("modelbest", tenant)).toBe("team-a");
+    expect(resolveInitialOverviewScope("team-b", tenant)).toBe("team-b");
+    expect(resolveInitialOverviewScope("", tenant)).toBe("team-a");
+    expect(fallbackOverviewScope("team-a", { status: 404 }, tenant)).toBe("team-b");
+    expect(
+      fallbackOverviewScope("team-a", { status: 404 }, { platformAdmin: false, workspaces: ["team-a"] }),
+    ).toBeUndefined();
+
+    // Unauthenticated initial load does not drop remembered workspace before login.
+    expect(resolveInitialOverviewScope("modelbest", undefined)).toBe("modelbest");
+    expect(isRecoverableWorkspaceError({ status: 404 })).toBe(true);
+    expect(isRecoverableWorkspaceError({ status: 401 })).toBe(false);
+  });
+
+  it("RESOURCE_TAB_GROUPS covers every whitelisted resource once without duplicates", () => {
+    const seen = new Set<string>();
+    for (const g of RESOURCE_TAB_GROUPS) {
+      for (const tab of g.tabs) {
+        expect(seen.has(tab)).toBe(false);
+        seen.add(tab);
+      }
+    }
+    for (const def of RESOURCES) {
+      expect(seen.has(def.id)).toBe(true);
+    }
+    // workspaces belongs exclusively to management so all management CRDs are reachable.
+    expect(findTabGroupForResource("workspaces")?.id).toBe("management");
+    expect(findTabGroupForResource("resourcepools")?.id).toBe("resources");
+    expect(findTabGroupForResource("instancetypes")?.id).toBe("resources");
+  });
+
+  it("filters resources by live /v1/capabilities modules and features", () => {
+    const adminCaps = getRoleCapabilities({ user: "root", role: "cluster-admin", isClusterAdmin: true });
+    const clusterCaps: ClusterCapabilities = {
+      cluster: "bz1-dev1",
+      modules: { devbox: true, training: false, imgbuild: false, harbor: true, workspace: true },
+      features: {
+        devboxes: true,
+        trainTasks: false,
+        imageBuilds: false,
+        images: true,
+        workspaces: true,
+      },
+    };
+    expect(isResourceEnabledByCluster("devboxes", clusterCaps)).toBe(true);
+    expect(isResourceEnabledByCluster("traintasks", clusterCaps)).toBe(false);
+    // Harbor images=true keeps imagebuilds tab reachable even when imgbuild operator is absent.
+    expect(isResourceEnabledByCluster("imagebuilds", clusterCaps)).toBe(true);
+    expect(isResourceAvailable("traintasks", adminCaps, clusterCaps)).toBe(false);
+    expect(isResourceAvailable("devboxes", adminCaps, clusterCaps)).toBe(true);
+  });
+
+  it("wires public images, storageclasses, STS token minting, multi-pod logs/exec, and workload usage", async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      if (url.startsWith("/v1/images/public")) {
+        return new Response(JSON.stringify({ items: [{ repository: "maas/pytorch", digest: "sha256:abc", imageRef: "cr/maas/pytorch:latest", size: 1024 }], total: 1 }), { status: 200 });
+      }
+      if (url.includes("/storageclasses")) {
+        return new Response(JSON.stringify({ items: [{ name: "block-nvme", allowVolumeExpansion: true, isDefault: true }], total: 1 }), { status: 200 });
+      }
+      if (url === "/v1/sts/token") {
+        return new Response(JSON.stringify({ access_token: "eyJ.sts", token_type: "Bearer", expires_in: 900, expires_at: "2026-12-18T00:00:00Z", kid: "k1" }), { status: 200 });
+      }
+      if (url.includes("/usage")) {
+        return new Response(
+          JSON.stringify({
+            namespace: "team-a",
+            groupBy: "workload",
+            totals: { gpuHours: 4, estimatedCost: 12.5 },
+            buckets: [{ key: "dev-1", kind: "DevBox", metrics: { gpuHours: 4, estimatedCost: 12.5 }, records: 2 }],
+            recordCount: 2,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(":logs")) {
+        return new Response("hello logs", { status: 200, headers: { "X-Kubeport-Pod": "tt-worker-1", "X-Kubeport-Container": "trainer" } });
+      }
+      return new Response(JSON.stringify({ pod: "tt-worker-1", stdout: "ok", stderr: "", exitCode: 0, truncated: false }), { status: 200 });
+    }) as typeof fetch;
+
+    const pub = await listPublicImages({ category: "devbox", framework: "pytorch", q: "cuda" });
+    expect(pub.total).toBe(1);
+    const scAll = await listStorageClasses();
+    expect(scAll[0]?.name).toBe("block-nvme");
+    const scNs = await listStorageClasses("team-a");
+    expect(scNs[0]?.name).toBe("block-nvme");
+
+    const sts = await mintSTSToken("team-a", { audience: "ssh-gateway", scope: "ssh:connect", ttlSeconds: 900 });
+    expect(sts).toEqual({
+      accessToken: "eyJ.sts",
+      tokenType: "Bearer",
+      expiresIn: 900,
+      expiresAt: "2026-12-18T00:00:00Z",
+      kid: "k1",
+    });
+
+    const usage = await usageTotals("team-a", undefined, undefined, "workload");
+    expect(usage.totals.map((m) => m.metric)).toEqual(["gpu-hours", "estimated-cost"]);
+    expect(usage.byInstanceType?.[0]?.kind).toBe("DevBox");
+
+    const logs = await fetchLogs("traintasks", "tt-1", "team-a", { role: "worker", rank: 1, tailLines: 50 });
+    expect(logs.pod).toBe("tt-worker-1");
+    expect(logs.container).toBe("trainer");
+
+    const exec = await execWorkload("traintasks", "tt-1", ["nvidia-smi"], "team-a", { role: "worker", rank: 1, timeoutSeconds: 45 });
+    expect(exec.pod).toBe("tt-worker-1");
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /v1/images/public?category=devbox&framework=pytorch&q=cuda",
+      "GET /v1/storageclasses",
+      "GET /v1/namespaces/team-a/storageclasses",
+      "POST /v1/sts/token",
+      "GET /v1/namespaces/team-a/usage?groupBy=workload",
+      "GET /v1/namespaces/team-a/traintasks/tt-1:logs?tailLines=50&role=worker&rank=1",
+      "POST /v1/namespaces/team-a/traintasks/tt-1:exec",
+    ]);
+    expect(calls[3].body).toEqual({ namespace: "team-a", audience: "ssh-gateway", scope: "ssh:connect", ttl_seconds: 900 });
+    expect(calls[6].body).toEqual({ command: ["nvidia-smi"], role: "worker", rank: 1, timeoutSeconds: 45 });
+  });
+
+  it("enforces CRD CEL constraints, name rules, SSHRoute parent conditions, and accurate poolMetrics", () => {
+    // SSHRoute status.parents[].conditions -> Ready/Failed phase
+    expect(
+      phaseOf({
+        status: {
+          parents: [{ conditions: [{ type: "Accepted", status: "True" }] }],
+        },
+      }),
+    ).toBe("Ready");
+    expect(
+      phaseOf({
+        status: {
+          parents: [{ conditions: [{ type: "Accepted", status: "False", reason: "NotAllowedByListeners" }] }],
+        },
+      }),
+    ).toBe("Degraded");
+
+    // poolMetrics uses real ResourcePool status fields without substituting hotSpareGPU for freeGPU
+    const pm = poolMetrics({
+      status: {
+        healthyNodes: 3,
+        totalNodes: 4,
+        unhealthyNodes: 1,
+        totalGPU: 32,
+        allocatedGPU: 20,
+        freeGPU: 12,
+        hotSpareGPU: 4,
+      },
+    });
+    expect(pm.totalGPU).toBe(32);
+    expect(pm.freeGPU).toBe(12);
+    expect(pm.hotSpareGPU).toBe(4);
+    expect(pm.unhealthyNodes).toBe(1);
+
+    // Name validation constraints per CRD
+    expect(validateName("a".repeat(41), "en", RESOURCE_BY_ID.workspaces)).toBeDefined();
+    expect(validateName("team-build", "en", RESOURCE_BY_ID.workspaces)).toBeDefined();
+    expect(validateName("prod.v1", "en", RESOURCE_BY_ID.workspacetemplates)).toBeUndefined();
+
+    // DevBoxCommit Freeze + rebaseDevBox rejected
+    expect(
+      buildManifest(RESOURCE_BY_ID.devboxcommits, "cm-bad", "team-a", {
+        ...initialFormValues(RESOURCE_BY_ID.devboxcommits),
+        devBoxName: "dev-1",
+        "destination.repository": "repo/img",
+        consistency: "Freeze",
+        rebaseDevBox: true,
+      }).error,
+    ).toBeDefined();
+
+    // DevBoxOperation Snapshot & Rebase allow omitted optional fields; RestoreRootDisk requires snapshotName
+    expect(
+      buildManifest(RESOURCE_BY_ID.devboxoperations, "op-snap", "team-a", {
+        ...initialFormValues(RESOURCE_BY_ID.devboxoperations),
+        devBoxName: "dev-1",
+        type: "Snapshot",
+        targetImage: "",
+      }).error,
+    ).toBeUndefined();
+    expect(
+      buildManifest(RESOURCE_BY_ID.devboxoperations, "op-restore-missing", "team-a", {
+        ...initialFormValues(RESOURCE_BY_ID.devboxoperations),
+        devBoxName: "dev-1",
+        type: "RestoreRootDisk",
+        snapshotName: "",
+      }).error,
+    ).toBeDefined();
+
+    // TrashedVolume restore + purge mutually exclusive
+    expect(
+      buildManifest(RESOURCE_BY_ID.trashedvolumes, "tv-bad", "team-a", {
+        ...initialFormValues(RESOURCE_BY_ID.trashedvolumes),
+        claimName: "data",
+        volumeName: "pv-1",
+        restore: true,
+        purge: true,
+      }).error,
+    ).toBeDefined();
+
+    // InstanceType gpu > 0 requires gpuModel
+    expect(
+      buildManifest(RESOURCE_BY_ID.instancetypes, "it-bad", "", {
+        ...initialFormValues(RESOURCE_BY_ID.instancetypes),
+        displayName: "Bad GPU",
+        gpu: "1",
+        gpuModel: "",
+      }).error,
+    ).toBeDefined();
   });
 });

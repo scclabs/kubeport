@@ -66,3 +66,69 @@ export function normalizeWorkspace(raw: string): string {
   }
   return value;
 }
+
+export interface ScopeIdentity {
+  platformAdmin?: boolean;
+  isClusterAdmin?: boolean;
+  workspaces?: string[];
+}
+
+/**
+ * Reports whether an overview failure indicates a stale or inaccessible
+ * workspace scope (400/403/404) rather than an auth (401) or transport error.
+ */
+export function isRecoverableWorkspaceError(err: unknown): boolean {
+  if (!err || typeof err !== "object" || !("status" in err)) {
+    return false;
+  }
+  const status = (err as { status?: unknown }).status;
+  return status === 400 || status === 403 || status === 404;
+}
+
+/**
+ * Picks the initial workspace scope for an overview request.
+ *
+ * Cluster admins keep their remembered workspace (or "" for all workspaces)
+ * until the cluster reports it missing/inaccessible. Workspace-scoped callers
+ * are clamped to an allowed workspace so a stale workspace remembered from
+ * another cluster or account never blocks login.
+ */
+export function resolveInitialOverviewScope(
+  remembered: string,
+  who?: ScopeIdentity,
+): string {
+  const scope = remembered.trim();
+  const isAdmin = Boolean(who?.platformAdmin || who?.isClusterAdmin);
+  if (!who || isAdmin) {
+    return scope;
+  }
+  const allowed = (who.workspaces ?? []).filter(Boolean);
+  if (allowed.length === 0) {
+    return "";
+  }
+  if (scope && allowed.includes(scope)) {
+    return scope;
+  }
+  return allowed[0];
+}
+
+/**
+ * Computes a fallback workspace scope when `getOverview(attemptedScope)` fails
+ * with a stale or inaccessible workspace error (400/403/404). Returns
+ * `undefined` when no fallback can help.
+ */
+export function fallbackOverviewScope(
+  attemptedScope: string,
+  err: unknown,
+  who?: ScopeIdentity,
+): string | undefined {
+  if (!attemptedScope || !isRecoverableWorkspaceError(err)) {
+    return undefined;
+  }
+  const isAdmin = Boolean(who?.platformAdmin || who?.isClusterAdmin);
+  if (!who || isAdmin) {
+    return "";
+  }
+  const allowed = (who.workspaces ?? []).filter(Boolean);
+  return allowed.find((ns) => ns !== attemptedScope);
+}

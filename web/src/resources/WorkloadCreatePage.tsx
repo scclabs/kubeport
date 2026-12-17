@@ -6,11 +6,15 @@ import {
   getKind,
   listFleetResourcePools,
   listFull,
+  listPublicImages,
+  listStorageClasses,
   v1CollectionPath,
   type FlavorAvailability,
   type InstanceTypeAvailability,
   type ProjectedObject,
+  type StorageClassView,
 } from "../api";
+import { isClusterFeatureEnabled } from "../rbac";
 import { Page, PageFooterBar, PageHeader } from "@/components/console/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -128,8 +132,13 @@ export function WorkloadCreatePage({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // DevBox specific
+  const [devboxTemplate, setDevboxTemplate] = useState("");
   const [systemDiskGiB, setSystemDiskGiB] = useState("100");
+  const [rootDiskStorageClass, setRootDiskStorageClass] = useState("");
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
+  const [dockerEnabled, setDockerEnabled] = useState(false);
+  const [dockerDataDiskGiB, setDockerDataDiskGiB] = useState("100");
+  const [autoWake, setAutoWake] = useState(false);
   const [sshPublicKeysText, setSshPublicKeysText] = useState("");
   const [extraPortsText, setExtraPortsText] = useState("8888");
   const [suspend, setSuspend] = useState(false);
@@ -137,11 +146,13 @@ export function WorkloadCreatePage({
 
   // TrainTask specific (`training.scclabs.dev/v1alpha1`)
   const [workers, setWorkers] = useState("1");
+  const [trainFramework, setTrainFramework] = useState<"PyTorch" | "Ray" | "MPI" | "Plain">("PyTorch");
+  const [capacityType, setCapacityType] = useState<"Guaranteed" | "Spot">("Guaranteed");
   const [commandText, setCommandText] = useState(
     "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
   );
   const [workingDir, setWorkingDir] = useState("");
-  const [rdma, setRdma] = useState(false);
+  const [rdmaMode, setRdmaMode] = useState<"auto" | "true" | "false">("auto");
   const [autoRestart, setAutoRestart] = useState(true);
   const [maxRestarts, setMaxRestarts] = useState("10");
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState("");
@@ -152,13 +163,16 @@ export function WorkloadCreatePage({
     "DedicatedTenant" | "PublicMaaS" | "SharedMultiLoRA" | "RLRollout"
   >("DedicatedTenant");
   const [billingMode, setBillingMode] = useState<"OnDemand" | "Spot">("OnDemand");
-  const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc">("none");
+  const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc" | "uri">("none");
   const [modelRefName, setModelRefName] = useState("");
+  const [modelSubPath, setModelSubPath] = useState("");
   const [modelMountPath, setModelMountPath] = useState("/models");
   const [replicas, setReplicas] = useState("1");
+  const [prefillReplicas, setPrefillReplicas] = useState("1");
+  const [decodeReplicas, setDecodeReplicas] = useState("1");
   const [inferArgsText, setInferArgsText] = useState("");
   const [maxModelLen, setMaxModelLen] = useState("");
-  const [topologyMode, setTopologyMode] = useState<"SingleNode" | "MultiNode">("SingleNode");
+  const [topologyMode, setTopologyMode] = useState<"Auto" | "SingleNode" | "MultiNode" | "Disaggregated">("Auto");
   const [tpSize, setTpSize] = useState("1");
   const [ppSize, setPpSize] = useState("1");
   const [rolloutStrategy, setRolloutStrategy] = useState<
@@ -186,13 +200,56 @@ export function WorkloadCreatePage({
   const [inventory, setInventory] = useState<FlavorAvailability[]>([]);
   const [instanceInventory, setInstanceInventory] = useState<InstanceTypeAvailability[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
-  const [presetImages] = useState<PresetImageItem[]>(() => BUILTIN_PRESET_IMAGES[kindId] ?? []);
+  const [presetImages, setPresetImages] = useState<PresetImageItem[]>(() => BUILTIN_PRESET_IMAGES[kindId] ?? []);
   const [customImages, setCustomImages] = useState<CustomImageItem[]>([]);
   const [clusterModels, setClusterModels] = useState<string[]>([]);
+  const [devboxTemplates, setDevboxTemplates] = useState<string[]>([]);
+  const [storageClasses, setStorageClasses] = useState<StorageClassView[]>([]);
   const [storageCatalog, setStorageCatalog] = useState<Record<string, string[]>>({});
   const [loadingLookups, setLoadingLookups] = useState(true);
 
+  const isAdmin = fleet.capabilities.isPlatformAdmin;
+  const clusterCaps = fleet.clusterCapabilities;
+  const imagesEnabled = isClusterFeatureEnabled("images", clusterCaps);
+  const imageBuildsEnabled = isClusterFeatureEnabled("imageBuilds", clusterCaps);
+  const modelsEnabled = isClusterFeatureEnabled("models", clusterCaps);
+
   useEffect(() => {
+    if (!imagesEnabled) {
+      setPresetImages(BUILTIN_PRESET_IMAGES[kindId] ?? []);
+      return;
+    }
+    let live = true;
+    listPublicImages()
+      .then((res) => {
+        if (!live) return;
+        const catalogPresets: PresetImageItem[] = (res.items ?? []).map((img) => ({
+          name: `public-${img.repository}-${img.tag || img.digest.slice(0, 12)}`,
+          displayName: img.displayName || `${img.repository}${img.tag ? `:${img.tag}` : ""}`,
+          image: img.taggedRef || img.imageRef,
+          category: img.category || img.framework || "Catalog",
+          recommended: true,
+        }));
+        const builtin = BUILTIN_PRESET_IMAGES[kindId] ?? [];
+        const seen = new Set(catalogPresets.map((p) => p.image));
+        const merged = [...catalogPresets, ...builtin.filter((b) => !seen.has(b.image))];
+        if (merged.length > 0) {
+          setPresetImages(merged);
+        }
+      })
+      .catch(() => {
+        if (live) setPresetImages(BUILTIN_PRESET_IMAGES[kindId] ?? []);
+      });
+    return () => {
+      live = false;
+    };
+  }, [imagesEnabled, kindId]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setRawFleetPools([]);
+      return;
+    }
     let live = true;
     listFleetResourcePools({ workspace: scope })
       .then((res) =>
@@ -220,13 +277,12 @@ export function WorkloadCreatePage({
     return () => {
       live = false;
     };
-  }, [kindId, scope, defaultCluster]);
+  }, [isAdmin, kindId, scope, defaultCluster]);
 
   const pools: PoolItem[] = useMemo(() => {
     return rawFleetPools
       .filter((entry) => {
-        const p = entry.object;
-        const m = metaOf(p);
+        const m = metaOf(entry.object);
         if (
           entry.cluster === targetCluster &&
           wsAllowedPools.length > 0 &&
@@ -234,38 +290,30 @@ export function WorkloadCreatePage({
         ) {
           return false;
         }
-        const prov = asString(getPath(p, "spec.provisioning")) || "ondemand";
-        if (prov === "iaas-spot" && kindId === "inferenceservices") return false;
         return true;
       })
       .map((entry) => {
         const p = entry.object;
         const m = metaOf(p);
         const pm = poolMetrics(p);
-        const prov = asString(getPath(p, "spec.provisioning")) || "ondemand";
-        const provTag =
-          prov === "iaas-spot"
-            ? "Spot"
-            : prov === "tidal"
-              ? zh
-                ? "潮汐"
-                : "Tidal"
-              : zh
-                ? "按需"
-                : "OnDemand";
+        const gpuModel = asString(getPath(p, "spec.gpuModel"));
+        const hasRDMA = Boolean(getPath(p, "spec.rdma"));
+        const poolTag = [gpuModel || (zh ? "CPU 池" : "CPU"), hasRDMA ? "RDMA" : ""]
+          .filter(Boolean)
+          .join(" · ");
         return {
           name: m.name,
           displayName: asString(getPath(p, "spec.displayName")) || m.name,
-          poolType: provTag,
+          poolType: poolTag,
           freeGPU: pm.freeGPU,
           totalGPU: pm.totalGPU,
-          allowedFlavors: asStringArray(getPath(p, "spec.instanceTypes")),
+          allowedFlavors: [],
           cluster: entry.cluster || undefined,
           region: entry.region || undefined,
           clusterDisplayName: entry.clusterDisplayName || undefined,
         };
       });
-  }, [rawFleetPools, targetCluster, wsAllowedPools, kindId, zh]);
+  }, [rawFleetPools, targetCluster, wsAllowedPools, zh]);
 
   useEffect(() => {
     if (!targetCluster && (defaultCluster || pools[0]?.cluster)) {
@@ -298,13 +346,34 @@ export function WorkloadCreatePage({
     const cl = targetCluster.trim() || undefined;
     const safe = <T,>(p: Promise<T>, fallback: T): Promise<T> => p.catch(() => fallback);
 
+    const cachedWsSummary =
+      fleet.workspaceSummary &&
+      scope &&
+      (asString(fleet.workspaceSummary.name) === scope ||
+        asString(getPath(fleet.workspaceSummary, "status.namespace")) === scope)
+        ? fleet.workspaceSummary
+        : null;
+
     Promise.all([
-      scope ? safe(getKind("workspaces", scope, undefined, cl), null) : Promise.resolve(null),
-      safe(listFull("instancetypes", undefined, undefined, cl), []),
+      cachedWsSummary
+        ? Promise.resolve(cachedWsSummary)
+        : scope && isAdmin
+          ? safe(getKind("workspaces", scope, undefined, cl), null)
+          : Promise.resolve(null),
+      isAdmin ? safe(listFull("instancetypes", undefined, undefined, cl), []) : Promise.resolve([]),
       scope ? safe(listFull("persistentvolumeclaims", scope, undefined, cl), []) : Promise.resolve([]),
-      scope ? safe(listFull("imagebuilds", scope, undefined, cl), []) : Promise.resolve([]),
-      kindId !== "devboxes" ? safe(listFull("clustermodels", undefined, undefined, cl), []) : Promise.resolve([]),
-    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels]) => {
+      scope && imageBuildsEnabled ? safe(listFull("imagebuilds", scope, undefined, cl), []) : Promise.resolve([]),
+      kindId !== "devboxes" && modelsEnabled && isAdmin
+        ? safe(listFull("clustermodels", undefined, undefined, cl), [])
+        : Promise.resolve([]),
+      kindId !== "devboxes" && modelsEnabled && scope
+        ? safe(listFull("models", scope, undefined, cl), [])
+        : Promise.resolve([]),
+      kindId === "devboxes" && isAdmin
+        ? safe(listFull("devboxtemplates", undefined, undefined, cl), [])
+        : Promise.resolve([]),
+      kindId === "devboxes" ? safe(listStorageClasses(scope), []) : Promise.resolve([]),
+    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels, rawNsModels, rawTemplates, scs]) => {
       if (!live) return;
 
       setWsAllowedPools(wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : []);
@@ -313,13 +382,8 @@ export function WorkloadCreatePage({
             .map((q) => asString(q?.name))
             .filter(Boolean)
         : [];
-      const subQueueNames = Array.isArray(getPath(wsObj, "spec.subQueues"))
-        ? (getPath(wsObj, "spec.subQueues") as Array<Record<string, unknown>>)
-            .map((q) => asString(q?.name))
-            .filter(Boolean)
-        : [];
       const rawQueueNames = Array.from(
-        new Set([...(statusQueueNames.length > 0 ? statusQueueNames : ["ondemand", "spot"]), ...subQueueNames]),
+        new Set(statusQueueNames.length > 0 ? statusQueueNames : ["ondemand", "spot"]),
       );
 
       const parsedFlavors: FlavorItem[] = rawFlavors.map((f) => {
@@ -328,12 +392,12 @@ export function WorkloadCreatePage({
         return {
           name: m.name,
           displayName: asString(getPath(f, "spec.displayName")) || m.name,
-          gpuCount: asNumber(getPath(f, "spec.gpuCount") ?? getPath(f, "spec.gpu"), 0),
-          gpuType: asString(getPath(f, "spec.gpuType") ?? getPath(f, "spec.gpuModel")),
+          gpuCount: asNumber(getPath(f, "spec.gpu"), 0),
+          gpuType: asString(getPath(f, "spec.gpuModel")),
           cpu: asString(getPath(f, "spec.cpu")),
           memoryGiB: asString(getPath(f, "spec.memory")),
           rdma: Boolean(rdmaObj && (rdmaObj === true || typeof rdmaObj === "object")),
-          pools: asStringArray(getPath(f, "spec.resourcePools")),
+          pools: [],
         };
       });
 
@@ -351,7 +415,13 @@ export function WorkloadCreatePage({
       }
 
       const pvcNames = rawPVCs.map((x) => metaOf(x).name).filter(Boolean);
-      const modelNames = rawClusterModels.map((x) => metaOf(x).name).filter(Boolean);
+      const modelNames = Array.from(
+        new Set([
+          ...rawClusterModels.map((x) => metaOf(x).name),
+          ...rawNsModels.map((x) => metaOf(x).name),
+        ].filter(Boolean)),
+      );
+      const templateNames = rawTemplates.map((x) => metaOf(x).name).filter(Boolean);
 
       const nextQueues = rawQueueNames.filter((q) => Boolean(q) && (kindId !== "devboxes" || q !== "spot"));
       setFlavors(parsedFlavors);
@@ -359,6 +429,8 @@ export function WorkloadCreatePage({
       setQueue((prev) => (prev && nextQueues.includes(prev) ? prev : ""));
       setCustomImages(builtImages);
       setClusterModels(modelNames);
+      setDevboxTemplates(templateNames);
+      setStorageClasses(scs);
       setStorageCatalog({
         persistentvolumeclaims: pvcNames,
         clustermodels: modelNames,
@@ -369,7 +441,7 @@ export function WorkloadCreatePage({
     return () => {
       live = false;
     };
-  }, [kindId, scope, targetCluster]);
+  }, [kindId, scope, targetCluster, isAdmin, imageBuildsEnabled, modelsEnabled, fleet.workspaceSummary]);
 
   useEffect(() => {
     let live = true;
@@ -404,7 +476,18 @@ export function WorkloadCreatePage({
   }, [instanceInventory]);
 
   const effectiveFlavors = useMemo<FlavorItem[]>(() => {
-    if (flavors.length > 0) return flavors;
+    const poolsByFlavor = new Map<string, string[]>();
+    for (const it of instanceInventory) {
+      if (it.resourcePools && it.resourcePools.length > 0) {
+        poolsByFlavor.set(it.flavor, it.resourcePools);
+      }
+    }
+    if (flavors.length > 0) {
+      return flavors.map((f) => ({
+        ...f,
+        pools: poolsByFlavor.get(f.name) ?? f.pools,
+      }));
+    }
     return instanceInventory.map((it) => ({
       name: it.flavor,
       displayName: it.displayName || it.flavor,
@@ -461,8 +544,17 @@ export function WorkloadCreatePage({
     if (nErr) return { error: nErr };
     const ws = targetWs.trim();
     if (!ws) return { error: zh ? "请选择工作空间。" : "Select a workspace." };
-    if (!image.trim()) {
-      return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
+    if (!image.trim() && !(kindId === "devboxes" && devboxTemplate.trim())) {
+      return {
+        error:
+          kindId === "devboxes"
+            ? zh
+              ? "请选择或输入容器镜像（或选择 DevBox 模板）。"
+              : "Select or enter a container image (or select a DevBoxTemplate)."
+            : zh
+              ? "请选择或输入容器镜像。"
+              : "Select or enter a container image.",
+      };
     }
     if (!instanceType.trim()) {
       return { error: zh ? "请选择计算规格 (InstanceType)。" : "Select an instance type." };
@@ -483,11 +575,16 @@ export function WorkloadCreatePage({
       const devbox = buildDevBoxPayload({
         zh,
         displayName,
+        templateName: devboxTemplate,
         image,
         instanceType,
         queue,
         systemDiskGiB,
+        rootDiskStorageClassName: rootDiskStorageClass,
         idleShutdownMinutes,
+        dockerEnabled,
+        dockerDataDiskGiB: dockerEnabled ? dockerDataDiskGiB : undefined,
+        autoWake,
         sshPublicKeys: sshPublicKeysText,
         extraPorts,
         suspend,
@@ -495,7 +592,12 @@ export function WorkloadCreatePage({
         command: parseArgv(devboxCommandText.trim()),
         volumes: volumes
           .filter((v) => v.name.trim())
-          .map((v) => ({ name: v.name, mountPath: v.mountPath, readOnly: v.readOnly })),
+          .map((v) => ({
+            name: v.name,
+            mountPath: v.mountPath,
+            subPath: v.subPath,
+            readOnly: v.readOnly,
+          })),
       });
       if (devbox.error || !devbox.payload) {
         return { error: devbox.error };
@@ -526,22 +628,31 @@ export function WorkloadCreatePage({
         return { error: zh ? "请填写启动命令。" : "Startup command is required." };
       }
 
+      const mountPathRe = /^\/[^ ]*$/;
       const pvcMounts = volumes.filter((v) => v.kind === "pvc" && v.name.trim());
       for (const m of pvcMounts) {
-        if (!m.mountPath.trim().startsWith("/")) {
+        if (!mountPathRe.test(m.mountPath.trim())) {
           return {
             error: zh
-              ? `PVC ${m.name} 的挂载路径必须以 / 开头。`
-              : `Mount path for PVC ${m.name} must start with '/'.`,
+              ? `PVC ${m.name} 的挂载路径必须以 / 开头且不能包含空格。`
+              : `Mount path for PVC ${m.name} must start with '/' and contain no spaces.`,
           };
         }
       }
-      const modelMounts = volumes
-        .filter((v) => v.kind === "modelCache" && v.name.trim())
-        .map((v) => ({
-          modelCache: v.name.trim(),
-          ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
-        }));
+      const rawModelMounts = volumes.filter((v) => v.kind === "modelCache" && v.name.trim());
+      for (const m of rawModelMounts) {
+        if (m.mountPath.trim() && !mountPathRe.test(m.mountPath.trim())) {
+          return {
+            error: zh
+              ? `模型 ${m.name} 的挂载路径必须以 / 开头且不能包含空格。`
+              : `Mount path for model ${m.name} must start with '/' and contain no spaces.`,
+          };
+        }
+      }
+      const modelMounts = rawModelMounts.map((v) => ({
+        modelCache: v.name.trim(),
+        ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
+      }));
       const sharedStorage = pvcMounts.map((v) => ({
         claimName: v.name.trim(),
         mountPath: v.mountPath.trim(),
@@ -549,25 +660,41 @@ export function WorkloadCreatePage({
         ...(v.readOnly ? { readOnly: true } : {}),
       }));
 
-      const retries = Number(maxRestarts);
-      const maxRun = Number(maxRuntimeSeconds);
+      const retriesRaw = maxRestarts.trim();
+      const retries = retriesRaw ? Number(retriesRaw) : NaN;
+      if (retriesRaw && (!Number.isInteger(retries) || retries < 0 || retries > 100)) {
+        return {
+          error: zh ? "最大重启次数必须为 0–100 的整数。" : "maxRestarts must be an integer between 0 and 100.",
+        };
+      }
+      const maxRunRaw = maxRuntimeSeconds.trim();
+      const maxRun = maxRunRaw ? Number(maxRunRaw) : NaN;
+      if (maxRunRaw && (!Number.isInteger(maxRun) || maxRun < 60 || maxRun > 2592000)) {
+        return {
+          error: zh
+            ? "最大运行时长必须为 60–2592000 秒的整数。"
+            : "maxRuntimeSeconds must be an integer between 60 and 2592000.",
+        };
+      }
       const faultTolerance: Record<string, unknown> = {
         autoRestart,
-        ...(Number.isInteger(retries) && retries >= 0 ? { maxRestarts: retries } : {}),
-        ...(Number.isInteger(maxRun) && maxRun >= 60 ? { maxRuntimeSeconds: maxRun } : {}),
+        ...(retriesRaw ? { maxRestarts: retries } : {}),
+        ...(maxRunRaw ? { maxRuntimeSeconds: maxRun } : {}),
       };
 
       const payload: Record<string, unknown> = {
         name: trimmedName,
         workspace: ws,
         ...(Object.keys(labels).length > 0 ? { labels } : {}),
+        framework: trainFramework,
+        capacityType,
         image: image.trim(),
         command: cmdLines,
         workers: w,
         instanceTypeRef: instanceType.trim(),
         ...(workingDir.trim() ? { workingDir: workingDir.trim() } : {}),
         ...(displayName.trim() ? { description: displayName.trim().slice(0, 200) } : {}),
-        ...(rdma ? { rdma: true } : {}),
+        ...(rdmaMode === "true" ? { rdma: true } : rdmaMode === "false" ? { rdma: false } : {}),
         ...(suspend ? { suspend: true } : {}),
         ...(envList.length > 0 ? { env: envList } : {}),
         ...(sharedStorage.length > 0 ? { sharedStorage } : {}),
@@ -579,7 +706,17 @@ export function WorkloadCreatePage({
 
     // `inferenceservices` (`infer.scclabs.dev/v1alpha1`)
     const rep = Number(replicas);
-    if (!Number.isInteger(rep) || rep < 1) {
+    const preRep = Number(prefillReplicas);
+    const decRep = Number(decodeReplicas);
+    if (topologyMode === "Disaggregated") {
+      if (!Number.isInteger(preRep) || preRep < 1 || !Number.isInteger(decRep) || decRep < 1) {
+        return {
+          error: zh
+            ? "PD 分离模式的 Prefill / Decode 副本数均需为 >= 1 的整数。"
+            : "Prefill and Decode replicas must be integers >= 1.",
+        };
+      }
+    } else if (!Number.isInteger(rep) || rep < 1) {
       return {
         error: zh ? "副本数必须为 >= 1 的整数（如需停机请勾选暂停启动）。" : "Replicas must be an integer >= 1.",
       };
@@ -608,12 +745,20 @@ export function WorkloadCreatePage({
 
     const tp = Math.max(1, Number(tpSize) || 1);
     const pp = Math.max(1, Number(ppSize) || 1);
-    const topology: Record<string, unknown> = {
-      mode: topologyMode,
-      replicas: rep,
-      ...(tp > 1 ? { tensorParallelSize: tp } : {}),
-      ...(pp > 1 ? { pipelineParallelSize: pp } : {}),
-    };
+    const topology: Record<string, unknown> =
+      topologyMode === "Disaggregated"
+        ? {
+            mode: "Disaggregated",
+            prefillPool: { replicas: preRep },
+            decodePool: { replicas: decRep },
+            ...(tp > 1 ? { tensorParallelSize: tp } : {}),
+          }
+        : {
+            mode: topologyMode,
+            replicas: rep,
+            ...(tp > 1 ? { tensorParallelSize: tp } : {}),
+            ...(pp > 1 ? { pipelineParallelSize: pp } : {}),
+          };
 
     const rollout: Record<string, unknown> = {
       strategy: rolloutStrategy,
@@ -639,7 +784,12 @@ export function WorkloadCreatePage({
 
     if (modelSource !== "none" && modelRefName.trim()) {
       payload.modelRef = {
-        ...(modelSource === "pvc" ? { pvcName: modelRefName.trim() } : { name: modelRefName.trim() }),
+        ...(modelSource === "pvc"
+          ? { pvcName: modelRefName.trim() }
+          : modelSource === "uri"
+            ? { storageUri: modelRefName.trim() }
+            : { name: modelRefName.trim() }),
+        ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
         ...(modelMountPath.trim() ? { mountPath: modelMountPath.trim() } : {}),
       };
     }
@@ -648,9 +798,19 @@ export function WorkloadCreatePage({
       const qDepth = Number(queueDepthThreshold);
       const parsedMin = minReplicas.trim() === "" ? 1 : Number(minReplicas);
       const parsedMax = maxReplicas.trim() === "" ? 4 : Number(maxReplicas);
+      if (!Number.isInteger(parsedMin) || parsedMin < 0 || !Number.isInteger(parsedMax) || parsedMax < 1) {
+        return {
+          error: zh ? "弹性扩缩容的最小/最大副本数必须为合法整数。" : "Autoscaling min/max replicas must be valid integers.",
+        };
+      }
+      if (parsedMax < parsedMin) {
+        return {
+          error: zh ? "最大副本数不能小于最小副本数。" : "maxReplicas cannot be less than minReplicas.",
+        };
+      }
       payload.autoscaling = {
-        minReplicas: Number.isInteger(parsedMin) && parsedMin >= 0 ? parsedMin : 1,
-        maxReplicas: Number.isInteger(parsedMax) && parsedMax >= 1 ? parsedMax : 4,
+        minReplicas: parsedMin,
+        maxReplicas: parsedMax,
         ...(Number.isInteger(qDepth) && qDepth > 0
           ? { scaleUpQueueDepthThreshold: qDepth }
           : {}),
@@ -763,7 +923,12 @@ export function WorkloadCreatePage({
       });
     } else if (kindId === "traintasks") {
       items.push({ label: "Workers", value: `${workers || "1"}` });
-      if (rdma) items.push({ label: "RDMA", value: zh ? "开启" : "On" });
+      if (rdmaMode !== "auto") {
+        items.push({
+          label: "RDMA",
+          value: rdmaMode === "true" ? (zh ? "开启" : "On") : zh ? "关闭" : "Off",
+        });
+      }
     } else {
       items.push({ label: zh ? "引擎" : "Engine", value: engineType });
       items.push({ label: zh ? "副本" : "Replicas", value: replicas || "1" });
@@ -777,7 +942,7 @@ export function WorkloadCreatePage({
     systemDiskGiB,
     idleShutdownMinutes,
     workers,
-    rdma,
+    rdmaMode,
     engineType,
     replicas,
     zh,
@@ -1016,10 +1181,52 @@ export function WorkloadCreatePage({
                     </div>
                   </div>
                 </div>
+                {storageClasses.length > 0 ? (
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">{zh ? "系统盘存储类（可选）" : "Root Disk StorageClass"}</div>
+                    <div className="ve-form-control">
+                      <NativeSelect
+                        className="ve-input-md"
+                        value={rootDiskStorageClass}
+                        disabled={busy}
+                        onChange={(e) => setRootDiskStorageClass(e.target.value)}
+                      >
+                        <option value="">{zh ? "跟随集群默认存储类" : "Cluster default StorageClass"}</option>
+                        {storageClasses.map((sc) => (
+                          <option key={sc.name} value={sc.name}>
+                            {sc.name}
+                            {sc.displayName ? ` · ${sc.displayName}` : ""}
+                            {sc.isDefault ? (zh ? "（默认）" : " (default)") : ""}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  </div>
+                ) : null}
               </section>
 
               <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "镜像与启动环境" : "Image & Environment"}</h3>
+                {devboxTemplates.length > 0 ? (
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">{zh ? "DevBox 模板（可选）" : "DevBoxTemplate (optional)"}</div>
+                    <div className="ve-form-control">
+                      <NativeSelect
+                        className="ve-input-md"
+                        value={devboxTemplate}
+                        disabled={busy}
+                        onChange={(e) => setDevboxTemplate(e.target.value)}
+                      >
+                        <option value="">{zh ? "不使用模板" : "No template"}</option>
+                        {devboxTemplates.map((tpl) => (
+                          <option key={tpl} value={tpl}>
+                            {tpl}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  </div>
+                ) : null}
                 {imagePicker}
                 {envEditor}
                 <div className="ve-form-row">
@@ -1122,6 +1329,45 @@ export function WorkloadCreatePage({
                 {showAdvanced ? (
                   <>
                     {poolAndQueueSelector}
+                    <div className="ve-form-row">
+                      <div className="ve-form-label">{zh ? "容器内 Docker (docker-nri)" : "In-Container Docker"}</div>
+                      <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
+                        <label className="ve-check-label">
+                          <input
+                            type="checkbox"
+                            checked={dockerEnabled}
+                            onChange={(e) => setDockerEnabled(e.target.checked)}
+                          />
+                          <span>{zh ? "启用沙箱化专属 Docker Engine" : "Enable sandboxed Docker Engine"}</span>
+                        </label>
+                        {dockerEnabled ? (
+                          <>
+                            <input
+                              type="number"
+                              min={20}
+                              max={4096}
+                              style={{ width: 100 }}
+                              value={dockerDataDiskGiB}
+                              onChange={(e) => setDockerDataDiskGiB(e.target.value)}
+                            />
+                            <span className="faint">GiB (dataDisk)</span>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="ve-form-row">
+                      <div className="ve-form-label">{zh ? "访问自动唤醒 (autoWake)" : "Access Auto-Wake"}</div>
+                      <div className="ve-form-control">
+                        <label className="ve-check-label">
+                          <input
+                            type="checkbox"
+                            checked={autoWake}
+                            onChange={(e) => setAutoWake(e.target.checked)}
+                          />
+                          <span>{zh ? "关机状态下收到 SSH/Web 访问时自动唤醒" : "Automatically wake when accessed while stopped"}</span>
+                        </label>
+                      </div>
+                    </div>
                     <div className="ve-form-row">
                       <div className="ve-form-label">{zh ? "创建后暂不启动" : "Start Stopped"}</div>
                       <div className="ve-form-control">
@@ -1249,14 +1495,35 @@ export function WorkloadCreatePage({
                           value={workers}
                           onChange={(e) => setWorkers(e.target.value)}
                         />
-                        <label className="ve-check-label">
-                          <input
-                            type="checkbox"
-                            checked={rdma}
-                            onChange={(e) => setRdma(e.target.checked)}
-                          />
-                          <span>{zh ? "启用 IB / RoCE RDMA 高速互联" : "Enable RDMA interconnect"}</span>
-                        </label>
+                        <NativeSelect
+                          style={{ width: 150 }}
+                          value={trainFramework}
+                          onChange={(e) =>
+                            setTrainFramework(e.target.value as "PyTorch" | "Ray" | "MPI" | "Plain")
+                          }
+                        >
+                          <option value="PyTorch">PyTorch</option>
+                          <option value="Ray">Ray</option>
+                          <option value="MPI">MPI</option>
+                          <option value="Plain">Plain</option>
+                        </NativeSelect>
+                        <NativeSelect
+                          style={{ width: 170 }}
+                          value={capacityType}
+                          onChange={(e) => setCapacityType(e.target.value as "Guaranteed" | "Spot")}
+                        >
+                          <option value="Guaranteed">{zh ? "算力：保障 (Guaranteed)" : "Guaranteed"}</option>
+                          <option value="Spot">{zh ? "算力：竞价 (Spot)" : "Spot"}</option>
+                        </NativeSelect>
+                        <NativeSelect
+                          style={{ width: 220 }}
+                          value={rdmaMode}
+                          onChange={(e) => setRdmaMode(e.target.value as "auto" | "true" | "false")}
+                        >
+                          <option value="auto">{zh ? "RDMA：自动（多机满卡自动开启）" : "RDMA: Auto"}</option>
+                          <option value="true">{zh ? "RDMA：强制启用 (rdma=true)" : "RDMA: Force On"}</option>
+                          <option value="false">{zh ? "RDMA：显式关闭 (rdma=false)" : "RDMA: Force Off"}</option>
+                        </NativeSelect>
                       </div>
                     </div>
                   </div>
@@ -1363,17 +1630,19 @@ export function WorkloadCreatePage({
                       style={{ width: 170 }}
                       value={modelSource}
                       onChange={(e) => {
-                        const next = e.target.value as "none" | "modelhub" | "pvc";
+                        const next = e.target.value as "none" | "modelhub" | "pvc" | "uri";
                         setModelSource(next);
                         if (next === "modelhub" && clusterModels[0]) setModelRefName(clusterModels[0]);
                         if (next === "pvc" && storageCatalog.persistentvolumeclaims?.[0]) {
                           setModelRefName(storageCatalog.persistentvolumeclaims[0]);
                         }
+                        if (next === "uri") setModelRefName("");
                       }}
                     >
                       <option value="none">{zh ? "不单独挂载模型" : "None"}</option>
                       <option value="modelhub">{zh ? "ModelHub 模型" : "ModelHub Artifact"}</option>
                       <option value="pvc">{zh ? "直接挂载 PVC" : "Direct PVC"}</option>
+                      <option value="uri">{zh ? "远程 Storage URI" : "Storage URI"}</option>
                     </NativeSelect>
 
                     {modelSource !== "none" ? (
@@ -1410,10 +1679,26 @@ export function WorkloadCreatePage({
                             type="text"
                             className="ve-input-md mono"
                             value={modelRefName}
-                            placeholder={modelSource === "pvc" ? "model-weights-pvc" : "qwen3-32b"}
+                            placeholder={
+                              modelSource === "pvc"
+                                ? "model-weights-pvc"
+                                : modelSource === "uri"
+                                  ? "hf://Qwen/Qwen3-32B"
+                                  : "qwen3-32b"
+                            }
                             onChange={(e) => setModelRefName(e.target.value)}
                           />
                         )}
+                        {modelSource === "pvc" ? (
+                          <input
+                            type="text"
+                            className="mono"
+                            style={{ width: 130 }}
+                            value={modelSubPath}
+                            placeholder="subPath"
+                            onChange={(e) => setModelSubPath(e.target.value)}
+                          />
+                        ) : null}
                         <input
                           type="text"
                           className="mono"
@@ -1504,22 +1789,53 @@ export function WorkloadCreatePage({
                   </div>
                   <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
                     <NativeSelect
-                      style={{ width: 160 }}
+                      style={{ width: 185 }}
                       value={topologyMode}
-                      onChange={(e) => setTopologyMode(e.target.value as "SingleNode" | "MultiNode")}
+                      onChange={(e) =>
+                        setTopologyMode(
+                          e.target.value as "Auto" | "SingleNode" | "MultiNode" | "Disaggregated",
+                        )
+                      }
                     >
+                      <option value="Auto">Auto</option>
                       <option value="SingleNode">SingleNode</option>
                       <option value="MultiNode">MultiNode (LWS)</option>
+                      <option value="Disaggregated">Disaggregated (PD)</option>
                     </NativeSelect>
-                    <span className="faint">{zh ? "副本:" : "Replicas:"}</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={64}
-                      style={{ width: 90 }}
-                      value={replicas}
-                      onChange={(e) => setReplicas(e.target.value)}
-                    />
+                    {topologyMode === "Disaggregated" ? (
+                      <>
+                        <span className="faint">Prefill:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={64}
+                          style={{ width: 80 }}
+                          value={prefillReplicas}
+                          onChange={(e) => setPrefillReplicas(e.target.value)}
+                        />
+                        <span className="faint">Decode:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={64}
+                          style={{ width: 80 }}
+                          value={decodeReplicas}
+                          onChange={(e) => setDecodeReplicas(e.target.value)}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <span className="faint">{zh ? "副本:" : "Replicas:"}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={64}
+                          style={{ width: 90 }}
+                          value={replicas}
+                          onChange={(e) => setReplicas(e.target.value)}
+                        />
+                      </>
+                    )}
                     <span className="faint">TP:</span>
                     <input
                       type="number"
@@ -1542,6 +1858,22 @@ export function WorkloadCreatePage({
                         />
                       </>
                     ) : null}
+                  </div>
+                </div>
+
+                <div className="ve-form-row">
+                  <div className="ve-form-label">{zh ? "创建后暂不启动" : "Start Stopped"}</div>
+                  <div className="ve-form-control">
+                    <label className="ve-check-label">
+                      <input
+                        type="checkbox"
+                        checked={suspend}
+                        onChange={(e) => setSuspend(e.target.checked)}
+                      />
+                      <span>
+                        {zh ? "创建为 Stopped 状态，稍后手动启动" : "Create with desiredState=Stopped"}
+                      </span>
+                    </label>
                   </div>
                 </div>
 

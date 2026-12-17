@@ -356,12 +356,23 @@ export interface DiagnosePodStatus {
   containers?: DiagnoseContainerStatus[];
 }
 
+export interface DiagnoseQueue {
+  workloadName: string;
+  queueName?: string;
+  admitted: boolean;
+  reason?: string;
+  message?: string;
+}
+
 export interface DiagnoseResult {
   kind: string;
   name: string;
   namespace: string;
   phase?: string;
+  reason?: string;
+  message?: string;
   conditions?: DiagnoseCondition[];
+  queue?: DiagnoseQueue;
   pods?: DiagnosePodStatus[];
   events?: DiagnoseEvent[];
   hints?: string[];
@@ -369,20 +380,42 @@ export interface DiagnoseResult {
 
 export interface FileSessionMount {
   name: string;
-  claim: string;
+  claimName: string;
+  /** Legacy alias kept optional for backwards compatibility. */
+  claim?: string;
   path: string;
   readOnly?: boolean;
 }
 
 export interface FileSessionResult {
   namespace: string;
-  url: string;
+  url?: string;
   authMode?: string;
   fileServerPhase?: string;
   accessToken: string;
   tokenType: string;
-  expiresAt: string;
+  expiresAt?: string;
   mounts?: FileSessionMount[];
+}
+
+export interface StorageClassView {
+  name: string;
+  displayName?: string;
+  supportedAccessModes?: string[];
+  defaultAccessMode?: string;
+  allowVolumeExpansion: boolean;
+  volumeBindingMode?: string;
+  reclaimPolicy?: string;
+  isDefault: boolean;
+  isDefaultShared?: boolean;
+}
+
+export interface STSTokenResponse {
+  accessToken: string;
+  tokenType: string;
+  expiresIn: number;
+  expiresAt: string;
+  kid?: string;
 }
 
 /** Cluster is the single cluster this gateway serves. */
@@ -421,6 +454,10 @@ export interface ClusterOverviewItem {
 export interface ClusterOverview {
   cluster: Cluster;
   pods?: { running: number; total: number };
+  workloads?: Record<string, number>;
+  volumes?: number;
+  namespaces?: number;
+  workspace?: Record<string, unknown>;
   totalClusters?: number;
   healthyClusters?: number;
   clusters?: ClusterOverviewItem[];
@@ -475,9 +512,11 @@ export interface LogsResult {
 }
 
 export interface ExecResult {
+  pod?: string;
   stdout: string;
   stderr: string;
   exitCode: number;
+  truncated?: boolean;
 }
 
 export interface ApplyResult {
@@ -520,8 +559,11 @@ export interface InstanceTypeAvailability {
   hardwareFamily: string;
   gpus?: number;
   gpuType?: string;
+  gpuMemoryGiB?: number;
   rdma?: boolean;
-  freeGPU: number;
+  systemDiskGiB?: number;
+  phase?: string;
+  freeGPU?: number;
   physicalStartable: number;
   startable: number;
   state: InstanceTypeAvailabilityState | string;
@@ -574,6 +616,7 @@ export interface MetricTotal {
 
 export interface SpecUsageTotal {
   instanceType: string;
+  kind?: string;
   resourcePool?: string;
   metric: string;
   quantity: string;
@@ -583,10 +626,11 @@ export interface SpecUsageTotal {
   records: number;
 }
 
+export type UsageGroupBy = "instanceType" | "workload" | "kind";
+
 export interface ClusterMeters {
   cluster: string;
-  error?: string;
-  totals?: MetricTotal[];
+  totals: MetricTotal[];
   byInstanceType?: SpecUsageTotal[];
   recordCount: number;
 }
@@ -595,6 +639,7 @@ export interface UsageTotals {
   workspace?: string;
   from?: string;
   to?: string;
+  groupBy?: UsageGroupBy;
   totals: MetricTotal[];
   byInstanceType?: SpecUsageTotal[];
   clusters: ClusterMeters[];
@@ -923,7 +968,14 @@ export function execWorkload(
   name: string,
   command: string[],
   workspace: string,
-  opts: { container?: string; pod?: string; role?: string; rank?: number; replica?: number } = {},
+  opts: {
+    container?: string;
+    pod?: string;
+    role?: string;
+    rank?: number;
+    replica?: number;
+    timeoutSeconds?: number;
+  } = {},
 ): Promise<ExecResult> {
   const body: Record<string, unknown> = { command };
   if (opts.container) body.container = opts.container;
@@ -931,6 +983,9 @@ export function execWorkload(
   if (opts.role) body.role = opts.role;
   if (opts.rank !== undefined) body.rank = opts.rank;
   if (opts.replica !== undefined) body.replica = opts.replica;
+  if (opts.timeoutSeconds !== undefined && opts.timeoutSeconds > 0) {
+    body.timeoutSeconds = opts.timeoutSeconds;
+  }
   return requestJSON<ExecResult>(`${itemPath(kind, name, workspace)}:exec`, {
     method: "POST",
     body,
@@ -977,12 +1032,23 @@ export async function actKind(
 }
 
 /** fetchLogs reads recent workload logs (`GET …/{name}:logs`). */
-export async function fetchLogs(
+export interface FetchLogsOptions {
+  container?: string;
+  pod?: string;
+  role?: string;
+  rank?: number;
+  replica?: number;
+  tailLines?: number;
+  previous?: boolean;
+  cluster?: string;
+}
+
+function buildLogsURL(
   kind: string,
   name: string,
   workspace: string,
-  opts: { container?: string; tailLines?: number; previous?: boolean; cluster?: string } = {},
-): Promise<LogsResult> {
+  opts: FetchLogsOptions & { follow?: boolean } = {},
+): string {
   const q = new URLSearchParams();
   if (opts.tailLines && opts.tailLines > 0) {
     q.set("tailLines", String(opts.tailLines));
@@ -990,13 +1056,36 @@ export async function fetchLogs(
   if (opts.container) {
     q.set("container", opts.container);
   }
+  if (opts.pod) {
+    q.set("pod", opts.pod);
+  }
+  if (opts.role) {
+    q.set("role", opts.role);
+  }
+  if (opts.rank !== undefined && Number.isInteger(opts.rank) && opts.rank >= 0) {
+    q.set("rank", String(opts.rank));
+  }
+  if (opts.replica !== undefined && Number.isInteger(opts.replica) && opts.replica >= 0) {
+    q.set("replica", String(opts.replica));
+  }
   if (opts.previous) {
     q.set("previous", "true");
   }
-  const res = await apiFetch(
-    `${itemPath(kind, name, workspace)}:logs${q.toString() ? `?${q.toString()}` : ""}`,
-    { headers: { Accept: "text/plain, application/json" } },
-  );
+  if (opts.follow) {
+    q.set("follow", "true");
+  }
+  return `${itemPath(kind, name, workspace)}:logs${q.toString() ? `?${q.toString()}` : ""}`;
+}
+
+export async function fetchLogs(
+  kind: string,
+  name: string,
+  workspace: string,
+  opts: FetchLogsOptions = {},
+): Promise<LogsResult> {
+  const res = await apiFetch(buildLogsURL(kind, name, workspace, opts), {
+    headers: { Accept: "text/plain, application/json" },
+  });
   const text = await res.text();
   if (!res.ok) {
     let body: APIErrorBody | null = null;
@@ -1011,6 +1100,96 @@ export async function fetchLogs(
     text,
     pod: res.headers.get("X-Kubeport-Pod") ?? undefined,
     container: res.headers.get("X-Kubeport-Container") ?? undefined,
+  };
+}
+
+/** streamLogs follows workload logs via `GET …/{name}:logs?follow=true`. */
+export async function streamLogs(
+  kind: string,
+  name: string,
+  workspace: string,
+  opts: FetchLogsOptions,
+  callbacks: {
+    signal: AbortSignal;
+    onMeta?: (meta: { pod?: string; container?: string }) => void;
+    onChunk: (chunk: string) => void;
+  },
+): Promise<void> {
+  const res = await apiFetch(buildLogsURL(kind, name, workspace, { ...opts, follow: true }), {
+    headers: { Accept: "text/plain, application/json" },
+    signal: callbacks.signal,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let body: APIErrorBody | null = null;
+    try {
+      body = JSON.parse(text) as APIErrorBody;
+    } catch {
+      body = null;
+    }
+    throw new APIError(res.status, body);
+  }
+  callbacks.onMeta?.({
+    pod: res.headers.get("X-Kubeport-Pod") ?? undefined,
+    container: res.headers.get("X-Kubeport-Container") ?? undefined,
+  });
+  if (!res.body) {
+    const text = await res.text();
+    if (text) callbacks.onChunk(text);
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        const text = decoder.decode(value, { stream: true });
+        if (text) callbacks.onChunk(text);
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) callbacks.onChunk(tail);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/** listStorageClasses reads the curated StorageClass catalog (no CSI parameters). */
+export async function listStorageClasses(workspace?: string): Promise<StorageClassView[]> {
+  const ws = workspace?.trim();
+  const path = ws
+    ? `/v1/namespaces/${encodeURIComponent(ws)}/storageclasses`
+    : "/v1/storageclasses";
+  const res = await requestJSON<{ items?: StorageClassView[] }>(path);
+  return res.items ?? [];
+}
+
+/** mintSTSToken issues a short-lived Ed25519 STS JWT for data-plane services. */
+export async function mintSTSToken(
+  workspace: string,
+  opts: { audience?: string; scope?: string; resource?: string; ttlSeconds?: number } = {},
+): Promise<STSTokenResponse> {
+  const body: Record<string, unknown> = {};
+  if (workspace.trim()) body.namespace = workspace.trim();
+  if (opts.audience?.trim()) body.audience = opts.audience.trim();
+  if (opts.scope?.trim()) body.scope = opts.scope.trim();
+  if (opts.resource?.trim()) body.resource = opts.resource.trim();
+  if (opts.ttlSeconds && opts.ttlSeconds > 0) body.ttl_seconds = Math.floor(opts.ttlSeconds);
+  const raw = await requestJSON<{
+    access_token?: string;
+    token_type?: string;
+    expires_in?: number;
+    expires_at?: string;
+    kid?: string;
+  }>("/v1/sts/token", { method: "POST", body });
+  return {
+    accessToken: raw.access_token ?? "",
+    tokenType: raw.token_type ?? "Bearer",
+    expiresIn: raw.expires_in ?? 0,
+    expiresAt: raw.expires_at ?? "",
+    kid: raw.kid,
   };
 }
 
@@ -1107,6 +1286,7 @@ interface RawOverview {
   workloads?: Record<string, number>;
   volumes?: number;
   namespaces?: number;
+  workspace?: Record<string, unknown>;
 }
 
 /**
@@ -1124,6 +1304,10 @@ export async function getOverview(workspace?: string): Promise<ClusterOverview> 
     pods: raw.pods
       ? { running: raw.pods.running ?? 0, total: raw.pods.total ?? 0 }
       : undefined,
+    workloads: raw.workloads,
+    volumes: raw.volumes,
+    namespaces: raw.namespaces,
+    workspace: raw.workspace,
     totalClusters: 1,
     healthyClusters: cluster.ready ? 1 : 0,
     clusters: [
@@ -1186,8 +1370,10 @@ function inventoryItem(item: RawInstanceType): InstanceTypeAvailability {
     hardwareFamily: `${item.cpu ?? ""}/${item.memory ?? ""}`,
     gpus: item.gpus ?? 0,
     gpuType: item.gpuModel,
+    gpuMemoryGiB: item.gpuMemoryGiB,
     rdma: item.rdma,
-    freeGPU: startable,
+    systemDiskGiB: item.systemDiskGiB,
+    phase: item.phase,
     physicalStartable: startable,
     startable,
     state: startable > 0 ? "available" : "queue_required",
@@ -1219,7 +1405,7 @@ export async function getInventory(params?: {
         flavor: item.name,
         gpus: item.gpus,
         gpuType: item.gpuModel,
-        freeGPU: startable,
+        freeGPU: 0,
         physicalStartable: startable,
         startable,
         state: startable > 0 ? "available" : "queue_required",
@@ -1246,9 +1432,14 @@ export async function getWorkspaceCapacity(workspace: string): Promise<Workspace
 }
 
 /** usageTotals reads the namespace's metered usage for a window. */
-export async function usageTotals(workspace: string, from?: string, to?: string): Promise<UsageTotals> {
+export async function usageTotals(
+  workspace: string,
+  from?: string,
+  to?: string,
+  groupBy: UsageGroupBy = "instanceType",
+): Promise<UsageTotals> {
   const q = new URLSearchParams();
-  q.set("groupBy", "instanceType");
+  q.set("groupBy", groupBy);
   if (from) q.set("from", from);
   if (to) q.set("to", to);
   const qs = q.toString();
@@ -1256,6 +1447,7 @@ export async function usageTotals(workspace: string, from?: string, to?: string)
     namespace?: string;
     from?: string;
     to?: string;
+    groupBy?: UsageGroupBy;
     totals?: Record<string, number>;
     buckets?: Array<{ key?: string; kind?: string; metrics?: Record<string, number>; records?: number }>;
     recordCount?: number;
@@ -1269,6 +1461,7 @@ export async function usageTotals(workspace: string, from?: string, to?: string)
     ["rdmaHours", "rdma-hours"],
     ["storageGiBHours", "storage-gib-hours"],
     ["runningHours", "running-hours"],
+    ["estimatedCost", "estimated-cost"],
   ];
   const totals: MetricTotal[] = [];
   for (const [key, metric] of metricMap) {
@@ -1284,6 +1477,7 @@ export async function usageTotals(workspace: string, from?: string, to?: string)
       if (typeof value === "number" && value !== 0) {
         byInstanceType.push({
           instanceType: bucket.key ?? "",
+          ...(bucket.kind ? { kind: bucket.kind } : {}),
           metric,
           quantity: String(value),
           records: bucket.records ?? 0,
@@ -1295,6 +1489,7 @@ export async function usageTotals(workspace: string, from?: string, to?: string)
     workspace,
     from: raw.from,
     to: raw.to,
+    groupBy: raw.groupBy ?? groupBy,
     totals,
     byInstanceType,
     clusters: [
@@ -1345,7 +1540,35 @@ export interface ClusterCapabilities {
     sharedStorageClass?: string;
     trashRetention?: string;
     registry?: string;
+    ingressDomain?: string;
+    ingressPort?: number;
+    sshGatewayName?: string;
+    sshGatewayNamespace?: string;
   };
+}
+
+export interface PublicImage {
+  repository: string;
+  tag?: string;
+  digest: string;
+  imageRef: string;
+  taggedRef?: string;
+  displayName?: string;
+  description?: string;
+  category?: string;
+  framework?: string;
+  frameworkVersion?: string;
+  cuda?: string;
+  python?: string;
+  minDriverVersion?: string;
+  size: number;
+  pushTime?: string;
+  scan?: ImageScanSummary;
+}
+
+export interface PublicImageList {
+  items: PublicImage[];
+  total: number;
 }
 
 export interface ImageScanSummary {
@@ -1389,6 +1612,8 @@ export interface ImageArtifact {
   taggedRefs?: string[];
   size: number;
   pushTime?: string;
+  labels?: string[];
+  annotations?: Record<string, string>;
   scan?: ImageScanSummary;
 }
 
@@ -1434,6 +1659,31 @@ export interface CreatedImageRobot extends ImageRobot {
 
 export function getClusterCapabilities(): Promise<ClusterCapabilities> {
   return requestJSON<ClusterCapabilities>("/v1/capabilities");
+}
+
+export function listPublicImages(params?: {
+  category?: string;
+  framework?: string;
+  cuda?: string;
+  q?: string;
+}): Promise<PublicImageList> {
+  const qs = new URLSearchParams();
+  if (params?.category?.trim()) qs.set("category", params.category.trim());
+  if (params?.framework?.trim()) qs.set("framework", params.framework.trim());
+  if (params?.cuda?.trim()) qs.set("cuda", params.cuda.trim());
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJSON<PublicImageList>(`/v1/images/public${suffix}`);
+}
+
+export function getImageArtifact(
+  workspace: string,
+  repository: string,
+  reference: string,
+): Promise<ImageArtifact> {
+  return requestJSON<ImageArtifact>(
+    `/v1/namespaces/${encodeURIComponent(workspace)}/image-repositories/${encodeURIComponent(repository)}/artifacts/${encodeURIComponent(reference)}`,
+  );
 }
 
 export function getImageQuota(workspace: string): Promise<ImageQuota> {

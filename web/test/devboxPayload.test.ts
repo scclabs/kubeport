@@ -123,6 +123,45 @@ describe("buildDevBoxPayload", () => {
     expect(buildDevBoxPayload({ ...BASE, zh: true, image: " " }).error).toContain("镜像");
     expect(buildDevBoxPayload({ ...BASE, zh: true, instanceType: "" }).error).toContain("计算规格");
   });
+
+  it("supports templateRef without image, omits empty idleShutdownMinutes, adds docker/autoWake/subPath, and sanitizes volume names", () => {
+    const { payload, error } = buildDevBoxPayload({
+      ...BASE,
+      image: "",
+      templateName: "pytorch-2.6",
+      idleShutdownMinutes: "",
+      rootDiskStorageClassName: "block-nvme",
+      dockerEnabled: true,
+      dockerDataDiskGiB: "50",
+      autoWake: true,
+      volumes: [
+        { name: "my.data.pvc", mountPath: "/mnt/a", subPath: "sub1", readOnly: false },
+        { name: "my.data.pvc", mountPath: "/mnt/b", subPath: "sub2", readOnly: true },
+      ],
+    });
+    expect(error).toBeUndefined();
+    expect(payload?.templateRef).toEqual({ name: "pytorch-2.6" });
+    expect(payload).not.toHaveProperty("image");
+    expect(payload?.rootDisk).toEqual({ size: "100Gi", storageClassName: "block-nvme" });
+    expect(payload?.docker).toEqual({ enabled: true, dataDisk: { size: "50Gi" } });
+    expect(payload).not.toHaveProperty("lifecycle");
+    expect(payload?.access).toEqual({ autoWake: true });
+    expect(payload?.volumes).toEqual([
+      {
+        name: "my-data-pvc",
+        mountPath: "/mnt/a",
+        subPath: "sub1",
+        persistentVolumeClaim: { claimName: "my.data.pvc" },
+      },
+      {
+        name: "my-data-pvc-2",
+        mountPath: "/mnt/b",
+        subPath: "sub2",
+        persistentVolumeClaim: { claimName: "my.data.pvc" },
+        readOnly: true,
+      },
+    ]);
+  });
 });
 
 describe("parseSshPublicKeys", () => {

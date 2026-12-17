@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 47 whitelisted resources in
- * `contracts/policy.go` (46 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 38 whitelisted resources in
+ * `contracts/policy.go` (37 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -92,7 +92,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "resources",
     visualId: "resourcepools",
     defaultTab: "resourcepools",
-    tabs: ["workspaces", "resourcepools", "instancetypes"],
+    tabs: ["resourcepools", "instancetypes"],
   },
   {
     id: "network",
@@ -136,7 +136,9 @@ export type LookupSource =
   | "instancetypes"
   | "clustermodelpools"
   | "clusterdatasetpools"
-  | "sshgatewayclasses";
+  | "sshgatewayclasses"
+  | "storageclasses"
+  | "devboxtemplates";
 
 export type FieldType =
   | "text"
@@ -202,6 +204,16 @@ export interface ResourceDef {
   hasExec?: boolean;
   /** Whether `GET …/{name}:diagnose` is supported by the gateway. */
   hasDiagnose?: boolean;
+  /** Optional fixed metadata.name required by per-namespace singleton CRDs (e.g. "default"). */
+  singletonName?: string;
+  /** True when the CRD enforces immutable spec (`self == oldSelf`), so SSA spec edits are rejected. */
+  immutableSpec?: boolean;
+  /** Optional stricter maximum metadata.name length enforced by CRD CEL rules (defaults to 63). */
+  maxNameLength?: number;
+  /** Optional forbidden metadata.name suffix enforced by CRD CEL rules (e.g. "-build"). */
+  forbidNameSuffix?: string;
+  /** True when the CRD allows DNS-1123 subdomain dots in metadata.name (up to 253 chars). */
+  allowDotsInName?: boolean;
   /** Legacy compatibility flag. */
   hasSandboxDebug?: boolean;
   description: string;
@@ -248,6 +260,12 @@ function str(obj: unknown, path: string): string {
       .map((item) => {
         if (item && typeof item === "object") {
           const rec = item as Record<string, unknown>;
+          if (rec.kind && rec.namespace && !rec.name) {
+            return `${String(rec.kind)} (${String(rec.namespace)})`;
+          }
+          if (rec.kind && rec.name) {
+            return `${String(rec.kind)}/${String(rec.name)}`;
+          }
           return String(rec.name ?? rec.version ?? rec.type ?? rec.address ?? JSON.stringify(rec));
         }
         return String(item);
@@ -324,6 +342,7 @@ export function phaseOf(obj: Record<string, unknown>): string {
     availabilityState?: string;
     ready?: boolean;
     conditions?: Array<{ type?: string; status?: string }>;
+    parents?: Array<{ conditions?: Array<{ type?: string; status?: string }> }>;
   };
   if (st.phase) {
     return String(st.phase);
@@ -337,28 +356,42 @@ export function phaseOf(obj: Record<string, unknown>): string {
   if (typeof st.ready === "boolean") {
     return st.ready ? "Ready" : "Pending";
   }
-  if (Array.isArray(st.conditions)) {
+  const pickConditionPhase = (conds: Array<{ type?: string; status?: string }>): string => {
     const readyCond =
-      st.conditions.find((c) => c.type === "Ready") ??
-      st.conditions.find((c) => c.type === "Accepted") ??
-      st.conditions.find((c) => c.type === "Available");
+      conds.find((c) => c.type === "Ready") ??
+      conds.find((c) => c.type === "Accepted") ??
+      conds.find((c) => c.type === "ResolvedRefs") ??
+      conds.find((c) => c.type === "Available");
     if (readyCond?.status === "True") return "Ready";
     if (readyCond?.status === "False") return "Degraded";
+    return "";
+  };
+  if (Array.isArray(st.conditions)) {
+    const condPhase = pickConditionPhase(st.conditions);
+    if (condPhase) return condPhase;
+  }
+  if (Array.isArray(st.parents)) {
+    const parentConds = st.parents.flatMap((p) => (Array.isArray(p?.conditions) ? p.conditions : []));
+    const parentPhase = pickConditionPhase(parentConds);
+    if (parentPhase) return parentPhase;
   }
   return "";
 }
 
 /**
  * Extracts normalized GPU & node capacity metrics from a `ResourcePool` CRD.
- * Supports `workspace.scclabs.dev` fields (`status.nodeSlots`,
- * `status.schedulableNodes`, `spec.gpusPerNode`, `status.hotSpareGPU`) as well
- * as direct `status.totalGPU` / `status.freeGPU` summaries.
+ * Aligns with `workspace.scclabs.dev/v1alpha1` `ResourcePool.status` fields
+ * (`totalGPU`, `freeGPU`, `allocatedGPU`, `schedulableGPU`, `schedulableNodes`,
+ * `totalNodes`, `healthyNodes`, `hotSpareGPU`, `unhealthyNodes`, `nodeSlots`).
  */
 export function poolMetrics(obj: unknown): {
   totalGPU: number;
   freeGPU: number;
   allocatedGPU: number;
   totalNodes: number;
+  hotSpareGPU: number;
+  reclaimableSpotGPU: number;
+  unhealthyNodes: number;
 } {
   const toNum = (v: unknown): number => {
     if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -370,49 +403,53 @@ export function poolMetrics(obj: unknown): {
   };
 
   const slots = getPath(obj, "status.nodeSlots");
-  const gpusPerNode = toNum(getPath(obj, "spec.gpusPerNode"));
   const schedNodes = toNum(
     getPath(obj, "status.schedulableNodes") ??
       getPath(obj, "status.totalNodes") ??
-      getPath(obj, "status.healthyNodes") ??
-      getPath(obj, "status.nodeCount"),
+      getPath(obj, "status.healthyNodes"),
   );
 
-  let slotTotalGPU = 0;
   let slotFreeGPU = 0;
   if (Array.isArray(slots) && slots.length > 0) {
     for (const raw of slots) {
       if (!raw || typeof raw !== "object") continue;
       const s = raw as Record<string, unknown>;
-      const free = toNum(s.freeGPU);
-      slotFreeGPU += free;
-      slotTotalGPU += gpusPerNode > 0 ? gpusPerNode : free;
+      slotFreeGPU += toNum(s.freeGPU);
     }
   }
 
-  const rawTotal = getPath(obj, "status.totalGPU") ?? getPath(obj, "status.totalGPUs");
-  const rawFree = getPath(obj, "status.freeGPU") ?? getPath(obj, "status.availableGPUs");
+  const rawTotal = getPath(obj, "status.totalGPU");
+  const rawFree = getPath(obj, "status.freeGPU");
   const rawAlloc = getPath(obj, "status.allocatedGPU");
+  const hotSpareGPU = toNum(getPath(obj, "status.hotSpareGPU"));
+  const reclaimableSpotGPU = toNum(getPath(obj, "status.reclaimableSpotGPU"));
+  const unhealthyNodes = toNum(getPath(obj, "status.unhealthyNodes"));
 
   const totalNodes = schedNodes > 0 ? schedNodes : Array.isArray(slots) ? slots.length : 0;
   const totalGPU =
     rawTotal !== undefined && rawTotal !== null && rawTotal !== ""
       ? toNum(rawTotal)
-      : slotTotalGPU > 0
-        ? slotTotalGPU
-        : totalNodes * gpusPerNode;
+      : slotFreeGPU;
   const freeGPU =
     rawFree !== undefined && rawFree !== null && rawFree !== ""
       ? toNum(rawFree)
       : Array.isArray(slots) && slots.length > 0
         ? slotFreeGPU
-        : toNum(getPath(obj, "status.hotSpareGPU"));
+        : 0;
   const allocatedGPU =
     rawAlloc !== undefined && rawAlloc !== null && rawAlloc !== ""
       ? toNum(rawAlloc)
       : Math.max(0, totalGPU - freeGPU);
 
-  return { totalGPU, freeGPU, allocatedGPU, totalNodes };
+  return {
+    totalGPU,
+    freeGPU,
+    allocatedGPU,
+    totalNodes,
+    hotSpareGPU,
+    reclaimableSpotGPU,
+    unhealthyNodes,
+  };
 }
 
 export const RESOURCES: ResourceDef[] = [
@@ -426,6 +463,8 @@ export const RESOURCES: ResourceDef[] = [
     category: "management",
     namespaced: false,
     adminOnly: true,
+    maxNameLength: 40,
+    forbidNameSuffix: "-build",
     description:
       "Tenant isolation boundary owning a Kubernetes namespace, Kueue queues, quotas, network policy, and registry.",
     columns: [
@@ -450,7 +489,7 @@ export const RESOURCES: ResourceDef[] = [
         path: "network.egressMode",
         label: "Egress mode",
         type: "select",
-        options: ["AllowAll", "Allowlist"],
+        options: ["AllowAll", "Allowlist", "DenyAll"],
         defaultValue: "AllowAll",
       },
       { path: "registry.enabled", label: "Provision Harbor project", type: "boolean", defaultValue: false },
@@ -467,6 +506,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "management",
     namespaced: true,
     adminOnly: true,
+    singletonName: "default",
     description:
       "Per-namespace VictoriaMetrics credential issuer and isolated Managed Grafana Organization provisioning.",
     columns: [
@@ -506,7 +546,8 @@ export const RESOURCES: ResourceDef[] = [
     category: "resources",
     namespaced: false,
     adminOnly: true,
-    description: "Node pools grouping CPU or GPU capacity with provisioning tier (ondemand, tidal, iaas-spot) and hot spare.",
+    maxNameLength: 40,
+    description: "Node pools grouping CPU or GPU capacity by nodeSelector, RDMA capability, topology, and hot spare reserve.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
       { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdma") ? "yes" : "no") },
@@ -589,7 +630,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "command", label: "Command", type: "argv", placeholder: "sleep infinity" },
       { path: "args", label: "Arguments", type: "argv" },
       { path: "rootDisk.size", label: "Root disk", type: "text", defaultValue: "100Gi", placeholder: "100Gi" },
-      { path: "rootDisk.storageClassName", label: "Storage class", type: "text", placeholder: "block-nvme" },
+      { path: "rootDisk.storageClassName", label: "Storage class", type: "lookup", lookup: "storageclasses", placeholder: "block-nvme" },
       { path: "shmSizePercent", label: "Shared memory %", type: "number", min: 1, max: 100, integer: true },
       { path: "lifecycle.idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", min: 0, integer: true },
     ],
@@ -602,6 +643,7 @@ export const RESOURCES: ResourceDef[] = [
     label: "DevBox commits",
     category: "compute",
     namespaced: true,
+    immutableSpec: true,
     description: "Snapshots a DevBox overlay upperdir into a reusable OCI container image.",
     columns: [
       { label: "DevBox", mono: true, value: (o) => str(o, "spec.devBoxName") },
@@ -622,7 +664,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "destination.repository", label: "Destination repository", type: "text", required: true, placeholder: "registry.example.com/team-a/my-devbox" },
       { path: "destination.tags", label: "Tags (CSV)", type: "csv", required: true, defaultValue: "latest", placeholder: "v1, latest" },
       { path: "consistency", label: "Consistency mode", type: "select", options: ["Sync", "Freeze", "OfflineOnly"], defaultValue: "Sync" },
-      { path: "compression", label: "Compression", type: "select", options: ["zstd", "gzip", "zstd:chunked"], defaultValue: "zstd" },
+      { path: "compression", label: "Compression", type: "select", options: ["auto", "zstd", "gzip", "zstd:chunked"], defaultValue: "auto" },
       { path: "rebaseDevBox", label: "Rebase DevBox after commit", type: "boolean", defaultValue: false },
       { path: "ttlSecondsAfterFinished", label: "TTL seconds", type: "number", min: 0, integer: true },
     ],
@@ -635,11 +677,12 @@ export const RESOURCES: ResourceDef[] = [
     label: "DevBox operations",
     category: "compute",
     namespaced: true,
-    description: "One-shot imperative DevBox maintenance operation: Restart, ResetRootDisk, or Rebase.",
+    immutableSpec: true,
+    description: "One-shot imperative DevBox maintenance operation: Restart, ResetRootDisk, Rebase, Snapshot, or RestoreRootDisk.",
     columns: [
       { label: "DevBox", mono: true, value: (o) => str(o, "spec.devBoxName") },
       { label: "Type", mono: true, value: (o) => str(o, "spec.type") },
-      { label: "Image", mono: true, value: (o) => str(o, "spec.targetImage") },
+      { label: "Image", mono: true, value: (o) => firstStr(o, "spec.targetImage", "spec.snapshotName") },
     ],
     fields: [
       { path: "devBoxName", label: "DevBox name", type: "text", required: true },
@@ -648,16 +691,30 @@ export const RESOURCES: ResourceDef[] = [
         label: "Operation",
         type: "select",
         required: true,
-        options: ["Restart", "ResetRootDisk", "Rebase"],
+        options: ["Restart", "ResetRootDisk", "Rebase", "Snapshot", "RestoreRootDisk"],
         defaultValue: "Restart",
       },
       {
         path: "targetImage",
         label: "Target image",
         type: "text",
-        required: true,
         placeholder: "registry.example.com/team-a/base:v2",
         showWhen: (v) => v.type === "Rebase",
+      },
+      {
+        path: "snapshotName",
+        label: "Snapshot name",
+        type: "text",
+        placeholder: "snap-before-upgrade",
+        showWhen: (v) => v.type === "RestoreRootDisk" || v.type === "Snapshot",
+      },
+      {
+        path: "consistency",
+        label: "Consistency mode",
+        type: "select",
+        options: ["Sync", "Freeze", "OfflineOnly"],
+        defaultValue: "Sync",
+        showWhen: (v) => v.type === "Snapshot",
       },
       { path: "ttlSecondsAfterFinished", label: "TTL seconds", type: "number", min: 0, integer: true },
     ],
@@ -700,6 +757,7 @@ export const RESOURCES: ResourceDef[] = [
     label: "Image builds",
     category: "assets",
     namespaced: true,
+    immutableSpec: true,
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
@@ -759,25 +817,19 @@ export const RESOURCES: ResourceDef[] = [
     hasDiagnose: true,
     description: "Distributed PyTorch training job backed by Kubeflow Trainer v2 / JobSet and Kueue gang scheduling.",
     columns: [
-      { label: "Workers", mono: true, value: (o) => firstStr(o, "spec.workers") },
+      { label: "Framework", mono: true, value: (o) => firstStr(o, "spec.framework") },
+      { label: "Workers", mono: true, value: (o) => firstStr(o, "status.currentWorkers", "spec.workers") },
+      { label: "GPUs", mono: true, value: (o) => firstStr(o, "status.resolvedTotalGPUs") },
       { label: "Flavor", mono: true, value: (o) => firstStr(o, "spec.instanceTypeRef") },
-      {
-        label: "Queue",
-        mono: true,
-        value: (o) =>
-          String(
-            metaOf(o).labels?.["kueue.x-k8s.io/queue-name"] ??
-              getPath(o, "spec.queueName") ??
-              "—",
-          ),
-      },
-      { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
+      { label: "Restarts", mono: true, value: (o) => firstStr(o, "status.restartCount") },
       { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
       { path: "image", label: "Image", type: "text", required: true, placeholder: "nvcr.io/nvidia/pytorch:24.10-py3" },
       { path: "command", label: "Command", type: "argv", required: true, placeholder: "torchrun train.py --epochs 10" },
-      { path: "workers", label: "Workers", type: "number", min: 1, integer: true, defaultValue: 1 },
+      { path: "framework", label: "Framework", type: "select", options: ["PyTorch", "Ray", "MPI", "Plain"], defaultValue: "PyTorch" },
+      { path: "capacityType", label: "Capacity type", type: "select", options: ["Guaranteed", "Spot"], defaultValue: "Guaranteed" },
+      { path: "workers", label: "Workers", type: "number", min: 1, max: 256, integer: true, defaultValue: 1 },
       { path: "instanceTypeRef", label: "Instance type", type: "lookup", lookup: "instancetypes" },
       { path: "workingDir", label: "Working directory", type: "text", placeholder: "/workspace" },
       { path: "description", label: "Description", type: "textarea" },
@@ -798,7 +850,7 @@ export const RESOURCES: ResourceDef[] = [
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
-    description: "Distributed LLM serving (vLLM / SGLang / Triton) with SingleNode, MultiNodeTPPP, and PDDisaggregated topologies.",
+    description: "Distributed LLM serving (vLLM / SGLang / Triton) with Auto, SingleNode, MultiNode, and Disaggregated topologies.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
       { label: "Engine", mono: true, value: (o) => str(o, "spec.engine.type") },
@@ -806,9 +858,10 @@ export const RESOURCES: ResourceDef[] = [
       {
         label: "Replicas",
         mono: true,
-        value: (o) => `${firstStr(o, "status.readyReplicas")}/${firstStr(o, "spec.topology.replicas")}`,
+        value: (o) =>
+          `${firstStr(o, "status.readyReplicas")}/${firstStr(o, "status.desiredReplicas", "spec.topology.replicas")}`,
       },
-      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.eppServiceEndpoint", "status.endpoint", "status.inferencePoolName") },
+      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.eppServiceEndpoint", "status.inferencePoolName") },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text" },
@@ -855,7 +908,7 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Model", mono: true, value: (o) => str(o, "spec.modelName") },
       { label: "Visibility", mono: true, value: (o) => str(o, "spec.visibility") },
-      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.httpRouteName", "status.externalEndpoint", "status.clusterEndpoint") },
+      { label: "Endpoint", mono: true, value: (o) => str(o, "status.httpRouteName") },
     ],
     fields: [
       { path: "modelName", label: "Model name", type: "text", required: true, placeholder: "qwen3-32b" },
@@ -1007,6 +1060,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: false,
     adminOnly: true,
+    maxNameLength: 49,
     description: "Shared read-only CSI/NFS storage root projected into tenant namespaces for ClusterModels.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
@@ -1016,7 +1070,7 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text" },
-      { path: "purpose", label: "Purpose", type: "select", options: ["Public"], defaultValue: "Public" },
+      { path: "purpose", label: "Purpose", type: "select", options: ["Public", "TenantManaged"], defaultValue: "Public" },
       { path: "capacity", label: "Capacity", type: "text", required: true, defaultValue: "10Ti", placeholder: "10Ti" },
       { path: "storageClassName", label: "Storage class", type: "text", defaultValue: "modelhub-static" },
       { path: "namespaceSelector", label: "Namespace selector (JSON)", type: "json", required: true, defaultValue: "{}" },
@@ -1069,6 +1123,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: false,
     adminOnly: true,
+    maxNameLength: 49,
     description: "Shared read-only CSI/NFS storage root projected into tenant namespaces for ClusterDatasets.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
@@ -1078,7 +1133,7 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text" },
-      { path: "purpose", label: "Purpose", type: "select", options: ["Public"], defaultValue: "Public" },
+      { path: "purpose", label: "Purpose", type: "select", options: ["Public", "TenantManaged"], defaultValue: "Public" },
       { path: "capacity", label: "Capacity", type: "text", required: true, defaultValue: "20Ti", placeholder: "20Ti" },
       { path: "storageClassName", label: "Storage class", type: "text", defaultValue: "datadock-static" },
       { path: "namespaceSelector", label: "Namespace selector (JSON)", type: "json", required: true, defaultValue: "{}" },
@@ -1089,6 +1144,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
         defaultValue: '{"nfs":{"server":"10.0.0.11","path":"/datasets/published"}}',
       },
+      { path: "paused", label: "Pause projection", type: "boolean", defaultValue: false },
     ],
   },
 
@@ -1109,7 +1165,7 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Access", mono: true, value: (o) => str(o, "spec.accessModes") },
     ],
     fields: [
-      { path: "storageClassName", label: "Storage class", type: "text", placeholder: "ceph-fs" },
+      { path: "storageClassName", label: "Storage class", type: "lookup", lookup: "storageclasses", placeholder: "block-nvme" },
       { path: "resources.requests.storage", label: "Size", type: "text", required: true, defaultValue: "100Gi", placeholder: "100Gi" },
       { path: "accessModes", label: "Access modes (CSV)", type: "csv", required: true, defaultValue: "ReadWriteOnce" },
     ],
@@ -1127,18 +1183,20 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Claim", mono: true, value: (o) => str(o, "spec.claimName") },
       { label: "Size", mono: true, value: (o) => str(o, "spec.capacity") },
       { label: "Storage class", mono: true, value: (o) => str(o, "spec.storageClassName") },
-      { label: "Expires", mono: true, value: (o) => str(o, "spec.expireAt") },
+      { label: "Expires", mono: true, value: (o) => firstStr(o, "status.expireAt", "spec.expireAt") },
     ],
     fields: [
       { path: "claimName", label: "Original claim name", type: "text", required: true },
       { path: "volumeName", label: "PV name", type: "text", required: true },
       { path: "capacity", label: "Capacity", type: "text", required: true, defaultValue: "100Gi", placeholder: "100Gi" },
       { path: "accessModes", label: "Access modes (CSV)", type: "csv", required: true, defaultValue: "ReadWriteOnce", placeholder: "ReadWriteOnce" },
-      { path: "storageClassName", label: "Storage class", type: "text" },
+      { path: "storageClassName", label: "Storage class", type: "lookup", lookup: "storageclasses" },
       { path: "trashedAt", label: "Trashed at (RFC3339)", type: "text", required: true, defaultValue: "2026-01-01T00:00:00Z" },
       { path: "expireAt", label: "Expires at (RFC3339)", type: "text", required: true, defaultValue: "2026-01-08T00:00:00Z" },
+      { path: "extendUntil", label: "Extend until (RFC3339)", type: "text", placeholder: "2026-01-15T00:00:00Z" },
       { path: "restore", label: "Restore immediately", type: "boolean", defaultValue: false },
       { path: "restoreClaimName", label: "Restore as claim name", type: "text" },
+      { path: "purge", label: "Purge permanently", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -1174,6 +1232,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "network",
     namespaced: true,
     adminOnly: true,
+    maxNameLength: 49,
     description: "sshpiper-based SSH reverse proxy gateway reconciling Deployment, Service, and host keys.",
     columns: [
       { label: "Class", mono: true, value: (o) => str(o, "spec.gatewayClassName") },
@@ -1183,10 +1242,23 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "gatewayClassName", label: "Gateway class", type: "lookup", lookup: "sshgatewayclasses", required: true, defaultValue: "sshgw" },
       { path: "listeners", label: "Listeners (JSON)", type: "json", required: true, defaultValue: '[{"name":"ssh","port":2222}]' },
+      { path: "replicas", label: "Replicas", type: "number", min: 1, integer: true },
       { path: "serviceType", label: "Service type", type: "select", options: ["LoadBalancer", "NodePort", "ClusterIP"], defaultValue: "LoadBalancer" },
       { path: "externalHost", label: "External host", type: "text", placeholder: "ssh.example.com" },
-      { path: "externalTrafficPolicy", label: "External traffic policy", type: "select", options: ["Local", "Cluster"], defaultValue: "Local" },
-      { path: "loadBalancerSourceRanges", label: "LoadBalancer source ranges (CSV)", type: "csv" },
+      {
+        path: "externalTrafficPolicy",
+        label: "External traffic policy",
+        type: "select",
+        options: ["Local", "Cluster"],
+        defaultValue: "Local",
+        showWhen: (v) => v.serviceType !== "ClusterIP",
+      },
+      {
+        path: "loadBalancerSourceRanges",
+        label: "LoadBalancer source ranges (CSV)",
+        type: "csv",
+        showWhen: (v) => v.serviceType === "LoadBalancer",
+      },
     ],
   },
   {
@@ -1220,6 +1292,7 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Gateway", mono: true, value: (o) => str(o, "spec.parentRefs") },
       { label: "Endpoint", mono: true, value: (o) => str(o, "status.endpoint") },
+      { label: "Disabled", mono: true, value: (o) => (boolVal(o, "spec.disabled") ? "yes" : "no") },
     ],
     fields: [
       { path: "parentRefs", label: "Parent refs (JSON)", type: "json", required: true, defaultValue: '[{"name":"default"}]' },
@@ -1230,10 +1303,11 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
         defaultValue: '[{"matches":[{"username":"dev"}],"authorizedKeys":["ssh-ed25519 AAAA... dev@host"],"backendRefs":[{"name":"my-devbox","port":22,"username":"root"}]}]',
       },
+      { path: "disabled", label: "Disable route", type: "boolean", defaultValue: false },
     ],
   },
 
-  // ==================== Metering (2, read-only) ====================
+  // ==================== Metering (3, read-only) ====================
   {
     id: "resourceusages",
     kind: "ResourceUsage",
@@ -1261,12 +1335,11 @@ export const RESOURCES: ResourceDef[] = [
         mono: true,
         value: (o) => {
           const sec = firstStr(o, "status.activeSeconds");
-          if (sec !== "—") return `${sec}s`;
-          return str(o, "status.runningHours");
+          return sec !== "—" ? `${sec}s` : "—";
         },
       },
-      { label: "Window start", mono: true, value: (o) => firstStr(o, "spec.windowStart", "spec.timeRange.startTime") },
-      { label: "Window end", mono: true, value: (o) => firstStr(o, "spec.windowEnd", "spec.timeRange.endTime") },
+      { label: "Window start", mono: true, value: (o) => str(o, "spec.windowStart") },
+      { label: "Window end", mono: true, value: (o) => str(o, "spec.windowEnd") },
     ],
     fields: [],
   },
@@ -1279,12 +1352,12 @@ export const RESOURCES: ResourceDef[] = [
     category: "management",
     namespaced: false,
     readOnly: true,
-    description: "Metering rule: which resources are measured, at what interval, for how long.",
+    description: "Metering rule: which resources are measured, window granularity, ledger mode, and retention.",
     columns: [
-      { label: "Resource types", mono: true, value: (o) => firstStr(o, "spec.selector.resourceTypes", "spec.resources") },
+      { label: "Resource types", mono: true, value: (o) => str(o, "spec.selector.resourceTypes") },
       { label: "Namespaces", mono: true, value: (o) => str(o, "status.observedNamespaces") },
       { label: "Window", mono: true, value: (o) => str(o, "spec.windowDuration") },
-      { label: "Interval", mono: true, value: (o) => str(o, "spec.collectionInterval") },
+      { label: "Mode", mono: true, value: (o) => str(o, "spec.ledgerMode") },
       { label: "Retention", mono: true, value: (o) => str(o, "spec.retentionPeriod") },
     ],
     fields: [],
@@ -1302,7 +1375,14 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Meter", mono: true, value: (o) => str(o, "spec.meterRef") },
       { label: "Records", mono: true, value: (o) => str(o, "status.recordCount") },
-      { label: "Active", mono: true, value: (o) => str(o, "status.activeSeconds") },
+      {
+        label: "Active",
+        mono: true,
+        value: (o) => {
+          const sec = firstStr(o, "status.activeSeconds");
+          return sec !== "—" ? `${sec}s` : "—";
+        },
+      },
       { label: "Window start", mono: true, value: (o) => str(o, "spec.windowStart") },
       { label: "Window end", mono: true, value: (o) => str(o, "spec.windowEnd") },
     ],
@@ -1321,11 +1401,12 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Pool", mono: true, value: (o) => str(o, "spec.poolRef") },
       { label: "Version", mono: true, value: (o) => str(o, "spec.defaultVersion") },
       { label: "Category", value: (o) => str(o, "spec.category") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      { label: "Versions", mono: true, value: (o) => firstStr(o, "status.readyVersions") },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Fine-tune Corpus" },
       { path: "poolRef", label: "Dataset pool", type: "lookup", lookup: "clusterdatasetpools", required: true },
+      { path: "category", label: "Category", type: "text", placeholder: "SFT" },
       { path: "defaultVersion", label: "Default version", type: "text", placeholder: "v1" },
       {
         path: "versions",
@@ -1334,6 +1415,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
         defaultValue: '[{"version":"v1","state":"Ready"}]',
       },
+      { path: "description", label: "Description", type: "textarea" },
     ],
   },
   {
@@ -1354,6 +1436,8 @@ export const RESOURCES: ResourceDef[] = [
       { path: "displayName", label: "Display name", type: "text", placeholder: "PyTorch GPU Standard" },
       { path: "description", label: "Description", type: "text" },
       { path: "defaults.image", label: "Image", type: "text", placeholder: "nvcr.io/nvidia/pytorch:25.08-py3" },
+      { path: "defaults.rootDisk.size", label: "Root disk", type: "text", placeholder: "100Gi" },
+      { path: "defaults.lifecycle.idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", min: 0, integer: true },
     ],
   },
   {
@@ -1367,9 +1451,10 @@ export const RESOURCES: ResourceDef[] = [
     description: "Tenant-managed private model or LoRA adapter registered in a namespace.",
     columns: [
       { label: "Pool", mono: true, value: (o) => str(o, "spec.poolRef") },
+      { label: "Type", mono: true, value: (o) => str(o, "spec.artifactType") },
       { label: "Category", value: (o) => str(o, "spec.category") },
       { label: "Version", mono: true, value: (o) => str(o, "spec.defaultVersion") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      { label: "Versions", mono: true, value: (o) => firstStr(o, "status.readyVersions") },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Team Qwen LoRA" },
@@ -1381,6 +1466,15 @@ export const RESOURCES: ResourceDef[] = [
         options: ["FullWeight", "LoRAAdapter", "DraftModel"],
         defaultValue: "FullWeight",
       },
+      {
+        path: "baseModelRef",
+        label: "Base model (JSON)",
+        type: "json",
+        required: true,
+        defaultValue: '{"name":"qwen3-8b","version":"v1"}',
+        showWhen: (v) => v.artifactType === "LoRAAdapter" || v.artifactType === "DraftModel",
+      },
+      { path: "category", label: "Category", type: "select", options: ["LLM", "VLM", "Embedding", "Reranker", "Audio", "Custom"], defaultValue: "LLM" },
       { path: "defaultVersion", label: "Default version", type: "text", placeholder: "v1.0" },
       {
         path: "versions",
@@ -1389,6 +1483,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
         defaultValue: '[{"version":"v1.0","state":"Ready"}]',
       },
+      { path: "description", label: "Description", type: "textarea" },
     ],
   },
   {
@@ -1405,7 +1500,6 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Model", mono: true, value: (o) => str(o, "spec.modelName") },
       { label: "Version", mono: true, value: (o) => str(o, "spec.version") },
       { label: "Provider", value: (o) => str(o, "spec.source.provider") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
     ],
     fields: [
       { path: "modelName", label: "Model name", type: "text", required: true, placeholder: "qwen3-8b" },
@@ -1441,11 +1535,22 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Model", mono: true, value: (o) => str(o, "spec.modelRef.name") },
       { label: "Version", mono: true, value: (o) => str(o, "spec.modelRef.version") },
       { label: "Namespace", mono: true, value: (o) => str(o, "spec.namespace") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      {
+        label: "Warmed",
+        mono: true,
+        value: (o) => `${firstStr(o, "status.warmedNodes")}/${firstStr(o, "status.desiredNodes")}`,
+      },
     ],
     fields: [
       { path: "namespace", label: "Target namespace", type: "text", required: true, defaultValue: "kubeport-system" },
       { path: "mode", label: "Mode", type: "select", options: ["PageCache", "CustomCommand"], defaultValue: "PageCache" },
+      {
+        path: "command",
+        label: "Command",
+        type: "argv",
+        placeholder: "/bin/sh -c 'find /models -type f -exec cat {} + >/dev/null'",
+        showWhen: (v) => v.mode === "CustomCommand",
+      },
       {
         path: "modelRef",
         label: "Model ref (JSON)",
@@ -1466,12 +1571,17 @@ export const RESOURCES: ResourceDef[] = [
     adminOnly: true,
     description: "Platform-controlled multi-namespace read-only metrics endpoint and optional Grafana Org.",
     columns: [
-      { label: "Namespaces", mono: true, value: (o) => str(o, "spec.namespaces") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      { label: "Namespaces", mono: true, value: (o) => firstStr(o, "status.resolvedNamespaces", "spec.namespaces") },
+      { label: "Metrics URL", mono: true, value: (o) => str(o, "status.metricsURL") },
+      { label: "Grafana URL", mono: true, value: (o) => str(o, "status.grafana.url") },
+      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
       { path: "namespaces", label: "Namespaces (CSV)", type: "csv", placeholder: "team-a, team-b" },
+      { path: "grafana.enabled", label: "Provision Grafana Org", type: "boolean" },
       { path: "grafana.defaultRole", label: "Grafana default role", type: "select", options: ["Viewer", "Editor"], defaultValue: "Viewer" },
+      { path: "rotateID", label: "Credential rotate ID", type: "text", placeholder: "2026-12-06" },
+      { path: "suspend", label: "Suspend", type: "boolean" },
     ],
   },
   {
@@ -1486,7 +1596,8 @@ export const RESOURCES: ResourceDef[] = [
     columns: [
       { label: "Interval", mono: true, value: (o) => str(o, "spec.interval") },
       { label: "Groups", value: (o) => str(o, "spec.groups") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      { label: "Rules", mono: true, value: (o) => str(o, "status.ruleCount") },
+      { label: "Compiled", mono: true, value: (o) => str(o, "status.compiledResource") },
     ],
     fields: [
       { path: "interval", label: "Interval", type: "text", placeholder: "1m" },
@@ -1511,7 +1622,8 @@ export const RESOURCES: ResourceDef[] = [
     description: "Namespace-level client source IP allow/deny policies for SSH connections.",
     columns: [
       { label: "Mode", value: (o) => str(o, "spec.mode") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
+      { label: "Allow CIDRs", mono: true, value: (o) => firstStr(o, "status.activeAllowedCIDRs", "spec.allowedCIDRs") },
+      { label: "Disabled", mono: true, value: (o) => (boolVal(o, "spec.disabled") ? "yes" : "no") },
     ],
     fields: [
       { path: "mode", label: "Mode", type: "select", options: ["AllowList", "DenyOnly"], defaultValue: "AllowList" },
@@ -1520,7 +1632,15 @@ export const RESOURCES: ResourceDef[] = [
         label: "Allowed CIDRs (JSON)",
         type: "json",
         defaultValue: '[{"cidr":"10.0.0.0/8","comment":"Corporate VPN"}]',
+        showWhen: (v) => v.mode !== "DenyOnly",
       },
+      {
+        path: "deniedCIDRs",
+        label: "Denied CIDRs (JSON)",
+        type: "json",
+        placeholder: '[{"cidr":"203.0.113.0/24","comment":"Blocked scanner"}]',
+      },
+      { path: "disabled", label: "Disable policy", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -1563,6 +1683,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "management",
     namespaced: false,
     adminOnly: true,
+    allowDotsInName: true,
     description: "Reusable Workspace tier defining default network, quota, and compute policies.",
     columns: [
       { label: "Description", value: (o) => firstStr(o, "spec.displayName", "spec.description") },
@@ -1659,18 +1780,31 @@ export function initialFormValues(def: ResourceDef, clusterName = ""): Record<st
 }
 
 /**
- * validateName checks a resource name against the DNS-1123 subdomain rule
- * every CRD applies, so the drawer can flag a bad name before the round trip.
+ * validateName checks a resource name against Kubernetes DNS-1123 rules
+ * and optional per-CRD CEL constraints (max length, forbidden suffix, dots).
  */
-export function validateName(name: string, locale: "en" | "zh" = "en"): string | undefined {
+export function validateName(
+  name: string,
+  locale: "en" | "zh" = "en",
+  def?: Pick<ResourceDef, "maxNameLength" | "forbidNameSuffix" | "allowDotsInName">,
+): string | undefined {
   const trimmed = name.trim();
   if (!trimmed) {
     return locale === "zh" ? "名称不能为空。" : "Name is required.";
   }
-  if (trimmed.length > 63 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(trimmed)) {
+  const maxLen = def?.maxNameLength ?? (def?.allowDotsInName ? 253 : 63);
+  const pattern = def?.allowDotsInName
+    ? /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/
+    : /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+  if (trimmed.length > maxLen || !pattern.test(trimmed)) {
     return locale === "zh"
-      ? "名称需为 1–63 位小写字母、数字或短横线，且以字母或数字开头和结尾。"
-      : "Name must be 1–63 lowercase letters, digits or '-', starting and ending with a letter or digit.";
+      ? `名称需为 1–${maxLen} 位小写字母、数字${def?.allowDotsInName ? "、点号" : ""}或短横线，且以字母或数字开头和结尾。`
+      : `Name must be 1–${maxLen} lowercase letters, digits${def?.allowDotsInName ? ", '.'" : ""} or '-', starting and ending with a letter or digit.`;
+  }
+  if (def?.forbidNameSuffix && trimmed.endsWith(def.forbidNameSuffix)) {
+    return locale === "zh"
+      ? `名称不能以 "${def.forbidNameSuffix}" 结尾。`
+      : `Name cannot end with "${def.forbidNameSuffix}".`;
   }
   return undefined;
 }
@@ -1685,7 +1819,7 @@ export function buildApiPayload(
 ): { payload?: Record<string, unknown>; error?: string } {
   const zh = locale === "zh";
   const trimmedName = name.trim();
-  const nameError = validateName(trimmedName, locale);
+  const nameError = validateName(trimmedName, locale, def);
   if (nameError) {
     return { error: nameError };
   }
@@ -1787,6 +1921,40 @@ export function buildApiPayload(
       }
     } else {
       setPath(payload, f.path, text);
+    }
+  }
+
+  if (def.id === "devboxoperations" && payload.type === "RestoreRootDisk" && !payload.snapshotName) {
+    return {
+      error: zh ? "RestoreRootDisk 操作必须指定快照名称 (snapshotName)。" : "Snapshot name is required for RestoreRootDisk.",
+    };
+  }
+  if (def.id === "devboxcommits" && payload.rebaseDevBox === true && payload.consistency === "Freeze") {
+    return {
+      error: zh
+        ? "一致性模式为 Freeze 时不能同时开启 Rebase。"
+        : "rebaseDevBox cannot be enabled when consistency is Freeze.",
+    };
+  }
+  if (def.id === "trashedvolumes" && payload.restore === true && payload.purge === true) {
+    return {
+      error: zh
+        ? "恢复 (restore) 与彻底清理 (purge) 不能同时开启。"
+        : "restore and purge cannot both be true.",
+    };
+  }
+  if (def.id === "instancetypes") {
+    const gpuCount = typeof payload.gpu === "number" ? payload.gpu : 0;
+    const hasModel = typeof payload.gpuModel === "string" && payload.gpuModel.trim() !== "";
+    if (gpuCount > 0 && !hasModel) {
+      return {
+        error: zh ? "GPU 数量大于 0 时必须填写 GPU 型号 (gpuModel)。" : "GPU model is required when GPU count > 0.",
+      };
+    }
+    if (gpuCount === 0 && hasModel) {
+      return {
+        error: zh ? "GPU 数量为 0 时不能填写 GPU 型号 (gpuModel)。" : "GPU model must be empty when GPU count is 0.",
+      };
     }
   }
 

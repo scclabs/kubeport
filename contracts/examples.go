@@ -203,9 +203,9 @@ var curatedExamples = map[string]curatedCRDExample{
 	"resourcemeters": {
 		name: "cluster-default",
 		spec: map[string]any{
-			"windowDuration":     "1h",
-			"collectionInterval": "1m",
-			"retentionPeriod":    "168h",
+			"windowDuration":  "1h",
+			"ledgerMode":      "PerResourceOnSeal",
+			"retentionPeriod": "168h",
 			"selector": map[string]any{
 				"resourceTypes": []any{"Pod", "PersistentVolumeClaim"},
 			},
@@ -262,9 +262,14 @@ var curatedExamples = map[string]curatedCRDExample{
 	"models": {
 		name: "team-qwen-lora",
 		spec: map[string]any{
-			"displayName":    "Team Qwen LoRA",
-			"poolRef":        "public-models",
-			"artifactType":   "LoRAAdapter",
+			"displayName":  "Team Qwen LoRA",
+			"poolRef":      "public-models",
+			"artifactType": "LoRAAdapter",
+			"baseModelRef": map[string]any{
+				"kind":    "ClusterModel",
+				"name":    "qwen3-8b",
+				"version": "v1.0",
+			},
 			"category":       "LLM",
 			"defaultVersion": "v1.0",
 			"versions":       []any{map[string]any{"version": "v1.0", "state": "Ready"}},

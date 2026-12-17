@@ -29,20 +29,30 @@ export interface DevBoxEnvVar {
 export interface DevBoxVolume {
   name: string;
   mountPath: string;
+  subPath?: string;
   readOnly: boolean;
 }
 
 export interface DevBoxPayloadInput {
   displayName?: string;
+  /** Optional cluster-scoped DevBoxTemplate name (`spec.templateRef.name`). */
+  templateName?: string;
   image: string;
   instanceType: string;
   queue?: string;
   /** Human units (GiB); the CRD wants a quantity string such as `100Gi`. */
   systemDiskGiB?: string;
+  /** Optional StorageClass for `spec.rootDisk.storageClassName`. */
+  rootDiskStorageClassName?: string;
   idleShutdownMinutes?: string;
+  /** Optional in-container Docker via host docker-nri (`spec.docker`). */
+  dockerEnabled?: boolean;
+  dockerDataDiskGiB?: string;
   /** One OpenSSH public key per line; empty leaves the in-container SSH off. */
   sshPublicKeys?: string;
   extraPorts?: number[];
+  /** Optional `spec.access.autoWake` for stopped DevBoxes. */
+  autoWake?: boolean;
   suspend?: boolean;
   env?: DevBoxEnvVar[];
   command?: string[];
@@ -62,11 +72,41 @@ export function parseSshPublicKeys(raw: string | undefined): string[] {
     .filter((key) => key.length > 0);
 }
 
+/**
+ * Normalizes a PVC claim name into a unique DNS-1123 label (<=63 chars) suitable
+ * for `DevBox.spec.volumes[].name` even when the PVC contains dots, is longer
+ * than 63 chars, or is mounted multiple times at different paths.
+ */
+function sanitizeVolumeName(claimName: string, index: number, used: Set<string>): string {
+  const base = claimName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56) || `vol-${index + 1}`;
+  let candidate = base.replace(/-+$/, "") || `vol-${index + 1}`;
+  if (!used.has(candidate)) {
+    used.add(candidate);
+    return candidate;
+  }
+  let suffix = index + 1;
+  while (used.has(`${candidate.slice(0, 58)}-${suffix}`)) {
+    suffix += 1;
+  }
+  candidate = `${candidate.slice(0, 58)}-${suffix}`;
+  used.add(candidate);
+  return candidate;
+}
+
 export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResult {
   const zh = input.zh ?? false;
   const image = input.image.trim();
-  if (!image) {
-    return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
+  const templateName = (input.templateName ?? "").trim();
+  if (!image && !templateName) {
+    return {
+      error: zh
+        ? "请选择或输入容器镜像（或选择 DevBox 模板）。"
+        : "Select or enter a container image (or select a DevBoxTemplate).",
+    };
   }
   const instanceType = input.instanceType.trim();
   if (!instanceType) {
@@ -85,11 +125,12 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
   }
 
   const volumes = (input.volumes ?? []).map((volume) => ({
-    name: volume.name.trim(),
+    claimName: volume.name.trim(),
     mountPath: volume.mountPath.trim(),
+    subPath: (volume.subPath ?? "").trim(),
     readOnly: volume.readOnly,
   }));
-  const badVolume = volumes.find((volume) => !volume.name || !volume.mountPath);
+  const badVolume = volumes.find((volume) => !volume.claimName || !volume.mountPath);
   if (badVolume) {
     return {
       error: zh
@@ -104,33 +145,54 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
     labels[QUEUE_LABEL] = queue;
   }
 
-  const disk = Number(input.systemDiskGiB);
-  const idle = Number(input.idleShutdownMinutes);
+  const diskRaw = (input.systemDiskGiB ?? "").trim();
+  const disk = diskRaw ? Number(diskRaw) : NaN;
+  const diskSC = (input.rootDiskStorageClassName ?? "").trim();
+  const idleRaw = (input.idleShutdownMinutes ?? "").trim();
+  const idle = idleRaw ? Number(idleRaw) : NaN;
   const sshKeys = parseSshPublicKeys(input.sshPublicKeys);
 
+  const rootDisk: Record<string, unknown> = {
+    ...(Number.isFinite(disk) && disk > 0 ? { size: `${disk}Gi` } : {}),
+    ...(diskSC ? { storageClassName: diskSC } : {}),
+  };
+
+  const dockerDiskRaw = (input.dockerDataDiskGiB ?? "").trim();
+  const dockerDisk = dockerDiskRaw ? Number(dockerDiskRaw) : NaN;
+  const dockerSpec = input.dockerEnabled
+    ? {
+        enabled: true,
+        ...(Number.isFinite(dockerDisk) && dockerDisk > 0
+          ? { dataDisk: { size: `${dockerDisk}Gi` } }
+          : {}),
+      }
+    : undefined;
+
+  const access: Record<string, unknown> = {
+    ...(input.autoWake ? { autoWake: true } : {}),
+    ...(ports.length > 0
+      ? {
+          ports: ports.map((port) => ({
+            name: PORT_NAMES[port] ?? `port-${port}`,
+            port,
+            protocol: "HTTP",
+          })),
+        }
+      : {}),
+    ...(sshKeys.length > 0 ? { ssh: { authorizedKeys: sshKeys } } : {}),
+  };
+
+  const usedVolNames = new Set<string>();
   const payload: Record<string, unknown> = {
-    image,
+    ...(image ? { image } : {}),
+    ...(templateName ? { templateRef: { name: templateName } } : {}),
     labels,
     desiredState: input.suspend ? "Stopped" : "Running",
     ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
-    ...(Number.isFinite(disk) && disk > 0 ? { rootDisk: { size: `${disk}Gi` } } : {}),
-    ...(Number.isFinite(idle) && idle >= 0 ? { lifecycle: { idleShutdownMinutes: idle } } : {}),
-    ...(ports.length > 0 || sshKeys.length > 0
-      ? {
-          access: {
-            ...(ports.length > 0
-              ? {
-                  ports: ports.map((port) => ({
-                    name: PORT_NAMES[port] ?? `port-${port}`,
-                    port,
-                    protocol: "HTTP",
-                  })),
-                }
-              : {}),
-            ...(sshKeys.length > 0 ? { ssh: { authorizedKeys: sshKeys } } : {}),
-          },
-        }
-      : {}),
+    ...(Object.keys(rootDisk).length > 0 ? { rootDisk } : {}),
+    ...(dockerSpec ? { docker: dockerSpec } : {}),
+    ...(Number.isInteger(idle) && idle >= 0 ? { lifecycle: { idleShutdownMinutes: idle } } : {}),
+    ...(Object.keys(access).length > 0 ? { access } : {}),
     ...(input.env && input.env.length > 0
       ? {
           env: input.env
@@ -141,10 +203,11 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
     ...(input.command && input.command.length > 0 ? { command: input.command } : {}),
     ...(volumes.length > 0
       ? {
-          volumes: volumes.map((volume) => ({
-            name: volume.name,
+          volumes: volumes.map((volume, idx) => ({
+            name: sanitizeVolumeName(volume.claimName, idx, usedVolNames),
             mountPath: volume.mountPath,
-            persistentVolumeClaim: { claimName: volume.name },
+            ...(volume.subPath ? { subPath: volume.subPath } : {}),
+            persistentVolumeClaim: { claimName: volume.claimName },
             ...(volume.readOnly ? { readOnly: true } : {}),
           })),
         }

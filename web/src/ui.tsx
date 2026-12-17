@@ -67,6 +67,7 @@ export function phaseToneForObject(phase: string): Tone {
     case "running":
     case "ready":
     case "succeeded":
+    case "completed":
     case "bound":
     case "active":
     case "healthy":
@@ -75,13 +76,21 @@ export function phaseToneForObject(phase: string): Tone {
     case "pending":
     case "queued":
     case "starting":
+    case "stopping":
+    case "snapshotting":
+    case "restoring":
+    case "recovering":
+    case "idle":
+    case "trashed":
     case "suspended":
     case "stopped":
     case "paused":
     case "disabled":
     case "building":
     case "provisioning":
+    case "degraded":
     case "draining":
+    case "purgedisabled":
       return "degraded";
     case "failed":
     case "invalid":
@@ -89,6 +98,9 @@ export function phaseToneForObject(phase: string): Tone {
     case "unhealthy":
     case "terminated":
     case "offline":
+    case "conflict":
+    case "restoreconflict":
+    case "restoreinvalid":
       return "failed";
     default:
       return "";

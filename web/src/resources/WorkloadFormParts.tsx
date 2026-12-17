@@ -597,7 +597,7 @@ export function WorkloadVolumesSection({
   onChangeVolumes: (updater: (prev: VolumeRow[]) => VolumeRow[]) => void;
 }) {
   const volumeKindOptions = VOLUME_KINDS_BY_WORKLOAD[kindId];
-  const showSubPath = kindId !== "devboxes";
+  const showSubPath = true;
 
   const addVolumeRow = () => {
     const first = volumeKindOptions[0];

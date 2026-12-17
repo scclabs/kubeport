@@ -25,6 +25,7 @@
 | `GET /v1/instancetypes[/{name}]` | 管理员 / 命名空间 | 碎片感知 `schedulableCount` 目录；`?raw=true` 或写请求透传原生 `InstanceType` |
 | `GET /v1/namespaces/{ns}/instancetypes[/{name}]` | 命名空间 | 按 `Workspace.spec.resourcePools` 裁剪的目录 |
 | `GET /v1/storageclasses[/{name}]` | 管理员 / 命名空间 | 脱敏存储目录（永不返回 CSI `parameters`），按 `Workspace.spec.storagePools` 过滤 |
+| `GET /v1/namespaces/{ns}/storageclasses[/{name}]` | 命名空间 | 按指定工作空间 `Workspace.spec.storagePools` 裁剪的脱敏存储目录 |
 | `GET /v1/namespaces/{ns}/usage` | 命名空间 | 计量聚合；`?from=`、`?to=`（RFC3339）与 `?groupBy=workload\|kind\|instanceType` |
 
 ## 2.5 Harbor 镜像管理与集群外推送令牌

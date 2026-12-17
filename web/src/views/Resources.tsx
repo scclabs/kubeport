@@ -26,7 +26,12 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { translateColumnLabel } from "../fieldLabels";
 import { useI18n, type MessageKey } from "../i18n";
 import { SortArrowsIcon } from "../icons";
-import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
+import {
+  canMutateResource,
+  defaultClusterTab,
+  isClusterFeatureEnabled,
+  isResourceAvailable,
+} from "../rbac";
 import {
   findResource,
   findTabGroupForResource,
@@ -111,7 +116,10 @@ function ResourceManager({
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
   const isPoolView = def.id === "resourcepools";
-  const canMutate = canMutateResource(def, fleet.capabilities, workspace);
+  const imageBuildsEnabled = isClusterFeatureEnabled("imageBuilds", fleet.clusterCapabilities);
+  const skipListFetch = def.id === "imagebuilds" && !imageBuildsEnabled;
+  const canMutate =
+    canMutateResource(def, fleet.capabilities, workspace) && !skipListFetch;
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
 
@@ -119,7 +127,7 @@ function ResourceManager({
 
   const fleetList = useAsync(
     () =>
-      needsWorkspace
+      needsWorkspace || skipListFetch
         ? Promise.resolve(null)
         : isPoolView
           ? listFleetResourcePools({
@@ -130,7 +138,7 @@ function ResourceManager({
               cluster: clusterFilter || undefined,
               workspace: scope,
             }),
-    [def.id, isPoolView, clusterFilter, scope, needsWorkspace],
+    [def.id, isPoolView, clusterFilter, scope, needsWorkspace, skipListFetch],
   );
   const [creating, setCreating] = useState(() => routeAction === "create" && canMutate);
   const [inspecting, setInspecting] = useState<{
@@ -321,8 +329,13 @@ function ResourceManager({
   const resTitle = tRes(def.id, def.label);
   const tabGroup = findTabGroupForResource(def.id);
   const visibleGroupTabs = useMemo(
-    () => (tabGroup ? tabGroup.tabs.filter((id) => isResourceTabVisible(id, fleet.capabilities)) : []),
-    [tabGroup, fleet.capabilities],
+    () =>
+      tabGroup
+        ? tabGroup.tabs.filter((id) =>
+            isResourceAvailable(id, fleet.capabilities, fleet.clusterCapabilities),
+          )
+        : [],
+    [tabGroup, fleet.capabilities, fleet.clusterCapabilities],
   );
   const showSubTabs = visibleGroupTabs.length > 1;
   const pageTitle =
@@ -387,7 +400,7 @@ function ResourceManager({
   };
 
   const showClusterColumn =
-    (fleet.clusters?.length ?? 0) > 0 || (fleetList.data?.items ?? []).some((it) => Boolean(it.cluster));
+    (fleet.clusters?.length ?? 0) > 1 || (fleetList.data?.items ?? []).some((it) => Boolean(it.cluster));
   const showClusterFilterSelect = (fleet.clusters?.length ?? 0) > 1 || Boolean(clusterFilter);
 
   const hasInsetPanel =
@@ -451,6 +464,7 @@ function ResourceManager({
         workspaces={fleet.workspaces}
         clusters={fleet.clusters ?? []}
         initialCluster={clusterFilter || routeCluster || fleet.clusters?.[0]?.name || fleet.cluster?.name}
+        isPlatformAdmin={fleet.capabilities.isPlatformAdmin}
         onCancel={closeCreate}
         onCreated={handleCreated}
       />
@@ -475,6 +489,7 @@ function ResourceManager({
         workspace={workspace}
         cluster={inspecting.cluster}
         readOnly={!inspectCanMutate}
+        fileSessionEnabled={isClusterFeatureEnabled("fileSession", fleet.clusterCapabilities)}
         onBack={() => {
           setInspecting(null);
           if (inspectName) {
@@ -555,14 +570,19 @@ function ResourceManager({
                     clusterMetaOf={(o) => clusterLookup.get(o)}
                   />
                 ) : null}
-                {def.id === "imagebuilds" && workspace ? (
-                  <HarborRegistryPanel workspace={workspace} canMutate={canMutate} />
+                {def.id === "imagebuilds" ? (
+                  <HarborRegistryPanel
+                    workspace={workspace}
+                    canMutate={canMutateResource(def, fleet.capabilities, workspace)}
+                    clusterCapabilities={fleet.clusterCapabilities}
+                  />
                 ) : null}
-                {def.id === "imagebuilds" && canMutate ? (
+                {def.id === "imagebuilds" && canMutate && imageBuildsEnabled ? (
                   <Builds
                     workspace={workspace}
                     clusters={fleet.clusters ?? []}
                     initialCluster={clusterFilter || routeCluster}
+                    defaultRegistry={fleet.clusterCapabilities?.defaults?.registry}
                     list={
                       fleetList.data
                         ? {
@@ -1002,7 +1022,10 @@ function ResourceTable({
                     </TableCell>
                     <TableActionCell onClick={(ev) => ev.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-2.5">
-                        {def.id === "trashedvolumes" && rowCanMutate && getPath(o, "spec.restore") !== true ? (
+                        {def.id === "trashedvolumes" &&
+                        rowCanMutate &&
+                        getPath(o, "spec.restore") !== true &&
+                        getPath(o, "spec.purge") !== true ? (
                           <RestoreVolumeAction
                             workspace={objNs}
                             name={m.name}

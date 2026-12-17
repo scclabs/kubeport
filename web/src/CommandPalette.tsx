@@ -4,7 +4,11 @@ import type { Fleet } from "./viewprops";
 import { CATEGORIES, RESOURCES } from "./resources/definitions";
 import { NavBadge, resourceVisual } from "./icons";
 import { setThemeMode, type ThemeMode } from "./theme";
-import { isSidebarResourceVisible } from "./rbac";
+import {
+  isClusterFeatureEnabled,
+  isResourceEnabledByCluster,
+  isSidebarResourceVisible,
+} from "./rbac";
 import { isExperimentalResourceEnabled, useExperimentalFeatures } from "./features";
 import { useSavedAccounts, type SavedAccount } from "./accounts";
 import { setLangMode, useI18n, type LangMode } from "./i18n";
@@ -73,47 +77,87 @@ export function CommandPalette({
       visualId: "overview",
       run: () => navigate({ view: "overview", workspace: scopedWs }),
     });
-    out.push({
-      id: "nav:workspaces",
-      section: t("palette.secNavigate"),
-      title: t("nav.workspaces"),
-      subtitle:
-        locale === "zh"
-          ? `${fleet.workspaces.length} 个工作空间`
-          : `${fleet.workspaces.length} workspaces in scope`,
-      keywords: ["namespaces", "tenancy", "quota", "workspaces", "工作空间", "命名空间"],
-      visualId: "workspaces",
-      run: () => navigate({ view: "resource", tab: "workspaces", workspace: scopedWs }),
-    });
-    out.push({
-      id: "res:resourcepools",
-      section: t("palette.secNavigate"),
-      title: t("nav.resourcepools"),
-      subtitle:
-        locale === "zh"
-          ? "ResourcePool · GPU 与计算节点资源组"
-          : "ResourcePool · GPU and compute node resource groups",
-      keywords: ["resourcepools", "pools", "gpu", "nodes", "资源池", "资源组", "算力池"],
-      visualId: "resourcepools",
-      run: () =>
-        navigate({
-          view: "resource",
-          tab: "resourcepools",
-          workspace: scopedWs,
-        }),
-    });
-    out.push({
-      id: "nav:metering",
-      section: t("palette.secNavigate"),
-      title: t("nav.metering"),
-      subtitle:
-        locale === "zh"
-          ? "按规格统计资源使用量与估算费用"
-          : "Per-spec resource usage statistics & estimated cost",
-      keywords: ["usage", "metrics", "gpu", "consumption", "metering", "cost", "用量", "统计", "计量", "费用"],
-      visualId: "metering",
-      run: () => navigate({ view: "metering", workspace: scopedWs }),
-    });
+    const clusterCaps = fleet.clusterCapabilities;
+    if (caps.isPlatformAdmin && isResourceEnabledByCluster("workspaces", clusterCaps)) {
+      out.push({
+        id: "nav:workspaces",
+        section: t("palette.secNavigate"),
+        title: t("nav.workspaces"),
+        subtitle:
+          locale === "zh"
+            ? `${fleet.workspaces.length} 个工作空间`
+            : `${fleet.workspaces.length} workspaces in scope`,
+        keywords: ["namespaces", "tenancy", "quota", "workspaces", "工作空间", "命名空间"],
+        visualId: "workspaces",
+        run: () => navigate({ view: "resource", tab: "workspaces", workspace: scopedWs }),
+      });
+    }
+    if (caps.isPlatformAdmin && isResourceEnabledByCluster("resourcepools", clusterCaps)) {
+      out.push({
+        id: "res:resourcepools",
+        section: t("palette.secNavigate"),
+        title: t("nav.resourcepools"),
+        subtitle:
+          locale === "zh"
+            ? "ResourcePool · GPU 与计算节点资源组"
+            : "ResourcePool · GPU and compute node resource groups",
+        keywords: ["resourcepools", "pools", "gpu", "nodes", "资源池", "资源组", "算力池"],
+        visualId: "resourcepools",
+        run: () =>
+          navigate({
+            view: "resource",
+            tab: "resourcepools",
+            workspace: scopedWs,
+          }),
+      });
+    }
+    if (caps.isPlatformAdmin && isResourceEnabledByCluster("instancetypes", clusterCaps)) {
+      out.push({
+        id: "res:instancetypes",
+        section: t("palette.secNavigate"),
+        title: tRes("instancetypes", "Instance types"),
+        subtitle:
+          locale === "zh"
+            ? "InstanceType · 计算与 GPU 实例规格"
+            : "InstanceType · compute and GPU hardware profiles",
+        keywords: ["instancetypes", "flavors", "gpu", "specs", "实例规格", "规格"],
+        visualId: "instancetypes",
+        run: () =>
+          navigate({
+            view: "resource",
+            tab: "instancetypes",
+            workspace: scopedWs,
+          }),
+      });
+    }
+    if (isClusterFeatureEnabled("usage", clusterCaps)) {
+      out.push({
+        id: "nav:metering",
+        section: t("palette.secNavigate"),
+        title: t("nav.metering"),
+        subtitle:
+          locale === "zh"
+            ? "按规格统计资源使用量与估算费用"
+            : "Per-spec resource usage statistics & estimated cost",
+        keywords: ["usage", "metrics", "gpu", "consumption", "metering", "cost", "用量", "统计", "计量", "费用"],
+        visualId: "metering",
+        run: () => navigate({ view: "metering", workspace: scopedWs }),
+      });
+    }
+    if (caps.canManageUsers && isClusterFeatureEnabled("workspaces", clusterCaps)) {
+      out.push({
+        id: "nav:users",
+        section: t("palette.secNavigate"),
+        title: t("nav.users"),
+        subtitle:
+          locale === "zh"
+            ? "工作空间成员与原生接入凭证工作台 (kubectl ws)"
+            : "Workspace access & native credential workbench (kubectl ws)",
+        keywords: ["users", "members", "access", "rbac", "kubectl ws", "成员", "用户", "授权"],
+        visualId: "users",
+        run: () => navigate({ view: "users" }),
+      });
+    }
     out.push({
       id: "nav:settings",
       section: t("palette.secNavigate"),
@@ -126,6 +170,7 @@ export function CommandPalette({
 
     for (const r of RESOURCES) {
       if (!isSidebarResourceVisible(r, caps)) continue;
+      if (!isResourceEnabledByCluster(r.id, clusterCaps)) continue;
       if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
       const cat = CATEGORIES.find((c) => c.id === r.category);
       const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";

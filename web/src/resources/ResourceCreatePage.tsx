@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronLeftIcon } from "lucide-react";
 import {
   createKind,
+  getInventory,
   listFull,
+  listStorageClasses,
   v1CollectionPath,
   type ApplyResult,
   type ManagedCluster,
@@ -59,6 +61,7 @@ export function ResourceCreatePage({
   workspaces,
   clusters,
   initialCluster,
+  isPlatformAdmin = true,
   defaultValues,
   lockedFields,
   onCancel,
@@ -69,6 +72,7 @@ export function ResourceCreatePage({
   workspaces: string[];
   clusters?: ManagedCluster[];
   initialCluster?: string;
+  isPlatformAdmin?: boolean;
   defaultValues?: Record<string, string | boolean>;
   lockedFields?: string[];
   onCancel: () => void;
@@ -79,7 +83,8 @@ export function ResourceCreatePage({
   const resTitle = tRes(def.id, def.kind);
   const clusterOptions = useMemo(() => clusters ?? [], [clusters]);
   const isMultiClusterWs = def.id === "workspaces" && clusterOptions.length > 1;
-  const [name, setName] = useState("");
+  const singletonName = def.singletonName;
+  const [name, setName] = useState(() => singletonName ?? "");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
   const [targetCluster, setTargetCluster] = useState(
     () => initialCluster || clusterOptions[0]?.name || "",
@@ -98,7 +103,7 @@ export function ResourceCreatePage({
   const defaultsKey = JSON.stringify(defaultValues ?? {});
 
   useEffect(() => {
-    setName("");
+    setName(singletonName ?? "");
     setTargetWs(workspace || workspaces[0] || "");
     setTargetCluster(initialCluster || clusterOptions[0]?.name || "");
     setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
@@ -107,8 +112,9 @@ export function ResourceCreatePage({
       ...(defaultValues ?? {}),
     });
     setFormError("");
+    setNameTouched(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def.id, workspace, initialCluster, defaultsKey]);
+  }, [def.id, singletonName, workspace, initialCluster, defaultsKey]);
 
   useEffect(() => {
     if (!targetWs && workspaces.length > 0) {
@@ -143,13 +149,53 @@ export function ResourceCreatePage({
     }
     let live = true;
     setLoadingLookups(true);
-    // Every lookup source (workspaces, resourcepools, instancetypes) is a
-    // cluster-scoped kind on this gateway, so no namespace scoping is needed.
     Promise.all(
-      neededLookups.map(async (src): Promise<[LookupSource, Array<Record<string, unknown>>]> => {
+      neededLookups.map(async (src): Promise<[LookupSource, LookupOption[]]> => {
         try {
+          if (src === "storageclasses") {
+            const scs = await listStorageClasses(def.namespaced ? targetWs || undefined : undefined);
+            return [
+              src,
+              scs.map((sc) => {
+                const tags = [
+                  sc.displayName,
+                  sc.isDefault ? (zh ? "默认块存储" : "default") : undefined,
+                  sc.isDefaultShared ? (zh ? "默认共享" : "default-shared") : undefined,
+                  sc.supportedAccessModes?.length ? sc.supportedAccessModes.join("/") : undefined,
+                ].filter(Boolean);
+                return {
+                  value: sc.name,
+                  label: tags.length > 0 ? `${sc.name} · ${tags.join(" · ")}` : sc.name,
+                };
+              }),
+            ];
+          }
+          if (src === "instancetypes" && !isPlatformAdmin) {
+            const inv = await getInventory({ workspace: targetWs || undefined });
+            return [
+              src,
+              (inv.instanceTypes ?? []).map((it) => ({
+                value: it.flavor,
+                label: it.displayName ? `${it.flavor} · ${it.displayName}` : it.flavor,
+              })),
+            ];
+          }
+          if (!isPlatformAdmin) {
+            // Cluster-scoped CRDs are forbidden for non-cluster-admins; fall back to free-text input cleanly.
+            return [src, []];
+          }
           const items = await listFull(src, undefined, undefined, effectiveCluster);
-          return [src, items];
+          return [
+            src,
+            items.map((item) => {
+              const m = metaOf(item);
+              const disp = getPath(item, "spec.displayName");
+              return {
+                value: m.name,
+                label: disp ? `${m.name} · ${String(disp)}` : m.name,
+              };
+            }),
+          ];
         } catch {
           return [src, []];
         }
@@ -158,15 +204,8 @@ export function ResourceCreatePage({
       .then((entries) => {
         if (!live) return;
         const next: Partial<Record<LookupSource, LookupOption[]>> = {};
-        for (const [src, rawItems] of entries) {
-          next[src] = rawItems.map((item) => {
-            const m = metaOf(item);
-            const disp = getPath(item, "spec.displayName");
-            return {
-              value: m.name,
-              label: disp ? `${m.name} · ${String(disp)}` : m.name,
-            };
-          });
+        for (const [src, opts] of entries) {
+          next[src] = opts;
         }
         setLookups(next);
       })
@@ -176,7 +215,7 @@ export function ResourceCreatePage({
     return () => {
       live = false;
     };
-  }, [neededLookups, effectiveCluster]);
+  }, [neededLookups, effectiveCluster, targetWs, def.namespaced, isPlatformAdmin, zh]);
 
   const submitForm = useMutation(
     async (payload: { body: Record<string, unknown>; ws?: string; clusters: string[] }) => {
@@ -227,7 +266,7 @@ export function ResourceCreatePage({
     },
   );
 
-  const nameError = nameTouched ? validateName(name, locale) : undefined;
+  const nameError = nameTouched ? validateName(name, locale, def) : undefined;
   const endpointPath = v1CollectionPath(
     def.id,
     def.namespaced ? targetWs.trim() || "{workspace}" : undefined,
@@ -362,11 +401,12 @@ export function ResourceCreatePage({
               onChange={(ev) => setVal(ev.target.value)}
             />
           )
-        ) : field.type === "textarea" ? (
+        ) : field.type === "textarea" || field.type === "json" ? (
           <Textarea
             aria-label={labelText}
             className="max-w-[560px] font-mono text-xs"
-            rows={4}
+            rows={field.type === "json" ? 5 : 4}
+            spellCheck={false}
             value={String(val ?? "")}
             placeholder={field.placeholder ?? ""}
             disabled={busy || locked}
@@ -518,14 +558,20 @@ export function ResourceCreatePage({
             required
             htmlFor="res-create-name"
             error={nameError}
-            hint={t("drawer.nameInvalid")}
+            hint={
+              singletonName
+                ? zh
+                  ? `该资源在每个命名空间为单例对象，名称固定为 "${singletonName}"。`
+                  : `Per-namespace singleton resource; name must be "${singletonName}".`
+                : t("drawer.nameInvalid")
+            }
           >
             <Input
               id="res-create-name"
               className="max-w-[420px] font-mono"
-              placeholder={`my-${def.singular}`}
+              placeholder={singletonName ?? `my-${def.singular}`}
               value={name}
-              disabled={busy}
+              disabled={busy || Boolean(singletonName)}
               onChange={(ev) => {
                 setName(ev.target.value);
                 if (!nameTouched) setNameTouched(true);

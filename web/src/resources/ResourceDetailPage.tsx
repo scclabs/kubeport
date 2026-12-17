@@ -23,8 +23,10 @@ import { errorLine, useMutation } from "../useMutation";
 import { CardSubTabs, Meter, Notice, Pill, StatusBadge, timeAgo } from "../ui";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DetailBlock,
@@ -71,6 +73,7 @@ export function ResourceDetailPage({
   workspace,
   cluster,
   readOnly = false,
+  fileSessionEnabled = true,
   onBack,
   onChanged,
 }: {
@@ -80,6 +83,7 @@ export function ResourceDetailPage({
   workspace: string;
   cluster?: string;
   readOnly?: boolean;
+  fileSessionEnabled?: boolean;
   onBack: () => void;
   onChanged: () => void;
 }) {
@@ -89,16 +93,28 @@ export function ResourceDetailPage({
   const initMeta = metaOf(initialObject);
   const name = initMeta.name;
   const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
+  const canEditSpec = !readOnly && !def.immutableSpec;
 
   const [tab, setTab] = useState<DetailTab>(
-    readOnly && (initialTab === "edit" || initialTab === "exec") ? "overview" : initialTab,
+    (!canEditSpec && initialTab === "edit") || (readOnly && initialTab === "exec")
+      ? "overview"
+      : initialTab,
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [confirmResetDisk, setConfirmResetDisk] = useState(false);
   const [showCommitForm, setShowCommitForm] = useState(false);
   const [commitRepo, setCommitRepo] = useState("");
   const [commitTags, setCommitTags] = useState("latest");
+  const [commitConsistency, setCommitConsistency] = useState<"Sync" | "Freeze" | "OfflineOnly">("Sync");
+  const [commitCompression, setCommitCompression] = useState<"zstd" | "gzip" | "zstd:chunked">("zstd");
+  const [commitRebase, setCommitRebase] = useState(false);
   const [showScaleForm, setShowScaleForm] = useState(false);
   const [scaleReplicas, setScaleReplicas] = useState("1");
+  const [scalePrefillReplicas, setScalePrefillReplicas] = useState("1");
+  const [scaleDecodeReplicas, setScaleDecodeReplicas] = useState("1");
+  const [showRestoreRenameForm, setShowRestoreRenameForm] = useState(false);
+  const [restoreClaimName, setRestoreClaimName] = useState("");
   const [fileSession, setFileSession] = useState<FileSessionResult | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [jsonText, setJsonText] = useState("");
@@ -124,8 +140,12 @@ export function ResourceDetailPage({
 
   useEffect(() => {
     if (def.id === "inferenceservices") {
-      const curRep = getPath(obj, "spec.topology.replicas") ?? getPath(obj, "spec.replicas") ?? 1;
+      const curRep = getPath(obj, "spec.topology.replicas") ?? getPath(obj, "status.desiredReplicas") ?? 1;
       setScaleReplicas(String(curRep));
+      const curPre = getPath(obj, "spec.topology.prefillPool.replicas") ?? 1;
+      const curDec = getPath(obj, "spec.topology.decodePool.replicas") ?? 1;
+      setScalePrefillReplicas(String(curPre));
+      setScaleDecodeReplicas(String(curDec));
     }
   }, [def.id, obj]);
 
@@ -135,24 +155,32 @@ export function ResourceDetailPage({
     (_res, req) => {
       notify(req.toastMsg, "success");
       setShowScaleForm(false);
+      setShowRestoreRenameForm(false);
+      setConfirmPurge(false);
       live.reload();
       onChanged();
     },
   );
 
   const devboxOp = useMutation(
-    async (opType: "Restart" | "ResetRootDisk") =>
-      createKind(
+    async (opType: "Restart" | "ResetRootDisk" | "Snapshot") => {
+      const suffix = `${opType.toLowerCase()}-${Date.now().toString(36)}`;
+      const prefixMax = Math.max(1, 62 - suffix.length);
+      const prefix = name.slice(0, prefixMax).replace(/-+$/, "") || "devbox";
+      return createKind(
         "devboxoperations",
         {
-          name: `${name.slice(0, 42)}-${opType.toLowerCase()}-${Date.now().toString(36)}`,
+          name: `${prefix}-${suffix}`,
           devBoxName: name,
           type: opType,
+          ...(opType === "Snapshot" ? { consistency: "Sync" } : {}),
         },
         ns,
         cluster,
-      ),
+      );
+    },
     (_res, opType) => {
+      setConfirmResetDisk(false);
       notify(
         zh ? `已下发开发机操作：${opType}` : `Submitted DevBoxOperation (${opType})`,
         "success",
@@ -168,11 +196,16 @@ export function ResourceDetailPage({
         .split(/[\s,]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const suffix = `commit-${Date.now().toString(36)}`;
+      const prefix = name.slice(0, Math.max(1, 62 - suffix.length)).replace(/-+$/, "") || "devbox";
       return createKind(
         "devboxcommits",
         {
-          name: `${name.slice(0, 44)}-commit-${Date.now().toString(36)}`,
+          name: `${prefix}-${suffix}`,
           devBoxName: name,
+          consistency: commitConsistency,
+          compression: commitCompression,
+          ...(commitRebase && commitConsistency !== "Freeze" ? { rebaseDevBox: true } : {}),
           destination: {
             repository: commitRepo.trim(),
             tags: tags.length > 0 ? tags : ["latest"],
@@ -247,15 +280,31 @@ export function ResourceDetailPage({
     saveEdit.run(`updated ${name}`, doc);
   };
 
-  const conditions = Array.isArray(getPath(obj, "status.conditions"))
-    ? (getPath(obj, "status.conditions") as Array<{
-        type?: string;
-        status?: string;
-        reason?: string;
-        message?: string;
-        lastTransitionTime?: string;
-      }>)
+  type CondItem = {
+    type?: string;
+    status?: string;
+    reason?: string;
+    message?: string;
+    lastTransitionTime?: string;
+  };
+  const directConditions = Array.isArray(getPath(obj, "status.conditions"))
+    ? (getPath(obj, "status.conditions") as CondItem[])
     : [];
+  const parentConditions: CondItem[] =
+    directConditions.length === 0 && Array.isArray(getPath(obj, "status.parents"))
+      ? (
+          getPath(obj, "status.parents") as Array<{
+            parentRef?: { name?: string };
+            conditions?: CondItem[];
+          }>
+        ).flatMap((p) =>
+          (Array.isArray(p?.conditions) ? p.conditions : []).map((c) => ({
+            ...c,
+            type: p?.parentRef?.name ? `${p.parentRef.name}/${c.type ?? ""}` : c.type,
+          })),
+        )
+      : [];
+  const conditions = directConditions.length > 0 ? directConditions : parentConditions;
   const cliCommand = `kpctl get ${def.id} ${name}${ns ? ` -w ${ns}` : ""}`;
 
   const tabItems = [
@@ -295,7 +344,7 @@ export function ResourceDetailPage({
           },
         ]
       : []),
-    ...(!readOnly
+    ...(canEditSpec
       ? [
           {
             id: "edit",
@@ -309,7 +358,14 @@ export function ResourceDetailPage({
 
   const isStoppedDesired = String(getPath(obj, "spec.desiredState") ?? "Running") === "Stopped";
   const isSuspended = getPath(obj, "spec.suspend") === true;
+  const isDisabled = getPath(obj, "spec.disabled") === true;
+  const isPaused = getPath(obj, "spec.paused") === true;
   const isRestoreRequested = getPath(obj, "spec.restore") === true;
+  const isPurgeRequested = getPath(obj, "spec.purge") === true;
+  const isDisaggregatedInfer =
+    def.id === "inferenceservices" &&
+    String(getPath(obj, "spec.topology.mode") ?? "") === "Disaggregated";
+  const currentTrainRunID = Number(getPath(obj, "spec.runID") ?? getPath(obj, "status.runID") ?? 1) || 1;
 
   const poolNodeSelector =
     getPath(obj, "spec.nodeSelector") && typeof getPath(obj, "spec.nodeSelector") === "object"
@@ -400,6 +456,22 @@ export function ResourceDetailPage({
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={devboxOp.pending}
+                  onClick={() => devboxOp.run(`snapshot ${name}`, "Snapshot")}
+                >
+                  <span>{zh ? "根盘快照" : "Snapshot"}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={devboxOp.pending}
+                  onClick={() => setConfirmResetDisk(true)}
+                >
+                  <span>{zh ? "重置根盘" : "Reset Disk"}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => {
                     setTab("overview");
                     setShowCommitForm((v) => !v);
@@ -423,9 +495,30 @@ export function ResourceDetailPage({
               </Button>
             ) : null}
 
+            {!readOnly && def.id === "traintasks" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} rerun`, {
+                    patch: { spec: { runID: currentTrainRunID + 1 } },
+                    toastMsg: zh
+                      ? `已触发重新运行 ${name} (runID=${currentTrainRunID + 1})`
+                      : `Triggered re-run for ${name} (runID=${currentTrainRunID + 1})`,
+                  })
+                }
+              >
+                <RotateCcwIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "重跑" : "Re-run"}</span>
+              </Button>
+            ) : null}
+
             {!readOnly &&
             (def.id === "traintasks" ||
-              def.id === "workspaces") ? (
+              def.id === "workspaces" ||
+              def.id === "metricstenants" ||
+              def.id === "metricsviews") ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -447,23 +540,107 @@ export function ResourceDetailPage({
               </Button>
             ) : null}
 
-            {!readOnly && def.id === "trashedvolumes" && !isRestoreRequested ? (
+            {!readOnly &&
+            (def.id === "metricstenants" || def.id === "metricsviews") ? (
               <Button
+                variant="outline"
                 size="sm"
                 disabled={mergePatch.pending}
-                onClick={() =>
-                  mergePatch.run(`restore ${name}`, {
-                    patch: { spec: { restore: true } },
-                    toastMsg: zh ? `已触发持久卷恢复：${name}` : `Triggered volume restore for ${name}`,
-                  })
-                }
+                onClick={() => {
+                  const rot = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+                  mergePatch.run(`${name} rotate`, {
+                    patch: { spec: { rotateID: rot } },
+                    toastMsg: zh ? `已触发凭据轮换 (${rot})` : `Triggered credential rotation (${rot})`,
+                  });
+                }}
               >
                 <RotateCcwIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{zh ? "恢复持久卷" : "Restore PVC"}</span>
+                <span>{zh ? "轮换凭据" : "Rotate Credentials"}</span>
               </Button>
             ) : null}
 
-            {def.id === "persistentvolumeclaims" && ns ? (
+            {!readOnly && (def.id === "sshaccesspolicies" || def.id === "sshroutes") ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} disabled`, {
+                    patch: { spec: { disabled: !isDisabled } },
+                    toastMsg: isDisabled
+                      ? zh
+                        ? `已启用 ${name}`
+                        : `Enabled ${name}`
+                      : zh
+                        ? `已停用 ${name}`
+                        : `Disabled ${name}`,
+                  })
+                }
+              >
+                <span>{isDisabled ? (zh ? "启用" : "Enable") : zh ? "停用" : "Disable"}</span>
+              </Button>
+            ) : null}
+
+            {!readOnly && def.id === "clusterdatasetpools" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} paused`, {
+                    patch: { spec: { paused: !isPaused } },
+                    toastMsg: isPaused
+                      ? zh
+                        ? `已恢复投影 ${name}`
+                        : `Resumed projection ${name}`
+                      : zh
+                        ? `已暂停投影 ${name}`
+                        : `Paused projection ${name}`,
+                  })
+                }
+              >
+                <span>{isPaused ? t("common.resume") : zh ? "暂停投影" : "Pause"}</span>
+              </Button>
+            ) : null}
+
+            {!readOnly && def.id === "trashedvolumes" && !isRestoreRequested && !isPurgeRequested ? (
+              <>
+                <Button
+                  size="sm"
+                  disabled={mergePatch.pending}
+                  onClick={() =>
+                    mergePatch.run(`restore ${name}`, {
+                      patch: { spec: { restore: true } },
+                      toastMsg: zh ? `已触发持久卷恢复：${name}` : `Triggered volume restore for ${name}`,
+                    })
+                  }
+                >
+                  <RotateCcwIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{zh ? "恢复持久卷" : "Restore PVC"}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setTab("overview");
+                    setShowRestoreRenameForm((v) => !v);
+                  }}
+                >
+                  <span>{zh ? "重命名恢复 / 延期" : "Restore As / Extend"}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive"
+                  disabled={mergePatch.pending}
+                  onClick={() => setConfirmPurge(true)}
+                >
+                  <span>{zh ? "彻底清理" : "Purge"}</span>
+                </Button>
+              </>
+            ) : null}
+
+            {def.id === "persistentvolumeclaims" && ns && fileSessionEnabled ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -558,33 +735,137 @@ export function ResourceDetailPage({
           <>
             {showCommitForm && !readOnly && def.id === "devboxes" ? (
               <PageSection title={zh ? "导出开发机快照为镜像 (DevBoxCommit)" : "Snapshot DevBox to OCI Image (DevBoxCommit)"}>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_200px_auto_auto] sm:items-end">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="dbc-repo">{zh ? "目标仓库地址 (repository)" : "Destination repository"}</Label>
-                    <Input
-                      id="dbc-repo"
-                      className="font-mono"
-                      placeholder="registry.example.com/team-a/my-devbox"
-                      value={commitRepo}
-                      onChange={(ev) => setCommitRepo(ev.target.value)}
-                    />
+                <div className="flex flex-col gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="flex flex-col gap-1.5 sm:col-span-2">
+                      <Label htmlFor="dbc-repo">{zh ? "目标仓库地址 (repository)" : "Destination repository"}</Label>
+                      <Input
+                        id="dbc-repo"
+                        className="font-mono"
+                        placeholder="registry.example.com/team-a/my-devbox"
+                        value={commitRepo}
+                        onChange={(ev) => setCommitRepo(ev.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="dbc-tags">{zh ? "标签 (Tags)" : "Tags"}</Label>
+                      <Input
+                        id="dbc-tags"
+                        className="font-mono"
+                        value={commitTags}
+                        onChange={(ev) => setCommitTags(ev.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="dbc-consistency">{zh ? "一致性模式" : "Consistency"}</Label>
+                      <NativeSelect
+                        id="dbc-consistency"
+                        value={commitConsistency}
+                        onChange={(ev) => {
+                          const next = ev.target.value as "Sync" | "Freeze" | "OfflineOnly";
+                          setCommitConsistency(next);
+                          if (next === "Freeze") setCommitRebase(false);
+                        }}
+                      >
+                        <option value="Sync">Sync</option>
+                        <option value="Freeze">Freeze</option>
+                        <option value="OfflineOnly">OfflineOnly</option>
+                      </NativeSelect>
+                    </div>
                   </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="dbc-compression">{zh ? "压缩格式" : "Compression"}</Label>
+                        <NativeSelect
+                          id="dbc-compression"
+                          className="h-8 w-[140px]"
+                          value={commitCompression}
+                          onChange={(ev) =>
+                            setCommitCompression(ev.target.value as "zstd" | "gzip" | "zstd:chunked")
+                          }
+                        >
+                          <option value="zstd">zstd</option>
+                          <option value="gzip">gzip</option>
+                          <option value="zstd:chunked">zstd:chunked</option>
+                        </NativeSelect>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <Checkbox
+                          checked={commitRebase}
+                          disabled={commitConsistency === "Freeze"}
+                          onCheckedChange={(c) => setCommitRebase(Boolean(c))}
+                        />
+                        <span>
+                          {zh
+                            ? "提交后自动切换基础镜像 (rebaseDevBox)"
+                            : "Rebase DevBox after commit"}
+                        </span>
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        disabled={!commitRepo.trim() || devboxCommit.pending}
+                        onClick={() => devboxCommit.run(`commit ${name}`, undefined)}
+                      >
+                        {devboxCommit.pending ? t("drawer.submitting") : t("common.confirm")}
+                      </Button>
+                      <Button variant="outline" onClick={() => setShowCommitForm(false)}>
+                        {t("common.cancel")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </PageSection>
+            ) : null}
+
+            {showRestoreRenameForm && !readOnly && def.id === "trashedvolumes" ? (
+              <PageSection title={zh ? "重命名恢复或延长保留期限" : "Restore as New PVC or Extend Retention"}>
+                <div className="flex flex-wrap items-end gap-3">
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="dbc-tags">{zh ? "标签 (Tags)" : "Tags"}</Label>
+                    <Label htmlFor="tv-restore-name">
+                      {zh ? "目标 PVC 名称（解决 RestoreConflict 时填写）" : "Target PVC Name (for RestoreConflict)"}
+                    </Label>
                     <Input
-                      id="dbc-tags"
-                      className="font-mono"
-                      value={commitTags}
-                      onChange={(ev) => setCommitTags(ev.target.value)}
+                      id="tv-restore-name"
+                      className="w-[260px] font-mono"
+                      placeholder={String(getPath(obj, "spec.claimName") ?? "restored-pvc")}
+                      value={restoreClaimName}
+                      onChange={(ev) => setRestoreClaimName(ev.target.value)}
                     />
                   </div>
                   <Button
-                    disabled={!commitRepo.trim() || devboxCommit.pending}
-                    onClick={() => devboxCommit.run(`commit ${name}`, undefined)}
+                    disabled={mergePatch.pending || !restoreClaimName.trim()}
+                    onClick={() =>
+                      mergePatch.run(`restore-as ${name}`, {
+                        patch: { spec: { restore: true, restoreClaimName: restoreClaimName.trim() } },
+                        toastMsg: zh
+                          ? `已触发恢复为新 PVC：${restoreClaimName.trim()}`
+                          : `Triggered restore as ${restoreClaimName.trim()}`,
+                      })
+                    }
                   >
-                    {devboxCommit.pending ? t("drawer.submitting") : t("common.confirm")}
+                    {zh ? "重命名恢复" : "Restore As"}
                   </Button>
-                  <Button variant="outline" onClick={() => setShowCommitForm(false)}>
+                  <Button
+                    variant="outline"
+                    disabled={mergePatch.pending}
+                    onClick={() => {
+                      const base = String(getPath(obj, "status.expireAt") ?? getPath(obj, "spec.expireAt") ?? "");
+                      const baseMs = base ? new Date(base).getTime() : Date.now();
+                      const next = new Date(
+                        Math.max(Date.now(), Number.isFinite(baseMs) ? baseMs : Date.now()) +
+                          7 * 24 * 3600 * 1000,
+                      ).toISOString();
+                      mergePatch.run(`extend ${name}`, {
+                        patch: { spec: { extendUntil: next } },
+                        toastMsg: zh ? `已将保留期延长 7 天至 ${next}` : `Extended expiration by 7 days to ${next}`,
+                      });
+                    }}
+                  >
+                    {zh ? "延长保留 +7 天" : "Extend +7d"}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setShowRestoreRenameForm(false)}>
                     {t("common.cancel")}
                   </Button>
                 </div>
@@ -592,32 +873,99 @@ export function ResourceDetailPage({
             ) : null}
 
             {showScaleForm && !readOnly && def.id === "inferenceservices" ? (
-              <PageSection title={zh ? "调整推理服务副本数 (spec.topology.replicas)" : "Scale Replicas (spec.topology.replicas)"}>
+              <PageSection
+                title={
+                  isDisaggregatedInfer
+                    ? zh
+                      ? "调整 PD 分离副本数 (prefillPool / decodePool)"
+                      : "Scale Disaggregated Pools (prefillPool / decodePool)"
+                    : zh
+                      ? "调整推理服务副本数 (spec.topology.replicas)"
+                      : "Scale Replicas (spec.topology.replicas)"
+                }
+              >
                 <div className="flex flex-wrap items-end gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="infer-scale-rep">{zh ? "目标副本数 (>= 1)" : "Replicas (>= 1)"}</Label>
-                    <Input
-                      id="infer-scale-rep"
-                      type="number"
-                      min={1}
-                      max={64}
-                      className="w-[140px]"
-                      value={scaleReplicas}
-                      onChange={(ev) => setScaleReplicas(ev.target.value)}
-                    />
-                  </div>
-                  <Button
-                    disabled={mergePatch.pending || Number(scaleReplicas) < 1}
-                    onClick={() => {
-                      const n = Math.max(1, Math.floor(Number(scaleReplicas) || 1));
-                      mergePatch.run(`scale ${name}`, {
-                        patch: { spec: { topology: { replicas: n } } },
-                        toastMsg: zh ? `已将副本数调整为 ${n}` : `Scaled replicas to ${n}`,
-                      });
-                    }}
-                  >
-                    {t("common.confirm")}
-                  </Button>
+                  {isDisaggregatedInfer ? (
+                    <>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="infer-scale-prefill">{zh ? "Prefill 副本数" : "Prefill Replicas"}</Label>
+                        <Input
+                          id="infer-scale-prefill"
+                          type="number"
+                          min={1}
+                          max={64}
+                          className="w-[140px]"
+                          value={scalePrefillReplicas}
+                          onChange={(ev) => setScalePrefillReplicas(ev.target.value)}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="infer-scale-decode">{zh ? "Decode 副本数" : "Decode Replicas"}</Label>
+                        <Input
+                          id="infer-scale-decode"
+                          type="number"
+                          min={1}
+                          max={64}
+                          className="w-[140px]"
+                          value={scaleDecodeReplicas}
+                          onChange={(ev) => setScaleDecodeReplicas(ev.target.value)}
+                        />
+                      </div>
+                      <Button
+                        disabled={
+                          mergePatch.pending ||
+                          Number(scalePrefillReplicas) < 1 ||
+                          Number(scaleDecodeReplicas) < 1
+                        }
+                        onClick={() => {
+                          const pre = Math.max(1, Math.floor(Number(scalePrefillReplicas) || 1));
+                          const dec = Math.max(1, Math.floor(Number(scaleDecodeReplicas) || 1));
+                          mergePatch.run(`scale ${name}`, {
+                            patch: {
+                              spec: {
+                                topology: {
+                                  prefillPool: { replicas: pre },
+                                  decodePool: { replicas: dec },
+                                },
+                              },
+                            },
+                            toastMsg: zh
+                              ? `已调整副本数：Prefill=${pre}, Decode=${dec}`
+                              : `Scaled pools: Prefill=${pre}, Decode=${dec}`,
+                          });
+                        }}
+                      >
+                        {t("common.confirm")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="infer-scale-rep">{zh ? "目标副本数 (>= 1)" : "Replicas (>= 1)"}</Label>
+                        <Input
+                          id="infer-scale-rep"
+                          type="number"
+                          min={1}
+                          max={64}
+                          className="w-[140px]"
+                          value={scaleReplicas}
+                          onChange={(ev) => setScaleReplicas(ev.target.value)}
+                        />
+                      </div>
+                      <Button
+                        disabled={mergePatch.pending || Number(scaleReplicas) < 1}
+                        onClick={() => {
+                          const n = Math.max(1, Math.floor(Number(scaleReplicas) || 1));
+                          mergePatch.run(`scale ${name}`, {
+                            patch: { spec: { topology: { replicas: n } } },
+                            toastMsg: zh ? `已将副本数调整为 ${n}` : `Scaled replicas to ${n}`,
+                          });
+                        }}
+                      >
+                        {t("common.confirm")}
+                      </Button>
+                    </>
+                  )}
                   <Button variant="outline" onClick={() => setShowScaleForm(false)}>
                     {t("common.cancel")}
                   </Button>
@@ -627,19 +975,41 @@ export function ResourceDetailPage({
 
             {fileSession ? (
               <PageSection title={zh ? "WebDAV / HTTP 文件浏览会话 (:file-session)" : "WebDAV / HTTP File Session"}>
-                <DetailGrid columns={2}>
-                  <DetailItem label="Endpoint URL" value={fileSession.url} mono />
-                  <DetailItem label={zh ? "有效期至" : "Expires At"} value={fileSession.expiresAt} mono />
+                <DetailGrid columns={3}>
+                  <DetailItem
+                    label="Endpoint URL"
+                    value={fileSession.url || (zh ? "文件服务唤醒中，请稍候重试…" : "FileServer waking up…")}
+                    mono
+                  />
+                  <DetailItem label={zh ? "服务阶段 / 认证" : "Phase / Auth"} value={[fileSession.fileServerPhase, fileSession.authMode].filter(Boolean).join(" · ") || "—"} mono />
+                  <DetailItem label={zh ? "有效期至" : "Expires At"} value={fileSession.expiresAt || "—"} mono />
                 </DetailGrid>
+                {(fileSession.mounts?.length ?? 0) > 0 ? (
+                  <div className="mt-3">
+                    <DetailBlock label={zh ? "可访问挂载目录 (mounts)" : "Accessible Mounts"}>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {fileSession.mounts!.map((m) => (
+                          <Pill
+                            key={`${m.name}-${m.path}`}
+                            label={`${m.claimName || m.claim || m.name} → ${m.path}${m.readOnly ? " (RO)" : ""}`}
+                            tone={m.readOnly ? "degraded" : "ready"}
+                          />
+                        ))}
+                      </div>
+                    </DetailBlock>
+                  </div>
+                ) : null}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void copyText(fileSession.url, zh ? "已复制文件服务 URL" : "Copied URL")}
-                  >
-                    <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{zh ? "复制 URL" : "Copy URL"}</span>
-                  </Button>
+                  {fileSession.url ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void copyText(fileSession.url!, zh ? "已复制文件服务 URL" : "Copied URL")}
+                    >
+                      <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{zh ? "复制 URL" : "Copy URL"}</span>
+                    </Button>
+                  ) : null}
                   <Button
                     variant="outline"
                     size="sm"
@@ -705,8 +1075,9 @@ export function ResourceDetailPage({
 
             {def.id === "resourcepools" ? (() => {
               const pm = poolMetrics(obj);
-              const provisioning = String(getPath(obj, "spec.provisioning") ?? "ondemand");
-              const hotSpare = String(getPath(obj, "status.hotSpareGPU") ?? getPath(obj, "spec.hotSpareNodes") ?? "0");
+              const gpuModel = String(getPath(obj, "spec.gpuModel") ?? "CPU");
+              const topologyName = String(getPath(obj, "spec.topologyName") ?? "");
+              const hotSpareNodes = getPath(obj, "spec.hotSpareNodes");
               const selectorEntries = Object.entries(poolNodeSelector);
               return (
                 <PageSection title={zh ? "容量与节点筛选" : "Capacity & Node Selector"}>
@@ -717,13 +1088,21 @@ export function ResourceDetailPage({
                       mono
                     />
                     <DetailItem
-                      label={zh ? "可调度节点数" : "Schedulable Nodes"}
-                      value={String(pm.totalNodes)}
+                      label={zh ? "可调度 / 异常节点" : "Schedulable / Unhealthy Nodes"}
+                      value={`${pm.totalNodes}${pm.unhealthyNodes > 0 ? ` (${pm.unhealthyNodes} unhealthy)` : ""}`}
                       mono
                     />
                     <DetailItem
-                      label={zh ? "供给层级 / 热备" : "Provisioning / HotSpare"}
-                      value={`${provisioning} · hotSpare=${hotSpare}`}
+                      label={zh ? "热备 / 拓扑" : "HotSpare / Topology"}
+                      value={[
+                        gpuModel,
+                        `hotSpareGPU=${pm.hotSpareGPU}`,
+                        hotSpareNodes !== undefined ? `hotSpareNodes=${String(hotSpareNodes)}` : "",
+                        pm.reclaimableSpotGPU > 0 ? `reclaimableSpot=${pm.reclaimableSpotGPU}` : "",
+                        topologyName ? `topology=${topologyName}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                       mono
                     />
                   </DetailGrid>
@@ -753,7 +1132,11 @@ export function ResourceDetailPage({
               const gwClass = String(getPath(obj, "spec.gatewayClassName") ?? "sshgw");
               const svcType = String(getPath(obj, "spec.serviceType") ?? "LoadBalancer");
               const externalHost = String(getPath(obj, "spec.externalHost") ?? "");
-              const trafficPolicy = String(getPath(obj, "spec.externalTrafficPolicy") ?? "Local");
+              const rawTrafficPolicy = getPath(obj, "spec.externalTrafficPolicy");
+              const trafficPolicy =
+                svcType !== "ClusterIP" && typeof rawTrafficPolicy === "string" && rawTrafficPolicy.trim()
+                  ? rawTrafficPolicy.trim()
+                  : "";
               const listeners = Array.isArray(getPath(obj, "spec.listeners"))
                 ? (getPath(obj, "spec.listeners") as Array<Record<string, unknown>>)
                 : [];
@@ -764,7 +1147,11 @@ export function ResourceDetailPage({
                 <PageSection title={zh ? "SSH 网关监听器与接入配置" : "SSH Gateway Listeners & Exposure"}>
                   <DetailGrid columns={3} className="mb-3">
                     <DetailItem label="GatewayClass" value={gwClass} mono />
-                    <DetailItem label="Service" value={`${svcType} (${trafficPolicy})`} mono />
+                    <DetailItem
+                      label="Service"
+                      value={trafficPolicy ? `${svcType} (${trafficPolicy})` : svcType}
+                      mono
+                    />
                     <DetailItem label={zh ? "外部域名" : "External Host"} value={externalHost || "—"} mono />
                   </DetailGrid>
                   {listeners.length > 0 ? (
@@ -947,7 +1334,7 @@ export function ResourceDetailPage({
         )}
       </PageBody>
 
-      {tab === "edit" && !readOnly ? (
+      {tab === "edit" && canEditSpec ? (
         <PageFooterBar>
           <Button
             variant="outline"
@@ -985,6 +1372,43 @@ export function ResourceDetailPage({
         destructive
         pending={remove.pending}
         onConfirm={() => remove.run(`deleted ${name}`, undefined)}
+      />
+
+      <ConfirmDialog
+        open={confirmPurge}
+        onOpenChange={setConfirmPurge}
+        title={zh ? `彻底清理回收卷 ${name}` : `Permanently purge ${name}`}
+        description={
+          zh
+            ? `确定设置 spec.purge=true 立即释放底层持久卷数据？清理后无法恢复。`
+            : `Set spec.purge=true to immediately reclaim the backing PV? Data cannot be recovered.`
+        }
+        cancelLabel={t("common.cancel")}
+        confirmLabel={mergePatch.pending ? t("drawer.submitting") : zh ? "确认彻底清理" : "Purge"}
+        destructive
+        pending={mergePatch.pending}
+        onConfirm={() =>
+          mergePatch.run(`purge ${name}`, {
+            patch: { spec: { purge: true } },
+            toastMsg: zh ? `已触发彻底清理：${name}` : `Triggered purge for ${name}`,
+          })
+        }
+      />
+
+      <ConfirmDialog
+        open={confirmResetDisk}
+        onOpenChange={setConfirmResetDisk}
+        title={zh ? `重置开发机根盘 ${name}` : `Reset DevBox root disk ${name}`}
+        description={
+          zh
+            ? `将提交 DevBoxOperation(ResetRootDisk) 清空开发机根盘 Overlay 层，挂载的独立 PVC 不受影响。`
+            : `Submits DevBoxOperation(ResetRootDisk) to wipe the root overlay filesystem. Mounted PVCs are unaffected.`
+        }
+        cancelLabel={t("common.cancel")}
+        confirmLabel={devboxOp.pending ? t("drawer.submitting") : zh ? "确认重置" : "Reset Disk"}
+        destructive
+        pending={devboxOp.pending}
+        onConfirm={() => devboxOp.run(`reset ${name}`, "ResetRootDisk")}
       />
     </Page>
   );

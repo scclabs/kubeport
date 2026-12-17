@@ -18,7 +18,7 @@
  *     events, `:diagnose`, and `:logs`, but cannot create/patch/delete or `:exec`.
  */
 
-import type { Whoami } from "./api";
+import type { ClusterCapabilities, Whoami } from "./api";
 import type { ResourceDef } from "./resources/definitions";
 
 export type UserRole = "platform_admin" | "workspace_admin" | "user" | "viewer";
@@ -158,4 +158,102 @@ export function isResourceTabVisible(resourceId: string, caps: RoleCapabilities)
 /** Default cluster tab when entering a cluster surface without an explicit tab. */
 export function defaultClusterTab(caps: RoleCapabilities): string {
   return caps.isPlatformAdmin ? "resourcepools" : "devboxes";
+}
+
+/**
+ * Maps each whitelisted console resource id to the `/v1/capabilities` module
+ * and/or feature key that enables it on the cluster.
+ */
+const RESOURCE_CAPABILITY_REQUIREMENT: Record<
+  string,
+  { module?: string; feature?: string; orFeature?: string }
+> = {
+  persistentvolumeclaims: { feature: "volumes" },
+  clusterdatasetpools: { module: "datadock", feature: "datasets" },
+  clusterdatasets: { module: "datadock", feature: "datasets" },
+  datasets: { module: "datadock", feature: "datasets" },
+  devboxes: { module: "devbox", feature: "devboxes" },
+  devboxcommits: { module: "devbox", feature: "devboxes" },
+  devboxoperations: { module: "devbox", feature: "devboxes" },
+  devboxtemplates: { module: "devbox", feature: "devboxes" },
+  imageprewarms: { module: "devbox", feature: "devboxes" },
+  fileservers: { module: "fileserver", feature: "fileSession" },
+  // Keep Image Center reachable when Harbor is configured even if imgbuild operator is absent.
+  imagebuilds: { module: "imgbuild", feature: "imageBuilds", orFeature: "images" },
+  inferenceservices: { module: "infersvc", feature: "inferences" },
+  lorabindings: { module: "infersvc", feature: "inferences" },
+  modelroutes: { module: "infersvc", feature: "inferences" },
+  rolloutchannels: { module: "infersvc", feature: "inferences" },
+  tokenratelimitpolicies: { module: "infersvc", feature: "inferences" },
+  resourcemeters: { module: "metering", feature: "usage" },
+  resourceusages: { module: "metering", feature: "usage" },
+  resourceusagesummaries: { module: "metering", feature: "usage" },
+  clustermodelpools: { module: "modelhub", feature: "models" },
+  clustermodels: { module: "modelhub", feature: "models" },
+  models: { module: "modelhub", feature: "models" },
+  modelsyncjobs: { module: "modelhub", feature: "models" },
+  modelwarmups: { module: "modelhub", feature: "models" },
+  metricstenants: { module: "observability", feature: "observability" },
+  metricsviews: { module: "observability", feature: "observability" },
+  tenantalertrules: { module: "observability", feature: "observability" },
+  sshaccesspolicies: { module: "sshgw", feature: "sshRoutes" },
+  sshgatewayclasses: { module: "sshgw", feature: "sshRoutes" },
+  sshgateways: { module: "sshgw", feature: "sshRoutes" },
+  sshreferencegrants: { module: "sshgw", feature: "sshRoutes" },
+  sshroutes: { module: "sshgw", feature: "sshRoutes" },
+  traintasks: { module: "training", feature: "trainTasks" },
+  trashedvolumes: { module: "voltrash", feature: "volumeTrash" },
+  instancetypes: { module: "workspace", feature: "instanceTypes" },
+  resourcepools: { module: "workspace", feature: "workspaces" },
+  workspaces: { module: "workspace", feature: "workspaces" },
+  workspacetemplates: { module: "workspace", feature: "workspaces" },
+};
+
+/**
+ * Reports whether a cluster feature is enabled according to `/v1/capabilities`.
+ * Defaults to `true` before capabilities have loaded so UI does not flicker.
+ */
+export function isClusterFeatureEnabled(
+  feature: string,
+  clusterCaps?: ClusterCapabilities,
+): boolean {
+  if (!clusterCaps) return true;
+  if (feature in clusterCaps.features) {
+    return Boolean(clusterCaps.features[feature]);
+  }
+  if (feature in clusterCaps.modules) {
+    return Boolean(clusterCaps.modules[feature]);
+  }
+  return true;
+}
+
+/**
+ * Reports whether a whitelisted resource is available on the connected cluster.
+ */
+export function isResourceEnabledByCluster(
+  resourceId: string,
+  clusterCaps?: ClusterCapabilities,
+): boolean {
+  if (!clusterCaps) return true;
+  const req = RESOURCE_CAPABILITY_REQUIREMENT[resourceId];
+  if (!req) return true;
+  if (req.orFeature && clusterCaps.features[req.orFeature] === true) {
+    return true;
+  }
+  if (req.feature && req.feature in clusterCaps.features) {
+    return Boolean(clusterCaps.features[req.feature]);
+  }
+  if (req.module && req.module in clusterCaps.modules) {
+    return Boolean(clusterCaps.modules[req.module]);
+  }
+  return true;
+}
+
+/** Combined RBAC + cluster-capability visibility check for navigation & tabs. */
+export function isResourceAvailable(
+  resourceId: string,
+  roleCaps: RoleCapabilities,
+  clusterCaps?: ClusterCapabilities,
+): boolean {
+  return isResourceTabVisible(resourceId, roleCaps) && isResourceEnabledByCluster(resourceId, clusterCaps);
 }

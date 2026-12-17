@@ -21,9 +21,9 @@ import {
 import {
   APIError,
   authMethods,
+  getClusterCapabilities,
   getOverview,
   isSession,
-  listClusters,
   listFleetKind,
   listFleetResourcePools,
   logout,
@@ -34,6 +34,7 @@ import {
   verifyToken,
   whoami as fetchWhoami,
   type Cluster,
+  type ClusterCapabilities,
   type ClusterOverviewItem,
   type ManagedCluster,
   type VersionInfo,
@@ -48,8 +49,10 @@ import {
   type SavedAccount,
 } from "./accounts";
 import { storedAccountKind } from "./auth";
-import { href, navigate, type Route } from "./router";
+import { href, navigate, parseRoute, type Route } from "./router";
 import {
+  fallbackOverviewScope,
+  resolveInitialOverviewScope,
   storedWorkspace,
   storeWorkspace,
   subscribeWorkspace,
@@ -61,7 +64,9 @@ import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
 import {
   defaultClusterTab,
   getRoleCapabilities,
-  isResourceTabVisible,
+  isClusterFeatureEnabled,
+  isResourceAvailable,
+  isResourceEnabledByCluster,
   type UserRole,
 } from "./rbac";
 import { Notice } from "./ui";
@@ -210,6 +215,8 @@ export function App({ route }: { route: Route }) {
   const [overviewClusters, setOverviewClusters] = useState<ClusterOverviewItem[]>([]);
   const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
   const [identity, setIdentity] = useState<Whoami | undefined>(undefined);
+  const [clusterCapabilities, setClusterCapabilities] = useState<ClusterCapabilities | undefined>(undefined);
+  const [workspaceSummary, setWorkspaceSummary] = useState<Record<string, unknown> | undefined>(undefined);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const [authRejected, setAuthRejected] = useState<boolean>(false);
@@ -255,22 +262,29 @@ export function App({ route }: { route: Route }) {
 
   const loadSeqRef = useRef(0);
   const telemetrySeqRef = useRef(0);
+  const clusterRef = useRef<Cluster | undefined>(undefined);
+  clusterRef.current = cluster;
 
   const loadTelemetry = useCallback(async () => {
     const seq = ++telemetrySeqRef.current;
     const canReadOverview = Boolean(workspace) || capabilities.canViewAllScopes;
+    const canReadPools =
+      capabilities.isPlatformAdmin && isResourceEnabledByCluster("resourcepools", clusterCapabilities);
     const [ovRes, poolsRes] = await Promise.allSettled([
       canReadOverview ? getOverview(workspace || undefined) : Promise.reject(new Error("workspace required")),
-      listFleetResourcePools({ workspace: workspace || undefined }),
+      canReadPools ? listFleetResourcePools({ workspace: workspace || undefined }) : Promise.reject(new Error("pools skipped")),
     ]);
     if (seq !== telemetrySeqRef.current) {
       return;
     }
     let podsRunning: number | undefined;
     let podsTotal: number | undefined;
-    if (ovRes.status === "fulfilled" && ovRes.value.pods) {
-      podsRunning = ovRes.value.pods.running;
-      podsTotal = ovRes.value.pods.total;
+    if (ovRes.status === "fulfilled") {
+      if (ovRes.value.pods) {
+        podsRunning = ovRes.value.pods.running;
+        podsTotal = ovRes.value.pods.total;
+      }
+      setWorkspaceSummary(ovRes.value.workspace);
     }
     let gpusUsed = 0;
     let gpusTotal = 0;
@@ -294,7 +308,7 @@ export function App({ route }: { route: Route }) {
       nodes: poolCount !== undefined ? nodes : undefined,
       poolCount,
     });
-  }, [workspace, capabilities.canViewAllScopes]);
+  }, [workspace, capabilities.canViewAllScopes, capabilities.isPlatformAdmin, clusterCapabilities]);
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -320,23 +334,34 @@ export function App({ route }: { route: Route }) {
 
       // `/v1/overview` without a namespace is cluster-admin only, so a
       // workspace-scoped caller reads its own namespace's snapshot instead.
-      let scope = storedWorkspace();
-      if (!scope && who && !who.platformAdmin) {
-        scope = who.workspaces?.[0] ?? "";
-        if (scope) {
-          storeWorkspace(scope);
+      const clearStaleScope = (staleScope: string, nextScope: string) => {
+        storeWorkspace(nextScope);
+        const curRoute = parseRoute(window.location.hash);
+        if (curRoute.workspace === staleScope) {
+          navigate({ ...curRoute, workspace: nextScope || undefined });
         }
+      };
+
+      const rememberedScope = storedWorkspace();
+      let scope = resolveInitialOverviewScope(rememberedScope, who);
+      if (scope !== rememberedScope) {
+        clearStaleScope(rememberedScope, scope);
       }
       let overviewRes = (await Promise.allSettled([getOverview(scope || undefined)]))[0];
       if (seq !== loadSeqRef.current) {
         return;
       }
       if (overviewRes.status === "rejected") {
-        const firstErr = overviewRes.reason;
-        if (scope && firstErr instanceof APIError && (firstErr.status === 400 || firstErr.status === 403)) {
-          overviewRes = (await Promise.allSettled([getOverview()]))[0];
+        const fallbackScope = fallbackOverviewScope(scope, overviewRes.reason, who);
+        if (fallbackScope !== undefined) {
+          const retryRes = (await Promise.allSettled([getOverview(fallbackScope || undefined)]))[0];
           if (seq !== loadSeqRef.current) {
             return;
+          }
+          overviewRes = retryRes;
+          if (retryRes.status === "fulfilled") {
+            clearStaleScope(scope, fallbackScope);
+            scope = fallbackScope;
           }
         }
       }
@@ -360,19 +385,39 @@ export function App({ route }: { route: Route }) {
         const currentCluster = overviewRes.value.cluster;
         setCluster(currentCluster);
         setOverviewClusters(overviewRes.value.clusters ?? []);
+        setWorkspaceSummary(overviewRes.value.workspace);
+        if (overviewRes.value.pods) {
+          setTelemetryData((prev) => ({
+            ...prev,
+            podsRunning: overviewRes.value.pods?.running,
+            podsTotal: overviewRes.value.pods?.total,
+          }));
+        }
         setError(undefined);
         setAuthRejected(false);
 
-        const [wsRes, clRes] = await Promise.allSettled([
-          listFleetKind("workspaces"),
-          listClusters(),
+        const resolvedClusterName =
+          currentCluster?.name || resolvedVersion?.cluster || resolvedVersion?.brand || "local";
+        setClusters([
+          {
+            name: resolvedClusterName,
+            displayName: currentCluster?.displayName || resolvedClusterName,
+            apiUrl: window.location.origin,
+            region: currentCluster?.region,
+            enabled: true,
+          },
+        ]);
+
+        const isClusterAdmin = Boolean(who?.platformAdmin || who?.isClusterAdmin);
+        const [capsRes, wsRes] = await Promise.allSettled([
+          getClusterCapabilities(),
+          isClusterAdmin ? listFleetKind("workspaces") : Promise.reject(new Error("workspace-scoped")),
         ]);
         if (seq !== loadSeqRef.current) {
           return;
         }
-        if (clRes.status === "fulfilled") {
-          const clItems = (clRes.value.items ?? []).filter((c) => c.enabled !== false);
-          setClusters(clItems);
+        if (capsRes.status === "fulfilled") {
+          setClusterCapabilities(capsRes.value);
         }
 
         let wsList: WorkspaceSummary[] = [];
@@ -451,7 +496,13 @@ export function App({ route }: { route: Route }) {
   useEffect(() => {
     void load();
     const unsubKey = subscribeKey(() => {
-      setHasKey(Boolean(storedKey()));
+      const nextHasKey = Boolean(storedKey());
+      setHasKey(nextHasKey);
+      if (nextHasKey && !clusterRef.current) {
+        setError(undefined);
+        setAuthRejected(false);
+        setInitialized(false);
+      }
       void load();
     });
     return () => {
@@ -582,6 +633,8 @@ export function App({ route }: { route: Route }) {
       version,
       whoami: identity,
       capabilities,
+      clusterCapabilities,
+      workspaceSummary,
       allWorkspaces,
       workspaces,
       error,
@@ -612,6 +665,8 @@ export function App({ route }: { route: Route }) {
       version,
       identity,
       capabilities,
+      clusterCapabilities,
+      workspaceSummary,
       allWorkspaces,
       workspaces,
       error,
@@ -687,6 +742,8 @@ export function App({ route }: { route: Route }) {
                 message={t("auth.rejectedMsg")}
                 hint={t("auth.rejectedHint")}
               />
+            ) : hasKey && error ? (
+              <Notice kind="error" message={error} />
             ) : null}
             <LoginPanel fleet={fleet} />
           </div>
@@ -940,7 +997,9 @@ function Sidebar({
   const groupLink = (groupId: string, badge?: string, tag?: string) => {
     const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
     if (!group || !soleCluster) return null;
-    const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
+    const visibleTabs = group.tabs.filter((id) =>
+      isResourceAvailable(id, caps, fleet.clusterCapabilities),
+    );
     if (visibleTabs.length === 0) return null;
     const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
     const isSingleFallback = visibleTabs.length === 1;
@@ -974,6 +1033,22 @@ function Sidebar({
       </div>
     );
   };
+
+  const computeLinks = soleCluster
+    ? [groupLink("devbox_suite"), groupLink("training"), groupLink("serving")].filter(Boolean)
+    : [];
+  const assetLinks = soleCluster
+    ? [groupLink("builds"), groupLink("models_data"), groupLink("storage")].filter(Boolean)
+    : [];
+  const resourceLinks = soleCluster ? [groupLink("resources")].filter(Boolean) : [];
+  const networkLinks = soleCluster
+    ? [groupLink("network"), groupLink("routing")].filter(Boolean)
+    : [];
+  const managementGroupLink = groupLink("management");
+  const showMeteringNav = isClusterFeatureEnabled("usage", fleet.clusterCapabilities);
+  const showUsersNav =
+    caps.canManageUsers &&
+    isClusterFeatureEnabled("workspaces", fleet.clusterCapabilities);
 
   const verLabel = formatVersionLabel(fleet.version?.version);
   const tipSide = collapsed ? "right" : "top";
@@ -1135,57 +1210,48 @@ function Sidebar({
           collapsed={collapsed}
         />
 
-        {soleCluster ? (
+        {computeLinks.length > 0 ? (
           <div className="nav-group">
             {renderGroupTitle("compute")}
-            <div className="nav-group-items">
-              {groupLink("devbox_suite")}
-              {groupLink("training")}
-              {groupLink("serving")}
-            </div>
+            <div className="nav-group-items">{computeLinks}</div>
           </div>
         ) : null}
 
-        {soleCluster ? (
+        {assetLinks.length > 0 ? (
           <div className="nav-group">
             {renderGroupTitle("assets")}
-            <div className="nav-group-items">
-              {groupLink("builds")}
-              {groupLink("models_data")}
-              {groupLink("storage")}
-            </div>
+            <div className="nav-group-items">{assetLinks}</div>
           </div>
         ) : null}
 
-        {soleCluster ? (
+        {resourceLinks.length > 0 ? (
           <div className="nav-group">
             {renderGroupTitle("resources")}
-            <div className="nav-group-items">{groupLink("resources")}</div>
+            <div className="nav-group-items">{resourceLinks}</div>
           </div>
         ) : null}
 
-        {soleCluster ? (
+        {networkLinks.length > 0 ? (
           <div className="nav-group">
             {renderGroupTitle("network")}
-            <div className="nav-group-items">
-              {groupLink("network")}
-              {groupLink("routing")}
-            </div>
+            <div className="nav-group-items">{networkLinks}</div>
           </div>
         ) : null}
 
         <div className="nav-group">
           {renderGroupTitle("management")}
           <div className="nav-group-items">
-            {groupLink("management")}
-            <SidebarLink
-              id="metering"
-              label={t("nav.metering")}
-              hrefUrl={href({ view: "metering", workspace: scopedWs })}
-              active={route.view === "metering" || activeTab === "resourceusages"}
-              collapsed={collapsed}
-            />
-            {caps.canManageUsers ? (
+            {managementGroupLink}
+            {showMeteringNav ? (
+              <SidebarLink
+                id="metering"
+                label={t("nav.metering")}
+                hrefUrl={href({ view: "metering", workspace: scopedWs })}
+                active={route.view === "metering" || activeTab === "resourceusages"}
+                collapsed={collapsed}
+              />
+            ) : null}
+            {showUsersNav ? (
               <SidebarLink
                 id="users"
                 label={t("nav.users")}

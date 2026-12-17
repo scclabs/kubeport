@@ -47,6 +47,12 @@ import {
   type RowClusterMeta,
 } from "../resources/ResourcePanels";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
+import type { WorkloadKindId } from "../resources/WorkloadFormParts";
+import {
+  extractWorkloadCloneDraft,
+  parseSshEndpoint,
+  type WorkloadCloneDraft,
+} from "../mlPrefs";
 import { href, navigate } from "../router";
 import { copyText, notify } from "../toast";
 import {
@@ -141,6 +147,7 @@ function ResourceManager({
     [def.id, isPoolView, clusterFilter, scope, needsWorkspace, skipListFetch],
   );
   const [creating, setCreating] = useState(() => routeAction === "create" && canMutate);
+  const [cloneDraft, setCloneDraft] = useState<WorkloadCloneDraft | undefined>(undefined);
   const [inspecting, setInspecting] = useState<{
     object: Record<string, unknown>;
     tab: DetailTab;
@@ -411,6 +418,7 @@ function ResourceManager({
 
   const closeCreate = () => {
     setCreating(false);
+    setCloneDraft(undefined);
     if (routeAction) {
       navigate({
         view: "resource",
@@ -421,10 +429,19 @@ function ResourceManager({
     }
   };
 
+  const startClone = (obj: Record<string, unknown>) => {
+    if (!isFullPageWorkload(def.id)) return;
+    setInspecting(null);
+    setCloneDraft(extractWorkloadCloneDraft(def.id as WorkloadKindId, obj));
+    setCreating(true);
+  };
+
   const handleCreated = (
     created?: (ProjectedObject & Record<string, unknown>) | { name?: string },
     targetCluster?: string,
   ) => {
+    setCreating(false);
+    setCloneDraft(undefined);
     changed();
     const obj = created as Record<string, unknown> | undefined;
     const createdName = (obj ? metaOf(obj).name : "") || created?.name;
@@ -450,6 +467,7 @@ function ResourceManager({
         def={def}
         workspace={workspace}
         fleet={fleet}
+        cloneFrom={cloneDraft}
         onCancel={closeCreate}
         onCreated={handleCreated}
       />
@@ -490,6 +508,10 @@ function ResourceManager({
         cluster={inspecting.cluster}
         readOnly={!inspectCanMutate}
         fileSessionEnabled={isClusterFeatureEnabled("fileSession", fleet.clusterCapabilities)}
+        defaultRegistry={fleet.clusterCapabilities?.defaults?.registry}
+        onClone={
+          inspectCanMutate && isFullPageWorkload(def.id) ? startClone : undefined
+        }
         onBack={() => {
           setInspecting(null);
           if (inspectName) {
@@ -607,7 +629,12 @@ function ResourceManager({
               left={
                 <>
                   {canMutate ? (
-                    <Button onClick={() => setCreating(true)}>
+                    <Button
+                      onClick={() => {
+                        setCloneDraft(undefined);
+                        setCreating(true);
+                      }}
+                    >
                       <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {t("cluster.newResource", { label: resTitle, kind: def.kind })}
@@ -694,7 +721,11 @@ function ResourceManager({
                 })
               }
               onChanged={changed}
-              onCreate={() => setCreating(true)}
+              onClone={canMutate && isFullPageWorkload(def.id) ? startClone : undefined}
+              onCreate={() => {
+                setCloneDraft(undefined);
+                setCreating(true);
+              }}
               onClearFilters={() => {
                 setFilter("");
                 setPhaseFilter("all");
@@ -760,6 +791,7 @@ function ResourceTable({
   onSelect,
   onInspect,
   onChanged,
+  onClone,
   onCreate,
   onClearFilters,
 }: {
@@ -786,6 +818,7 @@ function ResourceTable({
   onSelect: (key: string) => void;
   onInspect: (obj: Record<string, unknown>, tab: DetailTab) => void;
   onChanged: () => void;
+  onClone?: (obj: Record<string, unknown>) => void;
   onCreate: () => void;
   onClearFilters: () => void;
 }) {
@@ -1022,6 +1055,66 @@ function ResourceTable({
                     </TableCell>
                     <TableActionCell onClick={(ev) => ev.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-2.5">
+                        {def.id === "devboxes" ? (() => {
+                          const sshRaw = getPath(o, "status.endpoints.ssh");
+                          const ssh =
+                            typeof sshRaw === "string"
+                              ? parseSshEndpoint(sshRaw, m.name, objNs || undefined)
+                              : null;
+                          return ssh ? (
+                            <button
+                              type="button"
+                              className="ve-link-action font-mono"
+                              title={ssh.sshCommand}
+                              onClick={() =>
+                                void copyText(
+                                  ssh.sshCommand,
+                                  zh ? `已复制 SSH 命令：${ssh.sshCommand}` : `Copied: ${ssh.sshCommand}`,
+                                )
+                              }
+                            >
+                              SSH
+                            </button>
+                          ) : null;
+                        })() : null}
+                        {(def.id === "devboxes" || def.id === "inferenceservices") &&
+                        rowCanMutate &&
+                        objNs ? (
+                          <WorkloadToggleAction
+                            kind={def.id}
+                            workspace={objNs}
+                            name={m.name}
+                            object={o}
+                            phase={phase}
+                            onChanged={onChanged}
+                          />
+                        ) : null}
+                        {def.id === "traintasks" && rowCanMutate && objNs ? (
+                          <TrainRerunAction
+                            workspace={objNs}
+                            name={m.name}
+                            object={o}
+                            onChanged={onChanged}
+                          />
+                        ) : null}
+                        {def.id === "devboxes" && rowCanMutate && objNs && def.hasExec ? (
+                          <button
+                            type="button"
+                            className="ve-link-action"
+                            onClick={() => onInspect(o, "exec")}
+                          >
+                            Exec
+                          </button>
+                        ) : null}
+                        {rowCanMutate && onClone ? (
+                          <button
+                            type="button"
+                            className="ve-link-action"
+                            onClick={() => onClone(o)}
+                          >
+                            {zh ? "克隆" : "Clone"}
+                          </button>
+                        ) : null}
                         {def.id === "trashedvolumes" &&
                         rowCanMutate &&
                         getPath(o, "spec.restore") !== true &&
@@ -1075,6 +1168,103 @@ function ResourceTable({
         onPageSizeChange={onPageSizeChange}
       />
     </div>
+  );
+}
+
+function WorkloadToggleAction({
+  kind,
+  workspace,
+  name,
+  object,
+  phase,
+  onChanged,
+}: {
+  kind: "devboxes" | "inferenceservices";
+  workspace: string;
+  name: string;
+  object: Record<string, unknown>;
+  phase: string;
+  onChanged: () => void;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const desired = String(getPath(object, "spec.desiredState") ?? "").trim().toLowerCase();
+  const isStopped = desired === "stopped" || (!desired && phase.trim().toLowerCase() === "stopped");
+  const nextState = isStopped ? "Running" : "Stopped";
+
+  const toggle = useMutation(
+    () => patchKindMerge(kind, name, { spec: { desiredState: nextState } }, workspace),
+    () => {
+      notify(
+        isStopped
+          ? zh
+            ? `已启动 ${name}`
+            : `Started ${name}`
+          : zh
+            ? `已停止 ${name}`
+            : `Stopped ${name}`,
+        "success",
+      );
+      onChanged();
+    },
+  );
+
+  return (
+    <button
+      type="button"
+      className="ve-link-action"
+      disabled={toggle.pending}
+      onClick={() => toggle.run(`${nextState} ${name}`, undefined)}
+      title={toggle.error ? errorLine(toggle.error) : undefined}
+    >
+      {isStopped ? (zh ? "启动" : "Start") : zh ? "停止" : "Stop"}
+    </button>
+  );
+}
+
+function TrainRerunAction({
+  workspace,
+  name,
+  object,
+  onChanged,
+}: {
+  workspace: string;
+  name: string;
+  object: Record<string, unknown>;
+  onChanged: () => void;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const currentRunID = Number(getPath(object, "spec.runID") ?? getPath(object, "status.runID") ?? 0);
+  const nextRunID = (Number.isFinite(currentRunID) && currentRunID >= 0 ? Math.floor(currentRunID) : 0) + 1;
+
+  const rerun = useMutation(
+    () => patchKindMerge("traintasks", name, { spec: { runID: nextRunID } }, workspace),
+    () => {
+      notify(
+        zh ? `已触发重跑 ${name} (Run #${nextRunID})` : `Re-running ${name} (Run #${nextRunID})`,
+        "success",
+      );
+      onChanged();
+    },
+  );
+
+  return (
+    <button
+      type="button"
+      className="ve-link-action"
+      disabled={rerun.pending}
+      onClick={() => rerun.run(`rerun ${name}`, undefined)}
+      title={
+        rerun.error
+          ? errorLine(rerun.error)
+          : zh
+            ? `递增 spec.runID → ${nextRunID} 重新调度训练`
+            : `Increment spec.runID → ${nextRunID} to re-run`
+      }
+    >
+      {zh ? "重跑" : "Re-run"}
+    </button>
   );
 }
 

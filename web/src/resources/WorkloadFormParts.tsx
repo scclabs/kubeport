@@ -1,9 +1,11 @@
+import { useMemo, useState } from "react";
 import type {
   FlavorAvailability,
   InstanceTypeAvailability,
   ManagedCluster,
 } from "../api";
 import { NativeSelect } from "@/components/ui/native-select";
+import { ML_ENV_PRESETS } from "../mlPrefs";
 import { Pill } from "../ui";
 import { formatFlavorAvailability } from "./definitions";
 
@@ -482,6 +484,48 @@ export function WorkloadInstanceTypeSelector({
   onSelectCluster: (cluster: string) => void;
   onSelectInstanceType: (flavor: string) => void;
 }) {
+  const [gpuFilter, setGpuFilter] = useState<"all" | "cpu" | "1" | "2-4" | "8+" | "rdma">("all");
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+
+  const filterChips = useMemo(() => {
+    const chips: Array<{ id: "all" | "cpu" | "1" | "2-4" | "8+" | "rdma"; label: string }> = [
+      { id: "all", label: zh ? `全部 (${visibleFlavors.length})` : `All (${visibleFlavors.length})` },
+    ];
+    if (visibleFlavors.some((f) => f.gpuCount === 0)) {
+      chips.push({ id: "cpu", label: zh ? "纯 CPU" : "CPU" });
+    }
+    if (visibleFlavors.some((f) => f.gpuCount === 1)) {
+      chips.push({ id: "1", label: "1× GPU" });
+    }
+    if (visibleFlavors.some((f) => f.gpuCount >= 2 && f.gpuCount <= 4)) {
+      chips.push({ id: "2-4", label: "2–4× GPU" });
+    }
+    if (visibleFlavors.some((f) => f.gpuCount >= 8)) {
+      chips.push({ id: "8+", label: "8+ GPU" });
+    }
+    if (visibleFlavors.some((f) => f.rdma)) {
+      chips.push({ id: "rdma", label: "RDMA" });
+    }
+    return chips;
+  }, [visibleFlavors, zh]);
+
+  const filteredFlavors = useMemo(() => {
+    return visibleFlavors.filter((f) => {
+      if (gpuFilter === "cpu" && f.gpuCount !== 0) return false;
+      if (gpuFilter === "1" && f.gpuCount !== 1) return false;
+      if (gpuFilter === "2-4" && (f.gpuCount < 2 || f.gpuCount > 4)) return false;
+      if (gpuFilter === "8+" && f.gpuCount < 8) return false;
+      if (gpuFilter === "rdma" && !f.rdma) return false;
+      if (onlyAvailable) {
+        const instAvail = instanceAvailabilityMap.get(f.name);
+        const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
+        const startable = instAvail?.startable ?? poolAvail?.startable ?? 1;
+        if (instAvail?.state === "exceeds_quota" || startable <= 0) return false;
+      }
+      return true;
+    });
+  }, [visibleFlavors, gpuFilter, onlyAvailable, instanceAvailabilityMap, resourcePool, inventoryMap]);
+
   const selectedFlavorObj = visibleFlavors.find((f) => f.name === instanceType);
   const selectedFlavorAvail = instanceAvailabilityMap.get(instanceType.trim());
   const selectedPoolAvail = resourcePool
@@ -524,44 +568,83 @@ export function WorkloadInstanceTypeSelector({
         </div>
         <div className="ve-form-control">
           {visibleFlavors.length > 0 ? (
-            <div className="ve-flavor-grid">
-              {visibleFlavors.map((f) => {
-                const instAvail = instanceAvailabilityMap.get(f.name);
-                const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
-                const fmt = formatFlavorAvailability(instAvail, poolAvail, f.gpuCount, zh);
-                const selected = instanceType === f.name;
-                return (
+            <>
+              {visibleFlavors.length > 2 ? (
+                <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                  {filterChips.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className={`ve-chip-btn ${gpuFilter === chip.id ? "active" : ""}`.trim()}
+                      onClick={() => setGpuFilter(chip.id)}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                   <button
-                    key={f.name}
                     type="button"
-                    disabled={fmt?.disabled}
-                    className={`ve-flavor-card ${selected ? "active" : ""} ${fmt?.disabled ? "disabled" : ""}`.trim()}
+                    className={`ve-chip-btn ${onlyAvailable ? "active" : ""}`.trim()}
+                    onClick={() => setOnlyAvailable((v) => !v)}
+                  >
+                    {zh ? "仅看当前可启动" : "Available now"}
+                  </button>
+                </div>
+              ) : null}
+              {filteredFlavors.length === 0 ? (
+                <div className="ve-empty-inline">
+                  {zh ? "当前筛选条件下无匹配规格。" : "No instance types match this filter."}{" "}
+                  <button
+                    type="button"
+                    className="ve-link-action"
                     onClick={() => {
-                      if (!fmt?.disabled) onSelectInstanceType(f.name);
+                      setGpuFilter("all");
+                      setOnlyAvailable(false);
                     }}
                   >
-                    <div className="ve-flavor-head">
-                      <span className="ve-flavor-name mono">{f.name}</span>
-                      {fmt ? (
-                        <span className={`ve-avail-badge ${fmt.tone}`.trim()}>{fmt.badge}</span>
-                      ) : null}
-                    </div>
-                    <div className="ve-flavor-spec">
-                      {f.gpuCount > 0
-                        ? `${f.gpuCount} × ${f.gpuType || "GPU"}`
-                        : zh
-                          ? "纯 CPU 规格"
-                          : "CPU Only"}
-                      {f.cpu ? ` · ${f.cpu}C` : ""}
-                      {f.memoryGiB
-                        ? ` · ${/^[0-9.]+$/.test(f.memoryGiB) ? `${f.memoryGiB}GiB` : f.memoryGiB}`
-                        : ""}
-                      {f.rdma ? " · RDMA" : ""}
-                    </div>
+                    {zh ? "重置筛选" : "Reset"}
                   </button>
-                );
-              })}
-            </div>
+                </div>
+              ) : (
+                <div className="ve-flavor-grid">
+                  {filteredFlavors.map((f) => {
+                    const instAvail = instanceAvailabilityMap.get(f.name);
+                    const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
+                    const fmt = formatFlavorAvailability(instAvail, poolAvail, f.gpuCount, zh);
+                    const selected = instanceType === f.name;
+                    return (
+                      <button
+                        key={f.name}
+                        type="button"
+                        disabled={fmt?.disabled}
+                        className={`ve-flavor-card ${selected ? "active" : ""} ${fmt?.disabled ? "disabled" : ""}`.trim()}
+                        onClick={() => {
+                          if (!fmt?.disabled) onSelectInstanceType(f.name);
+                        }}
+                      >
+                        <div className="ve-flavor-head">
+                          <span className="ve-flavor-name mono">{f.name}</span>
+                          {fmt ? (
+                            <span className={`ve-avail-badge ${fmt.tone}`.trim()}>{fmt.badge}</span>
+                          ) : null}
+                        </div>
+                        <div className="ve-flavor-spec">
+                          {f.gpuCount > 0
+                            ? `${f.gpuCount} × ${f.gpuType || "GPU"}`
+                            : zh
+                              ? "纯 CPU 规格"
+                              : "CPU Only"}
+                          {f.cpu ? ` · ${f.cpu}C` : ""}
+                          {f.memoryGiB
+                            ? ` · ${/^[0-9.]+$/.test(f.memoryGiB) ? `${f.memoryGiB}GiB` : f.memoryGiB}`
+                            : ""}
+                          {f.rdma ? " · RDMA" : ""}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           ) : (
             <input
               type="text"
@@ -804,10 +887,43 @@ export function WorkloadEnvEditor({
   envRows: EnvRow[];
   onChangeEnvRows: (updater: (prev: EnvRow[]) => EnvRow[]) => void;
 }) {
+  const applyPreset = (vars: EnvRow[]) => {
+    onChangeEnvRows((prev) => {
+      const next = [...prev];
+      for (const v of vars) {
+        const idx = next.findIndex((r) => r.key.trim() === v.key);
+        if (idx >= 0) {
+          next[idx] = { key: v.key, value: v.value };
+        } else {
+          next.push({ key: v.key, value: v.value });
+        }
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="ve-form-row">
       <div className="ve-form-label">{zh ? "环境变量" : "Env Vars"}</div>
       <div className="ve-form-control">
+        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+          {ML_ENV_PRESETS.map((preset) => {
+            const active = preset.vars.every((v) =>
+              envRows.some((r) => r.key.trim() === v.key && r.value.trim() === v.value),
+            );
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
+                title={preset.vars.map((v) => `${v.key}=${v.value}`).join("  ")}
+                onClick={() => applyPreset(preset.vars)}
+              >
+                {zh ? preset.zh : preset.en}
+              </button>
+            );
+          })}
+        </div>
         {envRows.map((row, idx) => (
           <div key={idx} className="row" style={{ gap: 8, marginBottom: 8 }}>
             <input

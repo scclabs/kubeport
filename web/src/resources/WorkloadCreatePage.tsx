@@ -20,6 +20,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useI18n } from "../i18n";
+import {
+  addSshKey,
+  storedSshKeys,
+  TRAIN_SCRIPT_PRESETS,
+  type WorkloadCloneDraft,
+} from "../mlPrefs";
 import { notify } from "../toast";
 import { Notice } from "../ui";
 import { errorLine, useMutation } from "../useMutation";
@@ -97,12 +103,14 @@ export function WorkloadCreatePage({
   def,
   workspace,
   fleet,
+  cloneFrom,
   onCancel,
   onCreated,
 }: {
   def: ResourceDef;
   workspace: string;
   fleet: Fleet;
+  cloneFrom?: WorkloadCloneDraft;
   onCancel: () => void;
   onCreated: (created?: ProjectedObject & Record<string, unknown>, targetCluster?: string) => void;
 }) {
@@ -115,73 +123,93 @@ export function WorkloadCreatePage({
   const [formError, setFormError] = useState("");
   const [activeAnchor, setActiveAnchor] = useState("sec-env");
 
-  const [name, setName] = useState("");
-  const [nameTouched, setNameTouched] = useState(false);
-  const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
-  const [displayName, setDisplayName] = useState("");
+  const [name, setName] = useState(() => cloneFrom?.name ?? "");
+  const [nameTouched, setNameTouched] = useState(() => Boolean(cloneFrom?.name));
+  const [targetWs, setTargetWs] = useState(() => cloneFrom?.workspace || workspace || workspaces[0] || "");
+  const [displayName, setDisplayName] = useState(() => cloneFrom?.displayName ?? "");
 
-  const [imageMode, setImageMode] = useState<ImageSourceMode>("preset");
-  const [image, setImage] = useState(() => BUILTIN_PRESET_IMAGES[kindId]?.[0]?.image ?? "");
+  const [imageMode, setImageMode] = useState<ImageSourceMode>(() => (cloneFrom?.image ? "url" : "preset"));
+  const [image, setImage] = useState(() => cloneFrom?.image ?? BUILTIN_PRESET_IMAGES[kindId]?.[0]?.image ?? "");
 
   const [resourcePool, setResourcePool] = useState("");
-  const [queue, setQueue] = useState("");
-  const [instanceType, setInstanceType] = useState("");
+  const [queue, setQueue] = useState(() => cloneFrom?.queue ?? "");
+  const [instanceType, setInstanceType] = useState(() => cloneFrom?.instanceType ?? "");
 
-  const [volumes, setVolumes] = useState<VolumeRow[]>([]);
-  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [volumes, setVolumes] = useState<VolumeRow[]>(() => cloneFrom?.volumes ?? []);
+  const [envRows, setEnvRows] = useState<EnvRow[]>(() => cloneFrom?.envRows ?? []);
+  const [showAdvanced, setShowAdvanced] = useState(() =>
+    Boolean(cloneFrom?.dockerEnabled || cloneFrom?.autoWake || cloneFrom?.suspend || cloneFrom?.queue),
+  );
 
   // DevBox specific
-  const [devboxTemplate, setDevboxTemplate] = useState("");
-  const [systemDiskGiB, setSystemDiskGiB] = useState("100");
-  const [rootDiskStorageClass, setRootDiskStorageClass] = useState("");
-  const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
-  const [dockerEnabled, setDockerEnabled] = useState(false);
-  const [dockerDataDiskGiB, setDockerDataDiskGiB] = useState("100");
-  const [autoWake, setAutoWake] = useState(false);
-  const [sshPublicKeysText, setSshPublicKeysText] = useState("");
-  const [extraPortsText, setExtraPortsText] = useState("8888");
-  const [suspend, setSuspend] = useState(false);
-  const [devboxCommandText, setDevboxCommandText] = useState("");
+  const [devboxTemplate, setDevboxTemplate] = useState(() => cloneFrom?.devboxTemplate ?? "");
+  const [systemDiskGiB, setSystemDiskGiB] = useState(() => cloneFrom?.systemDiskGiB ?? "100");
+  const [rootDiskStorageClass, setRootDiskStorageClass] = useState(() => cloneFrom?.rootDiskStorageClass ?? "");
+  const [idleShutdownMinutes, setIdleShutdownMinutes] = useState(() => cloneFrom?.idleShutdownMinutes ?? "60");
+  const [dockerEnabled, setDockerEnabled] = useState(() => cloneFrom?.dockerEnabled ?? false);
+  const [dockerDataDiskGiB, setDockerDataDiskGiB] = useState(() => cloneFrom?.dockerDataDiskGiB ?? "100");
+  const [autoWake, setAutoWake] = useState(() => cloneFrom?.autoWake ?? false);
+  const savedVaultKeys = storedSshKeys();
+  const [sshPublicKeysText, setSshPublicKeysText] = useState(
+    () => cloneFrom?.sshPublicKeysText ?? savedVaultKeys.join("\n"),
+  );
+  const [extraPortsText, setExtraPortsText] = useState(() => cloneFrom?.extraPortsText ?? "8888");
+  const [suspend, setSuspend] = useState(() => cloneFrom?.suspend ?? false);
+  const [devboxCommandText, setDevboxCommandText] = useState(() => cloneFrom?.devboxCommandText ?? "");
 
   // TrainTask specific (`training.scclabs.dev/v1alpha1`)
-  const [workers, setWorkers] = useState("1");
-  const [trainFramework, setTrainFramework] = useState<"PyTorch" | "Ray" | "MPI" | "Plain">("PyTorch");
-  const [capacityType, setCapacityType] = useState<"Guaranteed" | "Spot">("Guaranteed");
-  const [commandText, setCommandText] = useState(
-    "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
+  const [workers, setWorkers] = useState(() => cloneFrom?.workers ?? "1");
+  const [trainFramework, setTrainFramework] = useState<"PyTorch" | "Ray" | "MPI" | "Plain">(
+    () => cloneFrom?.trainFramework ?? "PyTorch",
   );
-  const [workingDir, setWorkingDir] = useState("");
-  const [rdmaMode, setRdmaMode] = useState<"auto" | "true" | "false">("auto");
-  const [autoRestart, setAutoRestart] = useState(true);
-  const [maxRestarts, setMaxRestarts] = useState("10");
-  const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState("");
+  const [capacityType, setCapacityType] = useState<"Guaranteed" | "Spot">(
+    () => cloneFrom?.capacityType ?? "Guaranteed",
+  );
+  const [commandText, setCommandText] = useState(
+    () =>
+      cloneFrom?.commandText ??
+      "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
+  );
+  const [workingDir, setWorkingDir] = useState(() => cloneFrom?.workingDir ?? "");
+  const [rdmaMode, setRdmaMode] = useState<"auto" | "true" | "false">(() => cloneFrom?.rdmaMode ?? "auto");
+  const [autoRestart, setAutoRestart] = useState(() => cloneFrom?.autoRestart ?? true);
+  const [maxRestarts, setMaxRestarts] = useState(() => cloneFrom?.maxRestarts ?? "10");
+  const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState(() => cloneFrom?.maxRuntimeSeconds ?? "");
+  const [checkpointDir, setCheckpointDir] = useState(() => cloneFrom?.checkpointDir ?? "");
 
   // InferenceService specific (`infer.scclabs.dev/v1alpha1`)
-  const [engineType, setEngineType] = useState<"vllm" | "sglang" | "triton">("vllm");
+  const [engineType, setEngineType] = useState<"vllm" | "sglang" | "triton">(
+    () => cloneFrom?.engineType ?? "vllm",
+  );
   const [poolMode, setPoolMode] = useState<
     "DedicatedTenant" | "PublicMaaS" | "SharedMultiLoRA" | "RLRollout"
-  >("DedicatedTenant");
-  const [billingMode, setBillingMode] = useState<"OnDemand" | "Spot">("OnDemand");
-  const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc" | "uri">("none");
-  const [modelRefName, setModelRefName] = useState("");
-  const [modelSubPath, setModelSubPath] = useState("");
-  const [modelMountPath, setModelMountPath] = useState("/models");
-  const [replicas, setReplicas] = useState("1");
-  const [prefillReplicas, setPrefillReplicas] = useState("1");
-  const [decodeReplicas, setDecodeReplicas] = useState("1");
-  const [inferArgsText, setInferArgsText] = useState("");
-  const [maxModelLen, setMaxModelLen] = useState("");
-  const [topologyMode, setTopologyMode] = useState<"Auto" | "SingleNode" | "MultiNode" | "Disaggregated">("Auto");
-  const [tpSize, setTpSize] = useState("1");
-  const [ppSize, setPpSize] = useState("1");
+  >(() => cloneFrom?.poolMode ?? "DedicatedTenant");
+  const [billingMode, setBillingMode] = useState<"OnDemand" | "Spot">(
+    () => cloneFrom?.billingMode ?? "OnDemand",
+  );
+  const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc" | "uri">(
+    () => cloneFrom?.modelSource ?? "none",
+  );
+  const [modelRefName, setModelRefName] = useState(() => cloneFrom?.modelRefName ?? "");
+  const [modelSubPath, setModelSubPath] = useState(() => cloneFrom?.modelSubPath ?? "");
+  const [modelMountPath, setModelMountPath] = useState(() => cloneFrom?.modelMountPath ?? "/models");
+  const [replicas, setReplicas] = useState(() => cloneFrom?.replicas ?? "1");
+  const [prefillReplicas, setPrefillReplicas] = useState(() => cloneFrom?.prefillReplicas ?? "1");
+  const [decodeReplicas, setDecodeReplicas] = useState(() => cloneFrom?.decodeReplicas ?? "1");
+  const [inferArgsText, setInferArgsText] = useState(() => cloneFrom?.inferArgsText ?? "");
+  const [maxModelLen, setMaxModelLen] = useState(() => cloneFrom?.maxModelLen ?? "");
+  const [topologyMode, setTopologyMode] = useState<"Auto" | "SingleNode" | "MultiNode" | "Disaggregated">(
+    () => cloneFrom?.topologyMode ?? "Auto",
+  );
+  const [tpSize, setTpSize] = useState(() => cloneFrom?.tpSize ?? "1");
+  const [ppSize, setPpSize] = useState(() => cloneFrom?.ppSize ?? "1");
   const [rolloutStrategy, setRolloutStrategy] = useState<
     "RollingUpdate" | "Canary" | "ManualBatch"
-  >("RollingUpdate");
-  const [canaryWeight, setCanaryWeight] = useState("20");
-  const [autoscaleEnabled, setAutoscaleEnabled] = useState(false);
-  const [minReplicas, setMinReplicas] = useState("1");
-  const [maxReplicas, setMaxReplicas] = useState("4");
+  >(() => cloneFrom?.rolloutStrategy ?? "RollingUpdate");
+  const [canaryWeight, setCanaryWeight] = useState(() => cloneFrom?.canaryWeight ?? "20");
+  const [autoscaleEnabled, setAutoscaleEnabled] = useState(() => cloneFrom?.autoscalingEnabled ?? false);
+  const [minReplicas, setMinReplicas] = useState(() => cloneFrom?.minReplicas ?? "1");
+  const [maxReplicas, setMaxReplicas] = useState(() => cloneFrom?.maxReplicas ?? "4");
   const [queueDepthThreshold, setQueueDepthThreshold] = useState("10");
 
   const scope = targetWs.trim() || workspace || undefined;
@@ -682,6 +710,27 @@ export function WorkloadCreatePage({
         ...(maxRunRaw ? { maxRuntimeSeconds: maxRun } : {}),
       };
 
+      const ckpt = checkpointDir.trim();
+      if (ckpt) {
+        if (!mountPathRe.test(ckpt) || ckpt === "/" || ckpt.startsWith("/dev/shm") || ckpt.includes("..")) {
+          return {
+            error: zh
+              ? "Checkpoint 目录必须为合法绝对路径（不能为 /、/dev/shm 或包含 ..）。"
+              : "Checkpoint dir must be a valid absolute path (non-root, non-/dev/shm, no '..').",
+          };
+        }
+        const underWritable = sharedStorage.some(
+          (s) => !s.readOnly && (ckpt === s.mountPath || ckpt.startsWith(`${s.mountPath.replace(/\/+$/, "")}/`)),
+        );
+        if (!underWritable) {
+          return {
+            error: zh
+              ? "Checkpoint 目录必须位于某个可写共享存储 PVC (sharedStorage) 的挂载路径之下。"
+              : "Checkpoint dir must reside under a writable sharedStorage PVC mountPath.",
+          };
+        }
+      }
+
       const payload: Record<string, unknown> = {
         name: trimmedName,
         workspace: ws,
@@ -699,6 +748,7 @@ export function WorkloadCreatePage({
         ...(envList.length > 0 ? { env: envList } : {}),
         ...(sharedStorage.length > 0 ? { sharedStorage } : {}),
         ...(modelMounts.length > 0 ? { modelMounts } : {}),
+        ...(ckpt ? { checkpoint: { dir: ckpt } } : {}),
         faultTolerance,
       };
       return { payload };
@@ -1141,6 +1191,18 @@ export function WorkloadCreatePage({
 
       <div className="ve-create-scroll">
         <div className="ve-create-shell">
+          {cloneFrom ? (
+            <div className="mb-3">
+              <Notice
+                kind="info"
+                message={
+                  zh
+                    ? `正在基于「${cloneFrom.sourceName}」克隆新建 — 已自动带入镜像、规格、环境变量与挂载配置，微调后即可提交。`
+                    : `Cloning from "${cloneFrom.sourceName}" — image, flavor, env vars, and mounts are pre-filled; tweak any field and launch.`
+                }
+              />
+            </div>
+          ) : null}
           {kindId === "devboxes" ? (
             <>
               <section className="ve-create-section">
@@ -1257,6 +1319,36 @@ export function WorkloadCreatePage({
                       placeholder="ssh-ed25519 AAAA... user@host"
                       onChange={(e) => setSshPublicKeysText(e.target.value)}
                     />
+                    <div className="row" style={{ gap: 10, flexWrap: "wrap", marginTop: 6 }}>
+                      {savedVaultKeys.length > 0 && !cloneFrom ? (
+                        <span className="faint" style={{ fontSize: 12 }}>
+                          {zh
+                            ? `已自动填充您在「全局配置」保存的 ${savedVaultKeys.length} 条个人公钥`
+                            : `Auto-filled ${savedVaultKeys.length} saved key(s) from Global Config`}
+                        </span>
+                      ) : null}
+                      {sshPublicKeysText.trim() ? (
+                        <button
+                          type="button"
+                          className="ve-link-action"
+                          onClick={() => {
+                            const res = addSshKey(sshPublicKeysText, zh);
+                            if (res.error) {
+                              notify(res.error, "error");
+                            } else {
+                              notify(
+                                zh
+                                  ? "已保存为个人默认 SSH 公钥，后续新建开发机将自动填充"
+                                  : "Saved as your default SSH public key for future DevBoxes",
+                                "success",
+                              );
+                            }
+                          }}
+                        >
+                          {zh ? "保存为个人默认公钥" : "Save as default SSH key"}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -1425,26 +1517,21 @@ export function WorkloadCreatePage({
                     <div className="ve-form-control">
                       <div className="ve-code-box">
                         <div className="ve-code-box-bar">
-                          <span>POSIX Shell / Torchrun</span>
-                          <div className="row" style={{ gap: 10 }}>
-                            <button
-                              type="button"
-                              className="ve-link-action"
-                              onClick={() =>
-                                setCommandText(
-                                  "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
-                                )
-                              }
-                            >
-                              {zh ? "多机 Torchrun 示例" : "Multi-node Torchrun"}
-                            </button>
-                            <button
-                              type="button"
-                              className="ve-link-action"
-                              onClick={() => setCommandText("python3 train.py --epochs 3")}
-                            >
-                              {zh ? "单机脚本示例" : "Single-node"}
-                            </button>
+                          <span>POSIX Shell / {trainFramework}</span>
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                            {TRAIN_SCRIPT_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className="ve-link-action"
+                                onClick={() => {
+                                  setTrainFramework(preset.framework);
+                                  setCommandText(preset.command);
+                                }}
+                              >
+                                {zh ? preset.labelZh : preset.labelEn}
+                              </button>
+                            ))}
                           </div>
                         </div>
                         <textarea
@@ -1554,6 +1641,41 @@ export function WorkloadCreatePage({
                         onChange={(e) => setMaxRestarts(e.target.value)}
                       />
                       <span className="faint">{zh ? "最大重启预算 (0–100)" : "maxRestarts"}</span>
+                    </div>
+                  </div>
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">{zh ? "Checkpoint 目录（可选）" : "Checkpoint Dir"}</div>
+                    <div className="ve-form-control">
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <input
+                          type="text"
+                          className="ve-input-md mono"
+                          value={checkpointDir}
+                          placeholder="/mnt/data/checkpoints"
+                          onChange={(e) => setCheckpointDir(e.target.value)}
+                        />
+                        {volumes
+                          .filter((v) => v.kind === "pvc" && !v.readOnly && v.mountPath.trim())
+                          .slice(0, 2)
+                          .map((v, idx) => {
+                            const suggested = `${v.mountPath.trim().replace(/\/+$/, "")}/checkpoints`;
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                className="ve-chip-btn"
+                                onClick={() => setCheckpointDir(suggested)}
+                              >
+                                {suggested}
+                              </button>
+                            );
+                          })}
+                      </div>
+                      <div className="field-hint">
+                        {zh
+                          ? "平台自动注入 CHECKPOINT_DIR 环境变量，需位于上方可写共享 PVC 挂载路径下。"
+                          : "Injected as CHECKPOINT_DIR; must reside under a writable sharedStorage PVC mountPath above."}
+                      </div>
                     </div>
                   </div>
                   <div className="ve-form-row">

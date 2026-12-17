@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   ChevronLeftIcon,
+  Code2Icon,
   CopyIcon,
+  CopyPlusIcon,
+  ExternalLinkIcon,
   FolderOpenIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SquareIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
 import {
@@ -22,6 +26,7 @@ import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import { CardSubTabs, Meter, Notice, Pill, StatusBadge, timeAgo } from "../ui";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -53,6 +58,12 @@ import { copyText, notify } from "../toast";
 import { useI18n } from "../i18n";
 import { translateColumnLabel } from "../fieldLabels";
 import {
+  buildInferenceSnippets,
+  formatBytesCompact,
+  formatGpuHours,
+  parseSshEndpoint,
+} from "../mlPrefs";
+import {
   getPath,
   metaOf,
   phaseOf,
@@ -60,7 +71,7 @@ import {
   stripServerFields,
   type ResourceDef,
 } from "./definitions";
-import { DiagnosePanel, ExecPanel, LogsPanel } from "./InspectDrawer";
+import { DiagnosePanel, ExecPanel, LogsPanel, type WorkloadPodTarget } from "./InspectDrawer";
 
 export type DetailTab = "overview" | "diagnose" | "logs" | "exec" | "edit";
 
@@ -74,6 +85,8 @@ export function ResourceDetailPage({
   cluster,
   readOnly = false,
   fileSessionEnabled = true,
+  defaultRegistry,
+  onClone,
   onBack,
   onChanged,
 }: {
@@ -84,6 +97,8 @@ export function ResourceDetailPage({
   cluster?: string;
   readOnly?: boolean;
   fileSessionEnabled?: boolean;
+  defaultRegistry?: string;
+  onClone?: (obj: Record<string, unknown>) => void;
   onBack: () => void;
   onChanged: () => void;
 }) {
@@ -104,11 +119,15 @@ export function ResourceDetailPage({
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmResetDisk, setConfirmResetDisk] = useState(false);
   const [showCommitForm, setShowCommitForm] = useState(false);
-  const [commitRepo, setCommitRepo] = useState("");
+  const [commitRepo, setCommitRepo] = useState(() =>
+    defaultRegistry && ns ? `${defaultRegistry}/ws-${ns}/${name}` : "",
+  );
   const [commitTags, setCommitTags] = useState("latest");
   const [commitConsistency, setCommitConsistency] = useState<"Sync" | "Freeze" | "OfflineOnly">("Sync");
-  const [commitCompression, setCommitCompression] = useState<"zstd" | "gzip" | "zstd:chunked">("zstd");
+  const [commitCompression, setCommitCompression] = useState<"auto" | "zstd" | "gzip" | "zstd:chunked">("auto");
   const [commitRebase, setCommitRebase] = useState(false);
+  const [inferSnippetTab, setInferSnippetTab] = useState<"curl" | "python" | "models">("curl");
+  const [podTarget, setPodTarget] = useState<WorkloadPodTarget | undefined>(undefined);
   const [showScaleForm, setShowScaleForm] = useState(false);
   const [scaleReplicas, setScaleReplicas] = useState("1");
   const [scalePrefillReplicas, setScalePrefillReplicas] = useState("1");
@@ -655,6 +674,24 @@ export function ResourceDetailPage({
               </Button>
             ) : null}
 
+            {!readOnly &&
+            onClone &&
+            (def.id === "devboxes" || def.id === "traintasks" || def.id === "inferenceservices") ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onClone(obj)}
+                title={
+                  zh
+                    ? "复制当前工作负载配置到创建页，微调参数后快速新建"
+                    : "Clone this workload into the create form to tweak and relaunch"
+                }
+              >
+                <CopyPlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "克隆新建" : "Clone"}</span>
+              </Button>
+            ) : null}
+
             <Button
               variant="outline"
               size="sm"
@@ -782,9 +819,10 @@ export function ResourceDetailPage({
                           className="h-8 w-[140px]"
                           value={commitCompression}
                           onChange={(ev) =>
-                            setCommitCompression(ev.target.value as "zstd" | "gzip" | "zstd:chunked")
+                            setCommitCompression(ev.target.value as "auto" | "zstd" | "gzip" | "zstd:chunked")
                           }
                         >
+                          <option value="auto">auto</option>
                           <option value="zstd">zstd</option>
                           <option value="gzip">gzip</option>
                           <option value="zstd:chunked">zstd:chunked</option>
@@ -1026,6 +1064,608 @@ export function ResourceDetailPage({
                 </div>
               </PageSection>
             ) : null}
+
+            {def.id === "devboxes" ? (() => {
+              const sshRaw = String(getPath(obj, "status.endpoints.ssh") ?? "");
+              const sshConn = parseSshEndpoint(sshRaw, name, ns);
+              const portsMap = getPath(obj, "status.endpoints.ports");
+              const portEntries: Array<[string, string]> =
+                portsMap && typeof portsMap === "object" && !Array.isArray(portsMap)
+                  ? Object.entries(portsMap as Record<string, unknown>)
+                      .map(([k, v]) => [k, String(v ?? "").trim()] as [string, string])
+                      .filter(([, url]) => Boolean(url))
+                  : [];
+              const diag = getPath(obj, "status.diagnostics") as
+                | {
+                    gpuActive?: boolean;
+                    oomKills?: number;
+                    lastOOMAt?: string;
+                    rootDiskPercent?: number;
+                    rootDiskUsedBytes?: number;
+                    rootDiskTotalBytes?: number;
+                  }
+                | undefined;
+              const startingStep = String(getPath(obj, "status.startingStep") ?? "");
+              const stopReason = String(getPath(obj, "status.stopReason") ?? "");
+              const activeImage = String(getPath(obj, "status.activeImage") ?? getPath(obj, "spec.image") ?? "");
+              const flavor = String(meta.labels?.["workspace.scclabs.dev/instance-type"] ?? "");
+              const rootSize = String(getPath(obj, "spec.rootDisk.size") ?? "");
+              const idleMin = getPath(obj, "spec.lifecycle.idleShutdownMinutes");
+              const totalUsageSec = Number(getPath(obj, "status.totalUsageSeconds") ?? 0);
+              const mounts = Array.isArray(getPath(obj, "spec.volumes"))
+                ? (getPath(obj, "spec.volumes") as Array<Record<string, unknown>>)
+                : [];
+
+              return (
+                <PageSection
+                  title={zh ? "快速接入与开发机状态 (Quick Connect)" : "Quick Connect & Runtime Health"}
+                  actions={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {flavor ? <Badge variant="secondary" className="font-mono text-[11px]">{flavor}</Badge> : null}
+                      {typeof diag?.gpuActive === "boolean" ? (
+                        <Pill
+                          label={
+                            diag.gpuActive
+                              ? zh
+                                ? "GPU 活跃"
+                                : "GPU Active"
+                              : zh
+                                ? "GPU 空闲"
+                                : "GPU Idle"
+                          }
+                          tone={diag.gpuActive ? "live" : ""}
+                        />
+                      ) : null}
+                      {ns && def.hasExec && !readOnly ? (
+                        <Button variant="outline" size="sm" onClick={() => setTab("exec")}>
+                          <TerminalIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{zh ? "快捷终端 (:exec)" : "Quick Exec"}</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                  }
+                >
+                  <div className="flex flex-col gap-3">
+                    {diag?.oomKills && diag.oomKills > 0 ? (
+                      <Notice
+                        kind="warning"
+                        message={
+                          zh
+                            ? `检测到 ${diag.oomKills} 次容器 OOM Kill${diag.lastOOMAt ? `（最近：${timeAgo(diag.lastOOMAt)}）` : ""}`
+                            : `Detected ${diag.oomKills} OOM kill(s)${diag.lastOOMAt ? ` (last: ${timeAgo(diag.lastOOMAt)})` : ""}`
+                        }
+                        hint={
+                          zh
+                            ? "建议减小 batch_size、调整 PYTORCH_CUDA_ALLOC_CONF 或克隆升级至更大内存规格。"
+                            : "Consider reducing batch size, setting PYTORCH_CUDA_ALLOC_CONF, or cloning to a larger memory flavor."
+                        }
+                      />
+                    ) : null}
+
+                    {startingStep && phase !== "Running" ? (
+                      <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">
+                        {zh ? "启动阶段：" : "Starting step: "}
+                        <strong className="text-foreground">{startingStep}</strong>
+                      </div>
+                    ) : null}
+
+                    {stopReason && phase === "Stopped" ? (
+                      <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                        {zh ? "上次关机原因：" : "Last stop reason: "}
+                        <strong className="font-mono text-foreground">{stopReason}</strong>
+                      </div>
+                    ) : null}
+
+                    {sshConn ? (
+                      <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/25 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            {zh ? "SSH 直连 / 本地 IDE 远程开发" : "SSH & Remote IDE Connect"}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                void copyText(
+                                  sshConn.sshCommand,
+                                  zh ? "已复制 SSH 连接命令" : "Copied SSH command",
+                                )
+                              }
+                            >
+                              <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{zh ? "复制 SSH" : "Copy SSH"}</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                void copyText(
+                                  sshConn.sshConfigBlock,
+                                  zh
+                                    ? `已复制 ~/.ssh/config 片段（Host ${sshConn.alias}）`
+                                    : `Copied ~/.ssh/config stanza (Host ${sshConn.alias})`,
+                                )
+                              }
+                            >
+                              <Code2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>~/.ssh/config</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              render={<a href={sshConn.vscodeUri} />}
+                            >
+                              <ExternalLinkIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>VS Code</span>
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              render={<a href={sshConn.cursorUri} />}
+                            >
+                              <ExternalLinkIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Cursor</span>
+                            </Button>
+                          </div>
+                        </div>
+                        <pre className="m-0 overflow-x-auto rounded bg-background/80 px-2.5 py-2 font-mono text-xs text-foreground">
+                          {sshConn.sshCommand}
+                        </pre>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-border/70 bg-muted/15 px-3 py-2.5 text-xs text-muted-foreground">
+                        {phase === "Stopped"
+                          ? zh
+                            ? "开发机已关机，点击右上角「启动」恢复运行后即可获取 SSH 与 Web 端口接入地址。"
+                            : "DevBox is stopped. Click Start above to restore SSH and Web port access."
+                          : zh
+                            ? "SSH 端点尚未发布（请确认已配置 SSH 公钥且集群 SSHGateway 已就绪；可先使用「命令执行 (:exec)」快速调试）。"
+                            : "SSH endpoint not published yet (ensure SSH public key and SSHGateway are configured; use :exec in the meantime)."}
+                      </div>
+                    )}
+
+                    {portEntries.length > 0 ? (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-xs font-medium text-muted-foreground">
+                          {zh ? "Web 应用端口 (Jupyter / TensorBoard / WebIDE)" : "Published Web Ports"}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {portEntries.map(([portName, url]) => (
+                            <div
+                              key={portName}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
+                            >
+                              <a
+                                href={url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                              >
+                                <span className="capitalize">{portName}</span>
+                                <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                              <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground"
+                                title={url}
+                                onClick={() => void copyText(url, `${portName} URL`)}
+                              >
+                                <CopyIcon className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {typeof diag?.rootDiskPercent === "number" ? (
+                      <Meter
+                        label={
+                          zh
+                            ? `系统根盘使用率（${formatBytesCompact(diag.rootDiskUsedBytes)} / ${formatBytesCompact(diag.rootDiskTotalBytes)}）`
+                            : `Root disk usage (${formatBytesCompact(diag.rootDiskUsedBytes)} / ${formatBytesCompact(diag.rootDiskTotalBytes)})`
+                        }
+                        used={diag.rootDiskPercent}
+                        total={100}
+                      />
+                    ) : null}
+
+                    <DetailGrid columns={4}>
+                      <DetailItem label={zh ? "当前镜像" : "Active Image"} value={activeImage || "—"} mono />
+                      <DetailItem
+                        label={zh ? "系统盘 / 闲置关机" : "Root Disk / Idle"}
+                        value={`${rootSize || "default"} · ${
+                          typeof idleMin === "number" && idleMin > 0
+                            ? `${idleMin}m`
+                            : zh
+                              ? "不自动关机"
+                              : "never"
+                        }`}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "累计运行时长" : "Total Usage"}
+                        value={
+                          totalUsageSec > 0
+                            ? `${(totalUsageSec / 3600).toFixed(1)} h`
+                            : "—"
+                        }
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "挂载卷数" : "PVC Mounts"}
+                        value={
+                          mounts.length > 0
+                            ? mounts
+                                .map((m) => `${String(getPath(m, "persistentVolumeClaim.claimName") ?? m.name ?? "")}:${String(m.mountPath ?? "")}`)
+                                .join(", ")
+                            : zh
+                              ? "仅系统盘"
+                              : "Root disk only"
+                        }
+                        mono
+                      />
+                    </DetailGrid>
+                  </div>
+                </PageSection>
+              );
+            })() : null}
+
+            {def.id === "traintasks" ? (() => {
+              const fw = String(getPath(obj, "spec.framework") ?? "PyTorch");
+              const cap = String(getPath(obj, "spec.capacityType") ?? "Guaranteed");
+              const desiredWorkers = Number(getPath(obj, "spec.workers") ?? 1);
+              const curWorkers = Number(getPath(obj, "status.currentWorkers") ?? 0);
+              const totalGPUs = Number(getPath(obj, "status.resolvedTotalGPUs") ?? 0);
+              const gpuType = String(getPath(obj, "status.gpuType") ?? "");
+              const restarts = Number(getPath(obj, "status.restartCount") ?? 0);
+              const maxRestarts = getPath(obj, "status.maxRestarts") ?? getPath(obj, "spec.faultTolerance.maxRestarts");
+              const preemptions = Number(getPath(obj, "status.preemptionCount") ?? 0);
+              const nodeFailures = Number(getPath(obj, "status.nodeFailureCount") ?? 0);
+              const meteredGPUSec = Number(getPath(obj, "status.meteredGPUSeconds") ?? 0);
+              const round = getPath(obj, "status.round");
+              const lastFailure = String(getPath(obj, "status.lastFailureSummary") ?? "");
+              const startingStep = String(getPath(obj, "status.startingStep") ?? "");
+              const cmdArr = Array.isArray(getPath(obj, "spec.command"))
+                ? (getPath(obj, "spec.command") as unknown[]).map(String)
+                : [];
+              const workerList = Array.isArray(getPath(obj, "status.workers"))
+                ? (getPath(obj, "status.workers") as Array<{
+                    name?: string;
+                    node?: string;
+                    phase?: string;
+                    ready?: boolean;
+                    role?: string;
+                    workerIndex?: number;
+                  }>)
+                : [];
+              const endpoints = Array.isArray(getPath(obj, "status.endpoints"))
+                ? (getPath(obj, "status.endpoints") as Array<{
+                    name?: string;
+                    url?: string;
+                    port?: number;
+                    role?: string;
+                  }>)
+                : [];
+              const sharedStorage = Array.isArray(getPath(obj, "spec.sharedStorage"))
+                ? (getPath(obj, "spec.sharedStorage") as Array<Record<string, unknown>>)
+                : [];
+              const modelMounts = Array.isArray(getPath(obj, "spec.modelMounts"))
+                ? (getPath(obj, "spec.modelMounts") as Array<Record<string, unknown>>)
+                : [];
+
+              return (
+                <PageSection
+                  title={zh ? "训练实验看板 (Training Run Dashboard)" : "Training Run Dashboard"}
+                  actions={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" className="font-mono text-[11px]">
+                        {fw}
+                      </Badge>
+                      <Badge variant={cap === "Spot" ? "outline" : "info"} className="font-mono text-[11px]">
+                        {cap}
+                      </Badge>
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        Run #{currentTrainRunID}
+                        {round !== undefined ? ` · Round ${String(round)}` : ""}
+                      </Badge>
+                    </div>
+                  }
+                >
+                  <div className="flex flex-col gap-3">
+                    {lastFailure ? (
+                      <Notice
+                        kind="error"
+                        message={zh ? "最近一次失败摘要 (lastFailureSummary)" : "Last Failure Summary"}
+                        hint={lastFailure}
+                      />
+                    ) : null}
+
+                    {startingStep && phase !== "Running" && phase !== "Succeeded" ? (
+                      <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">
+                        {zh ? "当前启动步骤：" : "Starting step: "}
+                        <strong className="text-foreground">{startingStep}</strong>
+                      </div>
+                    ) : null}
+
+                    <DetailGrid columns={4}>
+                      <DetailItem
+                        label={zh ? "并发节点 (Workers)" : "Workers"}
+                        value={`${curWorkers} / ${desiredWorkers}`}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "总 GPU 算力" : "Total GPUs"}
+                        value={totalGPUs > 0 ? `${totalGPUs}× ${gpuType || "GPU"}` : "—"}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "已消耗 GPU 卡·时" : "Metered GPU-Hours"}
+                        value={formatGpuHours(meteredGPUSec)}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "重启 / 抢占 / 节点故障" : "Restarts / Preempt / NodeFail"}
+                        value={`${restarts}${maxRestarts !== undefined ? `/${String(maxRestarts)}` : ""} · ${preemptions} · ${nodeFailures}`}
+                        mono
+                      />
+                    </DetailGrid>
+
+                    {endpoints.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {zh ? "任务服务端点：" : "Endpoints:"}
+                        </span>
+                        {endpoints.map((ep, idx) => (
+                          <Badge key={idx} variant="outline" className="gap-1.5 font-mono text-[11px]">
+                            <span>{ep.name || ep.role || `port-${ep.port ?? ""}`}</span>
+                            {ep.url ? (
+                              <a
+                                href={ep.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                              >
+                                {ep.url}
+                                <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                            ) : null}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {cmdArr.length > 0 ? (
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {zh ? "启动脚本 (spec.command)" : "Startup Command"}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() =>
+                              void copyText(
+                                cmdArr.join("\n"),
+                                zh ? "已复制启动命令" : "Copied startup command",
+                              )
+                            }
+                          >
+                            <CopyIcon className="h-3 w-3" aria-hidden="true" />
+                            <span>{t("common.copy")}</span>
+                          </Button>
+                        </div>
+                        <pre className="m-0 overflow-x-auto rounded border border-border/70 bg-muted/35 p-2.5 font-mono text-xs leading-relaxed">
+                          {cmdArr.join("\n")}
+                        </pre>
+                      </div>
+                    ) : null}
+
+                    {sharedStorage.length > 0 || modelMounts.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {sharedStorage.map((s, idx) => (
+                          <Pill
+                            key={`ss-${idx}`}
+                            label={`PVC ${String(s.claimName ?? "")} → ${String(s.mountPath ?? "")}${s.readOnly ? " (RO)" : ""}`}
+                          />
+                        ))}
+                        {modelMounts.map((mm, idx) => (
+                          <Pill
+                            key={`mm-${idx}`}
+                            label={`Model ${String(mm.modelCache ?? "")} → ${String(mm.mountPath ?? `/models/${String(mm.modelCache ?? "")}`)}`}
+                            tone="live"
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {workerList.length > 0 ? (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="text-xs font-medium text-muted-foreground">
+                          {zh
+                            ? `分布式 Worker 列表（${workerList.length} 个 — 点击直达该 Rank 日志或终端）`
+                            : `Distributed Workers (${workerList.length} — jump straight to rank logs or exec)`}
+                        </div>
+                        <DataTable>
+                          <Table>
+                            <TableHeader>
+                              <TableRow className="hover:bg-transparent">
+                                <TableHead>Rank / Pod</TableHead>
+                                <TableHead>{zh ? "角色" : "Role"}</TableHead>
+                                <TableHead>{zh ? "节点" : "Node"}</TableHead>
+                                <TableHead>{t("common.status")}</TableHead>
+                                <TableHead className="text-right">{t("common.actions")}</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {workerList.map((wk, idx) => {
+                                const rank = typeof wk.workerIndex === "number" ? wk.workerIndex : idx;
+                                return (
+                                  <TableRow key={wk.name || `${wk.role ?? "worker"}-${rank}`}>
+                                    <TableCell className="font-mono text-xs">
+                                      <span className="font-semibold">#{rank}</span>{" "}
+                                      <span className="text-muted-foreground">{wk.name || "—"}</span>
+                                    </TableCell>
+                                    <TableCell className="font-mono text-xs">{wk.role || "worker"}</TableCell>
+                                    <TableCell className="font-mono text-xs text-muted-foreground">
+                                      {wk.node || "—"}
+                                    </TableCell>
+                                    <TableCell>
+                                      <StatusBadge phase={wk.phase || (wk.ready ? "Running" : "Pending")} />
+                                    </TableCell>
+                                    <TableCell className="text-right">
+                                      <div className="inline-flex items-center gap-2">
+                                        {ns ? (
+                                          <button
+                                            type="button"
+                                            className="ve-link-action"
+                                            onClick={() => {
+                                              setPodTarget({
+                                                pod: wk.name || undefined,
+                                                role: wk.role || undefined,
+                                                rank,
+                                              });
+                                              setTab("logs");
+                                            }}
+                                          >
+                                            {t("common.logs")}
+                                          </button>
+                                        ) : null}
+                                        {ns && !readOnly ? (
+                                          <button
+                                            type="button"
+                                            className="ve-link-action"
+                                            onClick={() => {
+                                              setPodTarget({
+                                                pod: wk.name || undefined,
+                                                role: wk.role || undefined,
+                                                rank,
+                                              });
+                                              setTab("exec");
+                                            }}
+                                          >
+                                            Exec
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </DataTable>
+                      </div>
+                    ) : null}
+                  </div>
+                </PageSection>
+              );
+            })() : null}
+
+            {def.id === "inferenceservices" ? (() => {
+              const snippets = buildInferenceSnippets(obj);
+              const engineType = String(getPath(obj, "spec.engine.type") ?? "vllm");
+              const topoMode = String(getPath(obj, "spec.topology.mode") ?? "Replicated");
+              const tp = getPath(obj, "spec.topology.tensorParallelSize");
+              const pp = getPath(obj, "spec.topology.pipelineParallelSize");
+              const readyRep = Number(getPath(obj, "status.readyReplicas") ?? 0);
+              const desiredRep = Number(
+                getPath(obj, "status.desiredReplicas") ?? getPath(obj, "spec.topology.replicas") ?? 1,
+              );
+              const activeLoras = Number(getPath(obj, "status.activeLoRABindings") ?? 0);
+              const snippetCode =
+                inferSnippetTab === "curl"
+                  ? snippets.curlChat
+                  : inferSnippetTab === "python"
+                    ? snippets.pythonOpenAI
+                    : snippets.curlModels;
+
+              return (
+                <PageSection
+                  title={zh ? "推理端点与 OpenAI 兼容调用示例" : "Serving Endpoint & Quick API Test"}
+                  actions={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" className="font-mono text-[11px]">
+                        {engineType}
+                      </Badge>
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {topoMode}
+                        {tp ? ` · TP=${String(tp)}` : ""}
+                        {pp && Number(pp) > 1 ? ` · PP=${String(pp)}` : ""}
+                      </Badge>
+                      {activeLoras > 0 ? (
+                        <Badge variant="info" className="font-mono text-[11px]">
+                          {activeLoras} LoRA
+                        </Badge>
+                      ) : null}
+                    </div>
+                  }
+                >
+                  <div className="flex flex-col gap-3">
+                    <DetailGrid columns={3}>
+                      <DetailItem
+                        label={zh ? "推理服务端点 (Base URL)" : "Base URL"}
+                        value={snippets.baseUrl}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "模型名称 (model)" : "Model Name"}
+                        value={snippets.modelName}
+                        mono
+                      />
+                      <DetailItem
+                        label={zh ? "就绪副本" : "Ready Replicas"}
+                        value={`${readyRep} / ${desiredRep}`}
+                        mono
+                      />
+                    </DetailGrid>
+
+                    <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/25 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              ["curl", "cURL Chat"],
+                              ["python", "Python (OpenAI SDK)"],
+                              ["models", "GET /v1/models"],
+                            ] as const
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className={`ve-pill-btn ${inferSnippetTab === id ? "active" : ""}`.trim()}
+                              onClick={() => setInferSnippetTab(id)}
+                            >
+                              <span>{label}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            void copyText(snippetCode, zh ? "已复制推理调用代码" : "Copied API snippet")
+                          }
+                        >
+                          <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("common.copy")}</span>
+                        </Button>
+                      </div>
+                      <pre className="m-0 overflow-x-auto rounded bg-background/85 p-2.5 font-mono text-xs leading-relaxed">
+                        {snippetCode}
+                      </pre>
+                      {snippets.isClusterInternal ? (
+                        <span className="text-[11px] text-muted-foreground">
+                          {zh
+                            ? "提示：该地址为集群内 EPP / Service 端点，可在集群内 DevBox 或通过关联的 ModelRoute 外部网关访问。"
+                            : "Note: this is a cluster-internal EPP/Service endpoint; invoke from a DevBox or through an attached ModelRoute."}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </PageSection>
+              );
+            })() : null}
 
             <PageSection
               title={zh ? "基本信息" : "Basic Information"}
@@ -1290,15 +1930,39 @@ export function ResourceDetailPage({
           </>
         ) : tab === "diagnose" ? (
           <PageSection>
-            <DiagnosePanel kind={def.id} name={name} workspace={ns} />
+            <DiagnosePanel
+              kind={def.id}
+              name={name}
+              workspace={ns}
+              canExec={!readOnly && Boolean(def.hasExec)}
+              onJumpPod={
+                ns && def.hasLogs
+                  ? (target, nextTab) => {
+                      setPodTarget(target);
+                      setTab(nextTab);
+                    }
+                  : undefined
+              }
+            />
           </PageSection>
         ) : tab === "logs" ? (
           <PageSection>
-            <LogsPanel kind={def.id} name={name} workspace={ns} cluster={cluster} />
+            <LogsPanel
+              kind={def.id}
+              name={name}
+              workspace={ns}
+              cluster={cluster}
+              initialTarget={podTarget}
+            />
           </PageSection>
         ) : tab === "exec" ? (
           <PageSection>
-            <ExecPanel kind={def.id} name={name} workspace={ns} />
+            <ExecPanel
+              kind={def.id}
+              name={name}
+              workspace={ns}
+              initialTarget={podTarget}
+            />
           </PageSection>
         ) : (
           <PageSection

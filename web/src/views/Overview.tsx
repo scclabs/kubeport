@@ -1,8 +1,9 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
   ArrowRightIcon,
   BoxesIcon,
+  CopyIcon,
   CpuIcon,
   FolderKanbanIcon,
   PlusIcon,
@@ -30,6 +31,8 @@ import {
 import { PauseIcon, PlayIcon, RefreshIcon, NavBadge, resourceVisual } from "../icons";
 import { useI18n } from "../i18n";
 import { isClusterFeatureEnabled, isResourceEnabledByCluster } from "../rbac";
+import { parseSshEndpoint } from "../mlPrefs";
+import { copyText } from "../toast";
 import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions";
 import { Page, PageBody, PageSection } from "@/components/console/page";
 import {
@@ -55,6 +58,7 @@ interface WorkloadRow {
   phase: string;
   createdAt?: string;
   detail: string;
+  sshRaw?: string;
 }
 
 const INACTIVE_PHASES = new Set([
@@ -170,6 +174,10 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         ]
           .filter(Boolean)
           .join(" · "),
+        sshRaw:
+          typeof getPath(o, "status.endpoints.ssh") === "string"
+            ? String(getPath(o, "status.endpoints.ssh"))
+            : undefined,
       });
     }
     for (const entry of data.traintasks) {
@@ -221,9 +229,14 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const trainCount = workloads.data?.traintasks.length ?? 0;
   const inferCount = workloads.data?.inferenceservices.length ?? 0;
   const totalWorkloads = devCount + trainCount + inferCount;
+  const [activeOnly, setActiveOnly] = useState(false);
   const activeWorkloads = useMemo(
     () => workloadRows.filter((w) => isWorkloadActive(w.phase)).length,
     [workloadRows],
+  );
+  const displayedWorkloads = useMemo(
+    () => (activeOnly ? workloadRows.filter((w) => isWorkloadActive(w.phase)) : workloadRows),
+    [workloadRows, activeOnly],
   );
 
   useEffect(() => {
@@ -625,11 +638,26 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           <PageSection
             title={t("overview.sectionWorkloads")}
             actions={
-              <Badge variant="secondary" className="font-mono tabular-nums">
-                {needsWorkspace ? "—" : workloadRows.length}
-              </Badge>
+              <div className="flex items-center gap-1.5">
+                {!needsWorkspace && workloadRows.length > 0 ? (
+                  <button
+                    type="button"
+                    className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors ${
+                      activeOnly
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground"
+                    }`}
+                    onClick={() => setActiveOnly((v) => !v)}
+                  >
+                    {locale === "zh" ? `仅看活跃 (${activeWorkloads})` : `Active only (${activeWorkloads})`}
+                  </button>
+                ) : null}
+                <Badge variant="secondary" className="font-mono tabular-nums">
+                  {needsWorkspace ? "—" : displayedWorkloads.length}
+                </Badge>
+              </div>
             }
-            noPadding={!needsWorkspace && !(workloads.pending && !workloads.data) && workloadRows.length > 0}
+            noPadding={!needsWorkspace && !(workloads.pending && !workloads.data) && displayedWorkloads.length > 0}
           >
             {needsWorkspace ? (
               <Empty flat title={t("cluster.wsRequiredTitle")} body={t("overview.selectWsHint")} />
@@ -639,8 +667,18 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                 <Skeleton className="h-9 w-full" />
                 <Skeleton className="h-9 w-full" />
               </div>
-            ) : workloadRows.length === 0 ? (
-              <Empty flat title={t("empty.noData")} body={t("overview.noWorkloadsBody")} />
+            ) : displayedWorkloads.length === 0 ? (
+              <Empty
+                flat
+                title={t("empty.noData")}
+                body={
+                  activeOnly && workloadRows.length > 0
+                    ? locale === "zh"
+                      ? "当前没有处于活跃状态的工作负载，点击右上角切换查看全部。"
+                      : "No active workloads right now. Toggle off Active only to view stopped or completed ones."
+                    : t("overview.noWorkloadsBody")
+                }
+              />
             ) : (
               <DataTable className="border-0 rounded-none shadow-none">
                 <Table>
@@ -657,21 +695,46 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {workloadRows.slice(0, 8).map((w) => (
+                    {displayedWorkloads.slice(0, 8).map((w) => {
+                      const ssh =
+                        w.tab === "devboxes"
+                          ? parseSshEndpoint(w.sshRaw, w.name, w.namespace || scopedWs)
+                          : null;
+                      return (
                       <TableRow key={`${w.tab}:${w.cluster}:${w.namespace ?? ""}/${w.name}`}>
                         <TableCell>
-                          <a
-                            className="ve-table-link font-medium"
-                            href={href({
-                              view: "resource",
-                              tab: w.tab,
-                              workspace: w.namespace || scopedWs,
-                              cluster: w.cluster || undefined,
-                              inspect: w.name,
-                            })}
-                          >
-                            {w.name}
-                          </a>
+                          <div className="flex items-center gap-1.5">
+                            <a
+                              className="ve-table-link font-medium"
+                              href={href({
+                                view: "resource",
+                                tab: w.tab,
+                                workspace: w.namespace || scopedWs,
+                                cluster: w.cluster || undefined,
+                                inspect: w.name,
+                              })}
+                            >
+                              {w.name}
+                            </a>
+                            {ssh ? (
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-0.5 rounded border border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
+                                title={ssh.sshCommand}
+                                onClick={() =>
+                                  void copyText(
+                                    ssh.sshCommand,
+                                    locale === "zh"
+                                      ? `已复制 SSH 命令：${ssh.sshCommand}`
+                                      : `Copied: ${ssh.sshCommand}`,
+                                  )
+                                }
+                              >
+                                <CopyIcon className="h-2.5 w-2.5" aria-hidden="true" />
+                                <span>SSH</span>
+                              </button>
+                            ) : null}
+                          </div>
                           {w.namespace ? (
                             <div className="font-mono text-[11.5px] text-muted-foreground">
                               {w.namespace}
@@ -692,7 +755,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                           {timeAgo(w.createdAt)}
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </DataTable>

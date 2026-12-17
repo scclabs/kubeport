@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CopyIcon, PlayIcon, RefreshCwIcon, StethoscopeIcon } from "lucide-react";
+import {
+  CopyIcon,
+  DownloadIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  StethoscopeIcon,
+  Trash2Icon,
+} from "lucide-react";
 import {
   describe,
   diagnoseKind,
@@ -30,7 +37,19 @@ import {
 } from "@/components/console/table";
 import { copyText } from "../toast";
 import { useI18n } from "../i18n";
+import {
+  EXEC_QUICK_COMMANDS,
+  LOG_QUICK_FILTERS,
+  matchLogLine,
+} from "../mlPrefs";
 import { parseArgv } from "./definitions";
+
+export interface WorkloadPodTarget {
+  pod?: string;
+  role?: string;
+  rank?: number;
+  replica?: number;
+}
 
 const MULTI_POD_KINDS = new Set([
   "traintasks",
@@ -49,21 +68,27 @@ export function LogsPanel({
   name,
   workspace,
   cluster,
+  initialTarget,
 }: {
   kind: string;
   name: string;
   workspace: string;
   cluster?: string;
+  initialTarget?: WorkloadPodTarget;
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
   const isMultiPod = MULTI_POD_KINDS.has(kind);
   const [tailLines, setTailLines] = useState(200);
   const [container, setContainer] = useState("");
-  const [pod, setPod] = useState("");
-  const [role, setRole] = useState("");
-  const [rankText, setRankText] = useState("");
-  const [replicaText, setReplicaText] = useState("");
+  const [pod, setPod] = useState(() => initialTarget?.pod ?? "");
+  const [role, setRole] = useState(() => initialTarget?.role ?? "");
+  const [rankText, setRankText] = useState(() =>
+    initialTarget?.rank !== undefined ? String(initialTarget.rank) : "",
+  );
+  const [replicaText, setReplicaText] = useState(() =>
+    initialTarget?.replica !== undefined ? String(initialTarget.replica) : "",
+  );
   const [previous, setPrevious] = useState(false);
   const [search, setSearch] = useState("");
   const [wrap, setWrap] = useState(true);
@@ -73,6 +98,14 @@ export function LogsPanel({
   const [streamError, setStreamError] = useState<unknown>(null);
   const [streaming, setStreaming] = useState(false);
   const logBoxRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    setPod(initialTarget.pod ?? "");
+    setRole(initialTarget.role ?? "");
+    setRankText(initialTarget.rank !== undefined ? String(initialTarget.rank) : "");
+    setReplicaText(initialTarget.replica !== undefined ? String(initialTarget.replica) : "");
+  }, [initialTarget?.pod, initialTarget?.role, initialTarget?.rank, initialTarget?.replica]);
 
   const parsedRank = parseOptionalNonNegInt(rankText);
   const parsedReplica = parseOptionalNonNegInt(replicaText);
@@ -155,12 +188,24 @@ export function LogsPanel({
   const activePod = autoFollow ? streamMeta.pod : state.data?.pod;
   const activeContainer = autoFollow ? streamMeta.container : state.data?.container;
   const activeError = autoFollow ? streamError : state.error;
-  const displayedText = search.trim()
-    ? rawText
-        .split("\n")
-        .filter((line) => line.toLowerCase().includes(search.trim().toLowerCase()))
-        .join("\n")
-    : rawText;
+  const rawLines = rawText ? rawText.split("\n") : [];
+  const matchedLines = search.trim()
+    ? rawLines.filter((line) => matchLogLine(line, search))
+    : rawLines;
+  const displayedText = search.trim() ? matchedLines.join("\n") : rawText;
+
+  const downloadLogs = () => {
+    if (!displayedText) return;
+    const blob = new Blob([displayedText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(activePod || name).replace(/[^a-zA-Z0-9._-]+/g, "_")}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -191,15 +236,43 @@ export function LogsPanel({
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="log-filter">{zh ? "关键词过滤" : "Filter lines"}</Label>
+          <Label htmlFor="log-filter">{zh ? "关键词过滤（支持 | 多选）" : "Filter lines (| for OR)"}</Label>
           <Input
             id="log-filter"
             value={search}
-            placeholder={zh ? "输入关键字过滤…" : "grep substring…"}
+            placeholder={zh ? "如 oom|nccl|loss…" : "e.g. oom|nccl|loss…"}
             spellCheck={false}
             onChange={(ev) => setSearch(ev.target.value)}
           />
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11.5px] text-muted-foreground">
+          {zh ? "快捷筛选：" : "Quick filter:"}
+        </span>
+        {LOG_QUICK_FILTERS.map((preset) => {
+          const active = search.trim() === preset.pattern;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors ${
+                active
+                  ? "border-primary bg-primary/10 font-medium text-primary"
+                  : "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground"
+              }`}
+              onClick={() => setSearch(preset.pattern)}
+            >
+              {zh ? preset.zh : preset.en}
+            </button>
+          );
+        })}
+        {search.trim() && rawLines.length > 0 ? (
+          <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
+            {matchedLines.length}/{rawLines.length} {zh ? "行" : "lines"}
+          </Badge>
+        ) : null}
       </div>
 
       {isMultiPod ? (
@@ -285,6 +358,16 @@ export function LogsPanel({
             <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("common.copy")}</span>
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!displayedText}
+            onClick={downloadLogs}
+            title={zh ? "导出当前日志为 .log 文件" : "Download displayed logs as .log"}
+          >
+            <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{zh ? "下载 .log" : "Download"}</span>
+          </Button>
           {!autoFollow ? (
             <Button variant="outline" size="sm" disabled={state.pending} onClick={() => state.reload()}>
               <RefreshCwIcon
@@ -345,10 +428,14 @@ export function DiagnosePanel({
   kind,
   name,
   workspace,
+  canExec = false,
+  onJumpPod,
 }: {
   kind: string;
   name: string;
   workspace: string;
+  canExec?: boolean;
+  onJumpPod?: (target: WorkloadPodTarget, tab: "logs" | "exec") => void;
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
@@ -505,6 +592,7 @@ export function DiagnosePanel({
                       <TableHead>{zh ? "就绪" : "Ready"}</TableHead>
                       <TableHead>{zh ? "重启次数" : "Restarts"}</TableHead>
                       <TableHead>{zh ? "容器状态 / 原因" : "Containers / Reason"}</TableHead>
+                      {onJumpPod ? <TableHead className="text-right">{t("common.actions")}</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -566,6 +654,28 @@ export function DiagnosePanel({
                               {!p.reason && !p.message && (p.containers?.length ?? 0) === 0 ? "—" : null}
                             </div>
                           </TableCell>
+                          {onJumpPod ? (
+                            <TableCell className="text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  className="ve-link-action"
+                                  onClick={() => onJumpPod({ pod: p.name }, "logs")}
+                                >
+                                  {t("common.logs")}
+                                </button>
+                                {canExec ? (
+                                  <button
+                                    type="button"
+                                    className="ve-link-action"
+                                    onClick={() => onJumpPod({ pod: p.name }, "exec")}
+                                  >
+                                    Exec
+                                  </button>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                          ) : null}
                         </TableRow>
                       );
                     })}
@@ -640,22 +750,36 @@ export function ExecPanel({
   kind,
   name,
   workspace,
+  initialTarget,
 }: {
   kind: string;
   name: string;
   workspace: string;
+  initialTarget?: WorkloadPodTarget;
 }) {
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const zh = locale === "zh";
   const isMultiPod = MULTI_POD_KINDS.has(kind);
   const [command, setCommand] = useState("nvidia-smi || uname -a");
   const [container, setContainer] = useState("");
-  const [pod, setPod] = useState("");
-  const [role, setRole] = useState("");
-  const [rankText, setRankText] = useState("");
-  const [replicaText, setReplicaText] = useState("");
+  const [pod, setPod] = useState(() => initialTarget?.pod ?? "");
+  const [role, setRole] = useState(() => initialTarget?.role ?? "");
+  const [rankText, setRankText] = useState(() =>
+    initialTarget?.rank !== undefined ? String(initialTarget.rank) : "",
+  );
+  const [replicaText, setReplicaText] = useState(() =>
+    initialTarget?.replica !== undefined ? String(initialTarget.replica) : "",
+  );
   const [timeoutText, setTimeoutText] = useState("30");
   const [history, setHistory] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    setPod(initialTarget.pod ?? "");
+    setRole(initialTarget.role ?? "");
+    setRankText(initialTarget.rank !== undefined ? String(initialTarget.rank) : "");
+    setReplicaText(initialTarget.replica !== undefined ? String(initialTarget.replica) : "");
+  }, [initialTarget?.pod, initialTarget?.role, initialTarget?.rank, initialTarget?.replica]);
 
   const execMut = useMutation(
     async (rawCmd: string) => {
@@ -677,13 +801,35 @@ export function ExecPanel({
     },
   );
 
-  const runCmd = () => {
-    if (!command.trim() || !workspace) return;
-    execMut.run(`exec on ${name}`, command.trim());
+  const runCmd = (override?: string) => {
+    const cmd = (override ?? command).trim();
+    if (!cmd || !workspace) return;
+    execMut.run(`exec on ${name}`, cmd);
   };
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11.5px] text-muted-foreground">
+          {zh ? "算法排障快捷命令（点击即执行）：" : "Quick diagnostics (click to run):"}
+        </span>
+        {EXEC_QUICK_COMMANDS.map((q) => (
+          <button
+            key={q.id}
+            type="button"
+            disabled={execMut.pending || !workspace}
+            title={q.cmd}
+            className="rounded-md border border-border bg-background px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:text-primary disabled:opacity-50"
+            onClick={() => {
+              setCommand(q.cmd);
+              runCmd(q.cmd);
+            }}
+          >
+            {zh ? q.zh : q.en}
+          </button>
+        ))}
+      </div>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_180px_110px_auto] sm:items-end">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="exec-cmd">{zh ? "在工作负载容器内执行单次命令 (:exec)" : "Command (:exec)"}</Label>
@@ -727,7 +873,7 @@ export function ExecPanel({
             onChange={(ev) => setTimeoutText(ev.target.value)}
           />
         </div>
-        <Button disabled={execMut.pending || !command.trim()} onClick={runCmd}>
+        <Button disabled={execMut.pending || !command.trim()} onClick={() => runCmd()}>
           <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{execMut.pending ? (zh ? "执行中…" : "Running…") : zh ? "执行" : "Run"}</span>
         </Button>
@@ -792,6 +938,28 @@ export function ExecPanel({
           message={zh ? "命令执行失败" : "Command execution failed"}
           hint={errorLine(execMut.error)}
         />
+      ) : null}
+
+      {history.length > 0 ? (
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              void copyText(
+                history.join("\n\n"),
+                zh ? "已复制终端输出" : "Copied exec output",
+              )
+            }
+          >
+            <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("common.copy")}</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setHistory([])}>
+            <Trash2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{zh ? "清空" : "Clear"}</span>
+          </Button>
+        </div>
       ) : null}
 
       <pre className="log-screen mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>

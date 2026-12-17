@@ -45,6 +45,13 @@ import {
 } from "../accounts";
 import { copyText, notify } from "../toast";
 import { startOIDCLogin, OIDC_ERROR_KEY } from "../oidc";
+import {
+  addSshKey,
+  removeSshKey,
+  sshKeyDisplay,
+  storedSshKeys,
+  subscribeSshKeys,
+} from "../mlPrefs";
 import { CloseIcon, CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, resourceVisual } from "../icons";
 
 function landingRoute(_version?: VersionInfo) {
@@ -492,6 +499,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
   const anchors = [
     { id: "cfg-signin", label: t("settings.signInCard") },
     { id: "cfg-apikey", label: t("settings.apiKeyCard") },
+    { id: "cfg-ssh", label: t("settings.sshCard") },
     { id: "cfg-prefs", label: t("settings.prefsCard") },
     { id: "cfg-gateway", label: t("settings.gatewayCard") },
     { id: "cfg-caps", label: t("settings.capCard") },
@@ -529,6 +537,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
           <div className="flex flex-col gap-4">
             <IdentityCard id="cfg-signin" fleet={fleet} />
             <APIKeyCard id="cfg-apikey" fleet={fleet} />
+            <SSHKeysCard id="cfg-ssh" />
             <PreferencesCard id="cfg-prefs" />
             <APIServerCard id="cfg-gateway" fleet={fleet} />
             <PlatformCapabilitiesCard id="cfg-caps" fleet={fleet} />
@@ -594,6 +603,131 @@ function ConfigSection({
     >
       {children}
     </PageSection>
+  );
+}
+
+function SSHKeysCard({ id }: { id: string }) {
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
+  const [keys, setKeys] = useState<string[]>(() => storedSshKeys());
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => subscribeSshKeys(() => setKeys(storedSshKeys())), []);
+
+  const handleAdd = () => {
+    setError("");
+    const res = addSshKey(draft, zh);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    setKeys(res.keys);
+    setDraft("");
+    notify(
+      res.added > 0
+        ? zh
+          ? `已保存 ${res.added} 条 SSH 公钥，新建开发机将自动填充`
+          : `Saved ${res.added} SSH public key(s) for DevBox auto-fill`
+        : zh
+          ? "该 SSH 公钥已在列表中"
+          : "SSH public key already saved",
+      "success",
+    );
+  };
+
+  return (
+    <ConfigSection
+      id={id}
+      visualId="sshgateways"
+      title={t("settings.sshCard")}
+      configured={keys.length > 0}
+      statusLabel={
+        keys.length > 0
+          ? zh
+            ? `已保存 ${keys.length} 条公钥`
+            : `${keys.length} saved`
+          : t("settings.notConfigured")
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+          {zh
+            ? "在此保存您的常用 OpenSSH 公钥（仅存于当前浏览器 localStorage，绝不上传私钥）。每次新建 DevBox 时会自动填入 SSH 公钥栏，实现创建即支持本地 SSH / VS Code / Cursor 免密直连。"
+            : "Store your OpenSSH public key(s) locally in browser localStorage (never paste private keys). Every new DevBox form automatically pre-fills them for instant SSH, VS Code, and Cursor Remote-SSH access."}
+        </p>
+
+        {error ? <Notice kind="error" message={error} /> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="ssh-pubkey-input">{t("settings.sshAddLabel")}</Label>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+            <Textarea
+              id="ssh-pubkey-input"
+              rows={2}
+              className="flex-1 font-mono text-xs"
+              spellCheck={false}
+              placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... alice@macbook"
+              value={draft}
+              onChange={(ev) => setDraft(ev.target.value)}
+            />
+            <Button size="sm" disabled={!draft.trim()} onClick={handleAdd}>
+              {t("settings.sshAddBtn")}
+            </Button>
+          </div>
+        </div>
+
+        {keys.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+            {zh
+              ? "暂未保存公钥。可在本地终端运行 `cat ~/.ssh/id_ed25519.pub` 复制并粘贴到上方。"
+              : "No keys saved yet. Run `cat ~/.ssh/id_ed25519.pub` locally and paste above."}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {keys.map((k) => {
+              const info = sshKeyDisplay(k);
+              return (
+                <div
+                  key={k}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <Badge variant="secondary" className="font-mono text-[10.5px]">
+                      {info.algo}
+                    </Badge>
+                    <span className="font-mono text-muted-foreground">{info.preview}</span>
+                    {info.comment ? (
+                      <span className="truncate font-medium text-foreground">{info.comment}</span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void copyText(k, zh ? "已复制公钥" : "Copied public key")}
+                    >
+                      <CopyIcon />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive"
+                      onClick={() => {
+                        setKeys(removeSshKey(k));
+                        notify(zh ? "已移除 SSH 公钥" : "Removed SSH public key", "info");
+                      }}
+                    >
+                      {t("settings.sshRemoveBtn")}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </ConfigSection>
   );
 }
 

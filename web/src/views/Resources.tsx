@@ -38,7 +38,6 @@ import {
 import { ResourceCreatePage } from "../resources/ResourceCreatePage";
 import { ResourceDetailPage, type DetailTab } from "../resources/ResourceDetailPage";
 import {
-  LadderPanel,
   ResourcePoolPanel,
   type RowClusterMeta,
 } from "../resources/ResourcePanels";
@@ -393,7 +392,6 @@ function ResourceManager({
 
   const hasInsetPanel =
     (isPoolView && allItems.length > 0) ||
-    (def.id === "benchmarksuites" && allItems.length > 0) ||
     def.id === "imagebuilds";
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
@@ -556,9 +554,6 @@ function ResourceManager({
                     full={allItems}
                     clusterMetaOf={(o) => clusterLookup.get(o)}
                   />
-                ) : null}
-                {def.id === "benchmarksuites" ? (
-                  <LadderPanel full={allItems} clusterMetaOf={(o) => clusterLookup.get(o)} />
                 ) : null}
                 {def.id === "imagebuilds" && workspace ? (
                   <HarborRegistryPanel workspace={workspace} canMutate={canMutate} />

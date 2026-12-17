@@ -66,8 +66,6 @@ func baseTestRoutes() Routes {
 		DevBoxes:          okHandler,
 		ImageBuilds:       okHandler,
 		TrainTasks:        okHandler,
-		TrainTaskGroups:   okHandler,
-		Benchmarks:        okHandler,
 		InferenceServices: okHandler,
 		Usage:             okHandler,
 		K8sProxy:          okHandler,

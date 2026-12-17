@@ -51,13 +51,6 @@ var domainKinds = map[string]domainKind{
 	"devboxes":          {kind: "DevBox", plural: "devboxes"},
 	"traintask":         {kind: "TrainTask", plural: "traintasks"},
 	"traintasks":        {kind: "TrainTask", plural: "traintasks"},
-	"traintaskgroup":    {kind: "TrainTaskGroup", plural: "traintaskgroups"},
-	"traintaskgroups":   {kind: "TrainTaskGroup", plural: "traintaskgroups"},
-	"benchmark":         {kind: "BenchmarkSuite", plural: "benchmarks"},
-	"benchmark suite":   {kind: "BenchmarkSuite", plural: "benchmarks"},
-	"benchmarks":        {kind: "BenchmarkSuite", plural: "benchmarks"},
-	"benchmarksuite":    {kind: "BenchmarkSuite", plural: "benchmarks"},
-	"benchmarksuites":   {kind: "BenchmarkSuite", plural: "benchmarks"},
 	"inferenceservice":  {kind: "InferenceService", plural: "inferenceservices"},
 	"inferenceservices": {kind: "InferenceService", plural: "inferenceservices"},
 	"infer":             {kind: "InferenceService", plural: "inferenceservices"},
@@ -266,7 +259,7 @@ func resolveDomainKind(resourceArg string) (domainKind, error) {
 	return domainKind{}, &ui.Error{
 		Code:    "UNKNOWN_RESOURCE",
 		Message: "unknown workload resource " + resourceArg,
-		Hint:    "logs/exec support devbox, traintask, traintaskgroup, benchmark, inferenceservice, and imagebuild",
+		Hint:    "logs/exec support devbox, traintask, inferenceservice, and imagebuild",
 	}
 }
 

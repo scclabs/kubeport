@@ -351,32 +351,6 @@ var curatedExamples = map[string]curatedCRDExample{
 			},
 		},
 	},
-	"benchmarksuites": {
-		name: "nccl-allreduce",
-		spec: map[string]any{
-			"workerCounts": []any{1, 2},
-			"template": map[string]any{
-				"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
-				"instanceTypeRef": "gpu-5090-1x",
-				"command":         []any{"all_reduce_perf", "-b", "8", "-e", "1G", "-f", "2"},
-			},
-		},
-	},
-	"traintaskgroups": {
-		name: "hpo-lr-sweep",
-		spec: map[string]any{
-			"maxParallelism": 2,
-			"template": map[string]any{
-				"image":   "nvcr.io/nvidia/pytorch:25.08-py3",
-				"command": []any{"python", "train.py"},
-			},
-			"sweep": map[string]any{
-				"envKeys": []any{"LR"},
-				"values":  map[string]any{"LR": []any{"1e-4", "3e-4"}},
-			},
-		},
-		patchSpec: map[string]any{"suspend": true},
-	},
 	"traintasks": {
 		name: "sft-qwen3-8b",
 		spec: map[string]any{
@@ -419,33 +393,6 @@ var curatedExamples = map[string]curatedCRDExample{
 		},
 		patchSpec: map[string]any{"displayName": "RTX 5090 1x (RDMA)"},
 	},
-	"namespaceaccesses": {
-		name: "team-a",
-		spec: map[string]any{
-			"subjects": []any{
-				map[string]any{"name": "alice", "role": "runner"},
-			},
-		},
-		patchSpec: map[string]any{"delegateIssuance": true},
-	},
-	"namespacenetworks": {
-		name: "team-a",
-		spec: map[string]any{
-			"isolateCrossWorkspace": true,
-			"egressMode":            "AllowAll",
-		},
-		patchSpec: map[string]any{
-			"egressMode":         "Allowlist",
-			"egressAllowDomains": []any{"*.huggingface.co"},
-		},
-	},
-	"namespaceobservabilities": {
-		name: "default",
-		spec: map[string]any{
-			"grafanaRole": "Viewer",
-		},
-		patchSpec: map[string]any{"rotateID": "2026-12-05"},
-	},
 	"metricstenants": {
 		name: "default",
 		spec: map[string]any{
@@ -486,61 +433,6 @@ var curatedExamples = map[string]curatedCRDExample{
 			},
 		},
 		patchSpec: map[string]any{"interval": "2m"},
-	},
-	"namespacequotas": {
-		name: "team-a",
-		spec: map[string]any{
-			"quota": map[string]any{
-				"maxCPU":     "64",
-				"maxMemory":  "256Gi",
-				"maxStorage": "1Ti",
-			},
-		},
-		patchSpec: map[string]any{"suspend": true},
-	},
-	"namespacequeues": {
-		name: "team-a",
-		spec: map[string]any{
-			"defaultQueue":        "ondemand",
-			"defaultInstanceType": "gpu-5090-1x",
-			"instanceTypePolicy":  "Optional",
-			"resourcePools":       []any{"pool-5090"},
-			"guarantees": []any{
-				map[string]any{
-					"gpuModel":         "5090",
-					"rdma":             true,
-					"guaranteedGPUs":   4,
-					"borrowLimitGPUs":  4,
-					"lendingLimitGPUs": 4,
-				},
-			},
-			"spot": map[string]any{"enabled": true},
-		},
-		patchSpec: map[string]any{"suspend": true},
-	},
-	"namespaceregistries": {
-		name: "default",
-		spec: map[string]any{
-			"attachToDefaultSA": true,
-			"deletionPolicy":    "Retain",
-			"pushSecret":        "None",
-		},
-		patchSpec: map[string]any{"pushSecret": "SameNamespace"},
-	},
-	"namespacestorages": {
-		name: "team-a",
-		spec: map[string]any{
-			"storagePools": []any{"ceph-fs"},
-			"volumes": []any{
-				map[string]any{
-					"name":             "shared-work",
-					"size":             "100Gi",
-					"storageClassName": "ceph-fs",
-					"accessMode":       "ReadWriteMany",
-				},
-			},
-		},
-		patchSpec: map[string]any{"storagePools": []any{"ceph-fs", "block-nvme"}},
 	},
 	"resourcepools": {
 		name: "pool-5090",

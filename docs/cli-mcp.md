@@ -30,7 +30,7 @@ kpctl exec devbox pt-dev -n team-a -- nvidia-smi
 KP_AGENT=1 kpctl mcp serve
 ```
 
-`kpctl diagnose <kind>/<name>` 支持 `devbox`、`imagebuild`、`traintask`、`traintaskgroup`、`benchmark`、`inferenceservice`、`volume`。
+`kpctl diagnose <kind>/<name>` 支持 `devbox`、`imagebuild`、`traintask`、`inferenceservice`、`volume`。
 
 ## 3. MCP 工具（`kpctl mcp serve`）
 
@@ -42,6 +42,6 @@ KP_AGENT=1 kpctl mcp serve
 | `kp_instancetypes_list` | `instanceTypes` | 算力规格与实时可调度槽位 |
 | `kp_storageclasses_list` | `storageClasses` | 脱敏存储类目录 |
 | `kp_usage_query` | `usage` | 时间窗与维度计量聚合 |
-| `kp_workload_diagnose` | `diagnose` | 6 类工作负载与 Volume 的 4 维诊断 |
+| `kp_workload_diagnose` | `diagnose` | 4 类工作负载与 Volume 的 4 维诊断 |
 | `kp_workload_logs_exec` | `diagnose` | 8 跳 Owner 图日志与非交互执行 |
 | `kp_volume_transfer` | `fileSession` | FileServer STS 会话与 WebDAV 列目录 |

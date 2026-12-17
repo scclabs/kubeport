@@ -98,24 +98,14 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshreferencegrants", Kind: "SSHReferenceGrant", Namespaced: true, Writes: true, AdminWriteOnly: true},
 	{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshroutes", Kind: "SSHRoute", Namespaced: true, Writes: true},
 
-	// trainjob.scclabs.dev
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites", Kind: "BenchmarkSuite", Namespaced: true, Writes: true, Actions: workloadActions},
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups", Kind: "TrainTaskGroup", Namespaced: true, Writes: true, Actions: workloadActions},
-	{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Kind: "TrainTask", Namespaced: true, Writes: true, Actions: workloadActions},
+	// training.scclabs.dev
+	{Group: "training.scclabs.dev", Version: "v1alpha1", Resource: "traintasks", Kind: "TrainTask", Namespaced: true, Writes: true, Actions: workloadActions},
 
 	// voltrash.scclabs.dev — tenant-visible and restorable trashed volume records.
 	{Group: "voltrash.scclabs.dev", Version: "v1alpha1", Resource: "trashedvolumes", Kind: "TrashedVolume", Namespaced: true, Writes: true},
 
-	// workspace.scclabs.dev — cluster-scoped governance (cluster-admin only) and
-	// namespace-scoped self-service addons (workspace-admin writable, member read-only).
+	// workspace.scclabs.dev — cluster-scoped multi-tenant governance (cluster-admin only).
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes", Kind: "InstanceType", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceaccesses", Kind: "NamespaceAccess", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacenetworks", Kind: "NamespaceNetwork", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceobservabilities", Kind: "NamespaceObservability", Namespaced: true, Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequotas", Kind: "NamespaceQuota", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacequeues", Kind: "NamespaceQueue", Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespaceregistries", Kind: "NamespaceRegistry", Namespaced: true, Writes: true, AdminWriteOnly: true},
-	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "namespacestorages", Kind: "NamespaceStorage", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools", Kind: "ResourcePool", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces", Kind: "Workspace", Writes: true, AdminWriteOnly: true},
 	{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspacetemplates", Kind: "WorkspaceTemplate", Writes: true, AdminWriteOnly: true},

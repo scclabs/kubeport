@@ -39,7 +39,4 @@ rules:
   - apiGroups: ["sshgw.scclabs.dev"]
     resources: ["sshaccesspolicies", "sshgateways", "sshreferencegrants"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["namespaceobservabilities", "namespaceregistries"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 {{- end }}

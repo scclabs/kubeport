@@ -380,10 +380,8 @@ func newFullDiscovery() discovery.DiscoveryInterface {
 		{GroupVersion: "metering.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "resourceusages", Kind: "ResourceUsage", Namespaced: true, Verbs: verbs},
 		}},
-		{GroupVersion: "trainjob.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
+		{GroupVersion: "training.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "traintasks", Kind: "TrainTask", Namespaced: true, Verbs: verbs},
-			{Name: "traintaskgroups", Kind: "TrainTaskGroup", Namespaced: true, Verbs: verbs},
-			{Name: "benchmarksuites", Kind: "BenchmarkSuite", Namespaced: true, Verbs: verbs},
 		}},
 		{GroupVersion: "infer.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "inferenceservices", Kind: "InferenceService", Namespaced: true, Verbs: verbs},

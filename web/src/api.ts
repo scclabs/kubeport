@@ -883,7 +883,7 @@ export async function applyManifest(
 /**
  * patchKindMerge sends a JSON Merge Patch (`application/merge-patch+json`) to
  * update specific CRD fields (such as `spec.desiredState`, `spec.suspend`,
- * `spec.restore`, or `NamespaceAccess.spec`) without rewriting unrelated fields.
+ * `spec.restore`, or `Workspace.spec`) without rewriting unrelated fields.
  */
 export function patchKindMerge(
   kind: string,

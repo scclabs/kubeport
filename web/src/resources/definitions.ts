@@ -48,7 +48,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "compute",
     visualId: "traintasks",
     defaultTab: "traintasks",
-    tabs: ["traintasks", "traintaskgroups", "benchmarksuites"],
+    tabs: ["traintasks"],
   },
   {
     id: "serving",
@@ -116,13 +116,6 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     tabs: [
       "workspaces",
       "workspacetemplates",
-      "namespaceaccesses",
-      "namespacequotas",
-      "namespacequeues",
-      "namespacestorages",
-      "namespacenetworks",
-      "namespaceregistries",
-      "namespaceobservabilities",
       "metricstenants",
       "metricsviews",
       "tenantalertrules",
@@ -423,7 +416,7 @@ export function poolMetrics(obj: unknown): {
 }
 
 export const RESOURCES: ResourceDef[] = [
-  // ==================== Workspace & Cluster Capacity (9) ====================
+  // ==================== Workspace & Cluster Capacity (4) ====================
   {
     id: "workspaces",
     kind: "Workspace",
@@ -463,194 +456,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "registry.enabled", label: "Provision Harbor project", type: "boolean", defaultValue: false },
       { path: "trashRetention", label: "Trash retention", type: "text", placeholder: "168h" },
       { path: "suspend", label: "Suspend all workloads", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "namespaceaccesses",
-    kind: "NamespaceAccess",
-    singular: "namespaceaccess",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace access",
-    category: "management",
-    namespaced: false,
-    adminOnly: true,
-    description:
-      "Declarative workspace user access: reconciles Tier-2 ServiceAccounts and RoleBindings (admin, runner, view).",
-    columns: [
-      { label: "Subjects", mono: true, value: (o) => countArr(o, "spec.subjects") },
-      { label: "Accounts", mono: true, value: (o) => countArr(o, "status.accounts") },
-      { label: "Delegate issuance", mono: true, value: (o) => (boolVal(o, "spec.delegateIssuance") ? "yes" : "no") },
-      { label: "Phase", mono: true, value: (o) => phaseOf(o) || "—" },
-    ],
-    fields: [
-      { path: "delegateIssuance", label: "Delegate token issuance", type: "boolean", defaultValue: false },
-      {
-        path: "subjects",
-        label: "Subjects (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '[{"name":"alice","role":"runner"}]',
-        placeholder: '[{"name":"alice","role":"admin"},{"name":"bob","role":"runner"}]',
-      },
-    ],
-  },
-  {
-    id: "namespacequotas",
-    kind: "NamespaceQuota",
-    singular: "namespacequota",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace quotas",
-    category: "management",
-    namespaced: false,
-    adminOnly: true,
-    description:
-      "Standalone namespace ResourceQuota, LimitRange, and freeze controller for namespaces with or without a Workspace.",
-    columns: [
-      { label: "Max GPUs", mono: true, value: (o) => str(o, "spec.quota.maxGPUs") },
-      { label: "CPU", mono: true, value: (o) => str(o, "spec.quota.maxCPU") },
-      { label: "Memory", mono: true, value: (o) => str(o, "spec.quota.maxMemory") },
-      { label: "Max storage", mono: true, value: (o) => str(o, "spec.quota.maxStorage") },
-      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
-    ],
-    fields: [
-      { path: "quota.maxGPUs", label: "Max GPUs", type: "number", min: 0, integer: true },
-      { path: "quota.maxCPU", label: "CPU (e.g. 128)", type: "text", placeholder: "64" },
-      { path: "quota.maxMemory", label: "Memory (e.g. 1024Gi)", type: "text", placeholder: "256Gi" },
-      { path: "quota.maxStorage", label: "Max storage", type: "text", placeholder: "1Ti" },
-      { path: "quota.maxPods", label: "Max pods", type: "number", min: 0, integer: true },
-      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "namespacequeues",
-    kind: "NamespaceQueue",
-    singular: "namespacequeue",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace queues",
-    category: "management",
-    namespaced: false,
-    adminOnly: true,
-    description:
-      "Standalone namespace Kueue queues, ResourcePool allowlist, and default queue/instance-type projection.",
-    columns: [
-      { label: "Default queue", mono: true, value: (o) => firstStr(o, "status.localQueue", "spec.defaultQueue") },
-      { label: "Default flavor", mono: true, value: (o) => str(o, "spec.defaultInstanceType") },
-      { label: "Pools", mono: true, value: (o) => str(o, "spec.resourcePools") },
-      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
-    ],
-    fields: [
-      {
-        path: "defaultQueue",
-        label: "Default queue",
-        type: "select",
-        options: ["ondemand", "spot"],
-        defaultValue: "ondemand",
-      },
-      { path: "defaultInstanceType", label: "Default instance type", type: "text", placeholder: "gpu-5090-1x" },
-      {
-        path: "instanceTypePolicy",
-        label: "Instance type policy",
-        type: "select",
-        options: ["Optional", "Strict"],
-        defaultValue: "Optional",
-      },
-      { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "pool-5090, pool-cpu" },
-      { path: "ondemandEnabled", label: "Enable OnDemand queue", type: "boolean", defaultValue: true },
-      { path: "spot.enabled", label: "Enable Spot queue", type: "boolean", defaultValue: true },
-      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "namespacenetworks",
-    kind: "NamespaceNetwork",
-    singular: "namespacenetwork",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace networks",
-    category: "management",
-    namespaced: false,
-    adminOnly: true,
-    description:
-      "Standalone namespace NetworkPolicy and Cilium FQDN egress allowlist policy.",
-    columns: [
-      { label: "Cross-WS isolation", mono: true, value: (o) => (boolVal(o, "spec.isolateCrossWorkspace") ? "yes" : "no") },
-      { label: "Egress mode", mono: true, value: (o) => str(o, "spec.egressMode") },
-      { label: "Allow CIDRs", mono: true, value: (o) => str(o, "spec.egressAllowCIDRs") },
-      { label: "Domains", mono: true, value: (o) => str(o, "spec.egressAllowDomains") },
-    ],
-    fields: [
-      { path: "isolateCrossWorkspace", label: "Isolate cross-workspace traffic", type: "boolean", defaultValue: true },
-      {
-        path: "egressMode",
-        label: "Egress mode",
-        type: "select",
-        options: ["AllowAll", "Allowlist"],
-        defaultValue: "AllowAll",
-      },
-      { path: "egressAllowCIDRs", label: "Egress allowlist (CSV)", type: "csv", placeholder: "10.0.0.0/8, 1.1.1.1/32" },
-      { path: "egressAllowDomains", label: "Domains (CSV)", type: "csv", placeholder: "*.huggingface.co, pypi.org" },
-    ],
-  },
-  {
-    id: "namespaceregistries",
-    kind: "NamespaceRegistry",
-    singular: "namespaceregistry",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace registries",
-    category: "management",
-    namespaced: true,
-    adminOnly: true,
-    description:
-      "Per-namespace Harbor OCI registry project, pull secret, and optional push credentials.",
-    columns: [
-      { label: "OCI prefix", mono: true, value: (o) => str(o, "status.ociPrefix") },
-      { label: "Push secret", mono: true, value: (o) => str(o, "spec.pushSecret") },
-      { label: "Deletion policy", mono: true, value: (o) => str(o, "spec.deletionPolicy") },
-      { label: "Phase", mono: true, value: (o) => phaseOf(o) || "—" },
-    ],
-    fields: [
-      { path: "attachToDefaultSA", label: "Attach pull secret to default SA", type: "boolean", defaultValue: true },
-      {
-        path: "pushSecret",
-        label: "Push secret mode",
-        type: "select",
-        options: ["None", "SameNamespace"],
-        defaultValue: "None",
-      },
-      {
-        path: "deletionPolicy",
-        label: "Deletion policy",
-        type: "select",
-        options: ["Retain", "Delete"],
-        defaultValue: "Retain",
-      },
-    ],
-  },
-  {
-    id: "namespaceobservabilities",
-    kind: "NamespaceObservability",
-    singular: "namespaceobservability",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace observability",
-    category: "management",
-    namespaced: true,
-    adminOnly: true,
-    description:
-      "Per-namespace Prometheus/VictoriaMetrics query endpoint and Managed Grafana role/credential projection.",
-    columns: [
-      { label: "Metrics URL", mono: true, value: (o) => str(o, "status.metricsURL") },
-      { label: "Grafana URL", mono: true, value: (o) => str(o, "status.grafanaURL") },
-      { label: "Secret", mono: true, value: (o) => str(o, "status.credentialsSecret") },
-      { label: "Phase", mono: true, value: (o) => phaseOf(o) || "—" },
-    ],
-    fields: [
-      {
-        path: "grafanaRole",
-        label: "Grafana default role",
-        type: "select",
-        options: ["Viewer", "Editor"],
-        defaultValue: "Viewer",
-      },
-      { path: "rotateID", label: "Credential rotate ID", type: "text", placeholder: "2026-12-06" },
     ],
   },
   {
@@ -940,19 +745,19 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
 
-  // ==================== TrainJob (3) ====================
+  // ==================== Training (1) ====================
   {
     id: "traintasks",
     kind: "TrainTask",
     singular: "traintask",
-    apiVersion: "trainjob.scclabs.dev/v1alpha1",
+    apiVersion: "training.scclabs.dev/v1alpha1",
     label: "Training jobs",
     category: "compute",
     namespaced: true,
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
-    description: "Distributed PyTorch training job backed by Kubeflow Trainer v2 and Kueue gang scheduling.",
+    description: "Distributed PyTorch training job backed by Kubeflow Trainer v2 / JobSet and Kueue gang scheduling.",
     columns: [
       { label: "Workers", mono: true, value: (o) => firstStr(o, "spec.workers") },
       { label: "Flavor", mono: true, value: (o) => firstStr(o, "spec.instanceTypeRef") },
@@ -977,85 +782,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "workingDir", label: "Working directory", type: "text", placeholder: "/workspace" },
       { path: "description", label: "Description", type: "textarea" },
       { path: "rdma", label: "RDMA", type: "boolean", defaultValue: false },
-      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "traintaskgroups",
-    kind: "TrainTaskGroup",
-    singular: "traintaskgroup",
-    apiVersion: "trainjob.scclabs.dev/v1alpha1",
-    label: "Train task groups",
-    category: "compute",
-    namespaced: true,
-    hasLogs: true,
-    hasExec: true,
-    hasDiagnose: true,
-    description: "Batch hyperparameter sweep or multi-run TrainTask group with bounded concurrency.",
-    columns: [
-      { label: "Max parallel", mono: true, value: (o) => firstStr(o, "spec.maxParallelism") },
-      {
-        label: "Jobs",
-        mono: true,
-        value: (o) =>
-          `${firstStr(o, "status.succeededTasks")}/${firstStr(o, "status.totalTasks")} (run ${firstStr(o, "status.runningTasks")})`,
-      },
-      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
-    ],
-    fields: [
-      { path: "maxParallelism", label: "Max parallelism", type: "number", min: 1, integer: true, defaultValue: 2 },
-      {
-        path: "template",
-        label: "Template (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '{"image":"nvcr.io/nvidia/pytorch:24.10-py3","command":["python3","train.py"],"workers":1}',
-      },
-      {
-        path: "sweep",
-        label: "Sweep (JSON)",
-        type: "json",
-        defaultValue: '{"envKeys":["LR"],"values":{"LR":["1e-4","5e-5"]}}',
-      },
-      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
-    ],
-  },
-  {
-    id: "benchmarksuites",
-    kind: "BenchmarkSuite",
-    singular: "benchmarksuite",
-    apiVersion: "trainjob.scclabs.dev/v1alpha1",
-    label: "Benchmarks",
-    category: "compute",
-    namespaced: true,
-    hasLogs: true,
-    hasExec: true,
-    hasDiagnose: true,
-    description: "Sequential multi-scale cluster benchmark suite sweeping across worker counts.",
-    columns: [
-      { label: "Ladder", mono: true, value: (o) => str(o, "spec.workerCounts") },
-      {
-        label: "Step",
-        mono: true,
-        value: (o) => {
-          const results = getPath(o, "status.results");
-          const ladder = getPath(o, "spec.workerCounts");
-          const done = Array.isArray(results) ? results.length : "—";
-          const total = Array.isArray(ladder) ? ladder.length : "—";
-          return `${done}/${total}`;
-        },
-      },
-      { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
-    ],
-    fields: [
-      { path: "workerCounts", label: "Worker counts (CSV)", type: "intcsv", required: true, defaultValue: "1,2,4" },
-      {
-        path: "template",
-        label: "Template (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '{"image":"nvcr.io/nvidia/pytorch:24.10-py3","command":["torchrun","bench.py"]}',
-      },
       { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
   },
@@ -1825,30 +1551,6 @@ export const RESOURCES: ResourceDef[] = [
         type: "json",
         required: true,
         defaultValue: '[{"group":"","kind":"Service","name":"pytorch-dev"}]',
-      },
-    ],
-  },
-  {
-    id: "namespacestorages",
-    kind: "NamespaceStorage",
-    singular: "namespacestorage",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Namespace storages",
-    category: "management",
-    namespaced: false,
-    adminOnly: true,
-    description: "Declares persistent volumes and read-only shared datasets for a workspace namespace.",
-    columns: [
-      { label: "Storage pools", mono: true, value: (o) => str(o, "spec.storagePools") },
-      { label: "Phase", value: (o) => str(o, "status.phase") },
-    ],
-    fields: [
-      { path: "storagePools", label: "Storage pools (CSV)", type: "csv", placeholder: "ceph-fs" },
-      {
-        path: "volumes",
-        label: "Volumes (JSON)",
-        type: "json",
-        defaultValue: '[{"name":"shared-work","size":"100Gi","storageClassName":"ceph-fs","accessMode":"ReadWriteMany"}]',
       },
     ],
   },

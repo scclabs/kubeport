@@ -34,8 +34,8 @@ import (
 )
 
 const (
-	// DefaultWorkspaceAccountsNS holds Tier-2 tenant ServiceAccounts reconciled
-	// by the workspace operator (NamespaceAccess / `kubectl ws access`).
+	// DefaultWorkspaceAccountsNS holds Tier-2 tenant ServiceAccounts managed by
+	// `workspace` (`kubectl ws access` / `pkg/access`).
 	DefaultWorkspaceAccountsNS = "workspace-accounts"
 	// DefaultWorkspaceManagersNS holds Tier-1 platform admin ServiceAccounts
 	// managed by `kubectl ws platform`.
@@ -47,12 +47,13 @@ const (
 
 	labelManagedBy       = "app.kubernetes.io/managed-by"
 	labelIdentityTier    = "workspace.scclabs.dev/identity-tier"
-	labelOwnerKind       = "workspace.scclabs.dev/owner-kind"
 	labelAccessNamespace = "workspace.scclabs.dev/access-namespace"
 	labelAccessRole      = "workspace.scclabs.dev/access-role"
 	labelWorkspaceName   = "workspace.scclabs.dev/name"
 	annSubject           = "workspace.scclabs.dev/subject"
 	annSuspended         = "workspace.scclabs.dev/suspended"
+	annAccessFrozen      = "workspace.scclabs.dev/access-frozen"
+	annExpiresAt         = "workspace.scclabs.dev/expires-at"
 )
 
 var (
@@ -61,11 +62,6 @@ var (
 		Version:  "v1alpha1",
 		Resource: "workspaces",
 	}
-	gvrNamespaceAccesses = schema.GroupVersionResource{
-		Group:    "workspace.scclabs.dev",
-		Version:  "v1alpha1",
-		Resource: "namespaceaccesses",
-	}
 )
 
 // WorkspaceAuthOptions configures Kubernetes TokenReview authentication for
@@ -73,8 +69,8 @@ var (
 type WorkspaceAuthOptions struct {
 	// Clientset executes TokenReviews and live ServiceAccount lookups.
 	Clientset kubernetes.Interface
-	// Dynamic optionally cross-checks NamespaceAccess / Workspace CRs for
-	// zero-lag suspension and workspace namespace resolution.
+	// Dynamic optionally cross-checks Workspace CRs for zero-lag suspension
+	// and workspace namespace resolution.
 	Dynamic dynamic.Interface
 	// AccountsNamespace is the Tier-2 ServiceAccount namespace (default "workspace-accounts").
 	AccountsNamespace string
@@ -245,8 +241,8 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		return nil, identity.ErrUnauthenticated
 	}
 	// Bound ServiceAccount tokens embed the SA UID; checking it against the live
-	// SA ensures NamespaceAccess revokeNonce UID rotation invalidates tokens
-	// immediately even within the short TokenReview cache window.
+	// SA ensures `kubectl ws access revoke` / `platform revoke` UID rotation
+	// invalidates tokens immediately even within the short TokenReview cache window.
 	if userUID != "" && string(sa.UID) != "" && userUID != string(sa.UID) {
 		v.evictToken(token)
 		return nil, identity.ErrUnauthenticated
@@ -256,6 +252,18 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 	}
 	if strings.EqualFold(strings.TrimSpace(sa.Annotations[annSuspended]), "true") {
 		return nil, identity.ErrUnauthenticated
+	}
+	if strings.EqualFold(strings.TrimSpace(sa.Annotations[annAccessFrozen]), "true") {
+		return nil, identity.ErrUnauthenticated
+	}
+	if expRaw := strings.TrimSpace(sa.Annotations[annExpiresAt]); expRaw != "" {
+		exp, parseErr := time.Parse(time.RFC3339, expRaw)
+		if parseErr != nil {
+			return nil, identity.ErrUnauthenticated
+		}
+		if !now.Before(exp) {
+			return nil, identity.ErrKeyExpired
+		}
 	}
 
 	subject := resolveSubjectName(sa.Name, sa.Annotations[annSubject], sa.Labels)
@@ -280,7 +288,7 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		return nil, identity.ErrUnauthenticated
 	}
 
-	ns, err := v.resolveTenantNamespace(ctx, sa.Labels, subject, sa.Labels[labelAccessRole])
+	ns, err := v.resolveTenantNamespace(ctx, sa.Labels)
 	if err != nil || ns == "" {
 		return nil, identity.ErrUnauthenticated
 	}
@@ -357,71 +365,37 @@ func (v *workspaceVerifier) evictToken(token string) {
 	v.mu.Unlock()
 }
 
-func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels map[string]string, subject, rawRole string) (string, error) {
-	if labels[labelOwnerKind] == "NamespaceAccess" || strings.TrimSpace(labels[labelAccessNamespace]) != "" {
-		ns := strings.TrimSpace(labels[labelAccessNamespace])
-		if ns == "" {
+func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels map[string]string) (string, error) {
+	accessNS := strings.TrimSpace(labels[labelAccessNamespace])
+	wsName := strings.TrimSpace(labels[labelWorkspaceName])
+
+	if wsName != "" && v.dyn != nil {
+		ws, err := v.dyn.Resource(gvrWorkspaces).Get(ctx, wsName, metav1.GetOptions{})
+		if err != nil || ws == nil || ws.GetDeletionTimestamp() != nil {
 			return "", identity.ErrUnauthenticated
 		}
-		if v.dyn != nil {
-			na, err := v.dyn.Resource(gvrNamespaceAccesses).Get(ctx, ns, metav1.GetOptions{})
-			if err != nil || na == nil || na.GetDeletionTimestamp() != nil {
-				return "", identity.ErrUnauthenticated
-			}
-			if !namespaceAccessAllowsSubject(na, subject, rawRole) {
-				return "", identity.ErrUnauthenticated
-			}
+		if suspended, _, _ := unstructured.NestedBool(ws.Object, "spec", "suspend"); suspended {
+			return "", identity.ErrUnauthenticated
 		}
-		return ns, nil
+		wsNS := wsName
+		if statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace"); strings.TrimSpace(statusNS) != "" {
+			wsNS = strings.TrimSpace(statusNS)
+		} else if specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace"); strings.TrimSpace(specNS) != "" {
+			wsNS = strings.TrimSpace(specNS)
+		}
+		if accessNS != "" && accessNS != wsNS {
+			return "", identity.ErrUnauthenticated
+		}
+		return wsNS, nil
 	}
 
-	wsName := strings.TrimSpace(labels[labelWorkspaceName])
-	if wsName == "" {
-		return "", identity.ErrUnauthenticated
+	if accessNS != "" {
+		return accessNS, nil
 	}
-	if v.dyn == nil {
+	if wsName != "" {
 		return wsName, nil
 	}
-	ws, err := v.dyn.Resource(gvrWorkspaces).Get(ctx, wsName, metav1.GetOptions{})
-	if err != nil || ws == nil || ws.GetDeletionTimestamp() != nil {
-		return "", identity.ErrUnauthenticated
-	}
-	if suspended, _, _ := unstructured.NestedBool(ws.Object, "spec", "suspend"); suspended {
-		return "", identity.ErrUnauthenticated
-	}
-	if statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace"); strings.TrimSpace(statusNS) != "" {
-		return strings.TrimSpace(statusNS), nil
-	}
-	if specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace"); strings.TrimSpace(specNS) != "" {
-		return strings.TrimSpace(specNS), nil
-	}
-	return wsName, nil
-}
-
-func namespaceAccessAllowsSubject(na *unstructured.Unstructured, subject, wantRole string) bool {
-	subjects, found, err := unstructured.NestedSlice(na.Object, "spec", "subjects")
-	if err != nil || !found {
-		return false
-	}
-	for _, raw := range subjects {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := item["name"].(string)
-		if strings.TrimSpace(name) != subject {
-			continue
-		}
-		if suspended, _ := item["suspended"].(bool); suspended {
-			return false
-		}
-		role, _ := item["role"].(string)
-		if strings.TrimSpace(role) == "" {
-			role = "runner"
-		}
-		return role == strings.TrimSpace(wantRole)
-	}
-	return false
+	return "", identity.ErrUnauthenticated
 }
 
 func parseServiceAccountSubject(sub string) (ns, name string, ok bool) {
@@ -463,7 +437,7 @@ func mapWorkspaceAccessRole(raw string) (identity.Role, bool) {
 	switch strings.TrimSpace(raw) {
 	case "admin":
 		return identity.RoleWorkspaceAdmin, true
-	case "runner":
+	case "runner", "edit":
 		return identity.RoleWorkspaceMember, true
 	case "view":
 		return identity.RoleWorkspaceViewer, true

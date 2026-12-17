@@ -52,15 +52,15 @@ func NewKeySecret() (string, error) {
 // Role is the caller's platform role. Namespaces still bound where a caller
 // may act; the role decides what it may do there.
 //
-//   - cluster-admin: every namespace, cluster-scoped resources, NamespaceAccess management.
+//   - cluster-admin: every namespace, cluster-scoped resources, workspace platform administration.
 //   - workspace-admin: its namespaces, including admin-writable namespaced
-//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy, NamespaceRegistry,
-//     NamespaceObservability) but not cluster-scoped resources.
+//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy, MetricsTenant,
+//     MetricsView, ModelSyncJob) but not cluster-scoped resources.
 //   - workspace-member: its namespaces, read plus writes to ordinary workload
 //     kinds; admin-writable namespaced kinds stay off-limits (maps to workspace
-//     NamespaceAccess role "runner").
+//     access role "runner" or "edit").
 //   - workspace-viewer: read-only inside its namespaces (maps to workspace
-//     NamespaceAccess role "view"); writes and :exec are forbidden.
+//     access role "view"); writes and :exec are forbidden.
 type Role string
 
 const (
@@ -520,7 +520,7 @@ func (p *Principal) CanWriteNamespace(ns string) bool {
 	return p.AllowsNamespace(ns)
 }
 
-// CanManageUsers reports whether p may read and mutate NamespaceAccess CRDs.
+// CanManageUsers reports whether p holds cluster-admin access administration scope.
 // Only a cluster admin can grant or revoke workspace credentials.
 func (p *Principal) CanManageUsers() bool {
 	return p.IsClusterAdmin()

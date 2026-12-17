@@ -2275,8 +2275,6 @@ const WORKLOAD_CARDS = [
   { key: 'imagebuilds', tag: 'ImageBuild', en: 'Image Builds', zh: '镜像构建' },
   { key: 'models', tag: 'ClusterModel', en: 'Models', zh: '模型' },
   { key: 'traintasks', tag: 'TrainTask', en: 'Train Tasks', zh: '训练任务' },
-  { key: 'traintaskgroups', tag: 'TrainTaskGroup', en: 'Train Groups', zh: '训练组' },
-  { key: 'benchmarks', tag: 'BenchmarkSuite', en: 'Benchmarks', zh: '基准测试' },
   { key: 'inferenceservices', tag: 'InferenceService', en: 'Inference', zh: '推理服务' }
 ];
 
@@ -3275,8 +3273,7 @@ function buildKpctlSnippet(ep) {
     if (!m) return tag.toLowerCase();
     const map = {
       devboxes: 'devbox', imagebuilds: 'imagebuild', traintasks: 'traintask',
-      traintaskgroups: 'traintaskgroup', benchmarks: 'benchmark',
-      benchmarksuites: 'benchmark', inferenceservices: 'inferenceservice',
+      inferenceservices: 'inferenceservice',
       volumes: 'volume', persistentvolumeclaims: 'volume'
     };
     return map[m[1]] || m[1].replace(/s$/, '');
@@ -3318,8 +3315,6 @@ function buildKpctlSnippet(ep) {
     case 'DevBox':
     case 'ImageBuild':
     case 'TrainTask':
-    case 'TrainTaskGroup':
-    case 'BenchmarkSuite':
     case 'InferenceService': {
       const kindArg = tag.toLowerCase();
       if (ep.path.endsWith(':diagnose')) return `kpctl diagnose ${kindArg}/${name}${nsFlag}`;
@@ -4680,7 +4675,7 @@ function renderGuide() {
           <tbody>
             <tr><td><code class="inline">/v1/namespaces/{ns}/{plural}</code></td><td><code class="inline">GET / POST / PUT / PATCH / DELETE</code></td><td class="soft">${zh ? '零翻译收发原生 Kubernetes CR；POST/PUT 可省略 apiVersion/kind 自动补全，POST 自动注入 created-by 审计注解。' : 'Zero-translation native Kubernetes CR CRUD; POST/PUT auto-fills omitted apiVersion/kind and stamps created-by on POST.'}</td></tr>
             <tr><td><code class="inline">PATCH /v1/.../{plural}/{name}</code></td><td><code class="inline">merge-patch | apply-patch | json-patch</code></td><td class="soft">${zh ? '支持 Merge Patch、Server-Side Apply、RFC 6902 JSON Patch 与 Strategic Merge Patch，绝不覆写原创建者。' : 'Supports Merge Patch, Server-Side Apply, RFC 6902 JSON Patch, and Strategic Merge Patch without overwriting created-by.'}</td></tr>
-            <tr><td><code class="inline">{workload}/{name}:diagnose</code></td><td><code class="inline">GET</code></td><td class="soft">${zh ? '4 维根因诊断（Conditions + Kueue + 8 跳 Pod/CrashLog + Warning Events），支持 devboxes/imagebuilds/traintasks/traintaskgroups/benchmarksuites/inferenceservices。' : '4-dimensional diagnosis (Conditions + Kueue + 8-hop Pods/CrashLog + Warning Events) for all workload CRDs.'}</td></tr>
+            <tr><td><code class="inline">{workload}/{name}:diagnose</code></td><td><code class="inline">GET</code></td><td class="soft">${zh ? '4 维根因诊断（Conditions + Kueue + 8 跳 Pod/CrashLog + Warning Events），支持 devboxes/imagebuilds/traintasks/inferenceservices。' : '4-dimensional diagnosis (Conditions + Kueue + 8-hop Pods/CrashLog + Warning Events) for all workload CRDs.'}</td></tr>
             <tr><td><code class="inline">{workload}/{name}:logs | :exec</code></td><td><code class="inline">GET ?follow=true / POST {"command":[...]}</code></td><td class="soft">${zh ? '经 8 跳 ownerReferences 定位底层 Pod（支持 ?pod/?rank/?replica），无需暴露裸 Pod 路由。' : 'Resolves owned Pods across up to 8 ownerReferences hops (?pod/?rank/?replica) without exposing bare Pod routes.'}</td></tr>
             <tr><td><code class="inline">persistentvolumeclaims/{name}:diagnose</code></td><td><code class="inline">GET</code></td><td class="soft">${zh ? '诊断 PVC 绑定/扩容状态、StorageClass 与 RWO 多消费方冲突（兼容 /volumes/{name}:diagnose）。' : 'Diagnoses PVC binding/resize state, StorageClass, and RWO multi-consumer conflicts (also at /volumes/{name}:diagnose).'}</td></tr>
             <tr><td><code class="inline">volumes:file-session</code></td><td><code class="inline">POST {"scope":"files:rw","ttlSeconds":900}</code></td><td class="soft">${zh ? '唤醒既有 FileServer/default 并签发短效 Ed25519 WebDAV STS JWT。' : 'Wakes existing FileServer/default and mints a short-lived Ed25519 WebDAV STS JWT.'}</td></tr>

@@ -279,7 +279,7 @@ func (h *Handler) loadConsumerLists(ctx context.Context, ns string) (devboxes, t
 	if h.deps.Cache.HasKind("devbox.scclabs.dev", "devboxes") {
 		devboxes, _ = h.deps.Cache.List(ctx, cache.GVRDevBoxes, ns)
 	}
-	if h.deps.Cache.HasKind("trainjob.scclabs.dev", "traintasks") {
+	if h.deps.Cache.HasKind("training.scclabs.dev", "traintasks") {
 		traintasks, _ = h.deps.Cache.List(ctx, cache.GVRTrainTasks, ns)
 	}
 	if h.deps.Cache.HasKind("infer.scclabs.dev", "inferenceservices") {

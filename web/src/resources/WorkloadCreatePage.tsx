@@ -135,7 +135,7 @@ export function WorkloadCreatePage({
   const [suspend, setSuspend] = useState(false);
   const [devboxCommandText, setDevboxCommandText] = useState("");
 
-  // TrainTask specific (`trainjob.scclabs.dev/v1alpha1`)
+  // TrainTask specific (`training.scclabs.dev/v1alpha1`)
   const [workers, setWorkers] = useState("1");
   const [commandText, setCommandText] = useState(
     "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",

@@ -19,7 +19,7 @@ import "testing"
 func BenchmarkOpenAPIBuildWithOverrides(b *testing.B) {
 	installed := map[string]bool{
 		"devbox.scclabs.dev/devboxes":      true,
-		"trainjob.scclabs.dev/traintasks":  true,
+		"training.scclabs.dev/traintasks":  true,
 		"workspace.scclabs.dev/workspaces": true,
 	}
 	b.ReportAllocs()

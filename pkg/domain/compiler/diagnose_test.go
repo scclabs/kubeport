@@ -25,7 +25,7 @@ import (
 func TestBuildDiagnosisFourDimensions(t *testing.T) {
 	parent := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "trainjob.scclabs.dev/v1alpha1",
+			"apiVersion": "training.scclabs.dev/v1alpha1",
 			"kind":       "TrainTask",
 			"metadata":   map[string]any{"name": "run-1", "namespace": "team-a", "uid": "uid-train-1"},
 			"status": map[string]any{

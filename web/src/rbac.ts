@@ -2,18 +2,18 @@
  * Role-based access capabilities for the KubePort console.
  *
  * Mirrors the gateway's four-tier authorization model (`pkg/identity/identity.go`)
- * aligned with the `workspace` subproject (`workspace-managers` + `NamespaceAccess`):
+ * aligned with the `workspace` subproject (`workspace-managers` + `workspace-accounts`):
  *   - `platform_admin` (`cluster-admin` / Tier-1 `workspace-managers`):
- *     cluster-wide authority; manages Workspaces, NamespaceAccess, ResourcePools,
+ *     cluster-wide authority; manages Workspaces, WorkspaceTemplates, ResourcePools,
  *     InstanceTypes, cluster catalogs, and can view all namespaces.
- *   - `workspace_admin` (`workspace-admin` / `NamespaceAccess` role `admin`):
+ *   - `workspace_admin` (`workspace-admin` / workspace access role `admin`):
  *     within its permitted namespace(s), manages both workloads and admin-writable
  *     namespaced kinds (FileServer, SSHGateway, TokenRateLimitPolicy,
- *     NamespaceRegistry, NamespaceObservability, MetricsTenant).
- *   - `user` (`workspace-member` / `NamespaceAccess` role `runner`):
+ *     ModelSyncJob, MetricsTenant, MetricsView).
+ *   - `user` (`workspace-member` / workspace access role `runner` or `edit`):
  *     within its permitted namespace(s), manages workloads, storage, SSH routes,
  *     and model routing.
- *   - `viewer` (`workspace-viewer` / `NamespaceAccess` role `view`):
+ *   - `viewer` (`workspace-viewer` / workspace access role `view`):
  *     strictly read-only inside its permitted namespace(s); may inspect objects,
  *     events, `:diagnose`, and `:logs`, but cannot create/patch/delete or `:exec`.
  */
@@ -31,7 +31,7 @@ export interface RoleCapabilities {
   isWorkspaceViewer: boolean;
   /** Platform Admin: create, edit policy, suspend/resume, and delete Workspaces. */
   canManageWorkspaces: boolean;
-  /** Cluster admin: manage NamespaceAccess CRDs and workspace credentials. */
+  /** Cluster admin: access administration workbench and workspace credentials. */
   canManageUsers: boolean;
   /** Platform Admin: manage cluster-level settings. */
   canManageClusters: boolean;
@@ -48,11 +48,6 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "sshgatewayclasses",
   "workspaces",
   "workspacetemplates",
-  "namespacenetworks",
-  "namespacequotas",
-  "namespacequeues",
-  "namespacestorages",
-  "namespaceaccesses",
   "resourcepools",
   "instancetypes",
   "clustermodels",
@@ -71,8 +66,6 @@ const WORKSPACE_ADMIN_NAV = new Set([
   "sshreferencegrants",
   "tokenratelimitpolicies",
   "modelsyncjobs",
-  "namespaceregistries",
-  "namespaceobservabilities",
   "metricstenants",
   "metricsviews",
 ]);

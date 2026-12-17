@@ -61,19 +61,17 @@ var (
 	GVRJobs         = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 	GVRCronJobs     = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 
-	GVRWorkspaces      = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}
-	GVRInstanceTypes   = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}
-	GVRResourcePools   = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}
-	GVRDevBoxes        = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes"}
-	GVRSSHGateways     = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
-	GVRFileServers     = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
-	GVRImageBuilds     = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
-	GVRClusterModels   = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels"}
-	GVRResourceUsages  = schema.GroupVersionResource{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages"}
-	GVRTrainTasks      = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintasks"}
-	GVRTrainTaskGroups = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "traintaskgroups"}
-	GVRBenchmarkSuites = schema.GroupVersionResource{Group: "trainjob.scclabs.dev", Version: "v1alpha1", Resource: "benchmarksuites"}
-	GVRInferenceSvcs   = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices"}
+	GVRWorkspaces     = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}
+	GVRInstanceTypes  = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}
+	GVRResourcePools  = schema.GroupVersionResource{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}
+	GVRDevBoxes       = schema.GroupVersionResource{Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxes"}
+	GVRSSHGateways    = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
+	GVRFileServers    = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
+	GVRImageBuilds    = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
+	GVRClusterModels  = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels"}
+	GVRResourceUsages = schema.GroupVersionResource{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages"}
+	GVRTrainTasks     = schema.GroupVersionResource{Group: "training.scclabs.dev", Version: "v1alpha1", Resource: "traintasks"}
+	GVRInferenceSvcs  = schema.GroupVersionResource{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices"}
 )
 
 // PlatformConfig captures cluster defaults extracted from ConfigMaps and Flags.
@@ -274,7 +272,7 @@ func shouldCacheGroup(group string) bool {
 		"fileserver.scclabs.dev",
 		"imgbuild.scclabs.dev",
 		"modelhub.scclabs.dev",
-		"trainjob.scclabs.dev",
+		"training.scclabs.dev",
 		"infer.scclabs.dev",
 		"metering.scclabs.dev",
 		"voltrash.scclabs.dev",
@@ -871,9 +869,7 @@ var featureRules = []featureRule{
 		{"modelhub.scclabs.dev", "clustermodelpools"},
 	}},
 	{name: "modelMounts", probes: []kindRef{{"modelhub.scclabs.dev", "clustermodels"}}},
-	{name: "trainTasks", probes: []kindRef{{"trainjob.scclabs.dev", "traintasks"}}},
-	{name: "trainTaskGroups", probes: []kindRef{{"trainjob.scclabs.dev", "traintaskgroups"}}},
-	{name: "benchmarks", probes: []kindRef{{"trainjob.scclabs.dev", "benchmarksuites"}}},
+	{name: "trainTasks", probes: []kindRef{{"training.scclabs.dev", "traintasks"}}},
 	{name: "inferences", probes: []kindRef{{"infer.scclabs.dev", "inferenceservices"}}},
 	{name: "usage", probes: []kindRef{
 		{"metering.scclabs.dev", "resourceusages"},
@@ -915,7 +911,7 @@ var moduleRules = []moduleRule{
 		{"metering.scclabs.dev", "resourceusages"},
 		{"metering.scclabs.dev", "resourcemeters"},
 	}},
-	{name: "trainjob", probes: []kindRef{{"trainjob.scclabs.dev", "traintasks"}}},
+	{name: "training", probes: []kindRef{{"training.scclabs.dev", "traintasks"}}},
 	{name: "infersvc", probes: []kindRef{{"infer.scclabs.dev", "inferenceservices"}}},
 	{name: "datadock", probes: []kindRef{
 		{"datadock.scclabs.dev", "clusterdatasets"},

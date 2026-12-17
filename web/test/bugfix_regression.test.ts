@@ -232,16 +232,17 @@ describe("web console bugfix regressions", () => {
   });
 
   it("intcsv strips trailing empty items and rejects non-integer floats", () => {
-    const def = RESOURCE_BY_ID.benchmarksuites;
+    const def = {
+      ...RESOURCE_BY_ID.traintasks,
+      fields: [{ path: "workerCounts", label: "Worker counts", type: "intcsv" as const, required: true }],
+    };
     const ok = buildManifest(def, "bench-1", "team-a", {
-      ...initialFormValues(def),
       workerCounts: "1, 2, 4, ",
     });
     expect(ok.error).toBeUndefined();
     expect((ok.manifest?.spec as Record<string, unknown>).workerCounts).toEqual([1, 2, 4]);
 
     const bad = buildManifest(def, "bench-1", "team-a", {
-      ...initialFormValues(def),
       workerCounts: "1, 2.5",
     });
     expect(bad.error).toBeDefined();
@@ -282,17 +283,16 @@ describe("web console bugfix regressions", () => {
     expect(Array.isArray(srRule.authorizedKeys) && (srRule.authorizedKeys as unknown[]).length).toBeGreaterThan(0);
     expect((srRule.backendRefs as Array<Record<string, unknown>>)[0].username).toBeTruthy();
 
-    // TrainTaskGroup default sweep uses envKeys + values and columns read succeededTasks/runningTasks
-    const ttgDef = RESOURCE_BY_ID.traintaskgroups;
-    const ttg = buildManifest(ttgDef, "grp-1", "team-a", initialFormValues(ttgDef));
-    expect(ttg.error).toBeUndefined();
-    expect((ttg.manifest?.spec as Record<string, unknown>).sweep).toEqual({
-      envKeys: ["LR"],
-      values: { LR: ["1e-4", "5e-5"] },
+    // TrainTask uses training.scclabs.dev/v1alpha1
+    const ttDef = RESOURCE_BY_ID.traintasks;
+    expect(ttDef.apiVersion).toBe("training.scclabs.dev/v1alpha1");
+    const tt = buildManifest(ttDef, "run-1", "team-a", {
+      ...initialFormValues(ttDef),
+      image: "nvcr.io/nvidia/pytorch:25.08-py3",
+      command: "torchrun train.py",
     });
-    expect((ttg.manifest?.spec as Record<string, unknown>).failurePolicy).toBeUndefined();
-    const jobsCol = ttgDef.columns.find((c) => c.label === "Jobs")!;
-    expect(jobsCol.value({ status: { succeededTasks: 2, totalTasks: 4, runningTasks: 1 } })).toBe("2/4 (run 1)");
+    expect(tt.error).toBeUndefined();
+    expect((tt.manifest as Record<string, unknown>).apiVersion).toBe("training.scclabs.dev/v1alpha1");
 
     // DevBoxCommit and DevBoxOperation use exact CRD field names
     const dbc = buildManifest(RESOURCE_BY_ID.devboxcommits, "cm-1", "team-a", {
@@ -341,12 +341,6 @@ describe("web console bugfix regressions", () => {
     expect(fs.error).toBeUndefined();
     expect((fs.manifest?.spec as Record<string, unknown>).volumes).toEqual(["shared", "datasets"]);
     expect((fs.manifest?.spec as Record<string, unknown>).replicas).toBeUndefined();
-
-    // BenchmarkSuite Step column reads status.results.length / spec.workerCounts.length
-    const bsCol = RESOURCE_BY_ID.benchmarksuites.columns.find((c) => c.label === "Step")!;
-    expect(bsCol.value({ spec: { workerCounts: [1, 2, 4] }, status: { results: [{ workers: 1 }, { workers: 2 }] } })).toBe(
-      "2/3",
-    );
 
     // InferenceService Endpoint column reads status.eppServiceEndpoint
     const isCol = RESOURCE_BY_ID.inferenceservices.columns.find((c) => c.label === "Endpoint")!;

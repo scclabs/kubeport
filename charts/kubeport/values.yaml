@@ -86,7 +86,7 @@ api:
       - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
-      - trainjob.scclabs.dev
+      - training.scclabs.dev
       - infer.scclabs.dev
       - voltrash.scclabs.dev
       - obs.scclabs.dev
@@ -95,13 +95,6 @@ api:
       - workspacetemplates
       - instancetypes
       - resourcepools
-      - namespacenetworks
-      - namespacequotas
-      - namespacequeues
-      - namespaceaccesses
-      - namespaceregistries
-      - namespacestorages
-      - namespaceobservabilities
       - metricstenants
       - metricsviews
       - tenantalertrules
@@ -126,8 +119,6 @@ api:
       - modelsyncjobs
       - modelwarmups
       - traintasks
-      - traintaskgroups
-      - benchmarksuites
       - inferenceservices
       - modelroutes
       - tokenratelimitpolicies
@@ -142,7 +133,7 @@ api:
       - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
       - modelhub.scclabs.dev
-      - trainjob.scclabs.dev
+      - training.scclabs.dev
       - infer.scclabs.dev
       - metering.scclabs.dev
       - voltrash.scclabs.dev
@@ -163,8 +154,8 @@ api:
   keysReloadInterval: 5s
   # 用户与登录完全复用 workspace 子项目的双层 Kubernetes ServiceAccount 令牌体系：
   # Tier 1 平台管理员位于 managersNamespace（kubectl ws platform），
-  # Tier 2 租户账号位于 accountsNamespace（NamespaceAccess CRD / kubectl ws access），
-  # kp-apiserver 通过 Kubernetes TokenReview 与实时 SA/CRD 状态完成验签与吊销校验。
+  # Tier 2 租户账号位于 accountsNamespace（kubectl ws access / pkg/access 原生 SA + RoleBinding），
+  # kp-apiserver 通过 Kubernetes TokenReview 与实时 SA/Workspace 状态完成验签、过期与吊销校验。
   workspaceIdentity:
     accountsNamespace: workspace-accounts
     managersNamespace: workspace-managers
@@ -232,52 +223,24 @@ tolerations:
     effect: NoSchedule
 
 # ---------------------------------------------------------------------------
-# 生态独立算子 Subcharts（可通过 <name>.enabled=true/false 按需开关任意组件）
+# 生态独立算子 Subcharts（全部 12 个默认开启，可通过 <name>.enabled=false 按需裁减）
 # ---------------------------------------------------------------------------
 
-# --- L1 核心底座与 L2 核心算力/基础配套（Helm 默认开启） ---
+# --- L1 · 多租户治理与运营底座（3 个） ---
 
-# 1. [L1 · Beta] 多租户 Workspace、ResourcePool 与 GPU InstanceType 算子
+# 1. [L1 · v1alpha1] 多租户 Workspace、WorkspaceTemplate、ResourcePool 与 GPU InstanceType 算子
 workspace:
   enabled: true
   # Pod 准入 Webhook：按 workspace.scclabs.dev/instance-type 注入规格并补默认 Kueue 队列；
   # 证书由 cert-manager 签发（Chart 内自签 Issuer，可用 certManager.issuerRef 改用已有签发者）。
-  # workspace Chart 默认还开启 DevBox 准入策略：租户命名空间中的 DevBox 必须声明
-  # instance-type 与 kueue.x-k8s.io/queue-name（admissionPolicy.requireDevBoxInstanceTypeAndQueue）。
   certManager:
     enabled: true
   webhook:
     enabled: true
 
-# 2. [L2 · Beta] 交互式 GPU 开发机算子（DevBox / DevBoxCommit / ImagePrewarm）
-devbox:
-  enabled: true
-
-# 3. [L2 · Alpha] 基于 Kubeflow Trainer v2 与 Kueue 的分布式训练任务算子
-trainjob:
-  enabled: true
-
-# 4. [L2 · Alpha] 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
-infersvc:
-  enabled: true
-
-# 5. [L2 · Beta] 基于 sshpiper 的多租户 SSH 网关算子
-sshgw:
-  enabled: true
-
-# 6. [L2 · Beta] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
-voltrash:
-  enabled: true
-
-# --- L3 可观测性与计量治理（Helm 默认关闭） ---
-
-# 7. [L3 · Alpha] 基于申请配额与 UTC 窗口切片的算力/存储计量算子
-metering:
-  enabled: false
-
-# 8. [L3 · Alpha] 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant）
+# 2. [L1 · v1alpha1] 多租户可观测性算子与 VictoriaMetrics/Grafana 隔离查询网关（MetricsTenant / MetricsView / TenantAlertRule）
 observability:
-  enabled: false
+  enabled: true
   gateway:
     upstreamURL: ""
     externalURL: ""
@@ -287,20 +250,48 @@ observability:
   grafana:
     enabled: false
 
-# --- L4 研发工程与数据资产扩展（Helm 默认关闭） ---
+# 3. [L1 · v1alpha1] 基于申请配额与 UTC 窗口切片的算力/存储确定性计量算子
+metering:
+  enabled: true
 
-# 9. [L4 · Alpha] 基于 dufs 的按需文件服务算子
+# --- L2 · 核心 AI 算力工作负载（3 个） ---
+
+# 4. [L2 · v1alpha1] 交互式 GPU 开发机算子（DevBox / DevBoxCommit / DevBoxOperation / DevBoxTemplate / ImagePrewarm）
+devbox:
+  enabled: true
+
+# 5. [L2 · v1alpha1] 基于 Kubeflow Trainer v2 / JobSet 与 Kueue 的分布式训练任务算子（TrainTask）
+training:
+  enabled: true
+
+# 6. [L2 · v1alpha1] 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
+infersvc:
+  enabled: true
+
+# --- L3 · 租户接入与存储配套（3 个） ---
+
+# 7. [L3 · v1alpha1] 基于 sshpiper 的多租户 SSH 网关算子
+sshgw:
+  enabled: true
+
+# 8. [L3 · v1alpha1] 基于 dufs 的按需 HTTPS/WebDAV 文件服务算子
 fileserver:
-  enabled: false
+  enabled: true
 
-# 10. [L4 · Alpha] 基于无根 BuildKit 的集群内镜像构建算子
+# 9. [L3 · v1alpha1] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
+voltrash:
+  enabled: true
+
+# --- L4 · 研发工程与数据资产（3 个） ---
+
+# 10. [L4 · v1alpha1] 基于零特权用户态执行器的集群内镜像构建算子（ImageBuild）
 imgbuild:
-  enabled: false
+  enabled: true
 
-# 11. [L4 · Alpha] 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
+# 11. [L4 · v1alpha1] 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
 modelhub:
-  enabled: false
+  enabled: true
 
-# 12. [L4 · Alpha] 公共数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset）
+# 12. [L4 · v1alpha1] 公共与租户数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset / Dataset）
 datadock:
-  enabled: false
+  enabled: true

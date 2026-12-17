@@ -20,8 +20,8 @@
 // Three credentials resolve here without any server-side session database:
 //  1. Bound Kubernetes ServiceAccount JWTs issued by the `workspace` subproject
 //     (`workspace-managers` Tier-1 platform admins and `workspace-accounts`
-//     Tier-2 `NamespaceAccess` / `kubectl ws access` tenant accounts),
-//     verified via Kubernetes `TokenReview` + live ServiceAccount / CRD state.
+//     Tier-2 `kubectl ws access` / `pkg/access` tenant accounts),
+//     verified via Kubernetes `TokenReview` + live ServiceAccount / Workspace state.
 //  2. Static API keys (`kp_sk_...`) from `--keys-file` for headless automation
 //     and scoped data-plane integrations (e.g. `metrics:read`).
 //  3. Delegated Bearer JWTs verified against `--trusted-jwks-url` (e.g. OIDC PKCE).

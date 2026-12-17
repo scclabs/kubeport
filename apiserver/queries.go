@@ -36,8 +36,6 @@ var domainCountGVRs = []struct {
 	{"imagebuilds", cache.GVRImageBuilds, false},
 	{"models", cache.GVRClusterModels, true},
 	{"traintasks", cache.GVRTrainTasks, false},
-	{"traintaskgroups", cache.GVRTrainTaskGroups, false},
-	{"benchmarks", cache.GVRBenchmarkSuites, false},
 	{"inferenceservices", cache.GVRInferenceSvcs, false},
 }
 

@@ -9,33 +9,33 @@
 ```bash
 # 1. [推荐必装：使用 devbox 无特权根盘持久化时] 部署宿主机 OverlayFS NRI 插件（10-overlay-nri）
 helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri \
-  --version 0.3.1 \
+  --version 0.3.3 \
   --namespace kube-system
 
 # 2. [可选：需在 devbox 或 baseline Pod 内运行 docker / compose / build 时] 部署沙箱 Docker NRI 插件（20-docker-nri）
 helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri \
-  --version 0.6.0 \
+  --version 0.7.2 \
   --namespace kube-system
 
 # 3. [可选：为无特权容器挂载隔离 /proc / cgroup 资源视图时] 部署资源视图 NRI 插件（05-resview-nri）
 helm upgrade --install resview-nri oci://ghcr.io/scclabs/charts/resview-nri \
-  --version 0.3.0 \
+  --version 0.3.2 \
   --namespace kube-system
 
 # 4. [可选：基于 GPFS / VAST NFS / CephFS 共享文件系统提供 RWO ext4 块卷时] 部署 loop-csi 驱动
 helm upgrade --install loop-csi oci://ghcr.io/scclabs/charts/loop-csi \
-  --version 0.2.1 \
+  --version 0.2.2 \
   --namespace loop-csi-system --create-namespace
 
-# 5. [可选：联动 trainjob 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
+# 5. [可选：联动 training 开启 GPU/RDMA 节点故障主动诊断与自动隔离时] 部署 nodehealth 算子
 helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
-  --version 0.3.0 \
+  --version 0.4.0 \
   --namespace nodehealth-system --create-namespace
 ```
 
-## 2. 默认部署（L1 + L2 核心 Operator 套件）
+## 2. 默认部署（L1–L4 全套 12 个 Operator 套件）
 
-默认仅部署 6 个 L1/L2 核心与基础配套 Operator（`workspace`、`devbox`、`trainjob`、`infersvc`、`sshgw`、`voltrash`），不启动管理网关与控制台：
+伞状 Chart 默认启用全部 12 个 Operator（L1 治理与运营：`workspace`、`observability`、`metering`；L2 核心算力：`devbox`、`training`、`infersvc`；L3 接入与存储：`sshgw`、`fileserver`、`voltrash`；L4 工程与资产：`imgbuild`、`modelhub`、`datadock`），不启动管理网关与控制台：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -45,15 +45,14 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --wait --timeout 10m
 ```
 
-如需一并开启 L3 / L4 扩展 Operator（或关闭部分默认算子），直接通过 `<subchart>.enabled=true/false` 覆盖：
+如需按需裁减部分子项目，直接通过 `<subchart>.enabled=false` 关闭：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --version 0.9.0 \
   --namespace kubeport-system \
-  --set metering.enabled=true \
-  --set fileserver.enabled=true \
-  --set imgbuild.enabled=true \
+  --set modelhub.enabled=false \
+  --set datadock.enabled=false \
   --wait --timeout 10m
 ```
 
@@ -81,7 +80,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ## 4. 仅网关/控制台模式
 
-集群已独立维护各 Operator 时，可仅开启网关/控制台并关闭默认开启的 6 个子项目：
+集群已独立维护各 Operator 时，可仅开启网关/控制台并关闭 12 个子项目：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -90,9 +89,10 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
-  --set workspace.enabled=false --set sshgw.enabled=false \
-  --set voltrash.enabled=false --set devbox.enabled=false \
-  --set trainjob.enabled=false --set infersvc.enabled=false
+  --set workspace.enabled=false --set observability.enabled=false --set metering.enabled=false \
+  --set devbox.enabled=false --set training.enabled=false --set infersvc.enabled=false \
+  --set sshgw.enabled=false --set fileserver.enabled=false --set voltrash.enabled=false \
+  --set imgbuild.enabled=false --set modelhub.enabled=false --set datadock.enabled=false
 ```
 
 ## 5. 本地渲染校验
@@ -107,8 +107,8 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `<subchart>.enabled` | L1/L2 为 `true`，L3/L4 为 `false` | 12 个 Operator 子项目独立总开关（分级与版本见 [`ecosystem.md`](./ecosystem.md)） |
-| `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=false`） |
+| `<subchart>.enabled` | 全部 12 个均为 `true` | 12 个 Operator 子项目独立总开关，可按需设为 `false` 裁减（分级与版本见 [`ecosystem.md`](./ecosystem.md)） |
+| `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=true`，配置 `gateway.upstreamURL` 后渲染查询网关） |
 | `api.enabled` | `false` | 是否启用可选的 `kp-apiserver` 管理网关与内嵌 Web 控制台 |
 | `api.enableConsole` | `true` | `api.enabled=true` 时是否启用 `/` Web 控制台与 `/docs` Inspector（`false` 为纯 API 模式） |
 | `image.repository` / `image.tag` | `ghcr.io/scclabs/kubeport` / `""` | 网关镜像仓库与标签（空则跟随 `.Chart.AppVersion`） |

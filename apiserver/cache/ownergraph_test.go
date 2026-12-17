@@ -92,7 +92,7 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 				"items":[{
 					"metadata":{
 						"name":"run-1-tj","namespace":"team-a",
-						"ownerReferences":[{"apiVersion":"trainjob.scclabs.dev/v1alpha1","kind":"TrainTask","name":"run-1"}]
+						"ownerReferences":[{"apiVersion":"training.scclabs.dev/v1alpha1","kind":"TrainTask","name":"run-1"}]
 					}
 				}]
 			}`))
@@ -132,7 +132,7 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	cat := kinds.NewCatalog(
-		kinds.Kind{Name: "traintask", Kind: "TrainTask", Group: "trainjob.scclabs.dev", Version: "v1alpha1", Plural: "traintasks", Namespaced: true},
+		kinds.Kind{Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1", Plural: "traintasks", Namespaced: true},
 		kinds.Kind{Name: "inferenceservice", Kind: "InferenceService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferenceservices", Namespaced: true},
 		kinds.Kind{Name: "jobset", Kind: "JobSet", Group: "jobset.x-k8s.io", Version: "v1alpha2", Plural: "jobsets", Namespaced: true},
 		kinds.Kind{Name: "trainjob", Kind: "TrainJob", Group: "trainer.kubeflow.org", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true},

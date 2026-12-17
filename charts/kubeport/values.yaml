@@ -246,7 +246,7 @@ observability:
     externalURL: ""
     auth:
       kubeport:
-        autoDiscoverSameRelease: true
+        autoDiscoverSameRelease: false
   grafana:
     enabled: false
 

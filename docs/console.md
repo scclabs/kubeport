@@ -1,6 +1,6 @@
-# Web 控制台与可选网关组件（`kp-apiserver`、`kpctl`）
+# Web 控制台与可选参考管理面（`kp-apiserver`、`kpctl`）
 
-除 12 个自治的 Kubernetes Operator 子项目外，本仓库提供一套**按需可选开启（Helm 默认 `api.enabled=false`）**的纯无状态、零外部数据库、零业务逻辑管理与排障组件：
+除 12 个自治的 Kubernetes Operator 子项目外，本仓库提供一套**默认关闭（Helm `api.enabled=false`）、作为产品设计参考与按需排障使用**的纯无状态、零外部数据库、零业务逻辑管理组件（内部平台与外部客户通常直接对接 `kube-apiserver` 操作原生 CRD）：
 
 | 可选组件 | 职责 |
 | --- | --- |

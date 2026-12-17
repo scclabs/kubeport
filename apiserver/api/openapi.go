@@ -172,34 +172,6 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 					"401": errorResponse("Missing or invalid Bearer credential (UNAUTHENTICATED)."),
 				}),
 		},
-		"/v1/auth/verify": map[string]any{
-			"get": operationWithDesc("Auth", "auth_verify_get", "Edge forward-auth verification (GET)", "",
-				[]any{
-					queryParamEx("namespace", "target namespace", "default"),
-					queryParam("workspace", "legacy alias for namespace"),
-					queryParamEx("audience", "expected STS JWT audience (e.g. metrics, fileserver, grafana)", "metrics"),
-					queryParamEx("scope", "required credential/STS scope (e.g. metrics:read)", "metrics:read"),
-					boolQueryParam("require_namespace", "when true, reject requests without a resolved non-empty namespace"),
-				},
-				map[string]any{
-					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
-					"401": errorResponse("Missing or invalid credential (UNAUTHENTICATED)."),
-					"403": errorResponse("Namespace, audience, or scope denied (FORBIDDEN)."),
-				}),
-			"post": operationWithDesc("Auth", "auth_verify_post", "Edge forward-auth verification (POST)", "",
-				[]any{
-					queryParamEx("namespace", "target namespace", "default"),
-					queryParam("workspace", "legacy alias for namespace"),
-					queryParamEx("audience", "expected STS JWT audience (e.g. metrics, fileserver, grafana)", "metrics"),
-					queryParamEx("scope", "required credential/STS scope (e.g. metrics:read)", "metrics:read"),
-					boolQueryParam("require_namespace", "when true, reject requests without a resolved non-empty namespace"),
-				},
-				map[string]any{
-					"200": jsonResponse("Verified request identity.", schemaRef("AuthVerifyResponse")),
-					"401": errorResponse("Missing or invalid credential (UNAUTHENTICATED)."),
-					"403": errorResponse("Namespace, audience, or scope denied (FORBIDDEN)."),
-				}),
-		},
 		"/v1/sts/token": map[string]any{
 			"post": operationWithDescAndExample("Auth", "Mint Ed25519 STS JWT", "Mint a short-lived Ed25519 STS token scoped to cluster + namespace.",
 				"Accepts namespace (or legacy workspace), audience, scope, resource, ttl_seconds.",
@@ -269,20 +241,6 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 				"canManageUsers": map[string]any{"type": "boolean", "description": "Whether the caller holds cluster-admin workspace access administration scope."},
 			},
 			"required": []string{"user", "principal"},
-		},
-		"AuthVerifyResponse": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"authenticated": map[string]any{"type": "boolean", "description": "Always true on a 200 response."},
-				"kind":          map[string]any{"type": "string", "description": "Credential kind: sts-jwt or credential."},
-				"user":          map[string]any{"type": "string", "description": "Verified subject."},
-				"namespace":     map[string]any{"type": "string", "description": "Authorized namespace, echoed to the edge gateway."},
-				"workspace":     map[string]any{"type": "string", "description": "Legacy alias of namespace."},
-				"audience":      map[string]any{"type": "string", "description": "STS token audience when kind is sts-jwt."},
-				"scope":         map[string]any{"type": "string", "description": "STS token scope when kind is sts-jwt."},
-				"scopes":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Credential scope restrictions when kind is credential."},
-			},
-			"required": []string{"authenticated"},
 		},
 		"JWK": map[string]any{
 			"type": "object",

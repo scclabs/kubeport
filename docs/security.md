@@ -31,9 +31,11 @@
 
 ---
 
-## 3. 内外部平台接入
+## 3. 平台接入与参考网关配置
 
-### 外部客户（`acme`）权限边界
+> 内部平台与外部客户优先直接对接 `kube-apiserver`（基于 `workspace` 原生 Tier-1/Tier-2 ServiceAccount 与 K8s RBAC 隔离操作 CRD）。以下为可选开启参考管理面 `kp-apiserver` 时的权限边界与 `keys.yaml` 参考配置。
+
+### 租户（`acme`）权限边界
 
 **可访问**：
 - 本空间工作负载、数据卷与回收站读写：`/v1/namespaces/acme/{devboxes,devboxcommits,devboxoperations,imagebuilds,traintasks,inferenceservices,lorabindings,modelroutes,rolloutchannels,models,datasets,tenantalertrules,sshroutes,persistentvolumeclaims,trashedvolumes}`（及 `/v1/k8s/...` 别名）。
@@ -68,7 +70,7 @@ keys:
     hash: <sha256>
 ```
 
-Secret 以目录方式挂载，网关每 `keysReloadInterval` 原子替换；吊销只需删除条目，到期返回 `401`。带 `scopes` 的 Key 调用控制面 API 一律 `403`，只能用于 `/v1/auth/verify`、`/v1/whoami`、`/v1/version`、`/v1/.well-known/jwks.json`。
+Secret 以目录方式挂载，网关每 `keysReloadInterval` 原子替换；吊销只需删除条目，到期返回 `401`。带 `scopes` 的 Key 调用控制面 API 一律 `403`，只能访问 `/v1/whoami`、`/v1/version` 与 `/v1/.well-known/jwks.json`。
 
 ### 开户模板与 RBAC 绑定
 

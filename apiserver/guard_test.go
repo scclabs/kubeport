@@ -140,7 +140,7 @@ func TestExternalAndPlatformKeysEndToEnd(t *testing.T) {
 	}
 }
 
-func TestGuardRateLimitsXApiKeyAndCapsCallerMap(t *testing.T) {
+func TestGuardRateLimitsCallerAndCapsCallerMap(t *testing.T) {
 	k8sSrv := newFakeLocalAPIServer(t)
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{
@@ -158,25 +158,25 @@ func TestGuardRateLimitsXApiKeyAndCapsCallerMap(t *testing.T) {
 	s.guard.log = slog.New(slog.NewJSONHandler(&logBuf, nil))
 	srv := newTestHTTPServer(t, s)
 
-	// X-Api-Key on /v1/auth/verify must be rate-limited (not bypassed) and audited
-	// with the resolved principal (never "unauthenticated").
+	// Per-caller rate limiting must apply and audit denied calls with the resolved
+	// principal (never "unauthenticated").
 	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?namespace=team-a", http.NoBody)
-		req.Header.Set("X-Api-Key", westSecret)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/whoami", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+westSecret)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode != want {
-			t.Fatalf("X-Api-Key call %d = %d, want %d", i, resp.StatusCode, want)
+			t.Fatalf("Bearer call %d = %d, want %d", i, resp.StatusCode, want)
 		}
 	}
 	if !strings.Contains(logBuf.String(), `"caller":"acme@edge"`) || strings.Contains(logBuf.String(), `"caller":"unauthenticated"`) {
-		t.Fatalf("X-Api-Key audit log must record acme@edge, got: %s", logBuf.String())
+		t.Fatalf("rate-limited audit log must record acme@edge, got: %s", logBuf.String())
 	}
 
-	// X-Api-Key must NOT authenticate non-verify routes.
+	// X-Api-Key must NOT authenticate gateway routes.
 	reqOv, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/namespaces/team-a/overview", http.NoBody)
 	reqOv.Header.Set("X-Api-Key", westSecret)
 	respOv, err := http.DefaultClient.Do(reqOv)

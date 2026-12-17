@@ -44,7 +44,6 @@ func (s *Server) Routes() server.Routes {
 		OpenAPI:      http.HandlerFunc(s.serveOpenAPI),
 		Whoami:       s.whoami,
 		AuthConfig:   s.authConfig,
-		AuthVerify:   s.authVerify,
 
 		Overview:          s.overview,
 		NamespaceOverview: s.namespaceOverview,

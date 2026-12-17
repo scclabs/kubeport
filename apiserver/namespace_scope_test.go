@@ -168,12 +168,11 @@ func TestFailClosedNamespaceAuthorizationAndPrimitiveSurfaces(t *testing.T) {
 	if st, body := getStatus(t, srv, "/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes", westSecret); st != http.StatusOK {
 		t.Fatalf("permitted namespace k8sproxy GET = %d (%s), want 200", st, body)
 	}
-	// Scoped token is rejected with 403 on team-b (k8sproxy, overview, storageclasses, auth/verify, STS).
+	// Scoped token is rejected with 403 on team-b (k8sproxy, overview, storageclasses, STS).
 	for _, p := range []string{
 		"/v1/k8s/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-b/devboxes",
 		"/v1/namespaces/team-b/storageclasses",
 		"/v1/namespaces/team-b/overview",
-		"/v1/auth/verify?namespace=team-b",
 	} {
 		if st, body := getStatus(t, srv, p, westSecret); st != http.StatusForbidden {
 			t.Fatalf("scoped GET %s = %d (%s), want 403", p, st, body)

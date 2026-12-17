@@ -1,5 +1,7 @@
 # REST API 参考
 
+> `kp-apiserver` 是**默认关闭（`api.enabled=false`）的可选参考管理面**，用于产品设计参考、可视化浏览与 CLI/MCP 排障；内部平台与外部客户通常直接对接 `kube-apiserver` 操作 37 个原生 CRD。
+
 所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **37 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪）。
 
 ## 1. 探针、认证与数据面 STS
@@ -12,7 +14,6 @@
 | `GET /.well-known/jwks.json` | 公开 | Ed25519 STS 公钥（RFC 8037 OKP JWKS） |
 | `GET /v1/auth/config` | 公开 | 控制台可用认证通道（`workspace` ServiceAccount TokenReview、`keys`、`oidc`、`anonymous`）与非敏感 OIDC / Workspace 命名空间参数 |
 | `GET /v1/whoami` | Bearer | 当前主体（`user`、`role`：`cluster-admin`\|`workspace-admin`\|`workspace-member`\|`workspace-viewer`、`namespaces`、`scopes`、`isClusterAdmin`、`canManageUsers`） |
-| `GET\|POST /v1/auth/verify` | Bearer / `X-Api-Key` / STS JWT | 边缘前向鉴权；校验 `?namespace=`、`?audience=`、`?scope=`、`?require_namespace=true`（对应 `X-Kubeport-*` 头；头与查询参数冲突时 `400`） |
 | `POST /v1/sts/token` | Bearer | 签发绑定集群与命名空间作用域的短期 Ed25519 数据面 STS JWT（只读调用方仅允许 `:read`/`:ro` 作用域） |
 
 ## 2. 能力、概览与只读目录

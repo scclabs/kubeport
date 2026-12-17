@@ -56,7 +56,6 @@ type Routes struct {
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthConfig   http.HandlerFunc
-	AuthVerify   http.HandlerFunc
 
 	// Single-cluster and namespace overview views.
 	Overview          http.HandlerFunc
@@ -186,10 +185,6 @@ func (s *Server) router() http.Handler {
 		}
 		if rt.STSToken != nil {
 			r.Post("/sts/token", rt.STSToken)
-		}
-		if rt.AuthVerify != nil {
-			r.Get("/auth/verify", rt.AuthVerify)
-			r.Post("/auth/verify", rt.AuthVerify)
 		}
 		if rt.K8sProxy != nil {
 			// Whitelisted native Kubernetes passthrough (zero field translation).

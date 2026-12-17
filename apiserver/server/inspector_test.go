@@ -53,7 +53,6 @@ func baseTestRoutes() Routes {
 		OpenAPI:           http.HandlerFunc(okHandler),
 		Whoami:            okHandler,
 		AuthConfig:        okHandler,
-		AuthVerify:        okHandler,
 		Overview:          okHandler,
 		NamespaceOverview: okHandler,
 		InstanceTypes:     okHandler,

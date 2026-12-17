@@ -98,11 +98,11 @@ type Principal struct {
 	// scopes it to those namespaces ("team-*" matches a name prefix). A missing
 	// or empty list grants nothing (fail-closed); key files reject it outright.
 	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
-	// Scopes optionally restricts a credential to specific data-plane/edge
+	// Scopes optionally restricts a credential to specific data-plane
 	// capabilities (for example ["metrics:read"]). Empty means a normal
 	// control-plane caller; non-empty credentials are rejected by control-plane
-	// routes and only admitted via /v1/auth/verify when the requested scope
-	// matches.
+	// routes and may only query identity/metadata endpoints (/v1/whoami,
+	// /v1/version, /v1/.well-known/jwks.json).
 	Scopes []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
 	// RateLimit optionally overrides the gateway's per-caller request budget.
 	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`

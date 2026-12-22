@@ -187,7 +187,7 @@ export function WorkloadCreatePage({
   const [billingMode, setBillingMode] = useState<"OnDemand" | "Spot">(
     () => cloneFrom?.billingMode ?? "OnDemand",
   );
-  const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc" | "uri">(
+  const [modelSource, setModelSource] = useState<"none" | "modeldock" | "pvc" | "uri">(
     () => cloneFrom?.modelSource ?? "none",
   );
   const [modelRefName, setModelRefName] = useState(() => cloneFrom?.modelRefName ?? "");
@@ -1752,9 +1752,9 @@ export function WorkloadCreatePage({
                       style={{ width: 170 }}
                       value={modelSource}
                       onChange={(e) => {
-                        const next = e.target.value as "none" | "modelhub" | "pvc" | "uri";
+                        const next = e.target.value as "none" | "modeldock" | "pvc" | "uri";
                         setModelSource(next);
-                        if (next === "modelhub" && clusterModels[0]) setModelRefName(clusterModels[0]);
+                        if (next === "modeldock" && clusterModels[0]) setModelRefName(clusterModels[0]);
                         if (next === "pvc" && storageCatalog.persistentvolumeclaims?.[0]) {
                           setModelRefName(storageCatalog.persistentvolumeclaims[0]);
                         }
@@ -1762,14 +1762,14 @@ export function WorkloadCreatePage({
                       }}
                     >
                       <option value="none">{zh ? "不单独挂载模型" : "None"}</option>
-                      <option value="modelhub">{zh ? "ModelHub 模型" : "ModelHub Artifact"}</option>
+                      <option value="modeldock">{zh ? "ModelDock 模型" : "ModelDock Artifact"}</option>
                       <option value="pvc">{zh ? "直接挂载 PVC" : "Direct PVC"}</option>
                       <option value="uri">{zh ? "远程 Storage URI" : "Storage URI"}</option>
                     </NativeSelect>
 
                     {modelSource !== "none" ? (
                       <>
-                        {modelSource === "modelhub" && clusterModels.length > 0 ? (
+                        {modelSource === "modeldock" && clusterModels.length > 0 ? (
                           <NativeSelect
                             className="ve-input-md"
                             value={modelRefName}

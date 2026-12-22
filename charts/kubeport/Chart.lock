@@ -17,9 +17,9 @@ dependencies:
 - name: imgbuild
   repository: oci://ghcr.io/scclabs/charts
   version: 0.6.2
-- name: modelhub
+- name: modeldock
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.3.0
+  version: 0.4.0
 - name: metering
   repository: oci://ghcr.io/scclabs/charts
   version: 0.8.0
@@ -35,5 +35,5 @@ dependencies:
 - name: observability
   repository: oci://ghcr.io/scclabs/charts
   version: 0.2.0
-digest: sha256:37346e8504e6bf32b4ed5e1cbcb5ed4a7c5845fa85320a6c3b7ec2a01a8f0b0f
-generated: "2026-12-17T16:06:44.304198+08:00"
+digest: sha256:6a927fd9a696cb2964bdf7d85c10018714f2be2350b73b7e3be1773734861fc8
+generated: "2026-12-22T10:52:34.853079+08:00"

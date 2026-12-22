@@ -30,7 +30,7 @@ var crdFeatureBySubchart = map[string]string{
 	"imgbuild":      "imageBuilds",
 	"infersvc":      "inferences",
 	"metering":      "usage",
-	"modelhub":      "models",
+	"modeldock":     "models",
 	"sshgw":         "sshRoutes",
 	"training":      "trainTasks",
 	"voltrash":      "volumeTrash",

@@ -85,7 +85,7 @@ api:
       - sshgw.scclabs.dev
       - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
-      - modelhub.scclabs.dev
+      - modeldock.scclabs.dev
       - training.scclabs.dev
       - infer.scclabs.dev
       - voltrash.scclabs.dev
@@ -132,7 +132,7 @@ api:
       - sshgw.scclabs.dev
       - fileserver.scclabs.dev
       - imgbuild.scclabs.dev
-      - modelhub.scclabs.dev
+      - modeldock.scclabs.dev
       - training.scclabs.dev
       - infer.scclabs.dev
       - metering.scclabs.dev
@@ -288,8 +288,8 @@ voltrash:
 imgbuild:
   enabled: true
 
-# 11. [L4 · v1alpha1] 基于 Harbor 与 OCI ModelPack 的模型仓库与 CAS 预热缓存算子
-modelhub:
+# 11. [L4 · v1alpha1] 公共与租户模型只读 Shadow PV/PVC 投影、Pod 注解挂载注入、声明式同步与节点缓存预热算子
+modeldock:
   enabled: true
 
 # 12. [L4 · v1alpha1] 公共与租户数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset / Dataset）

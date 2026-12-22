@@ -17,7 +17,7 @@ name: kubeport
 description: |
   KubePort 云原生 AI 算力 Kubernetes Operator 伞状 Helm Chart：聚合全套 12 个可独立开关的
   自治 Operator Subchart（workspace、devbox、training、infersvc、sshgw、voltrash、
-  fileserver、imgbuild、modelhub、metering、datadock、observability），并提供可选开启的
+  fileserver、imgbuild、modeldock、metering、datadock、observability），并提供可选开启的
   无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI 3.1 Inspector。
 type: application
 version: 0.9.0
@@ -61,10 +61,10 @@ dependencies:
     version: "0.6.2"
     repository: "oci://ghcr.io/scclabs/charts"
     condition: imgbuild.enabled
-  - name: modelhub
-    version: "0.3.0"
+  - name: modeldock
+    version: "0.4.0"
     repository: "oci://ghcr.io/scclabs/charts"
-    condition: modelhub.enabled
+    condition: modeldock.enabled
   - name: metering
     version: "0.8.0"
     repository: "oci://ghcr.io/scclabs/charts"

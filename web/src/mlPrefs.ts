@@ -341,7 +341,7 @@ export interface WorkloadCloneDraft {
   engineType?: "vllm" | "sglang" | "triton";
   poolMode?: "DedicatedTenant" | "PublicMaaS" | "SharedMultiLoRA" | "RLRollout";
   billingMode?: "OnDemand" | "Spot";
-  modelSource?: "none" | "modelhub" | "pvc" | "uri";
+  modelSource?: "none" | "modeldock" | "pvc" | "uri";
   modelRefName?: string;
   modelSubPath?: string;
   modelMountPath?: string;
@@ -543,7 +543,7 @@ export function extractWorkloadCloneDraft(
       draft.modelSource = "pvc";
       draft.modelRefName = modelRef.pvcName;
     } else if (typeof modelRef.name === "string" && modelRef.name) {
-      draft.modelSource = "modelhub";
+      draft.modelSource = "modeldock";
       draft.modelRefName = modelRef.name;
     }
     if (typeof modelRef.subPath === "string") draft.modelSubPath = modelRef.subPath;

@@ -136,7 +136,7 @@ export const VOLUME_KINDS_BY_WORKLOAD: Record<
     },
     {
       kind: "modelCache",
-      zh: "模型缓存 (ModelHub → modelMounts)",
+      zh: "模型缓存 (ModelDock → modelMounts)",
       en: "ModelCache (modelMounts)",
       lookupKey: "clustermodels",
     },
@@ -708,8 +708,8 @@ export function WorkloadVolumesSection({
                 : "Mount PersistentVolumeClaims from this namespace into the DevBox (spec.volumes[])"
               : kindId === "traintasks"
                 ? zh
-                  ? "挂载同命名空间 PVC（spec.sharedStorage[]）或 ModelHub 缓存（spec.modelMounts[]）"
-                  : "Attach namespace PVCs (spec.sharedStorage[]) or ModelHub caches (spec.modelMounts[])"
+                  ? "挂载同命名空间 PVC（spec.sharedStorage[]）或 ModelDock 缓存（spec.modelMounts[]）"
+                  : "Attach namespace PVCs (spec.sharedStorage[]) or ModelDock caches (spec.modelMounts[])"
                 : zh
                   ? "挂载同命名空间 PVC 到推理服务容器（spec.volumes[]）"
                   : "Mount namespace PVCs into serving worker containers (spec.volumes[])"}

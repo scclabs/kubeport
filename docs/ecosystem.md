@@ -56,7 +56,7 @@ KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12
 | 子项目 | CRD API 版本 | Chart 版本 | API Group / CRD | 用途 |
 | --- | --- | --- | --- | --- |
 | [`imgbuild`](https://github.com/scclabs/imgbuild) | `v1alpha1` | `0.6.2` | `imgbuild.scclabs.dev/v1alpha1`（`ImageBuild`） | 基于零特权用户态执行器（`restricted` PSS、三阶段特权拆分）的集群内安全容器镜像构建与推送 |
-| [`modelhub`](https://github.com/scclabs/modelhub) | `v1alpha1` | `0.3.0` | `modelhub.scclabs.dev/v1alpha1`（`ClusterModelPool`、`ClusterModel`、`Model`、`ModelSyncJob`、`ModelWarmup`） | 共享全闪存储与 Harbor（OCI v1.1 / ModelPack）模型资产注册、声明式同步、CAS 预热缓存与只读投影 |
+| [`modeldock`](https://github.com/scclabs/modeldock) | `v1alpha1` | `0.4.0` | `modeldock.scclabs.dev/v1alpha1`（`ClusterModelPool`、`ClusterModel`、`Model`、`ModelSyncJob`、`ModelWarmup`） | 全闪共享文件系统公共与租户私有模型只读 Shadow PV/PVC 投影、Pod 注解挂载注入、多源声明式同步与节点缓存预热 |
 | [`datadock`](https://github.com/scclabs/datadock) | `v1alpha1` | `0.2.0` | `datadock.scclabs.dev/v1alpha1`（`ClusterDatasetPool`、`ClusterDataset`、`Dataset`） | 集群公共与租户私有数据集只读 Shadow PV/PVC 投影与 Pod 挂载注入 |
 
 ## 6. L0 节点运行时、存储与硬件健康底座（独立 OCI Chart 部署，5 个）

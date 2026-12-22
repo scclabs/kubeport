@@ -242,7 +242,7 @@ describe("Workload clone draft extractor", () => {
     expect(draft.name).toBe("vllm-qwen-v2");
     expect(draft.engineType).toBe("vllm");
     expect(draft.poolMode).toBe("SharedMultiLoRA");
-    expect(draft.modelSource).toBe("modelhub");
+    expect(draft.modelSource).toBe("modeldock");
     expect(draft.modelRefName).toBe("qwen3-32b");
     expect(draft.topologyMode).toBe("Disaggregated");
     expect(draft.prefillReplicas).toBe("2");

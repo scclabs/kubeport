@@ -55,9 +55,9 @@ func IsTrashedPVC(pvc *unstructured.Unstructured) bool {
 	return labels[wellknown.LabelFileServerIgnore] == "true" && (ann[wellknown.AnnotationTrashedAt] != "" || ann[wellknown.AnnotationExpireAt] != "")
 }
 
-// FindVolumeConsumers scans active DevBoxes, TrainTasks, InferenceServices, and
+// FindVolumeConsumers scans active DevBoxes, TrainTasks, InferenceDeployments, and
 // non-FileServer Pods for references to claimName.
-func FindVolumeConsumers(claimName string, devboxes, traintasks, infersvcs, pods []unstructured.Unstructured) []string {
+func FindVolumeConsumers(claimName string, devboxes, traintasks, inferDeploys, pods []unstructured.Unstructured) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(ref string) {
@@ -117,8 +117,8 @@ func FindVolumeConsumers(claimName string, devboxes, traintasks, infersvcs, pods
 		}
 	}
 
-	for i := range infersvcs {
-		inf := &infersvcs[i]
+	for i := range inferDeploys {
+		inf := &inferDeploys[i]
 		if inf.GetDeletionTimestamp() != nil {
 			continue
 		}
@@ -126,8 +126,8 @@ func FindVolumeConsumers(claimName string, devboxes, traintasks, infersvcs, pods
 		if desired == "Stopped" {
 			continue
 		}
-		if mpvc, _, _ := unstructured.NestedString(inf.Object, "spec", "modelRef", "pvcName"); mpvc == claimName {
-			add("inferenceservice/" + inf.GetName())
+		if mpvc, _, _ := unstructured.NestedString(inf.Object, "spec", "modelSource", "pvc", "claimName"); mpvc == claimName {
+			add("inferencedeployment/" + inf.GetName())
 		}
 		vols, _, _ := unstructured.NestedSlice(inf.Object, "spec", "volumes")
 		for _, rv := range vols {
@@ -136,7 +136,7 @@ func FindVolumeConsumers(claimName string, devboxes, traintasks, infersvcs, pods
 				continue
 			}
 			if cn, _ := vm["claimName"].(string); cn == claimName {
-				add("inferenceservice/" + inf.GetName())
+				add("inferencedeployment/" + inf.GetName())
 			}
 		}
 	}

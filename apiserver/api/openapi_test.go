@@ -71,7 +71,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/devboxes/{name}:exec",
 		"/v1/namespaces/{namespace}/traintasks/{name}:diagnose",
 		"/v1/namespaces/{namespace}/traintasks/{name}:logs",
-		"/v1/namespaces/{namespace}/inferenceservices/{name}:exec",
+		"/v1/namespaces/{namespace}/inferencedeployments/{name}:exec",
 		"/v1/clustermodels",
 		"/v1/namespaces/{namespace}/resourceusages",
 		"/v1/k8s/{path}",
@@ -98,13 +98,13 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 	allTags, _ := doc["tags"].([]map[string]any)
 	foundInferFeature := false
 	for _, tg := range allTags {
-		if tg["name"] == "InferenceService" && tg["x-feature"] == "inferences" {
+		if tg["name"] == "InferenceDeployment" && tg["x-feature"] == "inferences" {
 			foundInferFeature = true
 			break
 		}
 	}
 	if !foundInferFeature {
-		t.Fatal("expected InferenceService OpenAPI tag to carry x-feature=inferences")
+		t.Fatal("expected InferenceDeployment OpenAPI tag to carry x-feature=inferences")
 	}
 
 	// ServeJSONWithETag must support weak ETags, lists, "*", and override Cache-Control.
@@ -183,7 +183,9 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"PersistentVolumeClaimList",
 		"DevBox",
 		"DevBoxList",
-		"InferenceService",
+		"InferenceDeployment",
+		"InferenceRoute",
+		"ClusterInferenceFlavor",
 		"TrainTask",
 		"Workspace",
 		"ClusterDataset",
@@ -199,7 +201,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		tagNames = append(tagNames, tg["name"].(string))
 	}
 	joined := strings.Join(tagNames, ",")
-	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "DevBox", "InferenceService", "Workspace", "PersistentVolumeClaim", "KubernetesProxy"} {
+	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "DevBox", "InferenceDeployment", "Workspace", "PersistentVolumeClaim", "KubernetesProxy"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing gateway tag %q in %v", want, tagNames)
 		}
@@ -230,8 +232,8 @@ func TestBuildFilteredRespectsInstalledCRDs(t *testing.T) {
 	if _, ok := paths["/v1/namespaces/{namespace}/persistentvolumeclaims"]; !ok {
 		t.Fatal("core PersistentVolumeClaim path must always be included")
 	}
-	if _, ok := paths["/v1/namespaces/{namespace}/inferenceservices"]; ok {
-		t.Fatal("uninstalled InferenceService path should be excluded when installed filter is set")
+	if _, ok := paths["/v1/namespaces/{namespace}/inferencedeployments"]; ok {
+		t.Fatal("uninstalled InferenceDeployment path should be excluded when installed filter is set")
 	}
 }
 

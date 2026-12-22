@@ -9,7 +9,7 @@ import { ML_ENV_PRESETS } from "../mlPrefs";
 import { Pill } from "../ui";
 import { formatFlavorAvailability } from "./definitions";
 
-export type WorkloadKindId = "devboxes" | "traintasks" | "inferenceservices";
+export type WorkloadKindId = "devboxes" | "traintasks" | "inferencedeployments";
 export type ImageSourceMode = "preset" | "custom" | "url";
 
 export interface VolumeRow {
@@ -95,7 +95,7 @@ export const BUILTIN_PRESET_IMAGES: Record<WorkloadKindId, PresetImageItem[]> = 
       recommended: false,
     },
   ],
-  inferenceservices: [
+  inferencedeployments: [
     {
       name: "vllm-openai",
       displayName: "vLLM OpenAI Server",
@@ -141,7 +141,7 @@ export const VOLUME_KINDS_BY_WORKLOAD: Record<
       lookupKey: "clustermodels",
     },
   ],
-  inferenceservices: [
+  inferencedeployments: [
     {
       kind: "pvc",
       zh: "持久卷声明 (PVC → volumes)",
@@ -252,7 +252,7 @@ export function WorkloadImagePicker({
               value={image}
               disabled={busy}
               placeholder={
-                kindId === "inferenceservices"
+                kindId === "inferencedeployments"
                   ? "vllm/vllm-openai:latest"
                   : "nvcr.io/nvidia/pytorch:24.10-py3"
               }
@@ -301,7 +301,7 @@ export function WorkloadImagePicker({
             value={image}
             disabled={busy}
             placeholder={
-              kindId === "inferenceservices"
+              kindId === "inferencedeployments"
                 ? "vllm/vllm-openai:latest"
                 : "nvcr.io/nvidia/pytorch:24.10-py3"
             }

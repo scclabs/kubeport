@@ -66,13 +66,10 @@ var resourcePolicies = []ResourcePolicy{
 	// imgbuild.scclabs.dev
 	{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Kind: "ImageBuild", Namespaced: true, Writes: true, Actions: workloadActions},
 
-	// infer.scclabs.dev
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Kind: "InferenceService", Namespaced: true, Writes: true, Actions: workloadActions},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "lorabindings", Kind: "LoRABinding", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "modelroutes", Kind: "ModelRoute", Namespaced: true, Writes: true},
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "rolloutchannels", Kind: "RolloutChannel", Namespaced: true, Writes: true},
-	// Token rate-limit policies are platform governance: tenants must not lift their own limits.
-	{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "tokenratelimitpolicies", Kind: "TokenRateLimitPolicy", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	// inference.scclabs.dev — cluster-scoped flavors (admin-only) and tenant inference workloads/routes.
+	{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "clusterinferenceflavors", Kind: "ClusterInferenceFlavor", Writes: true, AdminWriteOnly: true},
+	{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferencedeployments", Kind: "InferenceDeployment", Namespaced: true, Writes: true, Actions: workloadActions},
+	{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferenceroutes", Kind: "InferenceRoute", Namespaced: true, Writes: true},
 
 	// metering.scclabs.dev — billing/usage records are strictly read-only.
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter"},

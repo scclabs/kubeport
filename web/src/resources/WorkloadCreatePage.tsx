@@ -60,7 +60,7 @@ import { buildDevBoxPayload, QUEUE_LABEL } from "./devboxPayload";
 export type { WorkloadKindId };
 
 export function isFullPageWorkload(id: string): id is WorkloadKindId {
-  return id === "devboxes" || id === "traintasks" || id === "inferenceservices";
+  return id === "devboxes" || id === "traintasks" || id === "inferencedeployments";
 }
 
 function asString(v: unknown): string {
@@ -177,15 +177,12 @@ export function WorkloadCreatePage({
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState(() => cloneFrom?.maxRuntimeSeconds ?? "");
   const [checkpointDir, setCheckpointDir] = useState(() => cloneFrom?.checkpointDir ?? "");
 
-  // InferenceService specific (`infer.scclabs.dev/v1alpha1`)
+  // InferenceDeployment specific (`inference.scclabs.dev/v1alpha1`)
   const [engineType, setEngineType] = useState<"vllm" | "sglang" | "triton">(
     () => cloneFrom?.engineType ?? "vllm",
   );
-  const [poolMode, setPoolMode] = useState<
-    "DedicatedTenant" | "PublicMaaS" | "SharedMultiLoRA" | "RLRollout"
-  >(() => cloneFrom?.poolMode ?? "DedicatedTenant");
-  const [billingMode, setBillingMode] = useState<"OnDemand" | "Spot">(
-    () => cloneFrom?.billingMode ?? "OnDemand",
+  const [capacityPolicy, setCapacityPolicy] = useState<"Guaranteed" | "Spot">(
+    () => cloneFrom?.capacityPolicy ?? "Guaranteed",
   );
   const [modelSource, setModelSource] = useState<"none" | "modelhub" | "pvc" | "uri">(
     () => cloneFrom?.modelSource ?? "none",
@@ -198,15 +195,11 @@ export function WorkloadCreatePage({
   const [decodeReplicas, setDecodeReplicas] = useState(() => cloneFrom?.decodeReplicas ?? "1");
   const [inferArgsText, setInferArgsText] = useState(() => cloneFrom?.inferArgsText ?? "");
   const [maxModelLen, setMaxModelLen] = useState(() => cloneFrom?.maxModelLen ?? "");
-  const [topologyMode, setTopologyMode] = useState<"Auto" | "SingleNode" | "MultiNode" | "Disaggregated">(
-    () => cloneFrom?.topologyMode ?? "Auto",
+  const [topologyMode, setTopologyMode] = useState<"SingleNode" | "MultiNode" | "Disaggregated">(
+    () => cloneFrom?.topologyMode ?? "SingleNode",
   );
   const [tpSize, setTpSize] = useState(() => cloneFrom?.tpSize ?? "1");
   const [ppSize, setPpSize] = useState(() => cloneFrom?.ppSize ?? "1");
-  const [rolloutStrategy, setRolloutStrategy] = useState<
-    "RollingUpdate" | "Canary" | "ManualBatch"
-  >(() => cloneFrom?.rolloutStrategy ?? "RollingUpdate");
-  const [canaryWeight, setCanaryWeight] = useState(() => cloneFrom?.canaryWeight ?? "20");
   const [autoscaleEnabled, setAutoscaleEnabled] = useState(() => cloneFrom?.autoscalingEnabled ?? false);
   const [minReplicas, setMinReplicas] = useState(() => cloneFrom?.minReplicas ?? "1");
   const [maxReplicas, setMaxReplicas] = useState(() => cloneFrom?.maxReplicas ?? "4");
@@ -754,7 +747,7 @@ export function WorkloadCreatePage({
       return { payload };
     }
 
-    // `inferenceservices` (`infer.scclabs.dev/v1alpha1`)
+    // `inferencedeployments` (`inference.scclabs.dev/v1alpha1`)
     const rep = Number(replicas);
     const preRep = Number(prefillReplicas);
     const decRep = Number(decodeReplicas);
@@ -810,36 +803,34 @@ export function WorkloadCreatePage({
             ...(pp > 1 ? { pipelineParallelSize: pp } : {}),
           };
 
-    const rollout: Record<string, unknown> = {
-      strategy: rolloutStrategy,
-      ...(rolloutStrategy === "Canary" && Number(canaryWeight) >= 0
-        ? { canaryWeight: Math.min(100, Math.max(0, Number(canaryWeight))) }
-        : {}),
-    };
-
     const payload: Record<string, unknown> = {
       name: trimmedName,
       workspace: ws,
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
       ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
       desiredState: suspend ? "Stopped" : "Running",
-      billingMode,
-      poolMode,
-      instanceTypeRef: instanceType.trim(),
+      ...(instanceType.trim() ? { flavorRef: { name: instanceType.trim() } } : {}),
       ...(queue.trim() ? { queueName: queue.trim() } : {}),
+      scheduling: { capacityPolicy },
       engine,
       topology,
-      rollout,
     };
 
     if (modelSource !== "none" && modelRefName.trim()) {
-      payload.modelRef = {
+      payload.modelSource = {
         ...(modelSource === "pvc"
-          ? { pvcName: modelRefName.trim() }
+          ? {
+              pvc: {
+                claimName: modelRefName.trim(),
+                ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
+              },
+            }
           : modelSource === "uri"
             ? { storageUri: modelRefName.trim() }
-            : { name: modelRefName.trim() }),
-        ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
+            : {
+                externalRef: { name: modelRefName.trim() },
+                ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
+              }),
         ...(modelMountPath.trim() ? { mountPath: modelMountPath.trim() } : {}),
       };
     }
@@ -890,11 +881,11 @@ export function WorkloadCreatePage({
           ? "创建训练任务 (TrainTask)"
           : "Create TrainTask"
         : zh
-          ? "创建推理服务 (InferenceService)"
-          : "Create InferenceService";
+          ? "创建推理部署 (InferenceDeployment)"
+          : "Create InferenceDeployment";
 
   const submitLabel =
-    kindId === "inferenceservices"
+    kindId === "inferencedeployments"
       ? zh
         ? "部署推理服务"
         : "Deploy Service"
@@ -1714,39 +1705,21 @@ export function WorkloadCreatePage({
                 <h3 className="ve-create-section-title">{zh ? "服务基本信息与模型来源" : "Service & Model Source"}</h3>
                 {basicInfoFields}
                 <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "服务池模式 (poolMode)" : "Pool Mode"}</div>
+                  <div className="ve-form-label">{zh ? "算力保障层级 (capacityPolicy)" : "Capacity Policy"}</div>
                   <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
                     <NativeSelect
-                      className="ve-input-md"
-                      value={poolMode}
-                      onChange={(e) =>
-                        setPoolMode(
-                          e.target.value as
-                            | "DedicatedTenant"
-                            | "PublicMaaS"
-                            | "SharedMultiLoRA"
-                            | "RLRollout",
-                        )
-                      }
+                      style={{ width: 180 }}
+                      value={capacityPolicy}
+                      onChange={(e) => setCapacityPolicy(e.target.value as "Guaranteed" | "Spot")}
                     >
-                      <option value="DedicatedTenant">DedicatedTenant</option>
-                      <option value="PublicMaaS">PublicMaaS</option>
-                      <option value="SharedMultiLoRA">SharedMultiLoRA</option>
-                      <option value="RLRollout">RLRollout</option>
-                    </NativeSelect>
-                    <NativeSelect
-                      style={{ width: 140 }}
-                      value={billingMode}
-                      onChange={(e) => setBillingMode(e.target.value as "OnDemand" | "Spot")}
-                    >
-                      <option value="OnDemand">OnDemand</option>
+                      <option value="Guaranteed">Guaranteed</option>
                       <option value="Spot">Spot</option>
                     </NativeSelect>
                   </div>
                 </div>
 
                 <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "模型权重挂载 (modelRef)" : "Model Weights (modelRef)"}</div>
+                  <div className="ve-form-label">{zh ? "模型权重挂载 (modelSource)" : "Model Weights (modelSource)"}</div>
                   <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
                     <NativeSelect
                       style={{ width: 170 }}
@@ -1900,7 +1873,7 @@ export function WorkloadCreatePage({
 
               <section className="ve-create-section">
                 <h3 className="ve-create-section-title">
-                  {zh ? "算力拓扑、弹性扩缩容与灰度发布" : "Topology, Autoscaling & Rollout"}
+                  {zh ? "算力拓扑与弹性扩缩容" : "Topology & Autoscaling"}
                 </h3>
                 {poolAndQueueSelector}
                 {instanceTypeSelector}
@@ -1915,11 +1888,10 @@ export function WorkloadCreatePage({
                       value={topologyMode}
                       onChange={(e) =>
                         setTopologyMode(
-                          e.target.value as "Auto" | "SingleNode" | "MultiNode" | "Disaggregated",
+                          e.target.value as "SingleNode" | "MultiNode" | "Disaggregated",
                         )
                       }
                     >
-                      <option value="Auto">Auto</option>
                       <option value="SingleNode">SingleNode</option>
                       <option value="MultiNode">MultiNode (LWS)</option>
                       <option value="Disaggregated">Disaggregated (PD)</option>
@@ -1996,38 +1968,6 @@ export function WorkloadCreatePage({
                         {zh ? "创建为 Stopped 状态，稍后手动启动" : "Create with desiredState=Stopped"}
                       </span>
                     </label>
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "发布策略 (rollout)" : "Rollout Strategy"}</div>
-                  <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
-                    <NativeSelect
-                      style={{ width: 180 }}
-                      value={rolloutStrategy}
-                      onChange={(e) =>
-                        setRolloutStrategy(
-                          e.target.value as "RollingUpdate" | "Canary" | "ManualBatch",
-                        )
-                      }
-                    >
-                      <option value="RollingUpdate">{zh ? "滚动更新 (RollingUpdate)" : "RollingUpdate"}</option>
-                      <option value="Canary">{zh ? "金丝雀灰度 (Canary)" : "Canary"}</option>
-                      <option value="ManualBatch">{zh ? "手动分批 (ManualBatch)" : "ManualBatch"}</option>
-                    </NativeSelect>
-                    {rolloutStrategy === "Canary" ? (
-                      <>
-                        <span className="faint">{zh ? "灰度权重%:" : "Canary %:"}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          style={{ width: 80 }}
-                          value={canaryWeight}
-                          onChange={(e) => setCanaryWeight(e.target.value)}
-                        />
-                      </>
-                    ) : null}
                   </div>
                 </div>
 

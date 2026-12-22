@@ -61,7 +61,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "trainjobgroups":
       return { color: "indigo", glyph: <ElasticHexGlyph /> };
     case "inferservices":
-    case "inferenceservices":
+    case "inferencedeployments":
       return { color: "teal", glyph: <CloudServeGlyph /> };
     case "experiments":
     case "rljobs":
@@ -138,11 +138,10 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "devboxcommits":
     case "devboxoperations":
       return { color: "blue", glyph: <CodeBoxGlyph /> };
-    case "modelroutes":
-    case "lorabindings":
-    case "rolloutchannels":
-    case "tokenratelimitpolicies":
+    case "inferenceroutes":
       return { color: "purple", glyph: <RouteSplitGlyph /> };
+    case "clusterinferenceflavors":
+      return { color: "green", glyph: <SlidersGlyph /> };
     case "sshgatewayclasses":
       return { color: "teal", glyph: <GlobeGlyph /> };
     case "resourcegroups":

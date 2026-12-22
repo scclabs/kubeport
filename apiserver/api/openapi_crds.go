@@ -28,7 +28,7 @@ var crdFeatureBySubchart = map[string]string{
 	"devbox":        "devboxes",
 	"fileserver":    "fileSession",
 	"imgbuild":      "imageBuilds",
-	"infersvc":      "inferences",
+	"inference":     "inferences",
 	"metering":      "usage",
 	"modelhub":      "models",
 	"sshgw":         "sshRoutes",
@@ -55,7 +55,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
-		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "DevBoxOperation", "DevBoxTemplate", "TrainTask", "InferenceService"},
+		tags: []string{"InstanceTypes", "ResourcePool", "ClusterInferenceFlavor", "DevBox", "DevBoxCommit", "DevBoxOperation", "DevBoxTemplate", "TrainTask", "InferenceDeployment"},
 	},
 	{
 		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",
@@ -63,11 +63,11 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Artifacts & Models", labelZh: "镜像与模型", shortEn: "Models", shortZh: "模型",
-		tags: []string{"Images", "ImageBuild", "ImagePrewarm", "ClusterModelPool", "ClusterModel", "Model", "ModelSyncJob", "ModelWarmup", "LoRABinding"},
+		tags: []string{"Images", "ImageBuild", "ImagePrewarm", "ClusterModelPool", "ClusterModel", "Model", "ModelSyncJob", "ModelWarmup"},
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
-		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "ModelRoute", "RolloutChannel", "TokenRateLimitPolicy"},
+		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "InferenceRoute"},
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",

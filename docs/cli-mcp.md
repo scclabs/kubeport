@@ -30,7 +30,7 @@ kpctl exec devbox pt-dev -n team-a -- nvidia-smi
 KP_AGENT=1 kpctl mcp serve
 ```
 
-`kpctl diagnose <kind>/<name>` 支持 `devbox`、`imagebuild`、`traintask`、`inferenceservice`、`volume`。
+`kpctl diagnose <kind>/<name>` 支持 `devbox`、`imagebuild`、`traintask`、`inferencedeployment`、`volume`。
 
 ## 3. MCP 工具（`kpctl mcp serve`）
 

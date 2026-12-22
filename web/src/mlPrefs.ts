@@ -7,9 +7,9 @@
  *     auto-populates it.
  *   - SSH URI parser generating copy-ready `ssh`, `~/.ssh/config`, VS Code
  *     Remote-SSH, and Cursor Remote-SSH deep links.
- *   - OpenAI-compatible `curl` and Python SDK snippets for InferenceServices.
+ *   - OpenAI-compatible `curl` and Python SDK snippets for InferenceDeployments.
  *   - Workload clone draft extraction for 1-click "Clone & Tweak" across
- *     DevBox, TrainTask, and InferenceService.
+ *     DevBox, TrainTask, and InferenceDeployment.
  *   - Curated ML/AI environment variable, training script, `:exec`, and `:logs`
  *     quick presets.
  */
@@ -224,7 +224,7 @@ export function parseSshEndpoint(
   };
 }
 
-/* ---- InferenceService OpenAI API Snippets ------------------------------- */
+/* ---- InferenceDeployment OpenAI API Snippets ---------------------------- */
 
 export interface InferenceSnippets {
   modelName: string;
@@ -252,9 +252,12 @@ export function buildInferenceSnippets(obj: Record<string, unknown>): InferenceS
       break;
     }
   }
+  const exposedModels = getPath(obj, "spec.expose.modelNames");
+  const firstExposedModel = Array.isArray(exposedModels) && exposedModels.length > 0 ? String(exposedModels[0] ?? "") : "";
   const modelName =
     servedModelName ||
-    String(getPath(obj, "spec.modelRef.name") ?? "") ||
+    firstExposedModel ||
+    String(getPath(obj, "spec.modelSource.externalRef.name") ?? "") ||
     String(getPath(obj, "status.boundModelCache") ?? "") ||
     m.name;
 
@@ -337,10 +340,9 @@ export interface WorkloadCloneDraft {
   maxRuntimeSeconds?: string;
   checkpointDir?: string;
 
-  // InferenceService
+  // InferenceDeployment
   engineType?: "vllm" | "sglang" | "triton";
-  poolMode?: "DedicatedTenant" | "PublicMaaS" | "SharedMultiLoRA" | "RLRollout";
-  billingMode?: "OnDemand" | "Spot";
+  capacityPolicy?: "Guaranteed" | "Spot";
   modelSource?: "none" | "modelhub" | "pvc" | "uri";
   modelRefName?: string;
   modelSubPath?: string;
@@ -348,13 +350,11 @@ export interface WorkloadCloneDraft {
   replicas?: string;
   prefillReplicas?: string;
   decodeReplicas?: string;
-  topologyMode?: "Auto" | "SingleNode" | "MultiNode" | "Disaggregated";
+  topologyMode?: "SingleNode" | "MultiNode" | "Disaggregated";
   tpSize?: string;
   ppSize?: string;
   maxModelLen?: string;
   inferArgsText?: string;
-  rolloutStrategy?: "RollingUpdate" | "Canary" | "ManualBatch";
-  canaryWeight?: string;
   autoscalingEnabled?: boolean;
   minReplicas?: string;
   maxReplicas?: string;
@@ -518,41 +518,39 @@ export function extractWorkloadCloneDraft(
     return draft;
   }
 
-  // InferenceService
+  // InferenceDeployment
   const disp = getPath(obj, "spec.displayName");
   if (typeof disp === "string" && disp.trim()) draft.displayName = disp.trim();
   draft.instanceType =
-    String(getPath(obj, "spec.instanceTypeRef") ?? labels[INSTANCE_TYPE_LABEL] ?? "") || undefined;
+    String(getPath(obj, "spec.flavorRef.name") ?? labels[INSTANCE_TYPE_LABEL] ?? "") || undefined;
   draft.image = String(getPath(obj, "spec.engine.image") ?? "") || undefined;
   const engType = String(getPath(obj, "spec.engine.type") ?? "");
   if (engType === "vllm" || engType === "sglang" || engType === "triton") draft.engineType = engType;
-  const pm = String(getPath(obj, "spec.poolMode") ?? "");
-  if (pm === "DedicatedTenant" || pm === "PublicMaaS" || pm === "SharedMultiLoRA" || pm === "RLRollout") {
-    draft.poolMode = pm;
-  }
-  const bm = String(getPath(obj, "spec.billingMode") ?? "");
-  if (bm === "OnDemand" || bm === "Spot") draft.billingMode = bm;
+  const capPol = String(getPath(obj, "spec.scheduling.capacityPolicy") ?? "");
+  if (capPol === "Guaranteed" || capPol === "Spot") draft.capacityPolicy = capPol;
   draft.suspend = String(getPath(obj, "spec.desiredState") ?? "") === "Stopped";
 
-  const modelRef = getPath(obj, "spec.modelRef") as Record<string, unknown> | undefined;
-  if (modelRef && typeof modelRef === "object") {
-    if (typeof modelRef.storageUri === "string" && modelRef.storageUri) {
+  const modelSrc = getPath(obj, "spec.modelSource") as Record<string, unknown> | undefined;
+  if (modelSrc && typeof modelSrc === "object") {
+    const pvc = modelSrc.pvc as Record<string, unknown> | undefined;
+    const ext = modelSrc.externalRef as Record<string, unknown> | undefined;
+    if (typeof modelSrc.storageUri === "string" && modelSrc.storageUri) {
       draft.modelSource = "uri";
-      draft.modelRefName = modelRef.storageUri;
-    } else if (typeof modelRef.pvcName === "string" && modelRef.pvcName) {
+      draft.modelRefName = modelSrc.storageUri;
+    } else if (pvc && typeof pvc.claimName === "string" && pvc.claimName) {
       draft.modelSource = "pvc";
-      draft.modelRefName = modelRef.pvcName;
-    } else if (typeof modelRef.name === "string" && modelRef.name) {
+      draft.modelRefName = pvc.claimName;
+      if (typeof pvc.subPath === "string") draft.modelSubPath = pvc.subPath;
+    } else if (ext && typeof ext.name === "string" && ext.name) {
       draft.modelSource = "modelhub";
-      draft.modelRefName = modelRef.name;
+      draft.modelRefName = ext.name;
     }
-    if (typeof modelRef.subPath === "string") draft.modelSubPath = modelRef.subPath;
-    if (typeof modelRef.mountPath === "string") draft.modelMountPath = modelRef.mountPath;
+    if (!draft.modelSubPath && typeof modelSrc.subPath === "string") draft.modelSubPath = modelSrc.subPath;
+    if (typeof modelSrc.mountPath === "string") draft.modelMountPath = modelSrc.mountPath;
   }
 
   const topoMode = String(getPath(obj, "spec.topology.mode") ?? "");
   if (
-    topoMode === "Auto" ||
     topoMode === "SingleNode" ||
     topoMode === "MultiNode" ||
     topoMode === "Disaggregated"
@@ -573,12 +571,6 @@ export function extractWorkloadCloneDraft(
   if (typeof maxLen === "number") draft.maxModelLen = String(maxLen);
   const extraArgs = getPath(obj, "spec.engine.extraArgs");
   if (Array.isArray(extraArgs)) draft.inferArgsText = extraArgs.map(String).join(" ");
-  const strat = String(getPath(obj, "spec.rollout.strategy") ?? "");
-  if (strat === "RollingUpdate" || strat === "Canary" || strat === "ManualBatch") {
-    draft.rolloutStrategy = strat;
-  }
-  const cw = getPath(obj, "spec.rollout.canaryWeight");
-  if (typeof cw === "number") draft.canaryWeight = String(cw);
 
   const asMin = getPath(obj, "spec.autoscaling.minReplicas");
   const asMax = getPath(obj, "spec.autoscaling.maxReplicas");

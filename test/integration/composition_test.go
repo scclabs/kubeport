@@ -383,8 +383,8 @@ func newFullDiscovery() discovery.DiscoveryInterface {
 		{GroupVersion: "training.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "traintasks", Kind: "TrainTask", Namespaced: true, Verbs: verbs},
 		}},
-		{GroupVersion: "infer.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
-			{Name: "inferenceservices", Kind: "InferenceService", Namespaced: true, Verbs: verbs},
+		{GroupVersion: "inference.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
+			{Name: "inferencedeployments", Kind: "InferenceDeployment", Namespaced: true, Verbs: verbs},
 		}},
 	}
 	return &fakeDiscoveryWithOpenAPI{FakeDiscovery: fd}

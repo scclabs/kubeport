@@ -4,7 +4,7 @@ charts:
   devbox: "0.14.3"
   fileserver: "0.6.3"
   imgbuild: "0.6.2"
-  infersvc: "0.4.1"
+  inference: "0.7.0"
   metering: "0.8.0"
   modelhub: "0.3.0"
   observability: "0.2.0"
@@ -27,12 +27,10 @@ crds:
     - fileservers.fileserver.scclabs.dev
   imgbuild:
     - imagebuilds.imgbuild.scclabs.dev
-  infersvc:
-    - inferenceservices.infer.scclabs.dev
-    - lorabindings.infer.scclabs.dev
-    - modelroutes.infer.scclabs.dev
-    - rolloutchannels.infer.scclabs.dev
-    - tokenratelimitpolicies.infer.scclabs.dev
+  inference:
+    - clusterinferenceflavors.inference.scclabs.dev
+    - inferencedeployments.inference.scclabs.dev
+    - inferenceroutes.inference.scclabs.dev
   metering:
     - resourcemeters.metering.scclabs.dev
     - resourceusages.metering.scclabs.dev

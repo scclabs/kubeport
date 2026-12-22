@@ -36,7 +36,7 @@ var domainCountGVRs = []struct {
 	{"imagebuilds", cache.GVRImageBuilds, false},
 	{"models", cache.GVRClusterModels, true},
 	{"traintasks", cache.GVRTrainTasks, false},
-	{"inferenceservices", cache.GVRInferenceSvcs, false},
+	{"inferencedeployments", cache.GVRInferenceDeployments, false},
 }
 
 func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {

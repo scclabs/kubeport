@@ -374,7 +374,7 @@ func podMatchesLabelsMap(labels map[string]string, kind *kinds.Kind, name string
 		labels[wellknown.LabelPodJob] == name ||
 		labels[wellknown.LabelPodService] == name ||
 		labels[wellknown.LabelDevBoxName] == name ||
-		labels["infer.scclabs.dev/service"] == name ||
+		labels["inference.scclabs.dev/deployment"] == name ||
 		labels["trainer.kubeflow.org/trainjob-name"] == name ||
 		labels["jobset.sigs.k8s.io/jobset-name"] == name ||
 		labels["leaderworkerset.sigs.k8s.io/name"] == name {
@@ -398,7 +398,7 @@ func PodMatchesRole(pod *corev1.Pod, role string) bool {
 		"role",
 		"app.kubernetes.io/component",
 		"jobset.sigs.k8s.io/replicatedjob-name",
-		"infer.scclabs.dev/role",
+		"inference.scclabs.dev/role",
 		"trainer.kubeflow.org/job-name",
 	} {
 		if strings.EqualFold(pod.Labels[k], role) {

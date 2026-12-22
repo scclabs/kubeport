@@ -46,7 +46,7 @@ func TestScopedTenantCannotWriteGovernanceResources(t *testing.T) {
 	h, _ := newProxyHandler(t, acme, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	for _, path := range []string{
 		"/v1/namespaces/acme/fileservers",
-		"/v1/namespaces/acme/tokenratelimitpolicies",
+		"/v1/namespaces/acme/sshgateways",
 	} {
 		if rec := doProxy(t, h, http.MethodPost, path, "application/json", `{"metadata":{"name":"x"}}`); rec.Code != http.StatusForbidden {
 			t.Errorf("POST %s = %d, want 403", path, rec.Code)

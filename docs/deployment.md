@@ -35,7 +35,7 @@ helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
 
 ## 2. 默认部署（L1–L4 全套 12 个 Operator 套件）
 
-伞状 Chart 默认启用全部 12 个 Operator（L1 治理与运营：`workspace`、`observability`、`metering`；L2 核心算力：`devbox`、`training`、`infersvc`；L3 接入与存储：`sshgw`、`fileserver`、`voltrash`；L4 工程与资产：`imgbuild`、`modelhub`、`datadock`），不启动管理网关与控制台：
+伞状 Chart 默认启用全部 12 个 Operator（L1 治理与运营：`workspace`、`observability`、`metering`；L2 核心算力：`devbox`、`training`、`inference`；L3 接入与存储：`sshgw`、`fileserver`、`voltrash`；L4 工程与资产：`imgbuild`、`modelhub`、`datadock`），不启动管理网关与控制台：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -90,7 +90,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set api.clusterName=prod-cluster \
   --set api.keysSecret=kp-api-keys \
   --set workspace.enabled=false --set observability.enabled=false --set metering.enabled=false \
-  --set devbox.enabled=false --set training.enabled=false --set infersvc.enabled=false \
+  --set devbox.enabled=false --set training.enabled=false --set inference.enabled=false \
   --set sshgw.enabled=false --set fileserver.enabled=false --set voltrash.enabled=false \
   --set imgbuild.enabled=false --set modelhub.enabled=false --set datadock.enabled=false
 ```

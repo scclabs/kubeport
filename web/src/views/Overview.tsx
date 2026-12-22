@@ -50,7 +50,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
 interface WorkloadRow {
-  tab: "devboxes" | "traintasks" | "inferenceservices";
+  tab: "devboxes" | "traintasks" | "inferencedeployments";
   kindLabel: string;
   cluster: string;
   name: string;
@@ -88,7 +88,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     fleet.capabilities.isPlatformAdmin && isResourceEnabledByCluster("resourcepools", clusterCaps);
   const devboxesEnabled = isResourceEnabledByCluster("devboxes", clusterCaps);
   const traintasksEnabled = isResourceEnabledByCluster("traintasks", clusterCaps);
-  const inferencesEnabled = isResourceEnabledByCluster("inferenceservices", clusterCaps);
+  const inferencesEnabled = isResourceEnabledByCluster("inferencedeployments", clusterCaps);
   const inventoryEnabled = isClusterFeatureEnabled("instanceTypes", clusterCaps);
 
   const pools = useAsync(
@@ -104,17 +104,17 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   );
   const workloads = useAsync(async () => {
     if (!clusterName || needsWorkspace) {
-      return { devboxes: [], traintasks: [], inferenceservices: [] };
+      return { devboxes: [], traintasks: [], inferencedeployments: [] };
     }
     const [devRes, trainRes, inferRes] = await Promise.allSettled([
       devboxesEnabled ? listFleetKind("devboxes", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
       traintasksEnabled ? listFleetKind("traintasks", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
-      inferencesEnabled ? listFleetKind("inferenceservices", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
+      inferencesEnabled ? listFleetKind("inferencedeployments", { workspace: scopedWs }) : Promise.resolve({ items: [], total: 0 }),
     ]);
     return {
       devboxes: devRes.status === "fulfilled" ? devRes.value.items ?? [] : [],
       traintasks: trainRes.status === "fulfilled" ? trainRes.value.items ?? [] : [],
-      inferenceservices: inferRes.status === "fulfilled" ? inferRes.value.items ?? [] : [],
+      inferencedeployments: inferRes.status === "fulfilled" ? inferRes.value.items ?? [] : [],
     };
   }, [clusterName, scopedWs, needsWorkspace, devboxesEnabled, traintasksEnabled, inferencesEnabled]);
 
@@ -200,7 +200,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           .join(" · "),
       });
     }
-    for (const entry of data.inferenceservices) {
+    for (const entry of data.inferencedeployments) {
       const o = entry.object;
       const m = metaOf(o);
       const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
@@ -208,8 +208,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         getPath(o, "status.desiredReplicas") ?? getPath(o, "spec.topology.replicas") ?? 1,
       );
       rows.push({
-        tab: "inferenceservices",
-        kindLabel: tRes("inferenceservices", "InferenceService"),
+        tab: "inferencedeployments",
+        kindLabel: tRes("inferencedeployments", "InferenceDeployment"),
         cluster: entry.cluster,
         name: m.name,
         namespace: m.namespace,
@@ -227,7 +227,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
 
   const devCount = workloads.data?.devboxes.length ?? 0;
   const trainCount = workloads.data?.traintasks.length ?? 0;
-  const inferCount = workloads.data?.inferenceservices.length ?? 0;
+  const inferCount = workloads.data?.inferencedeployments.length ?? 0;
   const totalWorkloads = devCount + trainCount + inferCount;
   const [activeOnly, setActiveOnly] = useState(false);
   const activeWorkloads = useMemo(
@@ -286,11 +286,11 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     ...(inferencesEnabled
       ? [
           {
-            key: "inferenceservices",
-            title: tRes("inferenceservices", "Inference Services"),
+            key: "inferencedeployments",
+            title: tRes("inferencedeployments", "Inference Deployments"),
             desc: t("overview.qaInferSub"),
-            href: tabLink("inferenceservices"),
-            createHref: createLink("inferenceservices"),
+            href: tabLink("inferencedeployments"),
+            createHref: createLink("inferencedeployments"),
             count: needsWorkspace ? undefined : inferCount,
           },
         ]
@@ -300,7 +300,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const workloadFootParts = [
     devboxesEnabled ? `${tRes("devboxes")} ${devCount}` : "",
     traintasksEnabled ? `${tRes("traintasks")} ${trainCount}` : "",
-    inferencesEnabled ? `${tRes("inferenceservices")} ${inferCount}` : "",
+    inferencesEnabled ? `${tRes("inferencedeployments")} ${inferCount}` : "",
   ].filter(Boolean);
 
   const { telemetry } = fleet;

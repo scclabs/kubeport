@@ -8,8 +8,8 @@
  *     InstanceTypes, cluster catalogs, and can view all namespaces.
  *   - `workspace_admin` (`workspace-admin` / workspace access role `admin`):
  *     within its permitted namespace(s), manages both workloads and admin-writable
- *     namespaced kinds (FileServer, SSHGateway, TokenRateLimitPolicy,
- *     ModelSyncJob, MetricsTenant, MetricsView).
+ *     namespaced kinds (FileServer, SSHGateway, ModelSyncJob, MetricsTenant,
+ *     MetricsView).
  *   - `user` (`workspace-member` / workspace access role `runner` or `edit`):
  *     within its permitted namespace(s), manages workloads, storage, SSH routes,
  *     and model routing.
@@ -45,6 +45,7 @@ export interface RoleCapabilities {
 const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageprewarms",
   "devboxtemplates",
+  "clusterinferenceflavors",
   "sshgatewayclasses",
   "workspaces",
   "workspacetemplates",
@@ -64,7 +65,6 @@ const WORKSPACE_ADMIN_NAV = new Set([
   "sshgateways",
   "sshaccesspolicies",
   "sshreferencegrants",
-  "tokenratelimitpolicies",
   "modelsyncjobs",
   "metricstenants",
   "metricsviews",
@@ -180,11 +180,9 @@ const RESOURCE_CAPABILITY_REQUIREMENT: Record<
   fileservers: { module: "fileserver", feature: "fileSession" },
   // Keep Image Center reachable when Harbor is configured even if imgbuild operator is absent.
   imagebuilds: { module: "imgbuild", feature: "imageBuilds", orFeature: "images" },
-  inferenceservices: { module: "infersvc", feature: "inferences" },
-  lorabindings: { module: "infersvc", feature: "inferences" },
-  modelroutes: { module: "infersvc", feature: "inferences" },
-  rolloutchannels: { module: "infersvc", feature: "inferences" },
-  tokenratelimitpolicies: { module: "infersvc", feature: "inferences" },
+  clusterinferenceflavors: { module: "inference", feature: "inferences" },
+  inferencedeployments: { module: "inference", feature: "inferences" },
+  inferenceroutes: { module: "inference", feature: "inferences" },
   resourcemeters: { module: "metering", feature: "usage" },
   resourceusages: { module: "metering", feature: "usage" },
   resourceusagesummaries: { module: "metering", feature: "usage" },

@@ -53,7 +53,7 @@ export interface WorkloadPodTarget {
 
 const MULTI_POD_KINDS = new Set([
   "traintasks",
-  "inferenceservices",
+  "inferencedeployments",
 ]);
 
 function parseOptionalNonNegInt(raw: string): number | undefined {
@@ -293,7 +293,7 @@ export function LogsPanel({
             <Input
               id="log-role"
               value={role}
-              placeholder={kind === "inferenceservices" ? "prefill / decode" : "worker / master"}
+              placeholder={kind === "inferencedeployments" ? "prefill / decode" : "worker / master"}
               spellCheck={false}
               className="font-mono text-xs"
               onChange={(ev) => setRole(ev.target.value)}
@@ -898,7 +898,7 @@ export function ExecPanel({
               id="exec-role"
               className="font-mono text-xs"
               value={role}
-              placeholder={kind === "inferenceservices" ? "prefill / decode" : "worker / master"}
+              placeholder={kind === "inferencedeployments" ? "prefill / decode" : "worker / master"}
               disabled={execMut.pending}
               onChange={(ev) => setRole(ev.target.value)}
             />

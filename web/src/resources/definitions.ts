@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 38 whitelisted resources in
- * `contracts/policy.go` (37 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 36 whitelisted resources in
+ * `contracts/policy.go` (35 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -53,9 +53,9 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
   {
     id: "serving",
     category: "compute",
-    visualId: "inferenceservices",
-    defaultTab: "inferenceservices",
-    tabs: ["inferenceservices"],
+    visualId: "inferencedeployments",
+    defaultTab: "inferencedeployments",
+    tabs: ["inferencedeployments", "clusterinferenceflavors"],
   },
   {
     id: "builds",
@@ -104,9 +104,9 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
   {
     id: "routing",
     category: "network",
-    visualId: "modelroutes",
-    defaultTab: "modelroutes",
-    tabs: ["modelroutes", "lorabindings", "rolloutchannels", "tokenratelimitpolicies"],
+    visualId: "inferenceroutes",
+    defaultTab: "inferenceroutes",
+    tabs: ["inferenceroutes"],
   },
   {
     id: "management",
@@ -838,19 +838,19 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
 
-  // ==================== Inference & AI Gateway (5) ====================
+  // ==================== Inference & AI Gateway (3) ====================
   {
-    id: "inferenceservices",
-    kind: "InferenceService",
-    singular: "inferenceservice",
-    apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Inference services",
+    id: "inferencedeployments",
+    kind: "InferenceDeployment",
+    singular: "inferencedeployment",
+    apiVersion: "inference.scclabs.dev/v1alpha1",
+    label: "Inference deployments",
     category: "compute",
     namespaced: true,
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
-    description: "Distributed LLM serving (vLLM / SGLang / Triton) with Auto, SingleNode, MultiNode, and Disaggregated topologies.",
+    description: "Distributed LLM serving (vLLM / SGLang / Triton) with SingleNode, MultiNode (LWS), and Disaggregated PD topologies.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
       { label: "Engine", mono: true, value: (o) => str(o, "spec.engine.type") },
@@ -866,13 +866,11 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "displayName", label: "Display name", type: "text" },
       { path: "desiredState", label: "Desired state", type: "select", options: ["Running", "Stopped"], defaultValue: "Running" },
-      { path: "instanceTypeRef", label: "Instance type", type: "lookup", lookup: "instancetypes" },
       {
-        path: "poolMode",
-        label: "Pool mode",
-        type: "select",
-        options: ["DedicatedTenant", "PublicMaaS", "SharedMultiLoRA", "RLRollout"],
-        defaultValue: "DedicatedTenant",
+        path: "flavorRef",
+        label: "Flavor ref (JSON)",
+        type: "json",
+        defaultValue: '{"name":"gpu-5090-1x"}',
       },
       {
         path: "engine",
@@ -882,11 +880,10 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: '{"type":"vllm","image":"vllm/vllm-openai:latest"}',
       },
       {
-        path: "modelRef",
-        label: "Model reference (JSON)",
+        path: "modelSource",
+        label: "Model source (JSON)",
         type: "json",
-        required: true,
-        defaultValue: '{"name":"qwen3-8b","mountPath":"/models"}',
+        defaultValue: '{"pvc":{"claimName":"qwen3-8b-weights"},"mountPath":"/models"}',
       },
       {
         path: "topology",
@@ -897,114 +894,55 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
   {
-    id: "modelroutes",
-    kind: "ModelRoute",
-    singular: "modelroute",
-    apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Model routes",
+    id: "clusterinferenceflavors",
+    kind: "ClusterInferenceFlavor",
+    singular: "clusterinferenceflavor",
+    apiVersion: "inference.scclabs.dev/v1alpha1",
+    label: "Inference flavors",
+    category: "compute",
+    namespaced: false,
+    adminOnly: true,
+    description: "Cluster-scoped GPU/CPU/RDMA hardware specification catalog referenced by InferenceDeployments via flavorRef.",
+    columns: [
+      { label: "CPU", mono: true, value: (o) => str(o, "spec.cpu") },
+      { label: "Memory", mono: true, value: (o) => str(o, "spec.memory") },
+      { label: "GPU", mono: true, value: (o) => str(o, "spec.accelerator.count") },
+      { label: "GPU model", mono: true, value: (o) => str(o, "spec.accelerator.productLabelValue") },
+    ],
+    fields: [
+      { path: "cpu", label: "CPU cores", type: "text", defaultValue: "16" },
+      { path: "memory", label: "Memory", type: "text", defaultValue: "64Gi" },
+      { path: "shmRatio", label: "Shared memory ratio", type: "text", defaultValue: "0.25" },
+      {
+        path: "accelerator",
+        label: "Accelerator (JSON)",
+        type: "json",
+        defaultValue: '{"count":1,"resourceName":"nvidia.com/gpu"}',
+      },
+    ],
+  },
+  {
+    id: "inferenceroutes",
+    kind: "InferenceRoute",
+    singular: "inferenceroute",
+    apiVersion: "inference.scclabs.dev/v1alpha1",
+    label: "Inference routes",
     category: "network",
     namespaced: true,
-    description: "Routes an OpenAI model name across weighted InferenceService backends with Public or TenantPrivate visibility.",
+    description: "Routes one or more OpenAI model names across weighted InferenceDeployment backends with canary, mirroring, and failover.",
     columns: [
-      { label: "Model", mono: true, value: (o) => str(o, "spec.modelName") },
-      { label: "Visibility", mono: true, value: (o) => str(o, "spec.visibility") },
+      { label: "Model", mono: true, value: (o) => str(o, "spec.modelNames") },
+      { label: "Backends", mono: true, value: (o) => countArr(o, "spec.backends") },
       { label: "Endpoint", mono: true, value: (o) => str(o, "status.httpRouteName") },
     ],
     fields: [
-      { path: "modelName", label: "Model name", type: "text", required: true, placeholder: "qwen3-32b" },
-      { path: "visibility", label: "Visibility", type: "select", options: ["TenantPrivate", "Public"], defaultValue: "TenantPrivate" },
+      { path: "modelNames", label: "Model names (CSV)", type: "csv", required: true, defaultValue: "qwen3-8b" },
       {
         path: "backends",
         label: "Backends (JSON)",
         type: "json",
         required: true,
-        defaultValue: '[{"serviceRef":{"name":"qwen3-svc"},"weight":100}]',
-      },
-    ],
-  },
-  {
-    id: "lorabindings",
-    kind: "LoRABinding",
-    singular: "lorabinding",
-    apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "LoRA bindings",
-    category: "network",
-    namespaced: true,
-    description: "Hot-loads a LoRAAdapter ClusterModel onto a running base InferenceService without restarting GPUs.",
-    columns: [
-      { label: "Exposed model", mono: true, value: (o) => str(o, "spec.exposedModelName") },
-      { label: "Adapter", mono: true, value: (o) => str(o, "spec.adapterArtifactRef.name") },
-      { label: "Base service", mono: true, value: (o) => str(o, "spec.targetBaseServiceRef.name") },
-    ],
-    fields: [
-      { path: "exposedModelName", label: "Exposed model name", type: "text", required: true },
-      {
-        path: "adapterArtifactRef",
-        label: "Adapter artifact (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '{"name":"my-lora-adapter"}',
-      },
-      {
-        path: "targetBaseServiceRef",
-        label: "Base service (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '{"name":"qwen3-base"}',
-      },
-    ],
-  },
-  {
-    id: "rolloutchannels",
-    kind: "RolloutChannel",
-    singular: "rolloutchannel",
-    apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Rollout channels",
-    category: "network",
-    namespaced: true,
-    description: "RDMA weight-sync channel pairing a TrainTask with a rollout InferenceService for online RL.",
-    columns: [
-      { label: "Train task", mono: true, value: (o) => str(o, "spec.trainTaskRef.name") },
-      { label: "Service", mono: true, value: (o) => str(o, "spec.rolloutServiceRef.name") },
-      { label: "Protocol", mono: true, value: (o) => str(o, "spec.transport.protocol") },
-      { label: "Step", mono: true, value: (o) => firstStr(o, "status.activePolicyVersion", "status.totalSyncCount") },
-    ],
-    fields: [
-      { path: "trainTaskRef", label: "Train task (JSON)", type: "json", required: true, defaultValue: '{"name":"rl-train"}' },
-      { path: "rolloutServiceRef", label: "Rollout service (JSON)", type: "json", required: true, defaultValue: '{"name":"rl-rollout"}' },
-      { path: "transport", label: "Transport (JSON)", type: "json", defaultValue: '{"protocol":"nccl-rdma"}' },
-    ],
-  },
-  {
-    id: "tokenratelimitpolicies",
-    kind: "TokenRateLimitPolicy",
-    singular: "tokenratelimitpolicy",
-    apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Token rate limits",
-    category: "network",
-    namespaced: true,
-    adminOnly: true,
-    description: "Per-user input/output token and request-per-minute rate limit tiers enforced at the inference gateway.",
-    columns: [
-      { label: "Default tier", mono: true, value: (o) => str(o, "spec.defaultTier") },
-      { label: "Tiers", mono: true, value: (o) => countArr(o, "spec.tiers") },
-      { label: "Gateway", mono: true, value: (o) => str(o, "spec.targetGatewayRef.name") },
-    ],
-    fields: [
-      {
-        path: "targetGatewayRef",
-        label: "Target gateway (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '{"name":"default"}',
-      },
-      { path: "defaultTier", label: "Default tier", type: "text", required: true, defaultValue: "standard" },
-      {
-        path: "tiers",
-        label: "Tiers (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '[{"name":"standard","limitsPerUser":{"tokensPerMinute":100000,"requestsPerMinute":60}}]',
+        defaultValue: '[{"deploymentRef":{"name":"qwen3-8b"},"weight":100}]',
       },
     ],
   },

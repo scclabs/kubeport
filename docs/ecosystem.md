@@ -1,6 +1,6 @@
 # 生态子项目
 
-KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12 个多租户与工作负载 Kubernetes Operator** 作为 OCI Subchart 聚合于 `charts/kubeport`（**均默认开启**，锁定 37 个声明式 CRD），另外 **5 个节点运行时、块存储与物理节点健康底座组件**因涉及宿主机 NRI/CSI 或集群级 `Node` 隔离权限，以独立 OCI Chart 形态按需部署（均发布于 `oci://ghcr.io/scclabs/charts`）。
+KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12 个多租户与工作负载 Kubernetes Operator** 作为 OCI Subchart 聚合于 `charts/kubeport`（**均默认开启**，锁定 35 个声明式 CRD），另外 **5 个节点运行时、块存储与物理节点健康底座组件**因涉及宿主机 NRI/CSI 或集群级 `Node` 隔离权限，以独立 OCI Chart 形态按需部署（均发布于 `oci://ghcr.io/scclabs/charts`）。
 
 各子项目均遵循 Kubernetes 原生声明式控制循环设计，编译期与运行期彼此解耦，支持伞状 Chart 一键全量交付，也可通过 `<subchart>.enabled=false` 按需裁减或独立安装。若启用可选的 `kp-apiserver` 管理网关，网关会在运行时通过 Kubernetes Discovery 自动探测集群已安装的算子模块。
 
@@ -41,7 +41,7 @@ KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12
 | --- | --- | --- | --- | --- |
 | [`devbox`](https://github.com/scclabs/devbox) | `v1alpha1` | `0.14.3` | `devbox.scclabs.dev/v1alpha1`（`DevBox`、`DevBoxCommit`、`DevBoxOperation`、`DevBoxTemplate`、`ImagePrewarm`） | 交互式 AI/GPU 开发环境，联动 `overlay-nri` 无特权根盘持久化与可选 `docker-nri` 容器沙箱，支持流式在线 OCI 镜像固化、闲置回收与 0-GPU 镜像预热 |
 | [`training`](https://github.com/scclabs/training) | `v1alpha1` | `0.8.1` | `training.scclabs.dev/v1alpha1`（`TrainTask`） | 基于 Kubeflow Trainer v2 / JobSet 与 Kueue 的单 CRD 分布式 GPU 训练执行内核，支持多角色异构编排、容错预算、故障节点自动排除（联动 `nodehealth`）与失败现场保留排障 |
-| [`infersvc`](https://github.com/scclabs/infersvc) | `v1alpha1` | `0.4.1` | `infer.scclabs.dev/v1alpha1`（`InferenceService`、`LoRABinding`、`RolloutChannel`、`ModelRoute`、`TokenRateLimitPolicy`） | 分布式推理与 MaaS 网关，支持单机/LWS 多机 Ray/PD 分离、`llm-d` EPP 路由、Multi-LoRA 热挂载、RL 在线采样权重同步与 RPM/TPM 限速 |
+| [`inference`](https://github.com/scclabs/inference) | `v1alpha1` | `0.7.0` | `inference.scclabs.dev/v1alpha1`（`ClusterInferenceFlavor`、`InferenceDeployment`、`InferenceRoute`） | 分布式大模型推理编排算子，支持单机/LWS 多机/异构 PD 分离、`llm-d` EPP 智能路由、Volcano/scheduler-plugins Gang 调度、KEDA 弹性、灰度/镜像/故障转移路由与硬件故障自愈 |
 
 ## 4. L3 租户接入与存储配套（默认开启，3 个）
 

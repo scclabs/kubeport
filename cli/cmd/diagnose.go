@@ -30,7 +30,7 @@ func NewDiagnoseCommand(a *ui.Attributes) *cobra.Command {
 		Short:   "Aggregate 4-dimensional diagnostics (status, Kueue admission, pods/logs, warning events)",
 		Example: `  kpctl diagnose devbox/pt-dev -n team-a
   kpctl diagnose traintask run-1 -n team-a
-  kpctl diagnose inferenceservice qwen -n team-a`,
+  kpctl diagnose inferencedeployment qwen -n team-a`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			resArg, name := "", ""
@@ -62,8 +62,8 @@ func resolveDiagnosePlural(kindArg string) string {
 		return "devboxes"
 	case "tt", "traintask", "traintasks", "train":
 		return "traintasks"
-	case "inf", "infer", "inferenceservice", "inferenceservices":
-		return "inferenceservices"
+	case "inf", "infer", "ideploy", "inferencedeployment", "inferencedeployments":
+		return "inferencedeployments"
 	case "ib", "image", "imagebuild", "imagebuilds":
 		return "imagebuilds"
 	case "vol", "volume", "volumes", "pvc", "persistentvolumeclaim":

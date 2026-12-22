@@ -40,8 +40,8 @@ func TestParsePath(t *testing.T) {
 		},
 		{
 			name: "status subresource",
-			path: "/apis/infer.scclabs.dev/v1alpha1/namespaces/team-a/inferenceservices/svc/status",
-			want: PathInfo{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Namespace: "team-a", Name: "svc", Subresource: "status"},
+			path: "/apis/inference.scclabs.dev/v1alpha1/namespaces/team-a/inferencedeployments/svc/status",
+			want: PathInfo{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferencedeployments", Namespace: "team-a", Name: "svc", Subresource: "status"},
 		},
 		{
 			name: "cluster scoped resource",
@@ -109,9 +109,9 @@ func TestParseAggregatedPathAndUpstreamPath(t *testing.T) {
 		},
 		{
 			name:         "namespaced item status",
-			path:         "/v1/namespaces/team-a/inferenceservices/llm/status",
-			want:         PathInfo{Group: "infer.scclabs.dev", Version: "v1alpha1", Resource: "inferenceservices", Namespace: "team-a", Name: "llm", Subresource: "status"},
-			wantUpstream: "/apis/infer.scclabs.dev/v1alpha1/namespaces/team-a/inferenceservices/llm/status",
+			path:         "/v1/namespaces/team-a/inferencedeployments/llm/status",
+			want:         PathInfo{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferencedeployments", Namespace: "team-a", Name: "llm", Subresource: "status"},
+			wantUpstream: "/apis/inference.scclabs.dev/v1alpha1/namespaces/team-a/inferencedeployments/llm/status",
 		},
 		{
 			name:         "core namespaced PVC",

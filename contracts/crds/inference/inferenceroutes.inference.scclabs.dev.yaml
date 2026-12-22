@@ -1,46 +1,46 @@
-# Source: infersvc/templates/crd.yaml
+# Source: inference/templates/crd.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  name: modelroutes.infer.scclabs.dev
+  name: inferenceroutes.inference.scclabs.dev
   labels:
-    helm.sh/chart: infersvc-0.4.1
-    app.kubernetes.io/name: infersvc
+    helm.sh/chart: inference-0.7.0
+    app.kubernetes.io/name: inference
     app.kubernetes.io/instance: kp
-    app.kubernetes.io/version: "0.4.1"
+    app.kubernetes.io/version: "0.7.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
     helm.sh/resource-policy: keep
 spec:
-  group: infer.scclabs.dev
+  group: inference.scclabs.dev
   names:
-    kind: ModelRoute
-    listKind: ModelRouteList
-    plural: modelroutes
+    kind: InferenceRoute
+    listKind: InferenceRouteList
+    plural: inferenceroutes
     shortNames:
-    - mroute
-    singular: modelroute
+    - iroute
+    singular: inferenceroute
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
     - jsonPath: .status.phase
       name: Phase
       type: string
-    - jsonPath: .spec.modelName
-      name: Model
+    - jsonPath: .status.httpRouteName
+      name: Route
       type: string
-    - jsonPath: .spec.visibility
-      name: Visibility
-      type: string
+    - jsonPath: .status.activeFailover
+      name: Failover
+      type: boolean
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ModelRoute exposes logical models over Gateway API HTTPRoutes
-          with weighted canary backends.
+        description: InferenceRoute exposes logical models over Gateway API HTTPRoutes
+          with weighted deployment pools and failover.
         properties:
           apiVersion:
             description: |-
@@ -60,9 +60,16 @@ spec:
           metadata:
             type: object
           spec:
-            description: ModelRouteSpec exposes a logical model name over Gateway
-              API HTTPRoute + weighted pools.
+            description: |-
+              InferenceRouteSpec exposes one or more logical model names over a Gateway API HTTPRoute
+              backed by weighted InferenceDeployment pools and optional cross-pool autoFailover.
             properties:
+              autoFailover:
+                description: |-
+                  AutoFailover shifts 100% of HTTPRoute traffic to fallbackDeploymentRef when all primary
+                  backends are Preempting, Degraded, Stopped, or have zero ready replicas (default true
+                  when fallbackDeploymentRef is configured).
+                type: boolean
               backendRequestTimeoutSeconds:
                 description: BackendRequestTimeoutSeconds sets Gateway API HTTPRoute
                   timeouts.backendRequest.
@@ -71,7 +78,7 @@ spec:
                 type: integer
               backends:
                 items:
-                  description: RouteBackend assigns traffic weight to a target InferenceService.
+                  description: RouteBackend assigns traffic weight to a target InferenceDeployment.
                   properties:
                     backendKind:
                       description: BackendKind selects whether this backend targets
@@ -80,7 +87,7 @@ spec:
                       - InferencePool
                       - Service
                       type: string
-                    serviceRef:
+                    deploymentRef:
                       description: ObjectRef identifies a namespaced Kubernetes object.
                       properties:
                         name:
@@ -100,39 +107,19 @@ spec:
                       minimum: 0
                       type: integer
                   required:
-                  - serviceRef
+                  - deploymentRef
                   - weight
                   type: object
                 minItems: 1
                 type: array
-              cors:
-                description: CORS optionally adds a CORS response filter to the HTTPRoute.
-                properties:
-                  allowHeaders:
-                    items:
-                      type: string
-                    type: array
-                  allowMethods:
-                    items:
-                      type: string
-                    type: array
-                  allowOrigins:
-                    items:
-                      type: string
-                    type: array
-                  maxAgeSeconds:
-                    format: int32
-                    minimum: 0
-                    type: integer
-                type: object
               fallbackBackendKind:
-                description: FallbackBackendKind selects whether fallbackServiceRef
+                description: FallbackBackendKind selects whether fallbackDeploymentRef
                   targets InferencePool (default) or Service.
                 enum:
                 - InferencePool
                 - Service
                 type: string
-              fallbackServiceRef:
+              fallbackDeploymentRef:
                 description: ObjectRef identifies a namespaced Kubernetes object.
                 properties:
                   name:
@@ -160,45 +147,109 @@ spec:
                 required:
                 - name
                 type: object
+              gatewaySectionName:
+                description: |-
+                  GatewaySectionName optionally sets Gateway API HTTPRoute parentRefs[0].sectionName
+                  (e.g. "https"). Falls back to the controller's --default-gateway-section-name when omitted.
+                maxLength: 253
+                type: string
               hostnames:
                 description: Hostnames optionally restricts the HTTPRoute to these
                   hostnames.
                 items:
                   type: string
                 type: array
-              modelName:
-                minLength: 1
-                type: string
-              pricing:
-                description: ModelPricingSpec holds per-million token pricing metadata
-                  published for billing.
+              match:
+                description: Match customizes path prefix, model header key, and optional
+                  InferenceModelRewrite output.
                 properties:
-                  cachedInputPricePerMillion:
+                  emitInferenceModelRewrite:
+                    description: |-
+                      EmitInferenceModelRewrite renders a GAIE InferenceModelRewrite resource alongside
+                      the HTTPRoute when true.
+                    type: boolean
+                  modelHeaderName:
+                    description: |-
+                      ModelHeaderName sets the HTTP header key used to match logical model names.
+                      Empty inherits the manager's --default-model-header (default "X-Gateway-Model-Name").
+                      Set to "-" to omit header matching (for dedicated hostnames or path prefixes).
                     type: string
-                  inputPricePerMillion:
-                    type: string
-                  outputPricePerMillion:
+                  pathPrefix:
+                    default: /v1
+                    description: PathPrefix sets the Gateway API PathPrefix match
+                      value (default "/v1").
                     type: string
                 type: object
+              mirrors:
+                description: |-
+                  Mirrors asynchronously copies matched live requests to shadow InferenceDeployments
+                  via Gateway API HTTPRoute RequestMirror filters.
+                items:
+                  description: |-
+                    RouteMirrorBackend mirrors a percentage of matched live traffic asynchronously
+                    to a target InferenceDeployment for shadow validation without affecting live responses.
+                  properties:
+                    backendKind:
+                      description: BackendKind selects Service (default for RequestMirror
+                        compatibility) or InferencePool.
+                      enum:
+                      - InferencePool
+                      - Service
+                      type: string
+                    deploymentRef:
+                      description: ObjectRef identifies a namespaced Kubernetes object.
+                      properties:
+                        name:
+                          description: Name of the target resource.
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: Namespace defaults to the referencing resource's
+                            namespace when omitted.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    percent:
+                      description: Percent specifies the percentage (1..100) of requests
+                        mirrored.
+                      format: int32
+                      maximum: 100
+                      minimum: 1
+                      type: integer
+                  required:
+                  - deploymentRef
+                  type: object
+                type: array
+              modelNames:
+                description: |-
+                  ModelNames exposes one or more logical model names over the same backend deployment set
+                  (e.g. a shared base model and its sidecar/static LoRA adapters).
+                items:
+                  type: string
+                minItems: 1
+                type: array
               requestTimeoutSeconds:
                 description: RequestTimeoutSeconds sets Gateway API HTTPRoute timeouts.request
                   (default 300s).
                 format: int32
                 minimum: 0
                 type: integer
-              visibility:
-                default: TenantPrivate
-                enum:
-                - Public
-                - TenantPrivate
-                type: string
+              routeAnnotations:
+                additionalProperties:
+                  type: string
+                description: RouteAnnotations propagates custom annotations onto the
+                  generated HTTPRoute.
+                type: object
             required:
             - backends
-            - modelName
+            - modelNames
             type: object
           status:
-            description: ModelRouteStatus reports HTTPRoute sync status.
+            description: InferenceRouteStatus reports HTTPRoute sync status.
             properties:
+              activeFailover:
+                type: boolean
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -263,7 +314,7 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: ModelRoutePhase summarizes gateway route readiness.
+                description: InferenceRoutePhase summarizes gateway route readiness.
                 type: string
             type: object
         type: object

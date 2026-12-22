@@ -62,18 +62,18 @@ type Routes struct {
 	NamespaceOverview http.HandlerFunc
 
 	// Read-only management catalogs, Harbor image proxy/tokens, metering aggregation, and troubleshooting ops.
-	InstanceTypes     http.HandlerFunc
-	StorageClasses    http.HandlerFunc
-	Usage             http.HandlerFunc
-	Volumes           http.HandlerFunc
-	PublicImages      http.HandlerFunc
-	ImageQuota        http.HandlerFunc
-	ImageRepositories http.HandlerFunc
-	ImageRobots       http.HandlerFunc
-	DevBoxes          http.HandlerFunc
-	ImageBuilds       http.HandlerFunc
-	TrainTasks        http.HandlerFunc
-	InferenceServices http.HandlerFunc
+	InstanceTypes        http.HandlerFunc
+	StorageClasses       http.HandlerFunc
+	Usage                http.HandlerFunc
+	Volumes              http.HandlerFunc
+	PublicImages         http.HandlerFunc
+	ImageQuota           http.HandlerFunc
+	ImageRepositories    http.HandlerFunc
+	ImageRobots          http.HandlerFunc
+	DevBoxes             http.HandlerFunc
+	ImageBuilds          http.HandlerFunc
+	TrainTasks           http.HandlerFunc
+	InferenceDeployments http.HandlerFunc
 
 	// K8sProxy is the whitelisted zero-translation Kubernetes passthrough
 	// mounted at /v1/k8s/...
@@ -226,7 +226,7 @@ func (s *Server) router() http.Handler {
 			"devboxes":               rt.DevBoxes,
 			"imagebuilds":            rt.ImageBuilds,
 			"traintasks":             rt.TrainTasks,
-			"inferenceservices":      rt.InferenceServices,
+			"inferencedeployments":   rt.InferenceDeployments,
 			"persistentvolumeclaims": rt.Volumes,
 		}
 

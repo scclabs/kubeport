@@ -275,17 +275,17 @@ describe("web console bugfix regressions", () => {
   });
 
   it("CRD guided forms and columns align with pinned CRD schemas", () => {
-    // TokenRateLimitPolicy requires targetGatewayRef and uses tokensPerMinute
-    const trlp = buildManifest(
-      RESOURCE_BY_ID.tokenratelimitpolicies,
-      "rl-1",
+    // InferenceRoute requires modelNames (array) and backends with deploymentRef
+    const ir = buildManifest(
+      RESOURCE_BY_ID.inferenceroutes,
+      "route-1",
       "team-a",
-      initialFormValues(RESOURCE_BY_ID.tokenratelimitpolicies),
+      initialFormValues(RESOURCE_BY_ID.inferenceroutes),
     );
-    expect(trlp.error).toBeUndefined();
-    const trlpSpec = trlp.manifest?.spec as Record<string, unknown>;
-    expect(trlpSpec.targetGatewayRef).toEqual({ name: "default" });
-    expect((trlpSpec.tiers as Array<Record<string, Record<string, unknown>>>)[0].limitsPerUser.tokensPerMinute).toBe(100000);
+    expect(ir.error).toBeUndefined();
+    const irSpec = ir.manifest?.spec as Record<string, unknown>;
+    expect(irSpec.modelNames).toEqual(["qwen3-8b"]);
+    expect((irSpec.backends as Array<Record<string, unknown>>)[0].deploymentRef).toEqual({ name: "qwen3-8b" });
 
     // TrashedVolume requires capacity and accessModes
     const tv = buildManifest(RESOURCE_BY_ID.trashedvolumes, "tv-1", "team-a", {
@@ -368,8 +368,8 @@ describe("web console bugfix regressions", () => {
     expect((fs.manifest?.spec as Record<string, unknown>).volumes).toEqual(["shared", "datasets"]);
     expect((fs.manifest?.spec as Record<string, unknown>).replicas).toBeUndefined();
 
-    // InferenceService Endpoint column reads status.eppServiceEndpoint
-    const isCol = RESOURCE_BY_ID.inferenceservices.columns.find((c) => c.label === "Endpoint")!;
+    // InferenceDeployment Endpoint column reads status.eppServiceEndpoint
+    const isCol = RESOURCE_BY_ID.inferencedeployments.columns.find((c) => c.label === "Endpoint")!;
     expect(isCol.value({ status: { eppServiceEndpoint: "epp-qwen.team-a.svc:9002" } })).toBe("epp-qwen.team-a.svc:9002");
   });
 

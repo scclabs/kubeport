@@ -292,7 +292,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"properties": map[string]any{
 				"cluster":    schemaRef("ClusterInfo"),
 				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces in the cluster (cluster admins only; omitted for namespace-scoped callers)."},
-				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, inferenceservices."},
+				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, inferencedeployments."},
 				"volumes":    map[string]any{"type": "integer", "description": "Active (non-trashed, non-system) data volumes."},
 				"pods":       schemaRef("PodCounts"),
 				"workspace":  schemaRef("WorkspaceSummary"),

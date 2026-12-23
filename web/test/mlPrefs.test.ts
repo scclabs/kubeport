@@ -108,12 +108,12 @@ describe("DevBox SSH & Remote-IDE endpoint parser", () => {
   });
 });
 
-describe("InferenceService OpenAI snippet builder", () => {
+describe("InferenceDeployment OpenAI snippet builder", () => {
   it("prefers --served-model-name and status.eppServiceEndpoint", () => {
     const snippets = buildInferenceSnippets({
       metadata: { name: "qwen3-32b", namespace: "team-a" },
       spec: {
-        modelRef: { name: "qwen3-32b-cache" },
+        expose: { enabled: true, modelNames: ["qwen3-32b-cache"] },
         engine: {
           extraArgs: ["--tensor-parallel-size", "4", "--served-model-name", "qwen3-prod"],
         },
@@ -133,7 +133,7 @@ describe("InferenceService OpenAI snippet builder", () => {
   it("falls back to cluster-internal service URL when status endpoint is absent", () => {
     const snippets = buildInferenceSnippets({
       metadata: { name: "llama-eval", namespace: "research" },
-      spec: { modelRef: { name: "llama-3-8b" } },
+      spec: { expose: { enabled: true, modelNames: ["llama-3-8b"] } },
     });
     expect(snippets.modelName).toBe("llama-3-8b");
     expect(snippets.baseUrl).toBe("http://llama-eval.research.svc.cluster.local:8000");
@@ -225,23 +225,22 @@ describe("Workload clone draft extractor", () => {
     ]);
   });
 
-  it("extracts InferenceService clone draft including topology, rollout, and autoscaling", () => {
-    const draft = extractWorkloadCloneDraft("inferenceservices", {
+  it("extracts InferenceDeployment clone draft including topology and autoscaling", () => {
+    const draft = extractWorkloadCloneDraft("inferencedeployments", {
       metadata: { name: "vllm-qwen", namespace: "team-a" },
       spec: {
-        instanceTypeRef: "gpu.h100.4x",
-        poolMode: "SharedMultiLoRA",
-        billingMode: "OnDemand",
-        modelRef: { name: "qwen3-32b", mountPath: "/models/qwen" },
-        engine: { type: "vllm", image: "vllm/vllm-openai:latest", maxModelLen: 32768, extraArgs: ["--enable-lora"] },
+        flavorRef: { name: "gpu.h100.4x" },
+        scheduling: { capacityPolicy: "Spot" },
+        modelSource: { externalRef: { name: "qwen3-32b" }, mountPath: "/models/qwen" },
+        engine: { type: "vllm", image: "vllm/vllm-openai:latest", maxModelLen: 32768, extraArgs: ["--enable-prefix-caching"] },
         topology: { mode: "Disaggregated", prefillPool: { replicas: 2 }, decodePool: { replicas: 4 }, tensorParallelSize: 4, pipelineParallelSize: 1 },
-        rollout: { strategy: "Canary", canaryWeight: 20 },
         autoscaling: { minReplicas: 1, maxReplicas: 6 },
       },
     });
     expect(draft.name).toBe("vllm-qwen-v2");
+    expect(draft.instanceType).toBe("gpu.h100.4x");
     expect(draft.engineType).toBe("vllm");
-    expect(draft.poolMode).toBe("SharedMultiLoRA");
+    expect(draft.capacityPolicy).toBe("Spot");
     expect(draft.modelSource).toBe("modeldock");
     expect(draft.modelRefName).toBe("qwen3-32b");
     expect(draft.topologyMode).toBe("Disaggregated");
@@ -249,9 +248,7 @@ describe("Workload clone draft extractor", () => {
     expect(draft.decodeReplicas).toBe("4");
     expect(draft.tpSize).toBe("4");
     expect(draft.maxModelLen).toBe("32768");
-    expect(draft.inferArgsText).toBe("--enable-lora");
-    expect(draft.rolloutStrategy).toBe("Canary");
-    expect(draft.canaryWeight).toBe("20");
+    expect(draft.inferArgsText).toBe("--enable-prefix-caching");
     expect(draft.autoscalingEnabled).toBe(true);
     expect(draft.minReplicas).toBe("1");
     expect(draft.maxReplicas).toBe("6");

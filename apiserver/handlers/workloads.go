@@ -30,14 +30,14 @@ type workloadTarget struct {
 }
 
 var workloadTargets = map[string]workloadTarget{
-	"devboxes":          {feature: "devboxes", kind: "DevBox", gvr: cache.GVRDevBoxes},
-	"imagebuilds":       {feature: "imageBuilds", kind: "ImageBuild", gvr: cache.GVRImageBuilds},
-	"traintasks":        {feature: "trainTasks", kind: "TrainTask", gvr: cache.GVRTrainTasks},
-	"inferenceservices": {feature: "inferences", kind: "InferenceService", gvr: cache.GVRInferenceSvcs},
+	"devboxes":             {feature: "devboxes", kind: "DevBox", gvr: cache.GVRDevBoxes},
+	"imagebuilds":          {feature: "imageBuilds", kind: "ImageBuild", gvr: cache.GVRImageBuilds},
+	"traintasks":           {feature: "trainTasks", kind: "TrainTask", gvr: cache.GVRTrainTasks},
+	"inferencedeployments": {feature: "inferences", kind: "InferenceDeployment", gvr: cache.GVRInferenceDeployments},
 }
 
 // WorkloadOps returns a handler serving :logs, :exec, and :diagnose for one
-// workload collection (devboxes, imagebuilds, traintasks, inferenceservices).
+// workload collection (devboxes, imagebuilds, traintasks, inferencedeployments).
 //
 // Resource CRUD and status reads use native CRDs via the zero-translation
 // aggregation endpoints (/v1/namespaces/{namespace}/{resource} or /v1/k8s/...).

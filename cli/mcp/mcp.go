@@ -204,7 +204,7 @@ func allToolSpecs() []toolSpec {
 				Description: "Aggregate 4-dimensional troubleshooting diagnostics (Conditions + Kueue + Pods/CrashLogs + Warning Events) for a workload or volume.",
 				InputSchema: objectSchema(map[string]any{
 					"namespace": stringProp("Target namespace."),
-					"kind":      enumProp("Resource kind.", "DevBox", "ImageBuild", "TrainTask", "InferenceService", "Volume"),
+					"kind":      enumProp("Resource kind.", "DevBox", "ImageBuild", "TrainTask", "InferenceDeployment", "Volume"),
 					"name":      stringProp("Resource name."),
 				}, []string{"kind", "name"}),
 			},
@@ -217,7 +217,7 @@ func allToolSpecs() []toolSpec {
 				InputSchema: objectSchema(map[string]any{
 					"action":    enumProp("Operation.", "logs", "exec"),
 					"namespace": stringProp("Target namespace."),
-					"kind":      enumProp("Workload kind.", "DevBox", "TrainTask", "InferenceService", "ImageBuild"),
+					"kind":      enumProp("Workload kind.", "DevBox", "TrainTask", "InferenceDeployment", "ImageBuild"),
 					"name":      stringProp("Workload name."),
 					"pod":       stringProp("Explicit pod name override."),
 					"container": stringProp("Container name override."),
@@ -383,8 +383,8 @@ func diagnosePlural(kind string) (string, bool) {
 		return "imagebuilds", true
 	case "traintask", "traintasks":
 		return "traintasks", true
-	case "inferenceservice", "inferenceservices":
-		return "inferenceservices", true
+	case "inferencedeployment", "inferencedeployments", "ideploy":
+		return "inferencedeployments", true
 	case "volume", "volumes", "pvc":
 		return "volumes", true
 	default:

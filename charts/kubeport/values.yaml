@@ -87,7 +87,7 @@ api:
       - imgbuild.scclabs.dev
       - modeldock.scclabs.dev
       - training.scclabs.dev
-      - infer.scclabs.dev
+      - inference.scclabs.dev
       - voltrash.scclabs.dev
       - obs.scclabs.dev
     writeResources:
@@ -119,11 +119,9 @@ api:
       - modelsyncjobs
       - modelwarmups
       - traintasks
-      - inferenceservices
-      - modelroutes
-      - tokenratelimitpolicies
-      - lorabindings
-      - rolloutchannels
+      - clusterinferenceflavors
+      - inferencedeployments
+      - inferenceroutes
       - trashedvolumes
     readOnlyAPIGroups:
       - workspace.scclabs.dev
@@ -134,7 +132,7 @@ api:
       - imgbuild.scclabs.dev
       - modeldock.scclabs.dev
       - training.scclabs.dev
-      - infer.scclabs.dev
+      - inference.scclabs.dev
       - metering.scclabs.dev
       - voltrash.scclabs.dev
       - obs.scclabs.dev
@@ -264,8 +262,8 @@ devbox:
 training:
   enabled: true
 
-# 6. [L2 · v1alpha1] 基于 llm-d / LWS / Gateway API 的分布式大模型推理算子
-infersvc:
+# 6. [L2 · v1alpha1] 基于 llm-d / LWS / Gateway API 的分布式大模型推理编排算子（ClusterInferenceFlavor / InferenceDeployment / InferenceRoute）
+inference:
   enabled: true
 
 # --- L3 · 租户接入与存储配套（3 个） ---

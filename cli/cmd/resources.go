@@ -47,15 +47,16 @@ func splitKindName(args []string) (kind, name string) {
 // pod log and exec sub-resources. The gateway intentionally has no generic
 // collection or bare-Pod routes, so this map is the CLI's only kind registry.
 var domainKinds = map[string]domainKind{
-	"devbox":            {kind: "DevBox", plural: "devboxes"},
-	"devboxes":          {kind: "DevBox", plural: "devboxes"},
-	"traintask":         {kind: "TrainTask", plural: "traintasks"},
-	"traintasks":        {kind: "TrainTask", plural: "traintasks"},
-	"inferenceservice":  {kind: "InferenceService", plural: "inferenceservices"},
-	"inferenceservices": {kind: "InferenceService", plural: "inferenceservices"},
-	"infer":             {kind: "InferenceService", plural: "inferenceservices"},
-	"imagebuild":        {kind: "ImageBuild", plural: "imagebuilds"},
-	"imagebuilds":       {kind: "ImageBuild", plural: "imagebuilds"},
+	"devbox":               {kind: "DevBox", plural: "devboxes"},
+	"devboxes":             {kind: "DevBox", plural: "devboxes"},
+	"traintask":            {kind: "TrainTask", plural: "traintasks"},
+	"traintasks":           {kind: "TrainTask", plural: "traintasks"},
+	"inferencedeployment":  {kind: "InferenceDeployment", plural: "inferencedeployments"},
+	"inferencedeployments": {kind: "InferenceDeployment", plural: "inferencedeployments"},
+	"ideploy":              {kind: "InferenceDeployment", plural: "inferencedeployments"},
+	"infer":                {kind: "InferenceDeployment", plural: "inferencedeployments"},
+	"imagebuild":           {kind: "ImageBuild", plural: "imagebuilds"},
+	"imagebuilds":          {kind: "ImageBuild", plural: "imagebuilds"},
 }
 
 type domainKind struct {
@@ -77,7 +78,7 @@ func NewLogsCommand(a *ui.Attributes) *cobra.Command {
 		Short: "Stream or fetch logs from a domain workload's pod",
 		Example: `  kpctl logs devbox/my-box -n acme --tail 100
   kpctl logs traintask/job-1 -n acme --rank 0 --follow
-  kpctl logs inferenceservice/qwen -n acme --pod qwen-0`,
+  kpctl logs inferencedeployment/qwen -n acme --pod qwen-0`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			resArg, name := splitKindName(cmd.Flags().Args())
@@ -259,7 +260,7 @@ func resolveDomainKind(resourceArg string) (domainKind, error) {
 	return domainKind{}, &ui.Error{
 		Code:    "UNKNOWN_RESOURCE",
 		Message: "unknown workload resource " + resourceArg,
-		Hint:    "logs/exec support devbox, traintask, inferenceservice, and imagebuild",
+		Hint:    "logs/exec support devbox, traintask, inferencedeployment, and imagebuild",
 	}
 }
 

@@ -85,8 +85,8 @@ func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
 	if !caps.Modules["workspace"] || !caps.Modules["devbox"] || !caps.Modules["fileserver"] || !caps.Modules["voltrash"] {
 		t.Fatalf("expected enabled modules, got %+v", caps.Modules)
 	}
-	if caps.Modules["infersvc"] || caps.Modules["training"] || caps.Modules["harbor"] {
-		t.Fatalf("expected disabled modules infersvc/training/harbor, got %+v", caps.Modules)
+	if caps.Modules["inference"] || caps.Modules["training"] || caps.Modules["harbor"] {
+		t.Fatalf("expected disabled modules inference/training/harbor, got %+v", caps.Modules)
 	}
 	if caps.Features["images"] || caps.Features["imageRobots"] {
 		t.Fatalf("expected disabled harbor features when HarborEnabled=false, got %+v", caps.Features)
@@ -222,7 +222,7 @@ func TestShouldCacheGroupAllowlist(t *testing.T) {
 		"imgbuild.scclabs.dev",
 		"modeldock.scclabs.dev",
 		"training.scclabs.dev",
-		"infer.scclabs.dev",
+		"inference.scclabs.dev",
 		"metering.scclabs.dev",
 		"voltrash.scclabs.dev",
 		"apps",

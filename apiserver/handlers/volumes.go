@@ -217,8 +217,8 @@ func (h *Handler) diagnoseVolume(w http.ResponseWriter, r *http.Request, ns, nam
 			hints = append(hints, "file system resize is pending; restart the pods mounting this volume")
 		}
 	}
-	devboxes, traintasks, infersvcs, pods := h.loadConsumerLists(r.Context(), ns)
-	if consumers := compiler.FindVolumeConsumers(name, devboxes, traintasks, infersvcs, pods); len(consumers) > 1 &&
+	devboxes, traintasks, inferDeploys, pods := h.loadConsumerLists(r.Context(), ns)
+	if consumers := compiler.FindVolumeConsumers(name, devboxes, traintasks, inferDeploys, pods); len(consumers) > 1 &&
 		!compiler.IsReadWriteManyPVC(pvc) {
 		hints = append(hints, "ReadWriteOnce volume is mounted by multiple workloads: "+strings.Join(consumers, ", "))
 	}
@@ -275,16 +275,16 @@ func (h *Handler) volumeWarningEvents(ctx context.Context, ns, name string) []do
 	return out
 }
 
-func (h *Handler) loadConsumerLists(ctx context.Context, ns string) (devboxes, traintasks, infersvcs, pods []unstructured.Unstructured) {
+func (h *Handler) loadConsumerLists(ctx context.Context, ns string) (devboxes, traintasks, inferDeploys, pods []unstructured.Unstructured) {
 	if h.deps.Cache.HasKind("devbox.scclabs.dev", "devboxes") {
 		devboxes, _ = h.deps.Cache.List(ctx, cache.GVRDevBoxes, ns)
 	}
 	if h.deps.Cache.HasKind("training.scclabs.dev", "traintasks") {
 		traintasks, _ = h.deps.Cache.List(ctx, cache.GVRTrainTasks, ns)
 	}
-	if h.deps.Cache.HasKind("infer.scclabs.dev", "inferenceservices") {
-		infersvcs, _ = h.deps.Cache.List(ctx, cache.GVRInferenceSvcs, ns)
+	if h.deps.Cache.HasKind("inference.scclabs.dev", "inferencedeployments") {
+		inferDeploys, _ = h.deps.Cache.List(ctx, cache.GVRInferenceDeployments, ns)
 	}
 	pods, _ = h.deps.Cache.List(ctx, cache.GVRPods, ns)
-	return devboxes, traintasks, infersvcs, pods
+	return devboxes, traintasks, inferDeploys, pods
 }

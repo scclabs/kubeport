@@ -54,8 +54,8 @@ func NewKeySecret() (string, error) {
 //
 //   - cluster-admin: every namespace, cluster-scoped resources, workspace platform administration.
 //   - workspace-admin: its namespaces, including admin-writable namespaced
-//     kinds (FileServer, SSHGateway, TokenRateLimitPolicy, MetricsTenant,
-//     MetricsView, ModelSyncJob) but not cluster-scoped resources.
+//     kinds (FileServer, SSHGateway, MetricsTenant, MetricsView,
+//     ModelSyncJob) but not cluster-scoped resources.
 //   - workspace-member: its namespaces, read plus writes to ordinary workload
 //     kinds; admin-writable namespaced kinds stay off-limits (maps to workspace
 //     access role "runner" or "edit").

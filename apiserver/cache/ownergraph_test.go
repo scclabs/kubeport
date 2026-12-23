@@ -112,7 +112,7 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 				"items":[{
 					"metadata":{
 						"name":"llm-1-lws","namespace":"team-a",
-						"ownerReferences":[{"apiVersion":"infer.scclabs.dev/v1alpha1","kind":"InferenceService","name":"llm-1"}]
+						"ownerReferences":[{"apiVersion":"inference.scclabs.dev/v1alpha1","kind":"InferenceDeployment","name":"llm-1"}]
 					}
 				}]
 			}`))
@@ -133,7 +133,7 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 	}
 	cat := kinds.NewCatalog(
 		kinds.Kind{Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1", Plural: "traintasks", Namespaced: true},
-		kinds.Kind{Name: "inferenceservice", Kind: "InferenceService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferenceservices", Namespaced: true},
+		kinds.Kind{Name: "inferencedeployment", Kind: "InferenceDeployment", Group: "inference.scclabs.dev", Version: "v1alpha1", Plural: "inferencedeployments", Namespaced: true},
 		kinds.Kind{Name: "jobset", Kind: "JobSet", Group: "jobset.x-k8s.io", Version: "v1alpha2", Plural: "jobsets", Namespaced: true},
 		kinds.Kind{Name: "trainjob", Kind: "TrainJob", Group: "trainer.kubeflow.org", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true},
 		kinds.Kind{Name: "leaderworkerset", Kind: "LeaderWorkerSet", Group: "leaderworkerset.x-k8s.io", Version: "v1", Plural: "leaderworkersets", Namespaced: true},
@@ -148,11 +148,11 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 		t.Fatalf("4-hop TrainTask pod = (%v, %v), want run-1-worker-1-xyz", podTrain, err)
 	}
 
-	// 3-hop InferenceService -> LeaderWorkerSet -> StatefulSet -> Pod with replica=0 rank=1
-	infKind, _ := cat.Lookup("InferenceService")
+	// 3-hop InferenceDeployment -> LeaderWorkerSet -> StatefulSet -> Pod with replica=0 rank=1
+	infKind, _ := cat.Lookup("InferenceDeployment")
 	rep0 := int32(0)
 	podInf, err := st.ResolveTargetPod(t.Context(), cs, &infKind, "llm-1", "team-a", "", "", &rank1, &rep0, true)
 	if err != nil || podInf.Name != "llm-1-0-1" {
-		t.Fatalf("3-hop InferenceService pod = (%v, %v), want llm-1-0-1", podInf, err)
+		t.Fatalf("3-hop InferenceDeployment pod = (%v, %v), want llm-1-0-1", podInf, err)
 	}
 }

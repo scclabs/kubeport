@@ -139,64 +139,55 @@ var curatedExamples = map[string]curatedCRDExample{
 			},
 		},
 	},
-	"inferenceservices": {
+	"clusterinferenceflavors": {
+		name: "gpu-5090-1x",
+		spec: map[string]any{
+			"cpu":      "16",
+			"memory":   "64Gi",
+			"shmRatio": "0.25",
+			"accelerator": map[string]any{
+				"count":             1,
+				"resourceName":      "nvidia.com/gpu",
+				"productLabelKey":   "gpu.scclabs.dev/model",
+				"productLabelValue": "5090",
+			},
+		},
+		patchSpec: map[string]any{"shmRatio": "0.5"},
+	},
+	"inferencedeployments": {
 		name: "qwen3-8b",
 		spec: map[string]any{
-			"displayName":     "Qwen3 8B",
-			"instanceTypeRef": "gpu-5090-1x",
-			"desiredState":    "Running",
+			"displayName":  "Qwen3 8B",
+			"flavorRef":    map[string]any{"name": "gpu-5090-1x"},
+			"desiredState": "Running",
 			"engine": map[string]any{
 				"type":        "vllm",
 				"image":       "vllm/vllm-openai:v0.8.5",
 				"maxModelLen": 8192,
 			},
-			"modelRef": map[string]any{"name": "qwen3-8b"},
+			"modelSource": map[string]any{
+				"pvc": map[string]any{"claimName": "qwen3-8b-weights"},
+			},
+			"expose": map[string]any{
+				"enabled":    true,
+				"modelNames": []any{"qwen3-8b"},
+			},
 		},
 		patchSpec: map[string]any{"desiredState": "Stopped"},
 		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},
 	},
-	"lorabindings": {
-		name: "qwen3-sft-lora",
-		spec: map[string]any{
-			"adapterArtifactRef":   map[string]any{"name": "qwen3-lora-v1"},
-			"exposedModelName":     "qwen3-8b-sft",
-			"targetBaseServiceRef": map[string]any{"name": "qwen3-8b"},
-		},
-	},
-	"modelroutes": {
+	"inferenceroutes": {
 		name: "qwen3-route",
 		spec: map[string]any{
-			"modelName": "qwen3-8b",
+			"modelNames": []any{"qwen3-8b"},
 			"backends": []any{
-				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b"}, "weight": 100},
+				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b"}, "weight": 100},
 			},
 		},
 		patchSpec: map[string]any{
 			"backends": []any{
-				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b"}, "weight": 80},
-				map[string]any{"serviceRef": map[string]any{"name": "qwen3-8b-canary"}, "weight": 20},
-			},
-		},
-	},
-	"rolloutchannels": {
-		name: "qwen3-rl-rollout",
-		spec: map[string]any{
-			"trainTaskRef":      map[string]any{"name": "sft-qwen3-8b"},
-			"rolloutServiceRef": map[string]any{"name": "qwen3-8b"},
-		},
-	},
-	"tokenratelimitpolicies": {
-		name: "default-token-limit",
-		spec: map[string]any{
-			"targetGatewayRef": map[string]any{"name": "inference-gateway"},
-			"tiers": []any{
-				map[string]any{
-					"name": "standard",
-					"limitsPerUser": map[string]any{
-						"requestsPerMinute": 60,
-						"tokensPerMinute":   100000,
-					},
-				},
+				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b"}, "weight": 80},
+				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b-canary"}, "weight": 20},
 			},
 		},
 	},

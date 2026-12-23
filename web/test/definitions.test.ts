@@ -178,13 +178,13 @@ describe("buildManifest", () => {
   });
 
   it("parses JSON fields and reports invalid JSON by its label", () => {
-    const values = valuesFor(def("modelroutes"));
-    values.backends = '[{"service":"svc-a","weight":100}]';
-    const spec = specOf(buildManifest(def("modelroutes"), "route-1", WORKSPACE, values));
-    expect(spec.backends).toEqual([{ service: "svc-a", weight: 100 }]);
+    const values = valuesFor(def("inferenceroutes"));
+    values.backends = '[{"deploymentRef":{"name":"svc-a"},"weight":100}]';
+    const spec = specOf(buildManifest(def("inferenceroutes"), "route-1", WORKSPACE, values));
+    expect(spec.backends).toEqual([{ deploymentRef: { name: "svc-a" }, weight: 100 }]);
 
     const broken = { ...values, backends: "{not json" };
-    const result = buildManifest(def("modelroutes"), "route-2", WORKSPACE, broken);
+    const result = buildManifest(def("inferenceroutes"), "route-2", WORKSPACE, broken);
     expect(result.manifest).toBeUndefined();
     expect(result.error).toBe("Backends (JSON) must be valid JSON.");
   });
@@ -348,28 +348,20 @@ describe("categories, tab groups and RBAC", () => {
 
     const routingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "routing");
     expect(routingGroup?.category).toBe("network");
-    expect(routingGroup?.tabs).toEqual([
-      "modelroutes",
-      "lorabindings",
-      "rolloutchannels",
-      "tokenratelimitpolicies",
-    ]);
+    expect(routingGroup?.tabs).toEqual(["inferenceroutes"]);
 
     for (const id of [
       "sshgateways",
       "sshgatewayclasses",
       "sshroutes",
-      "modelroutes",
-      "lorabindings",
-      "rolloutchannels",
-      "tokenratelimitpolicies",
+      "inferenceroutes",
     ]) {
       expect(def(id).category).toBe("network");
     }
   });
 
-  it("ships all 38 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(38);
+  it("ships all 36 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(36);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();

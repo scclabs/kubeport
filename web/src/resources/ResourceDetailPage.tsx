@@ -158,7 +158,7 @@ export function ResourceDetailPage({
   }, [obj, jsonDirty]);
 
   useEffect(() => {
-    if (def.id === "inferenceservices") {
+    if (def.id === "inferencedeployments") {
       const curRep = getPath(obj, "spec.topology.replicas") ?? getPath(obj, "status.desiredReplicas") ?? 1;
       setScaleReplicas(String(curRep));
       const curPre = getPath(obj, "spec.topology.prefillPool.replicas") ?? 1;
@@ -382,7 +382,7 @@ export function ResourceDetailPage({
   const isRestoreRequested = getPath(obj, "spec.restore") === true;
   const isPurgeRequested = getPath(obj, "spec.purge") === true;
   const isDisaggregatedInfer =
-    def.id === "inferenceservices" &&
+    def.id === "inferencedeployments" &&
     String(getPath(obj, "spec.topology.mode") ?? "") === "Disaggregated";
   const currentTrainRunID = Number(getPath(obj, "spec.runID") ?? getPath(obj, "status.runID") ?? 1) || 1;
 
@@ -429,7 +429,7 @@ export function ResourceDetailPage({
         }
         actions={
           <>
-            {!readOnly && (def.id === "devboxes" || def.id === "inferenceservices") ? (
+            {!readOnly && (def.id === "devboxes" || def.id === "inferencedeployments") ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -501,7 +501,7 @@ export function ResourceDetailPage({
               </>
             ) : null}
 
-            {!readOnly && def.id === "inferenceservices" ? (
+            {!readOnly && def.id === "inferencedeployments" ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -676,7 +676,7 @@ export function ResourceDetailPage({
 
             {!readOnly &&
             onClone &&
-            (def.id === "devboxes" || def.id === "traintasks" || def.id === "inferenceservices") ? (
+            (def.id === "devboxes" || def.id === "traintasks" || def.id === "inferencedeployments") ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -910,7 +910,7 @@ export function ResourceDetailPage({
               </PageSection>
             ) : null}
 
-            {showScaleForm && !readOnly && def.id === "inferenceservices" ? (
+            {showScaleForm && !readOnly && def.id === "inferencedeployments" ? (
               <PageSection
                 title={
                   isDisaggregatedInfer
@@ -1562,17 +1562,16 @@ export function ResourceDetailPage({
               );
             })() : null}
 
-            {def.id === "inferenceservices" ? (() => {
+            {def.id === "inferencedeployments" ? (() => {
               const snippets = buildInferenceSnippets(obj);
               const engineType = String(getPath(obj, "spec.engine.type") ?? "vllm");
-              const topoMode = String(getPath(obj, "spec.topology.mode") ?? "Replicated");
+              const topoMode = String(getPath(obj, "spec.topology.mode") ?? "SingleNode");
               const tp = getPath(obj, "spec.topology.tensorParallelSize");
               const pp = getPath(obj, "spec.topology.pipelineParallelSize");
               const readyRep = Number(getPath(obj, "status.readyReplicas") ?? 0);
               const desiredRep = Number(
                 getPath(obj, "status.desiredReplicas") ?? getPath(obj, "spec.topology.replicas") ?? 1,
               );
-              const activeLoras = Number(getPath(obj, "status.activeLoRABindings") ?? 0);
               const snippetCode =
                 inferSnippetTab === "curl"
                   ? snippets.curlChat
@@ -1593,11 +1592,6 @@ export function ResourceDetailPage({
                         {tp ? ` · TP=${String(tp)}` : ""}
                         {pp && Number(pp) > 1 ? ` · PP=${String(pp)}` : ""}
                       </Badge>
-                      {activeLoras > 0 ? (
-                        <Badge variant="info" className="font-mono text-[11px]">
-                          {activeLoras} LoRA
-                        </Badge>
-                      ) : null}
                     </div>
                   }
                 >
@@ -1657,8 +1651,8 @@ export function ResourceDetailPage({
                       {snippets.isClusterInternal ? (
                         <span className="text-[11px] text-muted-foreground">
                           {zh
-                            ? "提示：该地址为集群内 EPP / Service 端点，可在集群内 DevBox 或通过关联的 ModelRoute 外部网关访问。"
-                            : "Note: this is a cluster-internal EPP/Service endpoint; invoke from a DevBox or through an attached ModelRoute."}
+                            ? "提示：该地址为集群内 EPP / Service 端点，可在集群内 DevBox 或通过关联的 InferenceRoute 外部网关访问。"
+                            : "Note: this is a cluster-internal EPP/Service endpoint; invoke from a DevBox or through an attached InferenceRoute."}
                         </span>
                       ) : null}
                     </div>

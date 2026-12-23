@@ -57,10 +57,10 @@ func (s *Server) Routes() server.Routes {
 		ImageRepositories: s.handlers.ImageRepositories,
 		ImageRobots:       s.handlers.ImageRobots,
 
-		DevBoxes:          s.handlers.WorkloadOps("devboxes"),
-		ImageBuilds:       s.handlers.WorkloadOps("imagebuilds"),
-		TrainTasks:        s.handlers.WorkloadOps("traintasks"),
-		InferenceServices: s.handlers.WorkloadOps("inferenceservices"),
+		DevBoxes:             s.handlers.WorkloadOps("devboxes"),
+		ImageBuilds:          s.handlers.WorkloadOps("imagebuilds"),
+		TrainTasks:           s.handlers.WorkloadOps("traintasks"),
+		InferenceDeployments: s.handlers.WorkloadOps("inferencedeployments"),
 
 		// Whitelisted zero-translation Kubernetes aggregation (/v1/{resource},
 		// /v1/namespaces/{ns}/{resource}) and raw path alias (/v1/k8s/...).

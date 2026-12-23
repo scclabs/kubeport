@@ -1,6 +1,6 @@
 # 架构与边界
 
-KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与 CRD API 版本见 [`ecosystem.md`](./ecosystem.md)）。**内部平台与外部客户直接对接 `kube-apiserver` 与原生 CRD**；本仓库除通过伞状 Chart 统一锁定 37 个 CRD 契约外，还提供**默认关闭（`api.enabled=false`）、用于产品设计参考与按需排障**的可选无状态管理面 `kp-apiserver`（含内嵌 Web 控制台）与 `kpctl`。
+KubePort 生态的核心业务编排、准入策略、默认值与生命周期控制均由 12 个独立自治的 `*.scclabs.dev` Kubernetes Operator 承载（分级与 CRD API 版本见 [`ecosystem.md`](./ecosystem.md)）。**内部平台与外部客户直接对接 `kube-apiserver` 与原生 CRD**；本仓库除通过伞状 Chart 统一锁定 35 个 CRD 契约外，还提供**默认关闭（`api.enabled=false`）、用于产品设计参考与按需排障**的可选无状态管理面 `kp-apiserver`（含内嵌 Web 控制台）与 `kpctl`。
 
 ```
 内部平台 / 外部客户 ──────────────────────────────┐
@@ -34,7 +34,7 @@ kubectl / Helm / GitOps ──────────────────�
 1. **认证与作用域**（`apiserver/auth`、`apiserver/namespace_scope.go`）：解析 Bearer API Key、会话令牌或可信 JWKS JWT 得到 `identity.Principal`；校验 `?cluster=`/`X-Kubeport-Cluster` 与 `--cluster-name` 一致；命名空间路由强制 `Principal.AllowsNamespace(ns)` 且目标 `Namespace` 存在；集群级路由仅 `IsClusterAdmin()` 可访问；开启 Impersonation 时为受限租户注入 `Impersonate-User`/`Impersonate-Group`。
 2. **白名单零翻译聚合与透传**（`apiserver/k8sproxy` + `contracts/`）：按显式 GVR/动词表转发，校验作用域、`AdminWriteOnly`（`workspace-admin` 可写本空间治理对象，`workspace-member` 仅只读）、`status` 只读与 body 中 `metadata.name`/`metadata.namespace` 一致性；支持 JSON、SSA（`apply-patch+yaml`）、Merge/JSON/Strategic Merge Patch；仅 `POST` 注入 `kubeport.scclabs.dev/created-by`，`PUT`/`PATCH` 保留原创建者。
 3. **只读 Informer 缓存 + 纯函数计算核**（`apiserver/cache`、`pkg/domain/compiler`）：只读订阅非敏感核心资源（`Namespace`、`Pod`、`Service`、`PVC`、`Event`、`Node`、`ConfigMap`、`StorageClass`）与已发现的白名单算子资源；`pkg/domain/compiler` 为零 IO 纯函数，仅负责 `InstanceType` 槽位计算、`StorageClass` 脱敏、用量聚合、诊断汇总与 PVC 消费方识别。
-4. **8 跳 Owner 拓扑**（`apiserver/cache/ownergraph.go`）：沿 `ownerReferences` 最多展开 8 跳（覆盖 `TrainTask→TrainJob→JobSet→Job→Pod`、`InferenceService→LWS/Deployment→…→Pod`、`DevBox→Pod`、`ImageBuild→Job→Pod`），结合 `kubeport.scclabs.dev/{job,service,role,rank,replica}` 标签定位 Pod 执行排障。
+4. **8 跳 Owner 拓扑**（`apiserver/cache/ownergraph.go`）：沿 `ownerReferences` 最多展开 8 跳（覆盖 `TrainTask→TrainJob→JobSet→Job→Pod`、`InferenceDeployment→LWS/Deployment→…→Pod`、`DevBox→Pod`、`ImageBuild→Job→Pod`），结合 `kubeport.scclabs.dev/{job,service,role,rank,replica}` 标签定位 Pod 执行排障。
 
 ## 3. 包边界（`test/boundary` + `depguard` 强制）
 

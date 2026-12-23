@@ -1077,7 +1077,7 @@ function ResourceTable({
                             </button>
                           ) : null;
                         })() : null}
-                        {(def.id === "devboxes" || def.id === "inferenceservices") &&
+                        {(def.id === "devboxes" || def.id === "inferencedeployments") &&
                         rowCanMutate &&
                         objNs ? (
                           <WorkloadToggleAction
@@ -1179,7 +1179,7 @@ function WorkloadToggleAction({
   phase,
   onChanged,
 }: {
-  kind: "devboxes" | "inferenceservices";
+  kind: "devboxes" | "inferencedeployments";
   workspace: string;
   name: string;
   object: Record<string, unknown>;

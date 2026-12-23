@@ -26,19 +26,22 @@ func TestCuratedExamplesMatchPinnedCRDSchemas(t *testing.T) {
 		byPlural[crds[i].Plural] = &crds[i]
 	}
 
-	// Verify ObjectRef fields are maps (not strings) on infer CRDs.
-	lb := ExampleObject(byPlural["lorabindings"])["spec"].(map[string]any)
-	if _, ok := lb["targetBaseServiceRef"].(map[string]any); !ok {
-		t.Fatalf("lorabindings targetBaseServiceRef = %T, want map", lb["targetBaseServiceRef"])
+	// Verify ObjectRef fields are maps (not strings) on inference CRDs.
+	idObj := ExampleObject(byPlural["inferencedeployments"])
+	if idObj["apiVersion"] != "inference.scclabs.dev/v1alpha1" {
+		t.Fatalf("inferencedeployments apiVersion = %v, want inference.scclabs.dev/v1alpha1", idObj["apiVersion"])
 	}
-	mr := ExampleObject(byPlural["modelroutes"])["spec"].(map[string]any)
-	backends := mr["backends"].([]any)
-	if _, ok := backends[0].(map[string]any)["serviceRef"].(map[string]any); !ok {
-		t.Fatalf("modelroutes backends[0].serviceRef = %T, want map", backends[0].(map[string]any)["serviceRef"])
+	idSpec := idObj["spec"].(map[string]any)
+	if _, ok := idSpec["flavorRef"].(map[string]any); !ok {
+		t.Fatalf("inferencedeployments flavorRef = %T, want map", idSpec["flavorRef"])
 	}
-	rc := ExampleObject(byPlural["rolloutchannels"])["spec"].(map[string]any)
-	if _, ok := rc["trainTaskRef"].(map[string]any); !ok {
-		t.Fatalf("rolloutchannels trainTaskRef = %T, want map", rc["trainTaskRef"])
+	ir := ExampleObject(byPlural["inferenceroutes"])["spec"].(map[string]any)
+	backends := ir["backends"].([]any)
+	if _, ok := backends[0].(map[string]any)["deploymentRef"].(map[string]any); !ok {
+		t.Fatalf("inferenceroutes backends[0].deploymentRef = %T, want map", backends[0].(map[string]any)["deploymentRef"])
+	}
+	if byPlural["clusterinferenceflavors"].HasStatus {
+		t.Fatal("clusterinferenceflavors has subresources: {} so HasStatus must be false")
 	}
 
 	// Verify TrainTask uses training.scclabs.dev/v1alpha1 and preserves spec.image.

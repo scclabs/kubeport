@@ -32,7 +32,7 @@ flowchart TB
     L1["L1 治理与运营<br/>workspace<br/>observability<br/>metering"]
     L2["L2 核心算力<br/>devbox<br/>training<br/>inference"]
     L3["L3 接入与存储<br/>sshgw<br/>fileserver<br/>voltrash"]
-    L4["L4 工程与资产<br/>imgbuild<br/>modelhub<br/>datadock"]
+    L4["L4 工程与资产<br/>imgbuild<br/>modeldock<br/>datadock"]
   end
 
   subgraph NodeBase["L0 节点运行时、存储与硬件健康底座（独立 OCI Chart）"]
@@ -85,7 +85,7 @@ flowchart TB
 | [`fileserver`](https://github.com/scclabs/fileserver) | **L3 接入与存储** | `v1alpha1` | `0.6.3` | `FileServer`：基于 `dufs` 的按需 HTTPS/WebDAV 文件服务、STS 前向鉴权与闲置自动缩容 |
 | [`voltrash`](https://github.com/scclabs/voltrash) | **L3 接入与存储** | `v1alpha1` | `0.6.2` | `TrashedVolume`：基于 PV `Retain` 托管的原生 PVC 回收站、租户自助恢复与到期自动清理 |
 | [`imgbuild`](https://github.com/scclabs/imgbuild) | **L4 工程与资产** | `v1alpha1` | `0.6.2` | `ImageBuild`：基于零特权用户态执行器（`restricted` PSS、三阶段特权拆分）的集群内安全容器镜像构建与推送 |
-| [`modelhub`](https://github.com/scclabs/modelhub) | **L4 工程与资产** | `v1alpha1` | `0.3.0` | `ClusterModelPool`、`ClusterModel`、`Model`、`ModelSyncJob`、`ModelWarmup`：共享全闪存储与 Harbor（OCI v1.1 / ModelPack）模型资产注册、声明式同步、CAS 预热缓存与只读投影 |
+| [`modeldock`](https://github.com/scclabs/modeldock) | **L4 工程与资产** | `v1alpha1` | `0.4.0` | `ClusterModelPool`、`ClusterModel`、`Model`、`ModelSyncJob`、`ModelWarmup`：全闪共享文件系统公共与租户私有模型只读 Shadow PV/PVC 投影、Pod 注解挂载注入、多源声明式同步与节点缓存预热 |
 | [`datadock`](https://github.com/scclabs/datadock) | **L4 工程与资产** | `v1alpha1` | `0.2.0` | `ClusterDatasetPool`、`ClusterDataset`、`Dataset`：集群公共与租户私有数据集只读 Shadow PV/PVC 投影与 Pod 挂载注入 |
 
 ### 2. 节点运行时、存储与硬件健康底座（独立 OCI Chart 部署，共 5 个）
@@ -124,7 +124,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --version 0.9.0 \
   --namespace kubeport-system \
-  --set modelhub.enabled=false \
+  --set modeldock.enabled=false \
   --set datadock.enabled=false \
   --wait --timeout 10m
 ```

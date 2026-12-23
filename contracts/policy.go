@@ -76,12 +76,12 @@ var resourcePolicies = []ResourcePolicy{
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages", Kind: "ResourceUsage", Namespaced: true},
 	{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusagesummaries", Kind: "ResourceUsageSummary", Namespaced: true},
 
-	// modelhub.scclabs.dev — cluster-scoped shared catalog & sync/warmup (admin-only), plus tenant private models.
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodelpools", Kind: "ClusterModelPool", Writes: true, AdminWriteOnly: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels", Kind: "ClusterModel", Writes: true, AdminWriteOnly: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "models", Kind: "Model", Namespaced: true, Writes: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelsyncjobs", Kind: "ModelSyncJob", Namespaced: true, Writes: true, AdminWriteOnly: true},
-	{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "modelwarmups", Kind: "ModelWarmup", Writes: true, AdminWriteOnly: true},
+	// modeldock.scclabs.dev — cluster-scoped shared catalog & sync/warmup (admin-only), plus tenant private models.
+	{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "clustermodelpools", Kind: "ClusterModelPool", Writes: true, AdminWriteOnly: true},
+	{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels", Kind: "ClusterModel", Writes: true, AdminWriteOnly: true},
+	{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "models", Kind: "Model", Namespaced: true, Writes: true},
+	{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "modelsyncjobs", Kind: "ModelSyncJob", Namespaced: true, Writes: true, AdminWriteOnly: true},
+	{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "modelwarmups", Kind: "ModelWarmup", Writes: true, AdminWriteOnly: true},
 
 	// obs.scclabs.dev — MetricsTenant/MetricsView are admin-writable; TenantAlertRule is tenant-writable.
 	{Group: "obs.scclabs.dev", Version: "v1alpha1", Resource: "metricstenants", Kind: "MetricsTenant", Namespaced: true, Writes: true, AdminWriteOnly: true},

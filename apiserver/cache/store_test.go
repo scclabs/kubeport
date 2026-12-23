@@ -220,7 +220,7 @@ func TestShouldCacheGroupAllowlist(t *testing.T) {
 		"sshgw.scclabs.dev",
 		"fileserver.scclabs.dev",
 		"imgbuild.scclabs.dev",
-		"modelhub.scclabs.dev",
+		"modeldock.scclabs.dev",
 		"training.scclabs.dev",
 		"inference.scclabs.dev",
 		"metering.scclabs.dev",

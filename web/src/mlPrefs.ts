@@ -343,7 +343,7 @@ export interface WorkloadCloneDraft {
   // InferenceDeployment
   engineType?: "vllm" | "sglang" | "triton";
   capacityPolicy?: "Guaranteed" | "Spot";
-  modelSource?: "none" | "modelhub" | "pvc" | "uri";
+  modelSource?: "none" | "modeldock" | "pvc" | "uri";
   modelRefName?: string;
   modelSubPath?: string;
   modelMountPath?: string;
@@ -542,7 +542,7 @@ export function extractWorkloadCloneDraft(
       draft.modelRefName = pvc.claimName;
       if (typeof pvc.subPath === "string") draft.modelSubPath = pvc.subPath;
     } else if (ext && typeof ext.name === "string" && ext.name) {
-      draft.modelSource = "modelhub";
+      draft.modelSource = "modeldock";
       draft.modelRefName = ext.name;
     }
     if (!draft.modelSubPath && typeof modelSrc.subPath === "string") draft.modelSubPath = modelSrc.subPath;

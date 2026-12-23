@@ -27,7 +27,7 @@ rules:
   - apiGroups: ["fileserver.scclabs.dev"]
     resources: ["fileservers"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["modelhub.scclabs.dev"]
+  - apiGroups: ["modeldock.scclabs.dev"]
     resources: ["modelsyncjobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["obs.scclabs.dev"]

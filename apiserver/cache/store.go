@@ -68,7 +68,7 @@ var (
 	GVRSSHGateways          = schema.GroupVersionResource{Group: "sshgw.scclabs.dev", Version: "v1alpha1", Resource: "sshgateways"}
 	GVRFileServers          = schema.GroupVersionResource{Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers"}
 	GVRImageBuilds          = schema.GroupVersionResource{Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds"}
-	GVRClusterModels        = schema.GroupVersionResource{Group: "modelhub.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels"}
+	GVRClusterModels        = schema.GroupVersionResource{Group: "modeldock.scclabs.dev", Version: "v1alpha1", Resource: "clustermodels"}
 	GVRResourceUsages       = schema.GroupVersionResource{Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourceusages"}
 	GVRTrainTasks           = schema.GroupVersionResource{Group: "training.scclabs.dev", Version: "v1alpha1", Resource: "traintasks"}
 	GVRInferenceDeployments = schema.GroupVersionResource{Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferencedeployments"}
@@ -271,7 +271,7 @@ func shouldCacheGroup(group string) bool {
 		"sshgw.scclabs.dev",
 		"fileserver.scclabs.dev",
 		"imgbuild.scclabs.dev",
-		"modelhub.scclabs.dev",
+		"modeldock.scclabs.dev",
 		"training.scclabs.dev",
 		"inference.scclabs.dev",
 		"metering.scclabs.dev",
@@ -865,10 +865,10 @@ var featureRules = []featureRule{
 	{name: "sshRoutes", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
 	{name: "imageBuilds", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
 	{name: "models", probes: []kindRef{
-		{"modelhub.scclabs.dev", "clustermodels"},
-		{"modelhub.scclabs.dev", "clustermodelpools"},
+		{"modeldock.scclabs.dev", "clustermodels"},
+		{"modeldock.scclabs.dev", "clustermodelpools"},
 	}},
-	{name: "modelMounts", probes: []kindRef{{"modelhub.scclabs.dev", "clustermodels"}}},
+	{name: "modelMounts", probes: []kindRef{{"modeldock.scclabs.dev", "clustermodels"}}},
 	{name: "trainTasks", probes: []kindRef{{"training.scclabs.dev", "traintasks"}}},
 	{name: "inferences", probes: []kindRef{{"inference.scclabs.dev", "inferencedeployments"}}},
 	{name: "usage", probes: []kindRef{
@@ -903,9 +903,9 @@ var moduleRules = []moduleRule{
 	{name: "fileserver", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
 	{name: "voltrash", config: true},
 	{name: "imgbuild", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
-	{name: "modelhub", probes: []kindRef{
-		{"modelhub.scclabs.dev", "clustermodels"},
-		{"modelhub.scclabs.dev", "clustermodelpools"},
+	{name: "modeldock", probes: []kindRef{
+		{"modeldock.scclabs.dev", "clustermodels"},
+		{"modeldock.scclabs.dev", "clustermodelpools"},
 	}},
 	{name: "metering", probes: []kindRef{
 		{"metering.scclabs.dev", "resourceusages"},

@@ -6,7 +6,7 @@ charts:
   imgbuild: "0.6.2"
   inference: "0.7.0"
   metering: "0.8.0"
-  modelhub: "0.3.0"
+  modeldock: "0.4.0"
   observability: "0.2.0"
   sshgw: "0.7.1"
   training: "0.8.1"
@@ -35,12 +35,12 @@ crds:
     - resourcemeters.metering.scclabs.dev
     - resourceusages.metering.scclabs.dev
     - resourceusagesummaries.metering.scclabs.dev
-  modelhub:
-    - clustermodelpools.modelhub.scclabs.dev
-    - clustermodels.modelhub.scclabs.dev
-    - models.modelhub.scclabs.dev
-    - modelsyncjobs.modelhub.scclabs.dev
-    - modelwarmups.modelhub.scclabs.dev
+  modeldock:
+    - clustermodelpools.modeldock.scclabs.dev
+    - clustermodels.modeldock.scclabs.dev
+    - models.modeldock.scclabs.dev
+    - modelsyncjobs.modeldock.scclabs.dev
+    - modelwarmups.modeldock.scclabs.dev
   observability:
     - metricstenants.obs.scclabs.dev
     - metricsviews.obs.scclabs.dev

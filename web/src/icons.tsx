@@ -76,7 +76,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "sandboxes":
       return { color: "indigo", glyph: <CubeGlyph /> };
     case "models_data":
-      return { color: "purple", glyph: <ModelHubGlyph /> };
+      return { color: "purple", glyph: <ModelDockGlyph /> };
     case "datasets":
       return { color: "teal", glyph: <DatabaseGlyph /> };
     case "imagebuilds":
@@ -127,7 +127,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "models":
     case "modelsyncjobs":
     case "modelwarmups":
-      return { color: "purple", glyph: <ModelHubGlyph /> };
+      return { color: "purple", glyph: <ModelDockGlyph /> };
     case "clusterdatasets":
     case "clusterdatasetpools":
       return { color: "teal", glyph: <DatabaseGlyph /> };
@@ -267,7 +267,7 @@ function ContainerShipGlyph() {
   );
 }
 
-function ModelHubGlyph() {
+function ModelDockGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <circle cx="8" cy="3.6" r="2" stroke="currentColor" strokeWidth="1.45" />

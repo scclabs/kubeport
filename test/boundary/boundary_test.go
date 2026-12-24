@@ -29,9 +29,9 @@ import (
 const modulePath = "github.com/scclabs/kubeport"
 
 // TestStatelessDecoupledBoundaries enforces the architecture of pure stateless
-// kp-apiserver + kpctl:
+// kp-apiserver (with kpctl retired in favor of kubectl + kubectl-* plugins):
 //   - No embedded controller-runtime operators, modules/, apis/, reconciler/,
-//     ssa/, or deprecation/ packages.
+//     ssa/, deprecation/, cli/, or cmd/kpctl/ packages.
 //   - pkg/ never depends on apiserver/ or cli/.
 //   - apiserver/ never depends on cli/.
 func TestStatelessDecoupledBoundaries(t *testing.T) {
@@ -40,6 +40,8 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 	for _, forbiddenDir := range []string{
 		"modules",
 		"apis",
+		"cli",
+		filepath.Join("cmd", "kpctl"),
 		filepath.Join("apiserver", "reconciler"),
 		filepath.Join("apiserver", "ssa"),
 		filepath.Join("apiserver", "deprecation"),

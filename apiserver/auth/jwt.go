@@ -105,6 +105,7 @@ type trustedClaims struct {
 	Nbf        int64    `json:"nbf,omitempty"`
 	Iat        int64    `json:"iat,omitempty"`
 	Jti        string   `json:"jti,omitempty"`
+	Role       string   `json:"role,omitempty"`
 	Namespaces []string `json:"namespaces,omitempty"`
 }
 
@@ -226,13 +227,22 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if err != nil {
 		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
 	}
-	if !v.allowAdmin && !adminFromGroup && slices.Contains(namespaces, "*") {
+	role, err := identity.ParseRole(claims.Role)
+	if err != nil {
+		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
+	}
+	if !v.allowAdmin && !adminFromGroup && (slices.Contains(namespaces, "*") || role == identity.RoleClusterAdmin) {
 		return nil, fmt.Errorf("%w: JWT may not grant namespaces [\"*\"] (cluster admin) unless --trusted-jwt-allow-admin is set", identity.ErrUnauthenticated)
 	}
-	return &identity.Principal{
+	p := &identity.Principal{
 		User:       sub,
+		Role:       role,
 		Namespaces: namespaces,
-	}, nil
+	}
+	if err := identity.NormalizePrincipal(p); err != nil {
+		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
+	}
+	return p, nil
 }
 
 // claimGroups reads the configured group claim, accepting either a string or a

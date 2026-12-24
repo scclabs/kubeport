@@ -4,7 +4,7 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
 
 - **纯声明式 Kubernetes 原生**：所有资源编排、准入护栏与生命周期控制均由各子项目 Operator 原生实现，内部平台与外部客户直接对接 `kube-apiserver`（或通过 `kubectl`、Helm、GitOps）操作原生 CRD，零外部数据库依赖。
 - **开箱全量、按需裁减**：伞状 Chart 默认启用全部 12 个 Operator 子项目，一键交付完整平台能力；各子项目代码与发版完全独立，支持通过 `<subchart>.enabled=false` 按需裁减或在存量集群单独安装。
-- **参考管理面按需可选**：伞状 Chart 默认仅部署 Operator 子项目（`api.enabled=false`）；内嵌 Web 控制台、无状态网关 `kp-apiserver` 与 `kpctl` 仅作为可选的**产品设计参考**与排障工具按需开启（详见[可选参考管理面](#可选参考管理面web-控制台api-网关与-kpctl)与子文档）。
+- **参考管理面按需可选**：伞状 Chart 默认仅部署 Operator 子项目与 APF 租户限流护栏（`api.enabled=false`）；命令行与 AI Agent 操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件 + 官方 [Agent Skill](./skills/kubeport/SKILL.md)；内嵌 Web 控制台与无状态网关 `kp-apiserver` 仅作为可选的**产品设计参考**与可视化排障入口按需开启（详见[可选参考管理面](#可选参考管理面web-控制台与无状态-api-网关)与子文档）。
 
 ## 架构总览
 
@@ -20,7 +20,7 @@ flowchart TB
 
   subgraph Mgmt["可选参考管理面（api.enabled=false）"]
     direction TB
-    REF["kp-apiserver · Web 控制台<br/>kpctl CLI / STDIO MCP<br/>产品设计参考 · 透传与排障"]
+    REF["kp-apiserver · Web 控制台<br/>产品设计参考 · 透传与排障"]
   end
 
   subgraph K8s["控制面 · kube-apiserver"]
@@ -129,29 +129,29 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --wait --timeout 10m
 ```
 
-## 可选参考管理面：Web 控制台、API 网关与 `kpctl`
+## 可选参考管理面：Web 控制台与无状态 API 网关
 
-内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD 即可使用全部平台能力。本仓库同时提供**默认关闭（`api.enabled=false`）**的纯无状态、零业务逻辑参考管理面组件，主要用于**产品设计参考**、可视化浏览以及命令行/AI Agent 排障（`--set api.enabled=true`）：
+内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD（结合 `kubectl`、各子项目 `kubectl-*` 插件与官方 [Agent Skill](./skills/kubeport/SKILL.md)）即可使用全部平台能力。本仓库同时提供**默认关闭（`api.enabled=false`）**的纯无状态、零业务逻辑参考管理面组件，主要用于**产品设计参考**、可视化浏览与单集群无感跳链排障（`--set api.enabled=true`）：
 
-- **Web 控制台与无状态参考网关（`kp-apiserver`）**：内嵌运维控制台（`/`）与 OpenAPI 3.1 Inspector（`/docs`），复用 `workspace` 原生 ServiceAccount `TokenReview` / API Key / OIDC 鉴权，提供白名单 CRD 零翻译透传与 8 跳工作负载排障。开启方式与详细说明见 [Web 控制台与可选参考管理面](./docs/console.md)、[部署指南](./docs/deployment.md) 与 [REST API 参考](./docs/api.md)。
-- **运维 CLI 与 MCP 服务（`kpctl`）**：面向终端与 Agent（`KP_AGENT=1`）的排障客户端及能力自适应 STDIO MCP 服务。详见 [`kpctl` CLI 与 MCP](./docs/cli-mcp.md)。
+- **Web 控制台与无状态参考网关（`kp-apiserver`）**：内嵌运维控制台（`/`）与 OpenAPI 3.1 Inspector（`/docs`），复用 `workspace` 原生 ServiceAccount `TokenReview` / API Key / OIDC / 委派短效 JWT 鉴权，提供白名单 CRD 零翻译透传与 8 跳工作负载排障。开启方式与详细说明见 [Web 控制台与可选参考管理面](./docs/console.md)、[部署指南](./docs/deployment.md) 与 [REST API 参考](./docs/api.md)。
 
 ## 文档导航
 
 | 文档 | 内容 |
 | --- | --- |
+| [Agent 原生平台演进方案](./docs/agent-native-platform-plan.md) | 薄中心（`kubeport-cloud`）+ 强集群（`kubeport`）+ `kubectl-*` / Agent Skill 落地架构与实施计划 |
+| [官方 Agent Skill](./skills/kubeport/SKILL.md) | 随 CRD 契约自动校验的 `kubectl` / `kubectl-*` 操作规范、标准 YAML 模板与 8 跳排障 Runbook |
 | [生态子项目](./docs/ecosystem.md) | 12 个伞状 Operator 与 5 个 L0 底座组件的分级、CRD API 版本、CRD 契约与上游依赖 |
-| [部署指南](./docs/deployment.md) | Operator 伞状 Chart 部署、子项目按需开关、可选参考管理面开启方式与完整 Helm 参数 |
+| [部署指南](./docs/deployment.md) | Operator 伞状 Chart 部署、APF 护栏、子项目按需开关、可选参考管理面开启方式与完整 Helm 参数 |
 | [多租户可观测性与指标网关](./docs/observability.md) | `observability` 子项目配置、自建/托管 Grafana 命名空间隔离接入与原生凭据 |
 | [Web 控制台与可选参考管理面](./docs/console.md) | 作为产品设计参考的内嵌 Web 控制台（`/`）、OpenAPI Inspector（`/docs`）、`kp-apiserver` 职责与前端开发 |
 | [认证、安全隔离与平台接入](./docs/security.md) | 可选参考网关的 Fail-Closed 认证、`workspace` 两级身份与四档角色、Impersonation RBAC 与接入参考 |
 | [REST API 参考](./docs/api.md) | 可选参考网关的探针/认证/STS、脱敏目录、8 跳排障与 35 个锁定 CRD + PVC 透传策略 |
-| [`kpctl` CLI 与 MCP](./docs/cli-mcp.md) | 可选运维 CLI、`KP_AGENT=1` 机器模式与 7 个 STDIO MCP 排障工具 |
 | [架构与边界](./docs/architecture.md) | Operator 与可选参考管理面职责边界、CRD 契约锁机制、请求链路与 Go 包红线 |
-| [开发指南](./docs/development.md) | 本地构建校验、`sync-crds` 契约同步、调试方式与研发红线 |
+| [开发指南](./docs/development.md) | 本地构建校验、`sync-crds` / `sync-skills` 契约同步、调试方式与研发红线 |
 
 ## 本地构建与校验
 
 ```bash
-make fmt && make verify && make web-verify && make build && make test && make lint
+make fmt && make verify && make verify-skills && make web-verify && make build && make test && make lint
 ```

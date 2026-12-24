@@ -51,7 +51,7 @@ linters:
           deny:
             - pkg: "github.com/scclabs/kubeport/cli"
               desc: >-
-                apiserver is the stateless gateway and must never depend on kpctl CLI packages
+                apiserver is the stateless gateway and must never depend on retired CLI packages
             - pkg: "sigs.k8s.io/controller-runtime"
               desc: >-
                 kp-apiserver uses dynamic/client-go directly and does not link controller-runtime
@@ -90,7 +90,7 @@ linters:
     forbidigo:
       forbid:
         - pattern: '^fmt\.Print.*$'
-          msg: "use structured output (cli/ui.Render) or a logger, never raw prints"
+          msg: "use structured logging (slog), never raw prints"
         - pattern: '^log\.Print.*$'
           msg: "controllers log through logr; main packages use slog"
       analyze-types: true

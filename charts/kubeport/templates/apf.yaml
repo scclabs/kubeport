@@ -1,0 +1,57 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+
+Kubernetes API Priority & Fairness (APF) isolation for direct tenant kubectl
+and AI Agent traffic. Uses Shuffle Sharding with ByUser distinguisher so one
+runaway Agent cannot starve other tenants or core platform operators.
+*/ -}}
+{{- if and .Values.apf .Values.apf.enabled }}
+{{- $name := .Values.apf.name | default "kubeport-tenants" }}
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apf
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: {{ .Values.apf.nominalConcurrencyShares | default 20 }}
+    limitResponse:
+      type: Queue
+      queuing:
+        queues: {{ .Values.apf.queues | default 64 }}
+        handSize: {{ .Values.apf.handSize | default 4 }}
+        queueLengthLimit: {{ .Values.apf.queueLengthLimit | default 20 }}
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apf
+spec:
+  priorityLevelConfiguration:
+    name: {{ $name }}
+  matchingPrecedence: {{ .Values.apf.matchingPrecedence | default 5000 }}
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        {{- range (.Values.apf.tenantGroups | default (list "system:serviceaccounts:workspace-accounts")) }}
+        - kind: Group
+          group:
+            name: {{ . | quote }}
+        {{- end }}
+      resourceRules:
+        - verbs: ["*"]
+          apiGroups: ["*"]
+          resources: ["*"]
+          namespaces: ["*"]
+      nonResourceRules:
+        - verbs: ["*"]
+          nonResourceURLs: ["*"]
+{{- end }}

@@ -288,9 +288,15 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		return nil, identity.ErrUnauthenticated
 	}
 
-	ns, err := v.resolveTenantNamespace(ctx, sa.Labels)
+	ns, holdSuspended, err := v.resolveTenantNamespace(ctx, sa.Labels)
 	if err != nil || ns == "" {
 		return nil, identity.ErrUnauthenticated
+	}
+	// When a Workspace is suspended with policy Hold (the default), running
+	// workloads are preserved while new admissions are blocked; downgrade the
+	// caller to read-only so users and agents can still inspect status/logs/diagnose.
+	if holdSuspended {
+		role = identity.RoleWorkspaceViewer
 	}
 
 	return &identity.Principal{
@@ -365,17 +371,21 @@ func (v *workspaceVerifier) evictToken(token string) {
 	v.mu.Unlock()
 }
 
-func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels map[string]string) (string, error) {
+func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels map[string]string) (ns string, holdSuspended bool, err error) {
 	accessNS := strings.TrimSpace(labels[labelAccessNamespace])
 	wsName := strings.TrimSpace(labels[labelWorkspaceName])
 
 	if wsName != "" && v.dyn != nil {
 		ws, err := v.dyn.Resource(gvrWorkspaces).Get(ctx, wsName, metav1.GetOptions{})
 		if err != nil || ws == nil || ws.GetDeletionTimestamp() != nil {
-			return "", identity.ErrUnauthenticated
+			return "", false, identity.ErrUnauthenticated
 		}
 		if suspended, _, _ := unstructured.NestedBool(ws.Object, "spec", "suspend"); suspended {
-			return "", identity.ErrUnauthenticated
+			policy, _, _ := unstructured.NestedString(ws.Object, "spec", "suspendPolicy")
+			if strings.EqualFold(strings.TrimSpace(policy), "HoldAndDrain") {
+				return "", false, identity.ErrUnauthenticated
+			}
+			holdSuspended = true
 		}
 		wsNS := wsName
 		if statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace"); strings.TrimSpace(statusNS) != "" {
@@ -384,18 +394,18 @@ func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels m
 			wsNS = strings.TrimSpace(specNS)
 		}
 		if accessNS != "" && accessNS != wsNS {
-			return "", identity.ErrUnauthenticated
+			return "", false, identity.ErrUnauthenticated
 		}
-		return wsNS, nil
+		return wsNS, holdSuspended, nil
 	}
 
 	if accessNS != "" {
-		return accessNS, nil
+		return accessNS, false, nil
 	}
 	if wsName != "" {
-		return wsName, nil
+		return wsName, false, nil
 	}
-	return "", identity.ErrUnauthenticated
+	return "", false, identity.ErrUnauthenticated
 }
 
 func parseServiceAccountSubject(sub string) (ns, name string, ok bool) {

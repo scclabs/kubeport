@@ -513,3 +513,114 @@ func TestJWKSRefreshDetachesCancelledCallerContext(t *testing.T) {
 	}
 	<-errCh1
 }
+
+func TestTrustedJWTRoleAndAudienceFailClosed(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": "cloud-k1",
+				"x": base64.RawURLEncoding.EncodeToString(pub),
+			}},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	st, err := New(&Options{
+		TrustedJWKSURL:     jwksSrv.URL,
+		TrustedJWTIssuer:   "https://cloud.example.com",
+		TrustedJWTAudience: "kp-console:bz1-dev1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	auth := func(claims map[string]any) (*identity.Principal, error) {
+		tok := signTestEdDSAJWT(t, priv, "cloud-k1", claims)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return st.Authenticate(req)
+	}
+
+	// workspace-viewer must stay strictly read-only (never escalate to workspace-member).
+	pViewer, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "carol@acme",
+		"role":       "workspace-viewer",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("viewer JWT failed: %v", err)
+	}
+	if pViewer.EffectiveRole() != identity.RoleWorkspaceViewer || pViewer.CanWriteNamespace("team-a") || !pViewer.AllowsNamespace("team-a") {
+		t.Fatalf("viewer JWT principal = %+v, want read-only workspace-viewer", pViewer)
+	}
+
+	// workspace-admin maps cleanly and stays scoped to its namespace.
+	pAdmin, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "alice@acme",
+		"role":       "workspace-admin",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("workspace-admin JWT failed: %v", err)
+	}
+	if !pAdmin.IsWorkspaceAdmin("team-a") || pAdmin.IsClusterAdmin() {
+		t.Fatalf("workspace-admin JWT principal = %+v", pAdmin)
+	}
+
+	// Cross-cluster replay (wrong aud) must be rejected.
+	if _, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:other-cluster",
+		"sub":        "alice@acme",
+		"role":       "workspace-admin",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}); err == nil {
+		t.Fatal("expected JWT with mismatched cluster audience to be rejected")
+	}
+
+	// Unknown role fails closed.
+	if _, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "mallory@acme",
+		"role":       "superadmin",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}); err == nil {
+		t.Fatal("expected unknown role claim to fail closed")
+	}
+
+	// cluster-admin role on tenant namespace or without opt-in fails closed.
+	if _, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "mallory@acme",
+		"role":       "cluster-admin",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}); err == nil {
+		t.Fatal("expected cluster-admin role with tenant namespace to fail closed")
+	}
+	if _, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "mallory@acme",
+		"role":       "cluster-admin",
+		"namespaces": []string{"*"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}); err == nil {
+		t.Fatal("expected cluster-admin JWT to fail closed when AllowAdmin is false")
+	}
+}

@@ -45,7 +45,7 @@ LDFLAGS := -s -w \
 	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
 	-X $(MODULE)/apiserver.Version=$(VERSION)
 
-BINARIES := kpctl kp-apiserver
+BINARIES := kp-apiserver
 
 LISTEN_ADDR    ?= 127.0.0.1:8080
 CLUSTER_NAME   ?= $(or $(shell kubectl config current-context 2>/dev/null),local)
@@ -104,7 +104,7 @@ web-dev: web-install ## Run the Vite dev server (proxies /v1 to KP_CONSOLE_API).
 	cd $(WEB_DIR) && $(BUN) run dev
 
 .PHONY: build
-build: web-build $(BINARIES) ## Build kpctl and kp-apiserver binaries into bin/.
+build: web-build $(BINARIES) ## Build kp-apiserver binary into bin/.
 
 .PHONY: $(BINARIES)
 $(BINARIES):
@@ -177,6 +177,14 @@ sync-crds: ## Regenerate contracts/crds/ from the subchart versions pinned in ch
 .PHONY: verify-crds
 verify-crds: ## Fail when contracts/crds/ drifted from charts/kubeport/Chart.yaml.
 	./hack/sync-crds.sh --check
+
+.PHONY: sync-skills
+sync-skills: ## Regenerate skills/kubeport/examples/ from contracts/examples.go.
+	$(GO) run ./hack/sync-skills
+
+.PHONY: verify-skills
+verify-skills: ## Fail when skills/kubeport/examples/ drifted from contracts/examples.go.
+	$(GO) run ./hack/sync-skills --check
 
 ##@ Packaging
 

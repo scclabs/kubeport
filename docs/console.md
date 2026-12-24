@@ -1,12 +1,11 @@
-# Web 控制台与可选参考管理面（`kp-apiserver`、`kpctl`）
+# Web 控制台与可选参考管理面（`kp-apiserver`）
 
-除 12 个自治的 Kubernetes Operator 子项目外，本仓库提供一套**默认关闭（Helm `api.enabled=false`）、作为产品设计参考与按需排障使用**的纯无状态、零外部数据库、零业务逻辑管理组件（内部平台与外部客户通常直接对接 `kube-apiserver` 操作原生 CRD）：
+除 12 个自治的 Kubernetes Operator 子项目外，本仓库提供一套**默认关闭（Helm `api.enabled=false`）、作为产品设计参考与单集群可视化排障使用**的纯无状态、零外部数据库、零业务逻辑管理组件（命令行与 AI Agent 操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件 + [`skills/kubeport/SKILL.md`](../skills/kubeport/SKILL.md)）：
 
 | 可选组件 | 职责 |
 | --- | --- |
-| `kp-apiserver` | 原生 `workspace` ServiceAccount 令牌（`TokenReview`）与静态 Key / OIDC 身份认证、四档角色授权、命名空间隔离、Ed25519 数据面 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1（内嵌运维控制台 `/`、Inspector `/docs`）、脱敏目录/计量聚合与 8 跳排障 |
-| 内嵌 Web 控制台（`web/`） | 随 `kp-apiserver` 在 `/` 提供高密度 React 19 + Vite 运维界面，在 `/docs` 提供 OpenAPI 3.1 Inspector；仅消费 [`docs/api.md`](./api.md) 描述的 REST API，不引入任何数据库、服务端会话或业务逻辑 |
-| `kpctl` | 对接 `kp-apiserver` 的运维与排障 CLI，并内置能力自适应的 STDIO MCP 服务（详见 [`docs/cli-mcp.md`](./cli-mcp.md)） |
+| `kp-apiserver` | 原生 `workspace` ServiceAccount 令牌（`TokenReview`，`Hold` 态降级只读排障）与静态 Key / OIDC / 委派短效 JWT（校验 `role` + `aud`）身份认证、四档角色授权、命名空间隔离、Ed25519 数据面 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1（内嵌运维控制台 `/`、Inspector `/docs`）、脱敏目录/计量聚合与 8 跳排障 |
+| 内嵌 Web 控制台（`web/`） | 随 `kp-apiserver` 在 `/` 提供高密度 React 19 + Vite 运维界面（支持 `#/auth/callback` 无感跳链与 OIDC PKCE），在 `/docs` 提供 OpenAPI 3.1 Inspector；仅消费 [`docs/api.md`](./api.md) 描述的 REST API，不引入任何数据库、服务端会话或业务逻辑 |
 
 > `kp-apiserver` 不翻译、不校验、不协调任何业务字段，也不包含 Reconciler、Lease 选主或业务 CRUD 层；不启用网关与控制台时，全部 Operator 子项目仍可完全独立运行并通过原生 `kubectl` 管理。
 
@@ -28,7 +27,6 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 如需供外部控制面或脚本通过静态 API Key 接入，可生成 `keys.yaml` Secret 并挂载（详见 [`docs/deployment.md`](./deployment.md) 与 [`docs/security.md`](./security.md)）：
 
 ```bash
-kpctl auth keygen --user internal-platform --namespaces '*'
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -41,7 +39,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ### 纯 API 网关模式（关闭前端控制台）
 
-若仅需开放 `/v1/...` HTTP API 供外部平台或 `kpctl` 调用、不暴露 `/` 控制台与 `/docs` Inspector，可额外设置 `api.enableConsole=false`（或启动参数 `--enable-console=false`）。
+若仅需开放 `/v1/...` HTTP API 供外部平台或脚本调用、不暴露 `/` 控制台与 `/docs` Inspector，可额外设置 `api.enableConsole=false`（或启动参数 `--enable-console=false`）。
 
 ## 2. Web 控制台核心特性
 

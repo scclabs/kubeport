@@ -25,6 +25,12 @@ export interface Account {
   scope?: string;
   /** Epoch milliseconds; decoded from JWT `exp` or OIDC token response. */
   expiresAt?: number;
+  /** Ephemeral delegated session stored in sessionStorage (e.g. cloud jump link). */
+  ephemeral?: boolean;
+  /** Optional workspace namespace locked by a jump-link callback. */
+  lockedNamespace?: string;
+  /** Optional portal return URL for renewing an expiring jump-link session. */
+  returnUrl?: string;
 }
 
 interface AccountState {
@@ -55,7 +61,112 @@ export interface ExtractedCredential {
 }
 
 const STORAGE_KEY = "kp.accounts.v1";
+const SESSION_STORAGE_KEY = "kp.session.account.v1";
 const EVENT_NAME = "kp:credentials-changed";
+
+function readEphemeralAccount(): Account | undefined {
+  try {
+    if (typeof sessionStorage === "undefined") {
+      return undefined;
+    }
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) {
+      return undefined;
+    }
+    const parsed = JSON.parse(raw) as Account;
+    if (!parsed || typeof parsed.token !== "string" || !parsed.token.trim()) {
+      return undefined;
+    }
+    return { ...parsed, kind: normalizeKind(parsed.kind), ephemeral: true };
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveEphemeralAccount(account: Account): void {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ ...account, ephemeral: true }));
+    }
+  } catch {
+    /* sessionStorage unavailable */
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(EVENT_NAME));
+  }
+}
+
+function dropEphemeralStorage(): boolean {
+  try {
+    if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(SESSION_STORAGE_KEY) !== null) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return true;
+    }
+  } catch {
+    /* sessionStorage unavailable */
+  }
+  return false;
+}
+
+export function clearEphemeralAccount(): void {
+  if (dropEphemeralStorage() && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(EVENT_NAME));
+  }
+}
+
+export interface HashAuthCallbackResult {
+  handled: boolean;
+  namespace?: string;
+  returnUrl?: string;
+  error?: string;
+}
+
+/**
+ * Consumes a `#/auth/callback?token=<jwt>&namespace=<ws>` deep-link minted by
+ * kubeport-cloud, persisting the short-lived token in sessionStorage only so it
+ * never touches localStorage, cookies, or server logs.
+ */
+export function consumeHashAuthCallback(hash: string): HashAuthCallbackResult {
+  const cleaned = hash.replace(/^#/, "").replace(/^\/+/, "");
+  const qIdx = cleaned.indexOf("?");
+  const pathOnly = (qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned).replace(/\/+$/, "");
+  if (pathOnly !== "auth/callback") {
+    return { handled: false };
+  }
+  const params = new URLSearchParams(qIdx >= 0 ? cleaned.slice(qIdx + 1) : "");
+  const rawToken = (params.get("token") ?? "").trim();
+  const namespace = (params.get("namespace") ?? params.get("workspace") ?? "").trim() || undefined;
+  const rawReturn = (params.get("returnUrl") ?? "").trim();
+  let returnUrl: string | undefined;
+  if (rawReturn) {
+    try {
+      const parsed = new URL(rawReturn);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        returnUrl = parsed.toString();
+      }
+    } catch {
+      /* ignore invalid returnUrl */
+    }
+  }
+  if (!rawToken || /\s/.test(rawToken)) {
+    return { handled: true, namespace, returnUrl, error: "callback carried no valid bearer token" };
+  }
+  const claims = decodeJwtClaims(rawToken);
+  const user = claims?.sub || "delegated-user";
+  saveEphemeralAccount({
+    id: `session-${user}-${namespace ?? "all"}`,
+    label: user,
+    kind: claims?.saNamespace ? "workspace" : "oidc",
+    token: rawToken,
+    user,
+    issuer: claims?.iss,
+    expiresAt: claims?.expiresAtMs,
+    ephemeral: true,
+    lockedNamespace: namespace,
+    returnUrl,
+  });
+  return { handled: true, namespace, returnUrl };
+}
 
 function emptyState(): AccountState {
   return { items: [] };
@@ -122,6 +233,10 @@ export function listAccounts(): AccountState {
 }
 
 export function currentAccount(): Account | undefined {
+  const ephemeral = readEphemeralAccount();
+  if (ephemeral) {
+    return ephemeral;
+  }
   const state = readState();
   if (state.activeId) {
     const found = state.items.find((item) => item.id === state.activeId);
@@ -145,6 +260,9 @@ export function accountLabel(account: Account): string {
 }
 
 export function saveAccount(account: Account, makeActive = true): void {
+  if (makeActive) {
+    dropEphemeralStorage();
+  }
   const state = readState();
   const index = state.items.findIndex((item) => item.id === account.id);
   const items = [...state.items];
@@ -160,6 +278,11 @@ export function saveAccount(account: Account, makeActive = true): void {
 }
 
 export function removeAccount(id: string): void {
+  const ephemeral = readEphemeralAccount();
+  if (ephemeral && ephemeral.id === id) {
+    clearEphemeralAccount();
+    return;
+  }
   const state = readState();
   const items = state.items.filter((item) => item.id !== id);
   let activeId = state.activeId;
@@ -170,6 +293,7 @@ export function removeAccount(id: string): void {
 }
 
 export function setActiveAccount(id: string): void {
+  dropEphemeralStorage();
   const state = readState();
   if (!state.items.some((item) => item.id === id)) {
     return;
@@ -178,6 +302,7 @@ export function setActiveAccount(id: string): void {
 }
 
 export function clearAccounts(): void {
+  dropEphemeralStorage();
   writeState(emptyState());
 }
 

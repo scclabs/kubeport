@@ -4,13 +4,13 @@
 
 ## 定位
 
-`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的管理/鉴权/聚合网关（`kp-apiserver`）与运维 CLI / MCP（`kpctl`）。业务逻辑属于 12 个 `*.scclabs.dev` Operator 子项目。
+`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的 Operator 伞状发行包、CRD 契约锁、官方 Agent Skill（`skills/kubeport/`）与可选管理/鉴权/聚合网关（`kp-apiserver`）。业务逻辑属于 12 个 `*.scclabs.dev` Operator 子项目，命令行操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件。
 
 ## 分层边界
 
-- `pkg/` — 严禁导入 `apiserver/`、`cli/`；`pkg/domain/...` 严禁导入 `k8s.io/client-go`、`net/http`、`os/exec`。
-- `apiserver/` — 严禁导入 `cli/`、`sigs.k8s.io/controller-runtime`；不得重建 `reconciler/`、`ssa/`、`deprecation/`。
-- `cli/`、`cmd/`、`charts/`、`contracts/`、`test/` — 见 [docs/development.md](./docs/development.md)。
+- `pkg/` — 严禁导入 `apiserver/`；`pkg/domain/...` 严禁导入 `k8s.io/client-go`、`net/http`、`os/exec`。
+- `apiserver/` — 严禁导入 `sigs.k8s.io/controller-runtime`；不得重建 `reconciler/`、`ssa/`、`deprecation/`；不得重建已退役的 `cli/` 或 `cmd/kpctl/`。
+- `cmd/`、`charts/`、`contracts/`、`skills/`、`test/` — 见 [docs/development.md](./docs/development.md)。
 
 ## 不可协商的规则
 
@@ -25,7 +25,7 @@
 ## 提交前
 
 ```bash
-make fmt && make verify && make build && make test && make lint
+make fmt && make verify && make verify-skills && make build && make test && make lint
 helm dependency build charts/kubeport && helm lint charts/kubeport \
   && helm template kp charts/kubeport -n kubeport-system >/dev/null
 ```

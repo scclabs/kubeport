@@ -579,3 +579,217 @@ func TestTenantViewerRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentFriendlyCRDContracts enforces baseline Agent usability on core
+// tenant workload CRDs: concise `kubectl get` printer columns and non-empty
+// descriptions on required spec fields (including nested objects) so
+// `kubectl explain` produces actionable guidance for coding/ops agents.
+func TestAgentFriendlyCRDContracts(t *testing.T) {
+	root := repoRoot(t)
+	coreCRDs := []string{
+		filepath.Join("training", "traintasks.training.scclabs.dev.yaml"),
+		filepath.Join("devbox", "devboxes.devbox.scclabs.dev.yaml"),
+		filepath.Join("inference", "inferencedeployments.inference.scclabs.dev.yaml"),
+		filepath.Join("modeldock", "models.modeldock.scclabs.dev.yaml"),
+		filepath.Join("datadock", "datasets.datadock.scclabs.dev.yaml"),
+	}
+
+	type printerCol struct {
+		Name     string `json:"name"`
+		JSONPath string `json:"jsonPath"`
+	}
+	type rawCRD struct {
+		Spec struct {
+			Versions []struct {
+				Name                     string         `json:"name"`
+				Storage                  bool           `json:"storage"`
+				AdditionalPrinterColumns []printerCol   `json:"additionalPrinterColumns"`
+				Schema                   map[string]any `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+
+	// Known upstream nested required fields currently missing descriptions in
+	// pinned subchart CRDs (contracts/crds/ is generated and must not be
+	// hand-edited). This ratchet prevents any new undocumented required field
+	// from regressing and forces cleanup as upstream CRDs add descriptions.
+	knownMissingNested := map[string]bool{
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.autoscaling.cronSchedules[].endHourUTC":                        true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.autoscaling.cronSchedules[].name":                              true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.autoscaling.cronSchedules[].startHourUTC":                      true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.autoscaling.maxReplicas":                                       true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.engine.image":                                                  true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.extraPorts[].name":                                             true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.extraPorts[].port":                                             true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.networkPolicy.extraIngressRules[].ports[].name":                true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.networkPolicy.extraIngressRules[].ports[].port":                true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.decodePool.autoscaling.cronSchedules[].endHourUTC":    true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.decodePool.autoscaling.cronSchedules[].name":          true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.decodePool.autoscaling.cronSchedules[].startHourUTC":  true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.decodePool.autoscaling.maxReplicas":                   true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.prefillPool.autoscaling.cronSchedules[].endHourUTC":   true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.prefillPool.autoscaling.cronSchedules[].name":         true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.prefillPool.autoscaling.cronSchedules[].startHourUTC": true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.topology.prefillPool.autoscaling.maxReplicas":                  true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.volumes[].mountPath":                                           true,
+		"inference/inferencedeployments.inference.scclabs.dev.yaml:spec.volumes[].name":                                                true,
+		"modeldock/models.modeldock.scclabs.dev.yaml:spec.versions[].lineage.evaluations[].benchmark":                                  true,
+		"modeldock/models.modeldock.scclabs.dev.yaml:spec.versions[].lineage.evaluations[].score":                                      true,
+	}
+	seenKnownMissing := map[string]bool{}
+
+	var checkRequiredDescriptions func(crdFile, path string, schema map[string]any)
+	checkRequiredDescriptions = func(crdFile, path string, schema map[string]any) {
+		props, _ := schema["properties"].(map[string]any)
+		if len(props) == 0 {
+			return
+		}
+		reqSet := map[string]bool{}
+		if reqRaw, ok := schema["required"].([]any); ok {
+			for _, item := range reqRaw {
+				if s, ok := item.(string); ok {
+					reqSet[s] = true
+				}
+			}
+		}
+		for k, rawChild := range props {
+			child, ok := rawChild.(map[string]any)
+			if !ok {
+				continue
+			}
+			childPath := path + "." + k
+			if reqSet[k] {
+				desc, _ := child["description"].(string)
+				if strings.TrimSpace(desc) == "" {
+					key := filepath.ToSlash(crdFile) + ":" + childPath
+					if knownMissingNested[key] {
+						seenKnownMissing[key] = true
+					} else {
+						t.Errorf("%s required field %s is missing a description (needed for kubectl explain)", crdFile, childPath)
+					}
+				}
+			}
+			checkRequiredDescriptions(crdFile, childPath, child)
+			if items, ok := child["items"].(map[string]any); ok {
+				checkRequiredDescriptions(crdFile, childPath+"[]", items)
+			}
+		}
+	}
+
+	for _, rel := range coreCRDs {
+		full := filepath.Join(root, "contracts", "crds", rel)
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("read %s: %v", full, err)
+		}
+		var doc rawCRD
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", full, err)
+		}
+		foundStorage := false
+		for _, v := range doc.Spec.Versions {
+			if !v.Storage && len(doc.Spec.Versions) > 1 {
+				continue
+			}
+			foundStorage = true
+			if len(v.AdditionalPrinterColumns) < 2 {
+				t.Errorf("%s (%s) must declare at least 2 additionalPrinterColumns for concise kubectl get output", rel, v.Name)
+			}
+			hasStatusCol := false
+			for _, col := range v.AdditionalPrinterColumns {
+				if strings.HasPrefix(col.JSONPath, ".status.") {
+					hasStatusCol = true
+					break
+				}
+			}
+			if !hasStatusCol {
+				t.Errorf("%s (%s) must expose at least one .status.* additionalPrinterColumn", rel, v.Name)
+			}
+			oapi, _ := v.Schema["openAPIV3Schema"].(map[string]any)
+			props, _ := oapi["properties"].(map[string]any)
+			if specSchema, ok := props["spec"].(map[string]any); ok {
+				checkRequiredDescriptions(rel, "spec", specSchema)
+			}
+		}
+		if !foundStorage {
+			t.Errorf("%s has no storage version", rel)
+		}
+	}
+	for key := range knownMissingNested {
+		if !seenKnownMissing[key] {
+			t.Errorf("upstream CRD now documents %s; remove it from knownMissingNested ratchet", key)
+		}
+	}
+}
+
+// TestAgentSkillExamplesMatchContracts ensures skills/kubeport/SKILL.md and its
+// generated examples stay in lockstep with contracts/examples.go and satisfy
+// required fields of the pinned CRD OpenAPI schemas.
+func TestAgentSkillExamplesMatchContracts(t *testing.T) {
+	root := repoRoot(t)
+	skillPath := filepath.Join(root, "skills", "kubeport", "SKILL.md")
+	if info, err := os.Stat(skillPath); err != nil || info.Size() == 0 {
+		t.Fatalf("missing or empty %s: %v", skillPath, err)
+	}
+
+	crds, err := contracts.LoadCRDs()
+	if err != nil {
+		t.Fatalf("contracts.LoadCRDs: %v", err)
+	}
+	examplesDir := filepath.Join(root, "skills", "kubeport", "examples")
+	expected := map[string]bool{}
+
+	for i := range crds {
+		c := &crds[i]
+		p, ok := contracts.LookupResource(c.Group, c.Version, c.Plural)
+		if !ok || !p.Namespaced || !p.Writes || p.AdminWriteOnly {
+			continue
+		}
+		fname := c.Plural + ".yaml"
+		expected[fname] = true
+		path := filepath.Join(examplesDir, fname)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("missing skill example %s (run `make sync-skills`): %v", path, err)
+			continue
+		}
+		var doc map[string]any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Errorf("parse %s: %v", path, err)
+			continue
+		}
+		wantAPIVersion := c.Group + "/" + c.Version
+		if doc["apiVersion"] != wantAPIVersion {
+			t.Errorf("%s apiVersion = %v, want %s", fname, doc["apiVersion"], wantAPIVersion)
+		}
+		if doc["kind"] != c.Kind {
+			t.Errorf("%s kind = %v, want %s", fname, doc["kind"], c.Kind)
+		}
+		specObj, _ := doc["spec"].(map[string]any)
+		props, _ := c.Schema["properties"].(map[string]any)
+		specSchema, _ := props["spec"].(map[string]any)
+		if reqRaw, ok := specSchema["required"].([]any); ok {
+			for _, item := range reqRaw {
+				reqField, _ := item.(string)
+				if reqField != "" {
+					if _, present := specObj[reqField]; !present {
+						t.Errorf("%s missing required spec field %q", fname, reqField)
+					}
+				}
+			}
+		}
+	}
+
+	entries, err := os.ReadDir(examplesDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", examplesDir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		if !expected[e.Name()] {
+			t.Errorf("stale skill example %s (run `make sync-skills`)", filepath.Join(examplesDir, e.Name()))
+		}
+	}
+}

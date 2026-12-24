@@ -288,14 +288,29 @@ func TestWorkspaceTokenReviewAuthentication(t *testing.T) {
 		t.Fatalf("expired SA should return ErrKeyExpired, got err = %v", err)
 	}
 
-	// Suspending the owning Workspace CR blocks tokens referencing it.
+	// Suspending the owning Workspace CR with Hold (default) downgrades tenant
+	// access to read-only so running workloads can still be triaged/inspected.
 	wsSuspended := wsObj.DeepCopy()
 	_ = unstructured.SetNestedField(wsSuspended.Object, true, "spec", "suspend")
 	if _, err := dyn.Resource(gvrWorkspaces).Update(t.Context(), wsSuspended, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	pHold, err := authReq(tokImperative)
+	if err != nil {
+		t.Fatalf("Hold-suspended Workspace should allow read-only triage, got err = %v", err)
+	}
+	if pHold.EffectiveRole() != identity.RoleWorkspaceViewer || pHold.CanWriteNamespace("ns-ml-lab") || !pHold.AllowsNamespace("ns-ml-lab") {
+		t.Fatalf("Hold-suspended Workspace must downgrade caller to workspace-viewer, got %+v", pHold)
+	}
+
+	// Upgrading suspendPolicy to HoldAndDrain rejects tenant tokens completely.
+	wsDrained := wsSuspended.DeepCopy()
+	_ = unstructured.SetNestedField(wsDrained.Object, "HoldAndDrain", "spec", "suspendPolicy")
+	if _, err := dyn.Resource(gvrWorkspaces).Update(t.Context(), wsDrained, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := authReq(tokImperative); !errors.Is(err, identity.ErrUnauthenticated) {
-		t.Fatalf("suspended Workspace should reject token, got err = %v", err)
+		t.Fatalf("HoldAndDrain-suspended Workspace should reject token, got err = %v", err)
 	}
 
 	// Unmanaged SA in workspace-accounts and SA in kube-system must fail closed.

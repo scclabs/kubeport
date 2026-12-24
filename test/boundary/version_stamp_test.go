@@ -28,14 +28,13 @@ const versionPackagePath = "github.com/scclabs/kubeport/pkg/version"
 
 var stampVariables = []string{"Version", "Commit", "BuildDate"}
 
-// TestBinariesReferenceTheVersionStamp ensures both shipped binaries
-// (cmd/kp-apiserver and kpctl via cli/cmd) import pkg/version and read all three
+// TestBinariesReferenceTheVersionStamp ensures shipped binaries
+// (cmd/kp-apiserver) import pkg/version and read all three
 // -ldflags -X stamp variables from reachable entry points so the linker never
 // strips them as dead code.
 func TestBinariesReferenceTheVersionStamp(t *testing.T) {
 	root := repoRoot(t)
 	checkPackageEntry(t, filepath.Join(root, "cmd", "kp-apiserver"), "main")
-	checkPackageEntry(t, filepath.Join(root, "cli", "cmd"), "NewVersionCommand")
 }
 
 func checkPackageEntry(t *testing.T, pkgDir, entryPoint string) {

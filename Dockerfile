@@ -1,8 +1,6 @@
-# Multi-stage pure-Go build for kubeport stateless gateway & CLI binaries:
-#   kp-apiserver | kpctl
-# kp-apiserver embeds the console bundle built in the first stage; the other
-# binaries simply compile against the same (unused) embedded assets.
-# Example: docker build --build-arg BIN=kp-apiserver -t ghcr.io/scclabs/kubeport:latest .
+# Multi-stage pure-Go build for kubeport stateless gateway binary (`kp-apiserver`).
+# kp-apiserver embeds the lightweight console bundle built in the first stage.
+# Example: docker build -t ghcr.io/scclabs/kubeport:latest .
 FROM --platform=$BUILDPLATFORM oven/bun:1 AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./

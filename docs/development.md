@@ -5,8 +5,9 @@
 ```bash
 make fmt          # gofmt 全仓库
 make verify       # 校验 gofmt + go vet
+make verify-skills # 校验 skills/kubeport/examples 与 contracts/examples.go 无漂移
 make web-verify   # 前端 TypeScript 类型检查
-make build        # 构建 web bundle 并产出 bin/kpctl、bin/kp-apiserver
+make build        # 构建 web bundle 并产出 bin/kp-apiserver
 make test         # 前端单测 + Go 单元/边界/集成测试
 make lint         # golangci-lint（含 depguard 边界规则）
 ```
@@ -60,17 +61,13 @@ apiserver/
   v1.go                capabilities/STS/JWKS
   http_table.go        路由表装配
   routes.go / queries.go / remote.go  whoami、概览与集群头校验
-cli/
-  ui/                  配置、输出与 KP_AGENT
-  apiclient/           REST/流式/WebDAV 客户端
-  cmd/                 Cobra 子命令
-  mcp/                 STDIO MCP 服务
 web/                   React 19 + Vite 运维控制台（构建产物经 go:embed 打入 kp-apiserver）
-cmd/                   两个二进制入口（kp-apiserver、kpctl）
-charts/kubeport/       伞状 Helm Chart
+cmd/                   kp-apiserver 二进制入口
+charts/kubeport/       伞状 Helm Chart（含 APF 租户限流护栏）
 contracts/             embed.go、policy.go、examples.go、crds/：CRD 快照与读写策略
+skills/kubeport/       随 contracts 同步生成的官方 Agent Skill 与标准 YAML 示例
 test/
-  boundary/            包边界、去业务逻辑与 RBAC 最小权限门禁
+  boundary/            包边界、去业务逻辑、Agent 友好度与 RBAC 最小权限门禁
   integration/         Fake K8s 端到端测试
 ```
 
@@ -83,4 +80,4 @@ test/
 - **严禁暴露 Secret 与 RBAC**：探测与透传跳过 `secrets`、`nodes`、RBAC/准入/证书 API；`ClusterRole` 不得含 `secrets`、`rbac.authorization.k8s.io`、`leases`、`coordination.k8s.io`。
 - **无裸 `Pod` 路由**：排障统一经工作负载 `:logs`/`:exec`/`:diagnose`。
 - **`contracts/crds/` 禁止手工编辑**：全部由 `hack/sync-crds.sh` 提取生成。
-- **Agent 机器模式稳定**：`KP_AGENT=1` 下输出与错误结构保持稳定。
+- **`skills/kubeport/examples/` 禁止手工编辑**：全部由 `make sync-skills` 生成并经 CRD Schema 校验。

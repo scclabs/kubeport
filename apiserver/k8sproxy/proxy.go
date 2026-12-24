@@ -153,7 +153,7 @@ func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathInfo, fillGVK bool) {
 	p, err := h.opts.Authenticate(r)
 	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), "run `kpctl auth login`"))
+		writeErr(w, api.Unauthenticated(err.Error(), "provide a valid Bearer token (kubeconfig SA token, API key, or delegated JWT)"))
 		return
 	}
 	if cluster := firstNonEmpty(r.Header.Get(api.HeaderCluster), r.URL.Query().Get("cluster")); cluster != "" && h.opts.ClusterName != "" && cluster != h.opts.ClusterName {

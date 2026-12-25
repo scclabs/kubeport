@@ -115,8 +115,9 @@ jobs:
                 -X github.com/scclabs/kubeport/pkg/version.Commit=${GITHUB_SHA} \
                 -X github.com/scclabs/kubeport/pkg/version.BuildDate=${stamp}" \
               -o "${stage}/kp-apiserver" ./cmd/kp-apiserver
-            cp LICENSE README.md "$stage/"
-            tar -C "$stage" -czf "dist/kp-apiserver_${version}_${goos}_${goarch}.tar.gz" kp-apiserver LICENSE README.md
+            cp README.md CHANGELOG.md "$stage/"
+            if [ -f LICENSE ]; then cp LICENSE "$stage/"; fi
+            tar -C "$stage" -czf "dist/kp-apiserver_${version}_${goos}_${goarch}.tar.gz" .
             rm -rf "$stage"
           done
           helm dependency build charts/kubeport

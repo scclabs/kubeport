@@ -103,6 +103,7 @@ while read -r name version repository _rest; do
       doc = ""
     }
     /^---[[:space:]]*$/ { flush(); next }
+    /^# Source: / { next }
     { doc = doc $0 "\n" }
     END { flush() }
   ' "$TMP/$name.rendered.yaml"

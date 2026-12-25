@@ -110,7 +110,7 @@ flowchart TB
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --create-namespace \
   --wait --timeout 10m
@@ -122,7 +122,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --set modeldock.enabled=false \
   --set datadock.enabled=false \

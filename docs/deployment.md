@@ -39,7 +39,7 @@ helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --create-namespace \
   --wait --timeout 10m
@@ -49,7 +49,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --set modeldock.enabled=false \
   --set datadock.enabled=false \
@@ -70,7 +70,7 @@ kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.ya
 
 # 部署 Operator 套件并开启网关与 Web 控制台（若仅需纯 API 不开放前端，可加 --set api.enableConsole=false）
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \
@@ -84,7 +84,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
-  --version 0.9.0 \
+  --version 0.10.0 \
   --namespace kubeport-system \
   --set api.enabled=true \
   --set api.clusterName=prod-cluster \

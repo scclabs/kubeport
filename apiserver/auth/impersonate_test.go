@@ -15,6 +15,8 @@
 package auth
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/rest"
@@ -29,47 +31,40 @@ func TestForPrincipalImpersonation(t *testing.T) {
 	wsAdmin := &identity.Principal{User: "carol", KeyID: "acme", Role: identity.RoleWorkspaceAdmin, Namespaces: []string{"team-a"}}
 	wsViewer := &identity.Principal{User: "dave", KeyID: "acme", Role: identity.RoleWorkspaceViewer, Namespaces: []string{"team-a"}}
 
-	// Disabled keeps base untouched.
 	cfgOff := ForPrincipal(base, tenant, "team-a", false)
 	if cfgOff.Impersonate.UserName != "" || len(cfgOff.Impersonate.Groups) != 0 {
 		t.Fatalf("expected no impersonation when disabled, got %+v", cfgOff.Impersonate)
 	}
 
-	// Cluster admin keeps base untouched even when enabled.
 	cfgAdmin := ForPrincipal(base, admin, "team-a", true)
 	if cfgAdmin.Impersonate.UserName != "" {
 		t.Fatalf("expected no impersonation for cluster admin, got %+v", cfgAdmin.Impersonate)
 	}
 
-	// Restricted principal sets user + namespace group when enabled.
 	cfgTenant := ForPrincipal(base, tenant, "team-a", true)
 	if cfgTenant.Impersonate.UserName != "kubeport:bob@acme" {
 		t.Fatalf("Impersonate.UserName = %q, want kubeport:bob@acme", cfgTenant.Impersonate.UserName)
 	}
-	if len(cfgTenant.Impersonate.Groups) != 1 || cfgTenant.Impersonate.Groups[0] != "kubeport:ns:team-a" {
-		t.Fatalf("Impersonate.Groups = %v, want [kubeport:ns:team-a]", cfgTenant.Impersonate.Groups)
+	wantTenant := []string{"kubeport:ns:team-a", ImpersonatedTenantsGroup}
+	if !slices.Equal(cfgTenant.Impersonate.Groups, wantTenant) {
+		t.Fatalf("Impersonate.Groups = %v, want %v", cfgTenant.Impersonate.Groups, wantTenant)
 	}
 
-	// Viewer joins only the read-only viewer group, never the member write group.
 	cfgViewer := ForPrincipal(base, wsViewer, "team-a", true)
-	if len(cfgViewer.Impersonate.Groups) != 1 || cfgViewer.Impersonate.Groups[0] != "kubeport:ns-view:team-a" {
-		t.Fatalf("workspace-viewer Impersonate.Groups = %v, want [kubeport:ns-view:team-a]", cfgViewer.Impersonate.Groups)
+	wantViewer := []string{"kubeport:ns-view:team-a", ImpersonatedTenantsGroup}
+	if !slices.Equal(cfgViewer.Impersonate.Groups, wantViewer) {
+		t.Fatalf("workspace-viewer Impersonate.Groups = %v, want %v", cfgViewer.Impersonate.Groups, wantViewer)
 	}
 
-	// A workspace admin joins the namespace-admin group only in namespaces it
-	// administers; in another allowed namespace (if granted as member) or outside
-	// its grant it never receives kubeport:ns-admin or unauthorized ns groups.
 	cfgAdminNs := ForPrincipal(base, wsAdmin, "team-a", true)
-	want := []string{"kubeport:ns:team-a", "kubeport:ns-admin:team-a"}
-	if len(cfgAdminNs.Impersonate.Groups) != len(want) ||
-		cfgAdminNs.Impersonate.Groups[0] != want[0] ||
-		cfgAdminNs.Impersonate.Groups[1] != want[1] {
-		t.Fatalf("workspace-admin Impersonate.Groups = %v, want %v", cfgAdminNs.Impersonate.Groups, want)
+	wantAdmin := []string{"kubeport:ns:team-a", "kubeport:ns-admin:team-a", ImpersonatedTenantsGroup}
+	if !slices.Equal(cfgAdminNs.Impersonate.Groups, wantAdmin) {
+		t.Fatalf("workspace-admin Impersonate.Groups = %v, want %v", cfgAdminNs.Impersonate.Groups, wantAdmin)
 	}
 	for _, p := range []*identity.Principal{tenant, wsAdmin, wsViewer} {
 		cfgOtherNs := ForPrincipal(base, p, "team-b", true)
-		if cfgOtherNs.Impersonate.UserName == "" {
-			t.Fatalf("outside grant must still impersonate user (not fall back to gateway SA)")
+		if cfgOtherNs.Impersonate.UserName == "" || strings.HasPrefix(cfgOtherNs.Impersonate.UserName, "system:") {
+			t.Fatalf("outside grant must impersonate safe kubeport:* user, got %q", cfgOtherNs.Impersonate.UserName)
 		}
 		if len(cfgOtherNs.Impersonate.Groups) != 0 {
 			t.Fatalf("principal %s outside grant Impersonate.Groups = %v, want empty (fail closed)", p.QualifiedUser(), cfgOtherNs.Impersonate.Groups)

@@ -42,15 +42,13 @@ VERSION    ?= $(TAG)
 LDFLAGS := -s -w \
 	-X $(MODULE)/pkg/version.Version=$(VERSION) \
 	-X $(MODULE)/pkg/version.Commit=$(COMMIT) \
-	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
-	-X $(MODULE)/apiserver.Version=$(VERSION)
+	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE)
 
 BINARIES := kp-apiserver
 
 LISTEN_ADDR    ?= 127.0.0.1:8080
 CLUSTER_NAME   ?= $(or $(shell kubectl config current-context 2>/dev/null),local)
 KEYS_FILE      ?= $(KP_APISERVER_KEYS_FILE)
-INSPECTOR_FILE ?= apiserver/server/inspector.html
 API_ARGS       ?= $(DEV_APISERVER_ARGS)
 
 define RUN_API_ENV
@@ -71,7 +69,6 @@ echo "kp-apiserver dev: http://$(LISTEN_ADDR) (cluster=$(CLUSTER_NAME), $$auth_m
 export KP_APISERVER_DEBUG="$${KP_APISERVER_DEBUG:-true}" \
 	KP_APISERVER_LISTEN_ADDR="$(LISTEN_ADDR)" \
 	KP_APISERVER_CLUSTER_NAME="$(CLUSTER_NAME)" \
-	KP_APISERVER_INSPECTOR_FILE="$(INSPECTOR_FILE)" \
 	KP_APISERVER_KEYS_FILE="$(KEYS_FILE)" \
 	KP_APISERVER_ALLOW_ANONYMOUS="$$allow_anon" \
 	API_ARGS='$(API_ARGS)';
@@ -129,7 +126,7 @@ run-api: ## Run the stateless single-cluster kp-apiserver locally (debug).
 	@$(RUN_API_ENV) exec $(GO) run $(GOFLAGS) ./cmd/kp-apiserver $(API_ARGS)
 
 .PHONY: watch-api dev-apiserver
-watch-api: ensure-air ## Hot-reload kp-apiserver and inspector.html via air.
+watch-api: ensure-air ## Hot-reload kp-apiserver via air.
 	@$(RUN_API_ENV) exec "$$($(call find_air))" -c .air.apiserver.toml
 
 dev-apiserver: watch-api
@@ -140,9 +137,19 @@ clean: ## Remove compiled binaries.
 
 ##@ Testing & Verification
 
+E2E_KUBE_CONTEXT ?= bz1-dev1
+
 .PHONY: test
-test: web-test ## Run unit and architectural boundary tests.
+test: web-test ## Run unit, boundary, integration, and hermetic E2E tests.
 	$(GO) test ./...
+
+.PHONY: test-e2e
+test-e2e: web-build ## Run hermetic black-box subprocess + full-stack web E2E suite.
+	$(GO) test -v -count=1 ./test/e2e/...
+
+.PHONY: test-e2e-cluster
+test-e2e-cluster: web-build ## Run isolated zero-orphan E2E suite against live Kubernetes dev cluster (default bz1-dev1).
+	KP_E2E_CLUSTER=1 KP_E2E_KUBE_CONTEXT=$(E2E_KUBE_CONTEXT) $(GO) test -v -count=1 -run TestE2E_LiveCluster ./test/e2e/...
 
 .PHONY: fmt
 fmt: ## Format Go sources.

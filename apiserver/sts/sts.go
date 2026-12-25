@@ -13,11 +13,9 @@
 // limitations under the License.
 
 // Package sts issues and verifies short-lived Ed25519 (EdDSA) JWTs for direct
-// data-plane access (inference gateways, storage/volume agents, sandbox exec,
-// SSH relays) and publishes the corresponding RFC 8037 OKP JWKS document.
-//
-// Pure stdlib: Ed25519 signing/verification and PKCS#8 PEM parsing require zero
-// third-party JWT libraries.
+// data-plane access (fileserver WebDAV, observability gateways, SSH relays)
+// and publishes the corresponding RFC 8037 OKP JWKS document, supporting
+// multi-key PEM bundles for zero-downtime key rotation.
 package sts
 
 import (
@@ -78,47 +76,89 @@ type TokenResponse struct {
 	KeyID       string    `json:"kid"`
 }
 
+type publicKeyEntry struct {
+	kid string
+	pub ed25519.PublicKey
+}
+
 // Issuer signs and verifies EdDSA STS tokens and serves their public JWKS.
 type Issuer struct {
-	issuer string
-	priv   ed25519.PrivateKey
-	pub    ed25519.PublicKey
-	kid    string
-	now    func() time.Time
+	issuer     string
+	priv       ed25519.PrivateKey
+	pub        ed25519.PublicKey
+	kid        string
+	verifyKeys []publicKeyEntry
+	byKid      map[string]ed25519.PublicKey
+	ephemeral  bool
+	now        func() time.Time
 }
 
 // NewIssuer constructs an Ed25519 STS issuer.
 //
-// If signingKeyPEM is empty, a fresh ephemeral Ed25519 key pair is generated
-// (suitable for single-replica or local runs). Multi-replica production
-// deployments share a PKCS#8 Ed25519 private key via --sts-signing-key.
+// If signingKeyPEM contains multiple PEM blocks, the first private key signs
+// newly issued tokens while all keys in the bundle remain valid in Verify and
+// JWKS for zero-downtime key rotation. If signingKeyPEM is empty, a random
+// ephemeral key pair is generated (`IsEphemeral() == true`).
 func NewIssuer(issuerURL string, signingKeyPEM []byte) (*Issuer, error) {
 	if issuerURL == "" {
 		issuerURL = "kubeport-apiserver"
 	}
 	var (
-		priv ed25519.PrivateKey
-		pub  ed25519.PublicKey
-		err  error
+		activePriv ed25519.PrivateKey
+		activePub  ed25519.PublicKey
+		entries    []publicKeyEntry
+		byKid      = make(map[string]ed25519.PublicKey)
+		ephemeral  bool
 	)
 	if strings.TrimSpace(string(signingKeyPEM)) == "" {
-		pub, priv, err = ed25519.GenerateKey(rand.Reader)
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return nil, fmt.Errorf("sts: generate ed25519 key: %w", err)
 		}
+		activePriv, activePub = priv, pub
+		kid := keyID(pub)
+		entries = []publicKeyEntry{{kid: kid, pub: pub}}
+		byKid[kid] = pub
+		ephemeral = true
 	} else {
-		priv, pub, err = parseEd25519PrivateKey(signingKeyPEM)
+		keys, err := parseEd25519PrivateKeys(signingKeyPEM)
 		if err != nil {
 			return nil, err
 		}
+		activePriv, activePub = keys[0].priv, keys[0].pub
+		for _, k := range keys {
+			if _, dup := byKid[k.kid]; !dup {
+				entries = append(entries, publicKeyEntry{kid: k.kid, pub: k.pub})
+				byKid[k.kid] = k.pub
+			}
+		}
 	}
 	return &Issuer{
-		issuer: issuerURL,
-		priv:   priv,
-		pub:    pub,
-		kid:    keyID(pub),
-		now:    time.Now,
+		issuer:     issuerURL,
+		priv:       activePriv,
+		pub:        activePub,
+		kid:        keyID(activePub),
+		verifyKeys: entries,
+		byKid:      byKid,
+		ephemeral:  ephemeral,
+		now:        time.Now,
 	}, nil
+}
+
+// IsEphemeral reports whether the issuer is using an in-memory ephemeral key.
+func (i *Issuer) IsEphemeral() bool { return i != nil && i.ephemeral }
+
+// ClampTTLSeconds safely converts caller-requested ttlSeconds into a bounded
+// time.Duration without int64 multiplication overflow.
+func ClampTTLSeconds(ttlSeconds int64) time.Duration {
+	if ttlSeconds <= 0 {
+		return DefaultTTL
+	}
+	maxSec := int64(MaxTTL / time.Second)
+	if ttlSeconds > maxSec {
+		return MaxTTL
+	}
+	return time.Duration(ttlSeconds) * time.Second
 }
 
 // Issue mints a signed EdDSA JWT scoped to req.
@@ -182,7 +222,6 @@ func (i *Issuer) Issue(req *TokenRequest) (*TokenResponse, error) {
 	}, nil
 }
 
-// sign returns a compact EdDSA JWS over claims.
 func (i *Issuer) sign(header map[string]string, claims any) (string, error) {
 	hdrJSON, err := json.Marshal(header)
 	if err != nil {
@@ -200,17 +239,17 @@ func (i *Issuer) sign(header map[string]string, claims any) (string, error) {
 // ErrAudienceMismatch reports a validly signed token minted for another audience.
 var ErrAudienceMismatch = errors.New("sts: unexpected audience")
 
-// Verify validates a compact JWS EdDSA token signed by this issuer without
-// constraining its audience. Data-plane verifiers should prefer
-// VerifyWithAudience to prevent cross-service token replay.
+// Verify validates a compact JWS EdDSA token signed by this issuer.
 func (i *Issuer) Verify(token string) (*Claims, error) {
 	return i.VerifyWithAudience(token, "")
 }
 
 // VerifyWithAudience validates a compact JWS EdDSA token signed by this issuer
-// and, when expectedAudience is non-empty, requires claims.Audience to match
-// exactly.
+// and, when expectedAudience is non-empty, requires claims.Audience to match.
 func (i *Issuer) VerifyWithAudience(token, expectedAudience string) (*Claims, error) {
+	if len(token) > 16384 {
+		return nil, errors.New("sts: token too large")
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("sts: malformed jwt")
@@ -229,8 +268,15 @@ func (i *Issuer) VerifyWithAudience(token, expectedAudience string) (*Claims, er
 	if hdr.Alg != "EdDSA" {
 		return nil, fmt.Errorf("sts: unsupported alg %q", hdr.Alg)
 	}
-	if hdr.Kid != "" && hdr.Kid != i.kid {
-		return nil, fmt.Errorf("sts: unknown kid %q", hdr.Kid)
+	pub := i.pub
+	if hdr.Kid != "" {
+		matched, ok := i.byKid[hdr.Kid]
+		if !ok {
+			return nil, fmt.Errorf("sts: unknown kid %q", hdr.Kid)
+		}
+		pub = matched
+	} else if len(i.verifyKeys) > 1 {
+		return nil, errors.New("sts: missing kid with multiple active verification keys")
 	}
 
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -238,7 +284,7 @@ func (i *Issuer) VerifyWithAudience(token, expectedAudience string) (*Claims, er
 		return nil, fmt.Errorf("sts: decode signature: %w", err)
 	}
 	signingInput := parts[0] + "." + parts[1]
-	if !ed25519.Verify(i.pub, []byte(signingInput), sig) {
+	if !ed25519.Verify(pub, []byte(signingInput), sig) {
 		return nil, errors.New("sts: invalid signature")
 	}
 
@@ -264,19 +310,21 @@ func (i *Issuer) VerifyWithAudience(token, expectedAudience string) (*Claims, er
 
 // JWKS returns the RFC 8037 OKP public key set for /.well-known/jwks.json.
 func (i *Issuer) JWKS() map[string]any {
-	return map[string]any{
-		"keys": []map[string]string{{
+	keys := make([]map[string]string, 0, len(i.verifyKeys))
+	for _, entry := range i.verifyKeys {
+		keys = append(keys, map[string]string{
 			"kty": "OKP",
 			"crv": "Ed25519",
 			"alg": "EdDSA",
 			"use": "sig",
-			"kid": i.kid,
-			"x":   base64.RawURLEncoding.EncodeToString(i.pub),
-		}},
+			"kid": entry.kid,
+			"x":   base64.RawURLEncoding.EncodeToString(entry.pub),
+		})
 	}
+	return map[string]any{"keys": keys}
 }
 
-// KeyID returns the issuer's active key identifier.
+// KeyID returns the issuer's active signing key identifier.
 func (i *Issuer) KeyID() string { return i.kid }
 
 func keyID(pub ed25519.PublicKey) string {
@@ -284,22 +332,37 @@ func keyID(pub ed25519.PublicKey) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func parseEd25519PrivateKey(pemBytes []byte) (ed25519.PrivateKey, ed25519.PublicKey, error) {
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, nil, errors.New("sts: invalid PEM block for signing key")
+type parsedKeyPair struct {
+	kid  string
+	priv ed25519.PrivateKey
+	pub  ed25519.PublicKey
+}
+
+func parseEd25519PrivateKeys(pemBytes []byte) ([]parsedKeyPair, error) {
+	var out []parsedKeyPair
+	rest := pemBytes
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("sts: parse PKCS#8 signing key: %w", err)
+		}
+		priv, ok := parsed.(ed25519.PrivateKey)
+		if !ok {
+			return nil, errors.New("sts: signing key must be Ed25519")
+		}
+		pub, ok := priv.Public().(ed25519.PublicKey)
+		if !ok {
+			return nil, errors.New("sts: derive Ed25519 public key")
+		}
+		out = append(out, parsedKeyPair{kid: keyID(pub), priv: priv, pub: pub})
 	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("sts: parse PKCS#8 signing key: %w", err)
+	if len(out) == 0 {
+		return nil, errors.New("sts: invalid PEM block for signing key")
 	}
-	priv, ok := parsed.(ed25519.PrivateKey)
-	if !ok {
-		return nil, nil, errors.New("sts: signing key must be Ed25519")
-	}
-	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, nil, errors.New("sts: derive Ed25519 public key")
-	}
-	return priv, pub, nil
+	return out, nil
 }

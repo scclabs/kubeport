@@ -36,10 +36,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/apiserver"
-	"github.com/scclabs/kubeport/apiserver/server"
-	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/domain"
 	"github.com/scclabs/kubeport/pkg/identity"
-	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
@@ -81,15 +79,6 @@ func newFakeK8sCluster() *fakeK8sCluster {
 		"allowVolumeExpansion": true,
 		"metadata":             map[string]any{"name": "shared-fs"},
 	})
-	c.seed("nodes", "", "gpu-node-1", map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Node",
-		"metadata":   map[string]any{"name": "gpu-node-1", "labels": map[string]any{"gpu": "5090"}},
-		"status": map[string]any{
-			"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}},
-			"allocatable": map[string]any{"cpu": "64", "memory": "256Gi", "nvidia.com/gpu": "4"},
-		},
-	})
 	c.seed("instancetypes", "", "gpu-5090-rdma-1x", map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
 		"kind":       "InstanceType",
@@ -111,6 +100,11 @@ func newFakeK8sCluster() *fakeK8sCluster {
 		"spec": map[string]any{
 			"instanceTypes": []any{"gpu-5090-rdma-1x"},
 			"nodeSelector":  map[string]any{"gpu": "5090"},
+		},
+		"status": map[string]any{
+			"nodeSlots": []any{
+				map[string]any{"node": "gpu-node-1", "freeCPU": int64(64), "freeMemoryGiB": int64(256), "freeGPU": int64(4)},
+			},
 		},
 	})
 	c.seed("workspaces", "", "team-a", map[string]any{
@@ -407,13 +401,13 @@ func startGateway(t *testing.T, cluster *fakeK8sCluster, disc discovery.Discover
 		ClusterName: "gpu-int-1",
 		LocalConfig: &rest.Config{Host: k8sSrv.URL},
 		KeysFile:    keysPath,
-		Catalog:     kinds.NewCatalog(),
+		Catalog:     domain.NewCatalog(),
 		Discovery:   disc,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("apiserver.New: %v", err)
 	}
-	gw := httptest.NewServer(server.New(s.Routes(), s.Log()).Handler())
+	gw := httptest.NewServer(s.Handler())
 	t.Cleanup(gw.Close)
 	return gw
 }
@@ -459,7 +453,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET /v1/capabilities = %d (%s)", code, body)
 	}
-	var caps domainv1.CapabilitiesResponse
+	var caps domain.CapabilitiesResponse
 	if err := json.Unmarshal(body, &caps); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +475,7 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET instancetype = %d (%s)", code, body)
 	}
-	var it domainv1.InstanceTypeView
+	var it domain.InstanceTypeView
 	_ = json.Unmarshal(body, &it)
 	if it.SchedulableCount != 4 {
 		t.Fatalf("schedulableCount = %d, want 4", it.SchedulableCount)
@@ -579,21 +573,17 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("GET /v1/k8s devbox = %d (%s)", code, body)
 	}
 
-	// 5. Diagnose works on the natively created DevBox and on PVCs (both aliases).
+	// 5. Diagnose works on natively created DevBox and canonical PersistentVolumeClaims.
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/devboxes/pt-dev:diagnose", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET devbox:diagnose = %d (%s)", code, body)
-	}
-	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/volumes/datasets:diagnose", intTenantSecret, nil, nil)
-	if code != http.StatusOK {
-		t.Fatalf("GET volume:diagnose = %d (%s)", code, body)
 	}
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/persistentvolumeclaims/datasets:diagnose", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET persistentvolumeclaims:diagnose = %d (%s)", code, body)
 	}
 
-	// 6. OpenAPI 3.1 publishes full CRD schemas by default and filters with ?installed=true.
+	// 6. OpenAPI 3.1 publishes full CRD schemas by default and filters with ?installed=true (authenticated).
 	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json", "", nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET /v1/openapi.json = %d", code)
@@ -604,9 +594,9 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if _, ok := oaPaths["/v1/clustermodels"]; !ok {
 		t.Fatal("default OpenAPI must include all pinned CRDs (including clustermodels)")
 	}
-	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json?installed=true", "", nil, nil)
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/openapi.json?installed=true", intTenantSecret, nil, nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET /v1/openapi.json?installed=true = %d", code)
+		t.Fatalf("GET /v1/openapi.json?installed=true = %d (%s)", code, body)
 	}
 	var oaInstalled map[string]any
 	_ = json.Unmarshal(body, &oaInstalled)
@@ -623,29 +613,26 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("POST volumes:file-session = %d (%s)", code, body)
 	}
-	var sess domainv1.FileSessionResponse
+	var sess domain.FileSessionResponse
 	_ = json.Unmarshal(body, &sess)
 	if sess.AccessToken == "" || sess.URL != "https://fs.example.com/team-a" {
 		t.Fatalf("unexpected file session: %+v", sess)
 	}
 
-	// 8. Usage aggregation returns metering totals.
-	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/usage", intTenantSecret, nil, nil)
-	if code != http.StatusOK {
-		t.Fatalf("GET usage = %d (%s)", code, body)
-	}
-	var usage domainv1.UsageQueryResponse
-	_ = json.Unmarshal(body, &usage)
-	if usage.RecordCount != 1 {
-		t.Fatalf("usage recordCount = %d, want 1", usage.RecordCount)
+	// 8. Metering CRDs are read-only via zero-translation passthrough (retired /usage OLAP returns 404).
+	code, body = doJSON(t, gw, http.MethodGet, "/v1/namespaces/team-a/resourceusages", intTenantSecret, nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(body), `"u-1"`) {
+		t.Fatalf("GET resourceusages = %d (%s)", code, body)
 	}
 
-	// 9. Legacy translated DTO and primitive routes remain permanently removed (404).
+	// 9. Legacy translated DTO, metering OLAP, and primitive routes remain permanently removed (404).
 	for _, retired := range []string{
 		"/v1/raw",
 		"/v1/apply",
 		"/v1/kinds",
 		"/v1/namespaces/team-a/volumes",
+		"/v1/namespaces/team-a/volumes/datasets:diagnose",
+		"/v1/namespaces/team-a/usage",
 	} {
 		code, _ = doJSON(t, gw, http.MethodGet, retired, intAdminSecret, nil, nil)
 		if code != http.StatusNotFound {

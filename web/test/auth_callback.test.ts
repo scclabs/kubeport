@@ -100,12 +100,19 @@ describe("delegated hash auth callback", () => {
     expect(currentAccount()?.id).toBe("key-local");
   });
 
-  it("rejects javascript: returnUrl and missing token", () => {
+  it("rejects javascript: or cross-origin plaintext http: returnUrl and missing token", () => {
     const res = consumeHashAuthCallback("#/auth/callback?namespace=team-a&returnUrl=javascript:alert(1)");
     expect(res.handled).toBe(true);
     expect(res.error).toBeDefined();
     expect(res.returnUrl).toBeUndefined();
     expect(currentAccount()).toBeUndefined();
+
+    const httpRes = consumeHashAuthCallback(
+      `#/auth/callback?token=${encodeURIComponent(makeFakeJwt({ sub: "bob" }))}&namespace=team-a&returnUrl=${encodeURIComponent("http://evil.example.com/phish")}`,
+    );
+    expect(httpRes.handled).toBe(true);
+    expect(httpRes.returnUrl).toBeUndefined();
+    expect(localStorage.getItem("kp.accounts.v1")).toBeNull();
 
     clearEphemeralAccount();
     clearAccounts();

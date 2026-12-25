@@ -4,8 +4,8 @@
 
 | 可选组件 | 职责 |
 | --- | --- |
-| `kp-apiserver` | 原生 `workspace` ServiceAccount 令牌（`TokenReview`，`Hold` 态降级只读排障）与静态 Key / OIDC / 委派短效 JWT（校验 `role` + `aud`）身份认证、四档角色授权、命名空间隔离、Ed25519 数据面 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1（内嵌运维控制台 `/`、Inspector `/docs`）、脱敏目录/计量聚合与 8 跳排障 |
-| 内嵌 Web 控制台（`web/`） | 随 `kp-apiserver` 在 `/` 提供高密度 React 19 + Vite 运维界面（支持 `#/auth/callback` 无感跳链与 OIDC PKCE），在 `/docs` 提供 OpenAPI 3.1 Inspector；仅消费 [`docs/api.md`](./api.md) 描述的 REST API，不引入任何数据库、服务端会话或业务逻辑 |
+| `kp-apiserver` | 原生 `workspace` ServiceAccount 令牌（`TokenReview` + Informer 零 RPC 实时校验，`Hold` 态降级只读排障）与静态 Key / OIDC / 委派短效 JWT 身份认证、四档角色授权、命名空间隔离、Ed25519 多密钥数据面 STS 签发、白名单零翻译 CRD 聚合与透传、自动 OpenAPI 3.1、脱敏规格/存储目录与 8 跳排障 |
+| 内嵌 Web 控制台（`web/`） | 随 `kp-apiserver` 单一 React 19 + Vite SPA 提供运维界面（`/`）与内嵌 OpenAPI 3.1 文档及在线调试器（`/docs`、`#/docs`）；严格遵循 `script-src 'self'` CSP（零内联脚本），支持 `#/auth/callback` 临时会话隔离与 OIDC PKCE + `nonce`，不引入任何数据库、服务端会话或业务逻辑 |
 
 > `kp-apiserver` 不翻译、不校验、不协调任何业务字段，也不包含 Reconciler、Lease 选主或业务 CRUD 层；不启用网关与控制台时，全部 Operator 子项目仍可完全独立运行并通过原生 `kubectl` 管理。
 
@@ -24,9 +24,10 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set api.clusterName=prod-cluster
 ```
 
-如需供外部控制面或脚本通过静态 API Key 接入，可生成 `keys.yaml` Secret 并挂载（详见 [`docs/deployment.md`](./deployment.md) 与 [`docs/security.md`](./security.md)）：
+如需供外部控制面或脚本通过静态 API Key 接入，可通过 `kp-apiserver keygen` 生成 `keys.yaml` Secret 并挂载（详见 [`docs/deployment.md`](./deployment.md) 与 [`docs/security.md`](./security.md)）：
 
 ```bash
+kp-apiserver keygen --user platform-ci --namespaces team-a > keys.yaml
 kubectl -n kubeport-system create secret generic kp-api-keys --from-file=keys.yaml=./keys.yaml
 
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -39,27 +40,27 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ### 纯 API 网关模式（关闭前端控制台）
 
-若仅需开放 `/v1/...` HTTP API 供外部平台或脚本调用、不暴露 `/` 控制台与 `/docs` Inspector，可额外设置 `api.enableConsole=false`（或启动参数 `--enable-console=false`）。
+若仅需开放 `/v1/...` HTTP API 供外部平台或脚本调用、不暴露 `/` 控制台与 `/docs` OpenAPI 浏览器，可额外设置 `api.enableConsole=false`（或启动参数 `--enable-console=false`）。
 
 ## 2. Web 控制台核心特性
 
 视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
 - **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **36 个白名单资源**（35 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 12 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
-- **四档角色感知视图**：根据 `/v1/whoami` 的四档角色（`cluster-admin`、`workspace-admin`、`workspace-member`、`workspace-viewer`）裁剪侧边栏、工作空间切换器、只读权限守卫与「成员与访问授权（`#/users`）」入口。
-- **完全复用 `workspace` 原生登录与凭证体系**（不自建用户表或密码会话）：
-  1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig <admin>`（Tier-1 平台管理员）或 `kubectl ws access kubeconfig <subject> -w <ws>`（Tier-2 空间成员）导出的 kubeconfig YAML/JSON，或粘贴 `kubectl create token` 生成的受管 ServiceAccount JWT；浏览器本地解析上下文与到期时间，网关经 Kubernetes `TokenReview` + 实时 `ServiceAccount` UID / 冻结 / 到期与 `Workspace` 状态校验。
-  2. **静态 API Key**：`Authorization: Bearer <kp_sk_...>`（用于外部控制面对接或无头脚本）。
-  3. **无状态 OIDC Authorization Code + PKCE**：浏览器直连企业 IdP，网关仅按 JWKS 验签；`--oidc-issuer` 与 `--oidc-client-id` 同时非空时登录页展示 OIDC 按钮并通过 `GET /v1/auth/config` 公开（无 client secret）。
-  4. **匿名模式**：仅限本地 `--allow-anonymous` 调试。
-- **原生访问命令工作台（`#/users`）**：面向集群管理员按目标工作空间、角色（`admin` / `runner` / `edit` / `view`）与主体类型（`ServiceAccount` / OIDC `User`/`Group`）一键生成可复制的 `kubectl ws access` / `kubectl ws platform` 授权、冻结与吊销命令（网关自身始终保持零 K8s `secrets`/RBAC 写权限）。
-- **无状态凭证**：凭证仅存于浏览器 `localStorage`，以 `Authorization: Bearer` 发送，不使用 Cookie 或服务端会话。
+- **内嵌 OpenAPI 3.1 浏览器（`/docs`、`#/docs`）**：零第三方重型运行时依赖，直接解析 `/v1/openapi.json`（支持 `?installed=true` 过滤已装 CRD），提供标签分组、端点检索、`$ref` Schema 展开、`curl` 代码生成与携带当前登录凭证的在线请求调试器，淘汰独立的双栈 `inspector.html`。
+- **原生 CRD 计量视图（`#/metering`）**：前端直接读取并聚合命名空间下的 `ResourceUsageSummary`（自动回退 `ResourceUsage`）无损单位秒记录，零后端自定义 OLAP 接口。
+- **四档角色感知与严格会话隔离**：
+  1. **Workspace Kubeconfig / ServiceAccount Token**：直接粘贴或上传 `kubectl ws platform kubeconfig` 或 `kubectl ws access kubeconfig` 导出的配置或 ServiceAccount JWT。
+  2. **无感跳链临时会话（`#/auth/callback`）**：委派短效 JWT 严格隔离在 `sessionStorage`（永不落盘至 `localStorage`），自动锁定 `lockedNamespace` 作用域并校验 HTTPS 同源 `returnUrl`。
+  3. **无状态 OIDC Authorization Code + PKCE + Nonce**：强制校验远程 IdP 端点为 `https:`（仅本地回环开发允许 `http://localhost` / `http://127.0.0.1`）。
+  4. **静态 API Key**：`Authorization: Bearer <kp_sk_...>`。
+- **按路由懒加载与后台标签页节流**：全部重型视图按需 `React.lazy()` 分包加载；后台隐藏标签页自动暂停 30s 轮询，切回前台即时刷新。
 
 ## 3. 前端构建与本地开发
 
 ```bash
 make web-install   # 安装前端依赖（bun.lock）
-make web-dev       # 启动 Vite 开发服务器（代理 /v1、/docs 到 KP_CONSOLE_API，默认 http://127.0.0.1:8080）
+make web-dev       # 启动 Vite 开发服务器（代理 /v1、/.well-known、/healthz、/readyz 到 KP_CONSOLE_API）
 make web-verify    # TypeScript 类型检查（tsc --noEmit）
 make web-test      # 前端单元测试（bun test）
 make web-build     # 构建产物至 web/dist/

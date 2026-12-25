@@ -135,13 +135,22 @@ export function consumeHashAuthCallback(hash: string): HashAuthCallbackResult {
   }
   const params = new URLSearchParams(qIdx >= 0 ? cleaned.slice(qIdx + 1) : "");
   const rawToken = (params.get("token") ?? "").trim();
-  const namespace = (params.get("namespace") ?? params.get("workspace") ?? "").trim() || undefined;
+  const rawNs = (params.get("namespace") ?? params.get("workspace") ?? "").trim();
+  const namespace =
+    rawNs && rawNs.length <= 63 && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(rawNs)
+      ? rawNs
+      : undefined;
   const rawReturn = (params.get("returnUrl") ?? "").trim();
   let returnUrl: string | undefined;
   if (rawReturn) {
     try {
       const parsed = new URL(rawReturn);
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      const sameOriginHttp =
+        parsed.protocol === "http:" &&
+        typeof window !== "undefined" &&
+        Boolean(window.location?.origin) &&
+        parsed.origin === window.location.origin;
+      if (parsed.protocol === "https:" || sameOriginHttp) {
         returnUrl = parsed.toString();
       }
     } catch {

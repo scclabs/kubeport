@@ -42,6 +42,18 @@ func TestWildcardAllowsEveryNamespace(t *testing.T) {
 	if !team.AllowsNamespace("team-x") || team.AllowsNamespace("other") || team.IsClusterAdmin() {
 		t.Fatal("prefix allow pattern mismatch")
 	}
+	// System namespaces and scope-restricted principals must NEVER pass AllowsNamespace
+	// for non-cluster-admins, even under a broad prefix wildcard.
+	broadTenant := &Principal{User: "t2", Role: RoleWorkspaceAdmin, Namespaces: []string{"k*", "w*", "team-*"}}
+	for _, sysNS := range []string{"kube-system", "kube-public", "kube-node-lease", "kubeport-system", "workspace-accounts", "workspace-managers"} {
+		if broadTenant.AllowsNamespace(sysNS) || broadTenant.CanWriteNamespace(sysNS) || broadTenant.IsWorkspaceAdmin(sysNS) {
+			t.Fatalf("non-admin principal must never access protected system namespace %q", sysNS)
+		}
+	}
+	scopedTenant := &Principal{User: "metrics", Namespaces: []string{"team-a"}, Scopes: []string{"metrics:read"}}
+	if scopedTenant.AllowsNamespace("team-a") {
+		t.Fatal("scope-restricted principal must fail AllowsNamespace")
+	}
 }
 
 func TestKeyExpiry(t *testing.T) {

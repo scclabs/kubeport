@@ -38,7 +38,7 @@ for attempt in 1 2 3; do
 	identity="dev-${rev}${dirty}"
 
 	go build -trimpath \
-		-ldflags "-X ${module}/pkg/version.Version=${identity} -X ${module}/pkg/version.Commit=${rev}${dirty} -X ${module}/pkg/version.BuildDate=${stamp} -X ${module}/apiserver.Version=${identity}" \
+		-ldflags "-X ${module}/pkg/version.Version=${identity} -X ${module}/pkg/version.Commit=${rev}${dirty} -X ${module}/pkg/version.BuildDate=${stamp}" \
 		-o "$out" ./cmd/kp-apiserver
 
 	head_after="$(git rev-parse HEAD 2>/dev/null || echo unknown)"

@@ -14,19 +14,55 @@
 
 package wellknown
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestSanitizeNameAndCloneStringMap(t *testing.T) {
-	if got := SanitizeName("My_Box 01!"); got != "my-box-01" {
-		t.Fatalf("SanitizeName = %q, want my-box-01", got)
+func TestWellknownMetadataKeys(t *testing.T) {
+	keys := []string{
+		AnnotationCreatedBy,
+		LabelVolumeState,
+		LabelVolumeRole,
+		LabelWorkspaceName,
+		WorkspaceIdentityTierLabel,
+		WorkspaceAccessNamespaceLabel,
+		WorkspaceAccessRoleLabel,
+		WorkspaceInstanceTypeKey,
+		WorkspaceSubjectAnnotation,
+		WorkspaceSuspendedAnnotation,
+		WorkspaceAccessFrozenAnnotation,
+		WorkspaceExpiresAtAnnotation,
+		AnnotationTrashedAt,
+		AnnotationExpireAt,
+		LabelFileServerIgnore,
+		LabelFileServerName,
+		AnnotationFileServerLastAct,
+		LabelDevBoxName,
+		LabelInferenceDeployment,
+		LabelInferenceRole,
+		AnnotationImageCategory,
+		AnnotationImageFramework,
+		AnnotationImageFrameworkVersion,
+		AnnotationImageCUDA,
+		AnnotationImagePython,
+		AnnotationImageMinDriverVersion,
+		AnnotationImageDisplayName,
+		AnnotationImageDescription,
+		LabelPodJob,
+		LabelPodService,
+		LabelPodRole,
+		LabelPodRank,
+		LabelPodReplica,
 	}
-	if got := CloneStringMap(nil); got != nil {
-		t.Fatalf("CloneStringMap(nil) = %v, want nil", got)
-	}
-	orig := map[string]string{"a": "1"}
-	cp := CloneStringMap(orig)
-	cp["b"] = "2"
-	if _, mutated := orig["b"]; mutated {
-		t.Fatal("CloneStringMap mutated input map")
+	seen := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if !strings.Contains(k, ".scclabs.dev/") {
+			t.Errorf("key %q does not belong to *.scclabs.dev/", k)
+		}
+		if seen[k] {
+			t.Errorf("duplicate wellknown key %q", k)
+		}
+		seen[k] = true
 	}
 }

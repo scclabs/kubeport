@@ -176,12 +176,15 @@ export function WorkloadCreatePage({
   const [maxRestarts, setMaxRestarts] = useState(() => cloneFrom?.maxRestarts ?? "10");
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState(() => cloneFrom?.maxRuntimeSeconds ?? "");
   const [checkpointDir, setCheckpointDir] = useState(() => cloneFrom?.checkpointDir ?? "");
+  const [checkpointPreStopCommand, setCheckpointPreStopCommand] = useState(
+    () => cloneFrom?.checkpointPreStopCommand ?? "",
+  );
 
   // InferenceDeployment specific (`inference.scclabs.dev/v1alpha1`)
   const [engineType, setEngineType] = useState<"vllm" | "sglang" | "triton">(
     () => cloneFrom?.engineType ?? "vllm",
   );
-  const [capacityPolicy, setCapacityPolicy] = useState<"Guaranteed" | "Spot">(
+  const [capacityPolicy, setCapacityPolicy] = useState<"Guaranteed" | "Preemptible">(
     () => cloneFrom?.capacityPolicy ?? "Guaranteed",
   );
   const [modelSource, setModelSource] = useState<"none" | "modeldock" | "pvc" | "uri">(
@@ -218,6 +221,7 @@ export function WorkloadCreatePage({
   >([]);
   const [wsAllowedPools, setWsAllowedPools] = useState<string[]>([]);
   const [flavors, setFlavors] = useState<FlavorItem[]>([]);
+  const [inferenceFlavorNames, setInferenceFlavorNames] = useState<Set<string>>(() => new Set());
   const [inventory, setInventory] = useState<FlavorAvailability[]>([]);
   const [instanceInventory, setInstanceInventory] = useState<InstanceTypeAvailability[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
@@ -394,7 +398,10 @@ export function WorkloadCreatePage({
         ? safe(listFull("devboxtemplates", undefined, undefined, cl), [])
         : Promise.resolve([]),
       kindId === "devboxes" ? safe(listStorageClasses(scope), []) : Promise.resolve([]),
-    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels, rawNsModels, rawTemplates, scs]) => {
+      kindId === "inferencedeployments" && isAdmin
+        ? safe(listFull("clusterinferenceflavors", undefined, undefined, cl), [])
+        : Promise.resolve([]),
+    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels, rawNsModels, rawTemplates, scs, rawInferFlavors]) => {
       if (!live) return;
 
       setWsAllowedPools(wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : []);
@@ -421,6 +428,26 @@ export function WorkloadCreatePage({
           pools: [],
         };
       });
+      const instanceFlavorNames = new Set(parsedFlavors.map((f) => f.name));
+      const cifNames = new Set<string>();
+      for (const cif of rawInferFlavors) {
+        const cm = metaOf(cif);
+        if (!cm.name) continue;
+        if (!instanceFlavorNames.has(cm.name)) {
+          cifNames.add(cm.name);
+          parsedFlavors.push({
+            name: cm.name,
+            displayName: `${cm.name} (ClusterInferenceFlavor)`,
+            gpuCount: asNumber(getPath(cif, "spec.accelerator.count"), 0),
+            gpuType: asString(getPath(cif, "spec.accelerator.productLabelValue")),
+            cpu: asString(getPath(cif, "spec.cpu")),
+            memoryGiB: asString(getPath(cif, "spec.memory")),
+            rdma: Boolean(getPath(cif, "spec.rdma")),
+            pools: [],
+          });
+        }
+      }
+      setInferenceFlavorNames(cifNames);
 
       const builtImages: CustomImageItem[] = [];
       for (const b of rawBuilds) {
@@ -741,7 +768,16 @@ export function WorkloadCreatePage({
         ...(envList.length > 0 ? { env: envList } : {}),
         ...(sharedStorage.length > 0 ? { sharedStorage } : {}),
         ...(modelMounts.length > 0 ? { modelMounts } : {}),
-        ...(ckpt ? { checkpoint: { dir: ckpt } } : {}),
+        ...(ckpt
+          ? {
+              checkpoint: {
+                dir: ckpt,
+                ...(checkpointPreStopCommand.trim()
+                  ? { preStopCommand: checkpointPreStopCommand.trim() }
+                  : {}),
+              },
+            }
+          : {}),
         faultTolerance,
       };
       return { payload };
@@ -803,13 +839,28 @@ export function WorkloadCreatePage({
             ...(pp > 1 ? { pipelineParallelSize: pp } : {}),
           };
 
+    const trimmedFlavor = instanceType.trim();
+    const flavorRef = trimmedFlavor
+      ? inferenceFlavorNames.has(trimmedFlavor)
+        ? {
+            apiGroup: "inference.scclabs.dev",
+            kind: "ClusterInferenceFlavor",
+            name: trimmedFlavor,
+          }
+        : {
+            apiGroup: "workspace.scclabs.dev",
+            kind: "InstanceType",
+            name: trimmedFlavor,
+          }
+      : undefined;
+
     const payload: Record<string, unknown> = {
       name: trimmedName,
       workspace: ws,
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
       ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
       desiredState: suspend ? "Stopped" : "Running",
-      ...(instanceType.trim() ? { flavorRef: { name: instanceType.trim() } } : {}),
+      ...(flavorRef ? { flavorRef } : {}),
       ...(queue.trim() ? { queueName: queue.trim() } : {}),
       scheduling: { capacityPolicy },
       engine,
@@ -1667,6 +1718,21 @@ export function WorkloadCreatePage({
                           ? "平台自动注入 CHECKPOINT_DIR 环境变量，需位于上方可写共享 PVC 挂载路径下。"
                           : "Injected as CHECKPOINT_DIR; must reside under a writable sharedStorage PVC mountPath above."}
                       </div>
+                      {checkpointDir.trim() ? (
+                        <div style={{ marginTop: 8 }}>
+                          <input
+                            type="text"
+                            className="ve-input-wide mono"
+                            value={checkpointPreStopCommand}
+                            placeholder={
+                              zh
+                                ? "可选：抢占/停机前 preStop 刷盘脚本（preStopCommand）"
+                                : "Optional: kubelet preStop flush command (preStopCommand)"
+                            }
+                            onChange={(e) => setCheckpointPreStopCommand(e.target.value)}
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="ve-form-row">
@@ -1710,10 +1776,10 @@ export function WorkloadCreatePage({
                     <NativeSelect
                       style={{ width: 180 }}
                       value={capacityPolicy}
-                      onChange={(e) => setCapacityPolicy(e.target.value as "Guaranteed" | "Spot")}
+                      onChange={(e) => setCapacityPolicy(e.target.value as "Guaranteed" | "Preemptible")}
                     >
                       <option value="Guaranteed">Guaranteed</option>
-                      <option value="Spot">Spot</option>
+                      <option value="Preemptible">{zh ? "Preemptible (可抢占)" : "Preemptible"}</option>
                     </NativeSelect>
                   </div>
                 </div>

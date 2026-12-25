@@ -14,7 +14,12 @@
 
 package auth
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
+
+var errSingleflightPanic = errors.New("auth: coalesced call panicked")
 
 type sfCall[T any] struct {
 	wg  sync.WaitGroup
@@ -23,6 +28,9 @@ type sfCall[T any] struct {
 }
 
 // callGroup deduplicates concurrent in-flight calls for the same key.
+// If fn panics in the leader goroutine, c.err remains pre-initialized to a
+// non-nil error so coalesced waiters always fail closed instead of observing
+// (zero, nil).
 type callGroup[T any] struct {
 	mu    sync.Mutex
 	calls map[string]*sfCall[T]
@@ -38,7 +46,7 @@ func (g *callGroup[T]) Do(key string, fn func() (T, error)) (T, error) {
 		c.wg.Wait()
 		return c.val, c.err
 	}
-	c := &sfCall[T]{}
+	c := &sfCall[T]{err: errSingleflightPanic}
 	c.wg.Add(1)
 	g.calls[key] = c
 	g.mu.Unlock()
@@ -50,6 +58,7 @@ func (g *callGroup[T]) Do(key string, fn func() (T, error)) (T, error) {
 		c.wg.Done()
 	}()
 
-	c.val, c.err = fn()
-	return c.val, c.err
+	val, err := fn()
+	c.val, c.err = val, err
+	return val, err
 }

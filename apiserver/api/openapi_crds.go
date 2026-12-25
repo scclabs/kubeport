@@ -22,22 +22,6 @@ import (
 	"github.com/scclabs/kubeport/contracts"
 )
 
-// crdFeatureBySubchart maps a subchart name to its /v1/capabilities feature flag.
-var crdFeatureBySubchart = map[string]string{
-	"datadock":      "datasets",
-	"devbox":        "devboxes",
-	"fileserver":    "fileSession",
-	"imgbuild":      "imageBuilds",
-	"inference":     "inferences",
-	"metering":      "usage",
-	"modeldock":     "models",
-	"sshgw":         "sshRoutes",
-	"training":      "trainTasks",
-	"voltrash":      "volumeTrash",
-	"workspace":     "workspaces",
-	"observability": "observability",
-}
-
 // tagGroupSpec defines one infrastructure domain category in x-tagGroups
 // (shared by OpenAPI Explorer category pills and the Resource Browser dropdown).
 type tagGroupSpec struct {
@@ -71,7 +55,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",
-		tags: []string{"Usage", "ResourceMeter", "ResourceUsage", "ResourceUsageSummary"},
+		tags: []string{"ResourceMeter", "ResourceUsage", "ResourceUsageSummary"},
 	},
 	{
 		name: "Operations", labelZh: "排障与透传", shortEn: "Ops", shortZh: "运维",
@@ -233,8 +217,8 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 			"get": crdAllNamespacesListOp(tag, crd.Kind, crd.ListKind, crd.Plural, gvrDesc),
 		}
 
-		if slices.Contains(policy.Actions, "logs") {
-			addWorkloadActionPaths(paths, collectionPath, tag, crd.Kind)
+		if len(policy.Actions) > 0 {
+			addWorkloadActionPaths(paths, collectionPath, tag, crd.Kind, policy.Actions)
 			actions = policy.Actions
 		}
 	} else {
@@ -288,8 +272,8 @@ func registerOneCRD(crd *contracts.CRDContract, paths, schemas map[string]any, t
 	if !readOnly {
 		tagEntry["x-createSchema"] = crd.Kind
 	}
-	if feat := crdFeatureBySubchart[crd.Subchart]; feat != "" {
-		tagEntry["x-feature"] = feat
+	if hasPolicy && policy.Feature != "" {
+		tagEntry["x-feature"] = policy.Feature
 	}
 	if len(actions) > 0 {
 		tagEntry["x-actions"] = actions
@@ -367,39 +351,45 @@ func registerPVCOpenAPI(paths, schemas map[string]any, tags *[]map[string]any) {
 	})
 }
 
-func addWorkloadActionPaths(paths map[string]any, basePath, tag, kind string) {
-	paths[basePath+"/{name}:diagnose"] = map[string]any{
-		"get": operationWithDesc(tag, "diagnose"+kind, "Diagnose "+kind+" (Conditions + Kueue + Pods/CrashLog + Events)",
-			"Walks up to 8 hops of ownerReferences to correlate workload conditions, Kueue admission, Pod crashes, and warning events.",
-			[]any{namespacePathParam(), nameParam()},
-			map[string]any{"200": jsonResponse("4-dimensional diagnosis.", schemaRef("DiagnoseResponse"))}),
+func addWorkloadActionPaths(paths map[string]any, basePath, tag, kind string, actions []string) {
+	if slices.Contains(actions, "diagnose") {
+		paths[basePath+"/{name}:diagnose"] = map[string]any{
+			"get": operationWithDesc(tag, "diagnose"+kind, "Diagnose "+kind+" (Conditions + Kueue + Pods/CrashLog + Events)",
+				"Walks up to 8 hops of ownerReferences to correlate workload conditions, Kueue admission, Pod crashes, and warning events.",
+				[]any{namespacePathParam(), nameParam()},
+				map[string]any{"200": jsonResponse("4-dimensional diagnosis.", schemaRef("DiagnoseResponse"))}),
+		}
 	}
-	paths[basePath+"/{name}:logs"] = map[string]any{
-		"get": operationWithDesc(tag, "logs"+kind, "Stream or fetch "+kind+" container logs",
-			"Resolves owned Pods via the 8-hop ownerReferences graph and streams logs from the selected container.",
-			[]any{
-				namespacePathParam(),
-				nameParam(),
-				queryParam("pod", "explicit pod name override"),
-				queryParam("container", "container name"),
-				queryParam("tailLines", "number of trailing lines"),
-				boolQueryParam("follow", "stream live log output"),
-				boolQueryParam("previous", "read previous terminated container logs"),
-				queryParam("role", "worker role for multi-pod workloads"),
-				queryParam("rank", "worker rank for multi-pod workloads"),
-				queryParam("replica", "replica index"),
-			},
-			map[string]any{"200": map[string]any{
-				"description": "Log text stream.",
-				"content":     map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}},
-			}}),
+	if slices.Contains(actions, "logs") {
+		paths[basePath+"/{name}:logs"] = map[string]any{
+			"get": operationWithDesc(tag, "logs"+kind, "Stream or fetch "+kind+" container logs",
+				"Resolves owned Pods via the 8-hop ownerReferences graph and streams logs from the selected container.",
+				[]any{
+					namespacePathParam(),
+					nameParam(),
+					queryParam("pod", "explicit pod name override"),
+					queryParam("container", "container name"),
+					queryParam("tailLines", "number of trailing lines"),
+					boolQueryParam("follow", "stream live log output"),
+					boolQueryParam("previous", "read previous terminated container logs"),
+					queryParam("role", "worker role for multi-pod workloads"),
+					queryParam("rank", "worker rank for multi-pod workloads"),
+					queryParam("replica", "replica index"),
+				},
+				map[string]any{"200": map[string]any{
+					"description": "Log text stream.",
+					"content":     map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}},
+				}}),
+		}
 	}
-	paths[basePath+"/{name}:exec"] = map[string]any{
-		"post": operationWithDescAndExample(tag, "exec"+kind, "Execute command in "+kind+" pod",
-			"Runs a non-interactive command inside a Pod owned by this "+kind+".",
-			[]any{namespacePathParam(), nameParam()},
-			jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"nvidia-smi"}}),
-			map[string]any{"200": jsonResponse("Command stdout, stderr, and exit code.", schemaRef("ExecResponse"))}),
+	if slices.Contains(actions, "exec") {
+		paths[basePath+"/{name}:exec"] = map[string]any{
+			"post": operationWithDescAndExample(tag, "exec"+kind, "Execute command in "+kind+" pod",
+				"Runs a non-interactive command inside a Pod owned by this "+kind+".",
+				[]any{namespacePathParam(), nameParam()},
+				jsonRequestBody("#/components/schemas/ExecRequest", map[string]any{"command": []string{"nvidia-smi"}}),
+				map[string]any{"200": jsonResponse("Command stdout, stderr, and exit code.", schemaRef("ExecResponse"))}),
+		}
 	}
 }
 

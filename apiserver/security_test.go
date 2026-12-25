@@ -22,9 +22,8 @@ import (
 	"testing"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/apiserver/server"
+	"github.com/scclabs/kubeport/pkg/domain"
 	"github.com/scclabs/kubeport/pkg/identity"
-	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 func TestPrimitiveSurfacesAreAbsent(t *testing.T) {
@@ -89,6 +88,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	if resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
 		resp.Header.Get("X-Frame-Options") != "DENY" ||
 		resp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		resp.Header.Get("Permissions-Policy") == "" ||
 		resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing expected security headers: %v", resp.Header)
 	}
@@ -165,7 +165,7 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 	defer k8sSrv.Close()
 
 	s := newStandaloneTestServer(t, k8sSrv.URL)
-	handler := server.New(s.Routes(), s.log).Handler()
+	handler := s.Handler()
 
 	// 2-hop OwnerReference (DevBox -> StatefulSet -> Pod) works without hardcoded labels.
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes/box-1:logs", http.NoBody)
@@ -196,12 +196,16 @@ func TestStreamLogsGenericPodResolution(t *testing.T) {
 }
 
 func TestVolumeFileSessionScopeAllowlist(t *testing.T) {
+	patchCalled := false
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if serveNamespaceGet(w, r, nil) {
 			return
 		}
 		if r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default" {
+			if r.Method == http.MethodPatch {
+				patchCalled = true
+			}
 			_, _ = w.Write([]byte(`{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"authMode":"External"},"status":{"url":"https://files.example","phase":"Ready"}}`))
 			return
 		}
@@ -215,7 +219,7 @@ func TestVolumeFileSessionScopeAllowlist(t *testing.T) {
 		{Principal: identity.Principal{User: "viewer", Role: identity.RoleWorkspaceViewer, Namespaces: []string{"team-a"}}, Hash: identity.HashToken(viewerSecret)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
-	s.RegisterKind(kinds.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
+	s.RegisterKind(domain.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
 	srv := newTestHTTPServer(t, s)
 
 	// Arbitrary scopes on volumes:file-session must be rejected with 400.
@@ -225,11 +229,14 @@ func TestVolumeFileSessionScopeAllowlist(t *testing.T) {
 			t.Fatalf("file-session scope %q = %d (%s), want 400", badScope, st, body)
 		}
 	}
-	// Viewer cannot mint files:rw (403) but can mint files:ro (200).
+	// Viewer cannot mint files:rw (403) and files:ro must NOT issue a mutating PATCH (S-08).
 	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", viewerSecret, map[string]any{"scope": "files:rw"}); st != http.StatusForbidden {
 		t.Fatalf("viewer files:rw = %d (%s), want 403", st, body)
 	}
 	if st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", viewerSecret, map[string]any{"scope": "files:ro"}); st != http.StatusOK {
 		t.Fatalf("viewer files:ro = %d (%s), want 200", st, body)
+	}
+	if patchCalled {
+		t.Fatal("read-only viewer files:ro session must not send mutating PATCH to FileServer/default")
 	}
 }

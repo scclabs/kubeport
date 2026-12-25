@@ -25,19 +25,17 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// MaxBody bounds request body reads at 16 MiB.
-const MaxBody = 16 << 20
+// MaxBody bounds control-plane JSON DTO request body reads at 64 KiB
+// (Kubernetes manifest passthrough uses k8sproxy's separate 8 MiB limit).
+const MaxBody = 64 << 10
 
 // ResolveRequestedNamespace extracts the target namespace from the chi URL
 // params, request headers, or query parameters, in that order.
 func ResolveRequestedNamespace(r *http.Request) string {
 	for _, v := range []string{
 		chi.URLParam(r, "namespace"),
-		chi.URLParam(r, "workspace"),
 		r.Header.Get(HeaderNamespace),
 		r.URL.Query().Get("namespace"),
-		r.Header.Get(HeaderWorkspace),
-		r.URL.Query().Get("workspace"),
 	} {
 		if s := strings.TrimSpace(v); s != "" {
 			return s

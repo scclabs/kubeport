@@ -39,7 +39,7 @@ import (
 // for Bearer JWTs.
 const KeyPrefix = "kp_sk_"
 
-// NewKeySecret mints a random static API key for `kpctl auth keygen`. The
+// NewKeySecret mints a random static API key for `kp-apiserver keygen`. The
 // plaintext is shown once; only HashToken(secret) is ever stored in keys.yaml.
 func NewKeySecret() (string, error) {
 	buf := make([]byte, 24)
@@ -83,6 +83,51 @@ func ParseRole(raw string) (Role, error) {
 	}
 }
 
+// IsSystemNamespace reports whether ns is a control-plane or identity namespace
+// permanently off-limits to non-cluster-admin principals, even if a prefix
+// wildcard grant (such as "kube*" or "workspace-*") would otherwise match it.
+func IsSystemNamespace(ns string) bool {
+	switch strings.TrimSpace(ns) {
+	case "kube-system", "kube-public", "kube-node-lease",
+		"kubeport-system", "workspace-accounts", "workspace-managers":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidNamespaceName reports whether ns is a strict RFC-1123 DNS label
+// (lowercase alphanumeric or '-', 1..63 bytes, starting and ending with
+// alphanumeric, containing no wildcards).
+func IsValidNamespaceName(ns string) bool {
+	if ns == "" || len(ns) > 63 {
+		return false
+	}
+	isAlnum := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	if !isAlnum(ns[0]) || !isAlnum(ns[len(ns)-1]) {
+		return false
+	}
+	for i := range len(ns) {
+		b := ns[i]
+		if !isAlnum(b) && b != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasControlChars(s string) bool {
+	for i := range len(s) {
+		b := s[i]
+		if b < 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // Principal is one authenticated caller.
 type Principal struct {
 	// User is the caller identifier, e.g. "alice" or "alice@corp".
@@ -90,8 +135,11 @@ type Principal struct {
 	// KeyID is an optional key tenant/group tag qualified onto User in
 	// QualifiedUser() when User does not already carry "@".
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
+	// AuthSource identifies the credential channel ("sa", "jwt", "key", "anon")
+	// so internal rate-limit and client-pool keys never collide across channels.
+	AuthSource string `json:"-" yaml:"-"`
 	// Role is the caller's platform role; empty derives from Namespaces
-	// (["*"] → cluster-admin, anything else → workspace-member).
+	// (["*"] -> cluster-admin, anything else -> workspace-member).
 	Role Role `json:"role,omitempty" yaml:"role,omitempty"`
 	// Namespaces lists the Kubernetes namespaces the caller may access. It is
 	// required: ["*"] (alone) makes the caller a cluster admin, any other list
@@ -101,8 +149,7 @@ type Principal struct {
 	// Scopes optionally restricts a credential to specific data-plane
 	// capabilities (for example ["metrics:read"]). Empty means a normal
 	// control-plane caller; non-empty credentials are rejected by control-plane
-	// routes and may only query identity/metadata endpoints (/v1/whoami,
-	// /v1/version, /v1/.well-known/jwks.json).
+	// routes and may only query identity/metadata endpoints.
 	Scopes []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
 	// RateLimit optionally overrides the gateway's per-caller request budget.
 	RateLimit *RateLimit `json:"rateLimit,omitempty" yaml:"rateLimit,omitempty"`
@@ -111,32 +158,28 @@ type Principal struct {
 // RateLimit is a per-caller request budget enforced in kp-apiserver memory.
 // Zero fields fall back to the gateway-wide defaults.
 type RateLimit struct {
-	// QPS is the sustained request rate (token bucket refill per second).
-	QPS float64 `json:"qps,omitempty" yaml:"qps,omitempty"`
-	// Burst is the token bucket size.
-	Burst int `json:"burst,omitempty" yaml:"burst,omitempty"`
-	// MaxStreams caps concurrent long-lived watch/logs/exec streams.
-	MaxStreams int `json:"maxStreams,omitempty" yaml:"maxStreams,omitempty"`
+	QPS        float64 `json:"qps,omitempty" yaml:"qps,omitempty"`
+	Burst      int     `json:"burst,omitempty" yaml:"burst,omitempty"`
+	MaxStreams int     `json:"maxStreams,omitempty" yaml:"maxStreams,omitempty"`
 }
 
 // Key is one stored static API key. Only a hashed form is ever compared; the
 // plain key exists only in the client's hands.
 type Key struct {
 	Principal `yaml:",inline"`
-	// Hash is the SHA-256 of the secret, hex encoded.
-	Hash string `json:"hash" yaml:"hash"`
-	// ExpiresAt optionally retires the key at a fixed instant (RFC 3339).
+	Hash      string     `json:"hash" yaml:"hash"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty" yaml:"expiresAt,omitempty"`
 }
 
 // Store validates cluster-level bearer API keys. It is safe for concurrent
 // use; Reload swaps the key set atomically when the backing file changes.
 type Store struct {
-	mu        sync.RWMutex
-	keys      []Key
-	digests   [][32]byte
-	byDigest  map[[32]byte]int
-	anonymous bool
+	mu                sync.RWMutex
+	keys              []Key
+	digests           [][32]byte
+	byDigest          map[[32]byte]int
+	anonymous         bool
+	disallowAnonymous bool
 
 	path    string
 	digest  [32]byte
@@ -150,22 +193,31 @@ var ErrUnauthenticated = errors.New("identity: invalid or missing credential")
 var ErrKeyExpired = fmt.Errorf("%w: API key expired", ErrUnauthenticated)
 
 // NewStore validates the key list once at startup.
-//
-// A malformed hash is a configuration error and fails loudly rather than
-// silently disabling a key: an operator who pastes a plaintext key would
-// otherwise believe authentication was on when nothing could ever match.
 func NewStore(keys []Key, anonymous bool) (*Store, error) {
-	if err := normalizeKeys(keys); err != nil {
+	cloned := slices.Clone(keys)
+	if err := normalizeKeys(cloned); err != nil {
 		return nil, err
 	}
-	digests, byDigest := buildDigestIndex(keys)
+	digests, byDigest := buildDigestIndex(cloned)
 	return &Store{
-		keys:      keys,
+		keys:      cloned,
 		digests:   digests,
 		byDigest:  byDigest,
 		anonymous: anonymous,
 		nowFunc:   time.Now,
 	}, nil
+}
+
+// DisallowAnonymous prevents an `anonymous: true` flag inside keys.yaml from
+// enabling anonymous cluster-admin access when `--allow-anonymous=false` was
+// explicitly set on the gateway command line.
+func (s *Store) DisallowAnonymous() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.disallowAnonymous = true
+	s.mu.Unlock()
 }
 
 func buildDigestIndex(keys []Key) (hashes [][32]byte, idxMap map[[32]byte]int) {
@@ -194,6 +246,13 @@ func NormalizePrincipal(p *Principal) error {
 	if user == "" {
 		return errors.New("identity: user is required")
 	}
+	if hasControlChars(user) {
+		return errors.New("identity: user must not contain control characters")
+	}
+	keyID := strings.TrimSpace(p.KeyID)
+	if hasControlChars(keyID) {
+		return errors.New("identity: keyID must not contain control characters")
+	}
 	ns, err := NormalizeNamespaces(p.Namespaces)
 	if err != nil {
 		return errors.New("identity: user " + user + ": " + err.Error())
@@ -209,9 +268,10 @@ func NormalizePrincipal(p *Principal) error {
 	if err != nil {
 		return errors.New("identity: user " + user + ": " + err.Error())
 	}
-	p.User, p.Namespaces, p.Role, p.Scopes = user, ns, role, scopes
-	if p.KeyID != "" {
-		p.KeyID = strings.TrimSpace(p.KeyID)
+	p.User, p.KeyID, p.Namespaces, p.Role, p.Scopes = user, keyID, ns, role, scopes
+	if p.RateLimit != nil {
+		rl := *p.RateLimit
+		p.RateLimit = &rl
 	}
 	return nil
 }
@@ -234,16 +294,21 @@ func normalizeKeys(keys []Key) error {
 		if err := NormalizePrincipal(&keys[i].Principal); err != nil {
 			return err
 		}
+		keys[i].AuthSource = "key"
 		keys[i].Hash = h
 	}
 	return nil
 }
 
-// validateRoleScope keeps a role consistent with its namespace grant: only a
-// cluster admin may hold the wildcard, and every other role must stay inside
-// named/prefix namespaces. An empty role is derived later from the grant.
 func validateRoleScope(role Role, namespaces []string) error {
 	universal := slices.Contains(namespaces, "*")
+	if !universal {
+		for _, ns := range namespaces {
+			if IsSystemNamespace(ns) {
+				return fmt.Errorf("non-admin credential must not target protected system namespace %q", ns)
+			}
+		}
+	}
 	switch role {
 	case "":
 		return nil
@@ -262,8 +327,7 @@ func validateRoleScope(role Role, namespaces []string) error {
 	}
 }
 
-// NormalizeScopes trims and deduplicates optional credential scopes. An empty
-// slice is allowed and denotes an unrestricted control-plane credential.
+// NormalizeScopes trims and deduplicates optional credential scopes.
 func NormalizeScopes(list []string) ([]string, error) {
 	if len(list) == 0 {
 		return nil, nil
@@ -274,8 +338,8 @@ func NormalizeScopes(list []string) ([]string, error) {
 		if v == "" {
 			return nil, errors.New("scopes must not contain empty entries")
 		}
-		if strings.ContainsAny(v, " \t\r\n,") {
-			return nil, fmt.Errorf("scope %q must not contain whitespace or commas", v)
+		if strings.ContainsAny(v, " \t\r\n,") || hasControlChars(v) {
+			return nil, fmt.Errorf("scope %q must not contain whitespace, commas, or control characters", v)
 		}
 		if !slices.Contains(out, v) {
 			out = append(out, v)
@@ -285,14 +349,16 @@ func NormalizeScopes(list []string) ([]string, error) {
 }
 
 // NormalizeNamespaces validates a credential's namespace grant and returns it
-// trimmed and deduplicated. The grant must be non-empty; "*" (cluster admin)
-// must stand alone so an admin key is always spelled out explicitly.
+// trimmed and deduplicated.
 func NormalizeNamespaces(list []string) ([]string, error) {
 	out := make([]string, 0, len(list))
 	for _, raw := range list {
 		v := strings.TrimSpace(raw)
 		if v == "" {
 			return nil, errors.New("namespaces must not contain empty entries")
+		}
+		if hasControlChars(v) {
+			return nil, errors.New("namespaces must not contain control characters")
 		}
 		if !slices.Contains(out, v) {
 			out = append(out, v)
@@ -314,8 +380,6 @@ type keyFile struct {
 
 func parseKeyFile(raw []byte) (*keyFile, error) {
 	var doc keyFile
-	// Strict decoding: a misspelled field (namespace:, expireAt:) must fail the
-	// load instead of silently widening or never expiring a key.
 	if err := yaml.UnmarshalStrict(raw, &doc); err != nil {
 		return nil, err
 	}
@@ -325,8 +389,7 @@ func parseKeyFile(raw []byte) (*keyFile, error) {
 	return &doc, nil
 }
 
-// Load reads a key file: {anonymous: bool, keys: [...]}. The returned store
-// remembers path so Reload can pick up later edits (e.g. a rotated Secret).
+// Load reads a key file: {anonymous: bool, keys: [...]}.
 func Load(path string) (*Store, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator-supplied path
 	if err != nil {
@@ -348,10 +411,7 @@ func Load(path string) (*Store, error) {
 	}, nil
 }
 
-// Reload re-reads the key file Load was given and atomically swaps the key
-// set when its content changed. A read or parse failure keeps the previous
-// keys in force and returns the error, so a half-written Secret never locks
-// every caller out. Stores built with NewStore have no file and never change.
+// Reload re-reads the key file Load was given and atomically swaps the key set.
 func (s *Store) Reload() (changed bool, err error) {
 	if s == nil || s.path == "" {
 		return false, nil
@@ -403,7 +463,7 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if token == "" {
-		if s.anonymous {
+		if s.anonymous && !s.disallowAnonymous {
 			return Anonymous(), nil
 		}
 		return nil, ErrUnauthenticated
@@ -417,7 +477,6 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	return nil, ErrUnauthenticated
 }
 
-// principalForLocked applies expiry and returns a copy of the key's principal.
 func (s *Store) principalForLocked(key *Key) (*Principal, error) {
 	if exp := key.ExpiresAt; exp != nil && !s.nowFunc().Before(*exp) {
 		return nil, ErrKeyExpired
@@ -426,10 +485,9 @@ func (s *Store) principalForLocked(key *Key) (*Principal, error) {
 	return &p, nil
 }
 
-// Anonymous returns the principal used in --allow-anonymous dev mode: a
-// cluster admin, since anonymous mode is only for private networks.
+// Anonymous returns the principal used in --allow-anonymous dev mode.
 func Anonymous() *Principal {
-	return &Principal{User: "anonymous", Namespaces: []string{"*"}}
+	return &Principal{User: "anonymous", AuthSource: "anon", Namespaces: []string{"*"}}
 }
 
 // HashToken returns the hex SHA-256 of a secret, the only form ever stored.
@@ -450,16 +508,31 @@ func (p *Principal) QualifiedUser() string {
 	return user
 }
 
+// SubjectKey returns a collision-free identifier partitioned by credential
+// source, keyID, and user for rate-limiting and impersonation pools.
+func (p *Principal) SubjectKey() string {
+	if p == nil || p.User == "" {
+		return "anon::anonymous"
+	}
+	src := p.AuthSource
+	if src == "" {
+		src = "ext"
+	}
+	return src + ":" + p.KeyID + ":" + p.User
+}
+
 // AllowsNamespace reports whether p is permitted to access namespace ns.
-// Callers fail closed unless ns matches a listed name/pattern; an empty ns is
-// never allowed. ns == "*" asks whether p may access every namespace, which
-// only an unrestricted cluster admin may.
+// Scope-restricted principals and non-admin access to protected control-plane
+// namespaces always fail closed.
 func (p *Principal) AllowsNamespace(ns string) bool {
-	if p == nil || ns == "" {
+	if p == nil || ns == "" || p.HasRestrictedScopes() {
 		return false
 	}
-	if ns == "*" {
-		return p.IsClusterAdmin()
+	if p.IsClusterAdmin() {
+		return true
+	}
+	if ns == "*" || IsSystemNamespace(ns) {
+		return false
 	}
 	for _, pat := range p.Namespaces {
 		if MatchPattern(pat, ns) {
@@ -470,8 +543,7 @@ func (p *Principal) AllowsNamespace(ns string) bool {
 }
 
 // IsClusterAdmin reports whether p holds unrestricted cluster-wide wildcard
-// permissions. Scope-restricted credentials (for example metrics:read) are
-// never cluster admins.
+// permissions. Scope-restricted credentials are never cluster admins.
 func (p *Principal) IsClusterAdmin() bool {
 	return p != nil && !p.HasRestrictedScopes() && slices.Contains(p.Namespaces, "*")
 }
@@ -491,9 +563,7 @@ func (p *Principal) EffectiveRole() Role {
 	return RoleWorkspaceMember
 }
 
-// IsWorkspaceAdmin reports whether p may administer namespace ns, including
-// its admin-writable namespaced kinds. A cluster admin administers every
-// namespace; a workspace admin only those in its grant.
+// IsWorkspaceAdmin reports whether p may administer namespace ns.
 func (p *Principal) IsWorkspaceAdmin(ns string) bool {
 	if p == nil || p.HasRestrictedScopes() {
 		return false
@@ -505,8 +575,7 @@ func (p *Principal) IsWorkspaceAdmin(ns string) bool {
 }
 
 // CanWriteNamespace reports whether p may mutate tenant-writable resources or
-// execute commands inside namespace ns. Cluster admins may write everywhere;
-// workspace-viewer accounts are strictly read-only.
+// execute commands inside namespace ns.
 func (p *Principal) CanWriteNamespace(ns string) bool {
 	if p == nil || p.HasRestrictedScopes() {
 		return false
@@ -521,20 +590,16 @@ func (p *Principal) CanWriteNamespace(ns string) bool {
 }
 
 // CanManageUsers reports whether p holds cluster-admin access administration scope.
-// Only a cluster admin can grant or revoke workspace credentials.
 func (p *Principal) CanManageUsers() bool {
 	return p.IsClusterAdmin()
 }
 
-// HasRestrictedScopes reports whether p is pinned to explicit data-plane scopes
-// rather than general control-plane API access.
+// HasRestrictedScopes reports whether p is pinned to explicit data-plane scopes.
 func (p *Principal) HasRestrictedScopes() bool {
 	return p != nil && len(p.Scopes) > 0
 }
 
-// AllowsScope reports whether p is permitted to exercise the given scope
-// (for example "metrics:read"). Unrestricted control-plane principals allow any
-// non-empty scope; scope-restricted principals match against p.Scopes.
+// AllowsScope reports whether p is permitted to exercise the given scope.
 func (p *Principal) AllowsScope(scope string) bool {
 	if p == nil {
 		return false

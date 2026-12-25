@@ -18,8 +18,10 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,30 +35,58 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// RateLimitDefaults is the gateway-wide per-caller budget. Keys may override
-// any field with identity.Principal.RateLimit. Zero disables that limit.
+// RateLimitDefaults is the gateway-wide per-caller and pre-auth IP budget.
+// Keys may override caller fields with identity.Principal.RateLimit.
+// Zero disables caller limits; zero IPQPS uses preAuthPerIPQPS (negative disables).
 type RateLimitDefaults struct {
 	QPS        float64
 	Burst      int
 	MaxStreams int
+	IPQPS      float64
+	IPBurst    int
 }
 
 type principalCtxKey struct{}
 
-// guard is the /v1 caller middleware: it authenticates once per request
-// (stashing the Principal for handlers), enforces per-caller token-bucket and
-// concurrent-stream limits so one external tenant cannot starve the shared
-// Kubernetes client, and writes an Info-level audit line for writes, exec,
-// STS issuance, and authn/authz/rate-limit denials.
+const (
+	maxTrackedCallers  = 4096
+	guardShardCount    = 64
+	perShardCallerCap  = maxTrackedCallers / guardShardCount // 64 callers per shard (4096 total)
+	preAuthPerIPQPS    = 100.0
+	preAuthPerIPBurst  = 200
+	perShardIPCap      = 64
+	callerIdleEvictTTL = 10 * time.Minute
+)
+
+type guardShard struct {
+	mu      sync.Mutex
+	callers map[string]*callerBudget
+	lru     *list.List
+}
+
+type ipBudget struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
+}
+
+type ipGuardShard struct {
+	mu  sync.Mutex
+	ips map[string]*ipBudget
+}
+
+// guard is the /v1 caller middleware: it enforces pre-auth IP flood protection,
+// authenticates once per request (stashing the Principal in context), enforces
+// 64-shard lock-reduced per-caller token-bucket and concurrent-stream limits,
+// and emits structured Info-level audit records.
 type guard struct {
 	auth     func(*http.Request) (*identity.Principal, error)
 	defaults RateLimitDefaults
 	log      *slog.Logger
+	metrics  *gatewayMetrics
 	now      func() time.Time
 
-	mu      sync.Mutex
-	callers map[string]*callerBudget
-	lru     *list.List
+	shards   [guardShardCount]guardShard
+	ipShards [guardShardCount]ipGuardShard
 }
 
 type callerBudget struct {
@@ -68,17 +98,44 @@ type callerBudget struct {
 	elem     *list.Element
 }
 
-const maxTrackedCallers = 4096
-
 func newGuard(authFn func(*http.Request) (*identity.Principal, error), defaults RateLimitDefaults, log *slog.Logger) *guard {
-	return &guard{
+	return newGuardWithMetrics(authFn, defaults, log, nil)
+}
+
+func newGuardWithMetrics(authFn func(*http.Request) (*identity.Principal, error), defaults RateLimitDefaults, log *slog.Logger, m *gatewayMetrics) *guard {
+	if log == nil {
+		log = slog.Default()
+	}
+	g := &guard{
 		auth:     authFn,
 		defaults: defaults,
 		log:      log,
+		metrics:  m,
 		now:      time.Now,
-		callers:  map[string]*callerBudget{},
-		lru:      list.New(),
 	}
+	for i := range guardShardCount {
+		g.shards[i].callers = make(map[string]*callerBudget)
+		g.shards[i].lru = list.New()
+		g.ipShards[i].ips = make(map[string]*ipBudget)
+	}
+	return g
+}
+
+func shardIndex(key string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return h.Sum32() & (guardShardCount - 1)
+}
+
+func (g *guard) trackedCallerCount() int {
+	total := 0
+	for i := range guardShardCount {
+		sh := &g.shards[i]
+		sh.mu.Lock()
+		total += len(sh.callers)
+		sh.mu.Unlock()
+	}
+	return total
 }
 
 // principalFromContext returns the Principal guard already resolved for r.
@@ -114,15 +171,38 @@ func (g *guard) Middleware(next http.Handler) http.Handler {
 		}
 		start := g.now()
 		sw := &auditWriter{ResponseWriter: w, status: http.StatusOK}
+		stream := isStreamRequest(r)
+
 		var p *identity.Principal
+		defer func() { g.audit(r, p, sw.status, stream, start) }()
+
 		if hasCredential(r) {
-			if resolved, err := g.auth(r); err == nil && resolved != nil {
+			if g.isIPCoolingDown(r) {
+				if g.metrics != nil {
+					g.metrics.rateRejectedPreAuth.Add(1)
+				}
+				sw.Header().Set("Retry-After", "1")
+				writeErr(sw, api.TooManyRequests("too many unauthenticated or invalid credential requests from client IP", "check your Bearer credential and retry shortly"))
+				return
+			}
+			resolved, err := g.auth(r)
+			if err == nil && resolved != nil {
 				p = resolved
 				r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, p))
+			} else {
+				if g.metrics != nil {
+					g.metrics.authFailures.Add(1)
+				}
+				if !g.allowUnauthIP(r) {
+					if g.metrics != nil {
+						g.metrics.rateRejectedPreAuth.Add(1)
+					}
+					sw.Header().Set("Retry-After", "1")
+					writeErr(sw, api.TooManyRequests("too many unauthenticated or invalid credential requests from client IP", "check your Bearer credential and retry shortly"))
+					return
+				}
 			}
 		}
-		stream := isStreamRequest(r)
-		defer func() { g.audit(r, p, sw.status, stream, start) }()
 
 		if p != nil {
 			if p.HasRestrictedScopes() && !isScopedKeyAllowedPath(r.URL.Path) {
@@ -143,21 +223,121 @@ func (g *guard) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// admit charges one request against the caller's budget and, for streams,
-// reserves a concurrency slot that the returned release frees.
+func (g *guard) effectiveIPRate() (qps float64, burst int, enabled bool) {
+	if g.defaults.IPQPS < 0 {
+		return 0, 0, false
+	}
+	qps = g.defaults.IPQPS
+	if qps == 0 {
+		qps = preAuthPerIPQPS
+	}
+	burst = g.defaults.IPBurst
+	if burst <= 0 {
+		if g.defaults.IPQPS == 0 {
+			burst = preAuthPerIPBurst
+		} else {
+			burst = int(math.Max(1, math.Ceil(qps*2)))
+		}
+	}
+	return qps, burst, true
+}
+
+func (g *guard) isIPCoolingDown(r *http.Request) bool {
+	_, _, enabled := g.effectiveIPRate()
+	if !enabled {
+		return false
+	}
+	ip := clientRemoteIP(r.RemoteAddr)
+	if ip == "" {
+		return false
+	}
+	now := g.now()
+	sh := &g.ipShards[shardIndex(ip)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	b := sh.ips[ip]
+	if b == nil {
+		return false
+	}
+	return b.limiter.TokensAt(now) < 1.0
+}
+
+func (g *guard) allowUnauthIP(r *http.Request) bool {
+	qps, burst, enabled := g.effectiveIPRate()
+	if !enabled {
+		return true
+	}
+	ip := clientRemoteIP(r.RemoteAddr)
+	if ip == "" {
+		return true
+	}
+	now := g.now()
+	sh := &g.ipShards[shardIndex(ip)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	b := sh.ips[ip]
+	if b == nil {
+		if len(sh.ips) >= perShardIPCap {
+			for k, entry := range sh.ips {
+				if now.Sub(entry.lastSeen) > time.Minute {
+					delete(sh.ips, k)
+				}
+			}
+			for k := range sh.ips {
+				if len(sh.ips) < perShardIPCap {
+					break
+				}
+				delete(sh.ips, k)
+			}
+		}
+		b = &ipBudget{limiter: rate.NewLimiter(rate.Limit(qps), burst)}
+		sh.ips[ip] = b
+	}
+	b.lastSeen = now
+	return b.limiter.AllowN(now, 1)
+}
+
+func clientRemoteIP(remoteAddr string) string {
+	remoteAddr = strings.TrimSpace(remoteAddr)
+	if remoteAddr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return host
+	}
+	return remoteAddr
+}
+
+// admit charges one request against the caller's sharded budget and, for
+// streams, reserves a concurrency slot that the returned release frees.
 func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiErr *api.Error) {
 	eff := g.effective(p)
 	if eff.QPS <= 0 && eff.MaxStreams <= 0 {
+		if stream && g.metrics != nil {
+			g.metrics.activeStreams.Add(1)
+			var once sync.Once
+			return func() { once.Do(func() { g.metrics.activeStreams.Add(-1) }) }, nil
+		}
 		return func() {}, nil
 	}
-	key := p.QualifiedUser()
+
+	// Collision-free internal budget key (distinguishes static/SA/JWT sources, S-21).
+	budgetKey := p.SubjectKey()
+	displayCaller := p.QualifiedUser()
 	now := g.now()
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	b := g.callers[key]
+	sh := &g.shards[shardIndex(budgetKey)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	b := sh.callers[budgetKey]
 	if b == nil {
-		if !g.evictLocked(now) {
+		// cluster-admin principals are exempt from active-stream map saturation (S-12).
+		if !sh.evictLocked(now) && !p.IsClusterAdmin() {
+			if g.metrics != nil {
+				g.metrics.rateRejectedStreams.Add(1)
+			}
 			return nil, &api.Error{
 				Status:    http.StatusTooManyRequests,
 				Code:      api.CodeClusterBusy,
@@ -167,28 +347,29 @@ func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiEr
 			}
 		}
 		b = &callerBudget{}
-		if g.lru != nil {
-			b.elem = g.lru.PushBack(key)
-		}
-		g.callers[key] = b
-	} else if g.lru != nil && b.elem != nil {
-		g.lru.MoveToBack(b.elem)
+		b.elem = sh.lru.PushBack(budgetKey)
+		sh.callers[budgetKey] = b
+	} else if b.elem != nil {
+		sh.lru.MoveToBack(b.elem)
 	}
 	b.lastSeen = now
+
 	if eff.QPS > 0 {
 		if b.limiter == nil {
 			b.limiter = rate.NewLimiter(rate.Limit(eff.QPS), eff.Burst)
 		} else if b.qps != eff.QPS || b.burst != eff.Burst {
-			// Picks up a hot-reloaded per-key override.
 			b.limiter.SetLimitAt(now, rate.Limit(eff.QPS))
 			b.limiter.SetBurstAt(now, eff.Burst)
 		}
 		b.qps, b.burst = eff.QPS, eff.Burst
 		if !b.limiter.AllowN(now, 1) {
+			if g.metrics != nil {
+				g.metrics.rateRejectedQPS.Add(1)
+			}
 			return nil, &api.Error{
 				Status:    http.StatusTooManyRequests,
 				Code:      api.CodeClusterBusy,
-				Message:   fmt.Sprintf("caller %s exceeded %g requests/s (burst %d)", key, eff.QPS, eff.Burst),
+				Message:   fmt.Sprintf("caller %s exceeded %g requests/s (burst %d)", displayCaller, eff.QPS, eff.Burst),
 				Hint:      "back off and retry; ask the platform admin to raise rateLimit for this key",
 				Retryable: true,
 			}
@@ -196,97 +377,88 @@ func (g *guard) admit(p *identity.Principal, stream bool) (release func(), apiEr
 	} else {
 		b.limiter = nil
 	}
-	if !stream || eff.MaxStreams <= 0 {
+
+	if !stream {
 		return func() {}, nil
 	}
-	if b.streams >= eff.MaxStreams {
+	if eff.MaxStreams > 0 && b.streams >= eff.MaxStreams {
+		if g.metrics != nil {
+			g.metrics.rateRejectedStreams.Add(1)
+		}
 		return nil, &api.Error{
 			Status:    http.StatusTooManyRequests,
 			Code:      api.CodeClusterBusy,
-			Message:   fmt.Sprintf("caller %s already holds %d concurrent watch/logs/exec streams", key, b.streams),
+			Message:   fmt.Sprintf("caller %s already holds %d concurrent watch/logs/exec streams", displayCaller, b.streams),
 			Hint:      "close an existing watch, log follow, or exec session first",
 			Retryable: true,
 		}
 	}
 	b.streams++
+	if g.metrics != nil {
+		g.metrics.activeStreams.Add(1)
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			g.mu.Lock()
+			if g.metrics != nil {
+				g.metrics.activeStreams.Add(-1)
+			}
+			sh.mu.Lock()
 			b.streams--
 			b.lastSeen = g.now()
-			if g.lru != nil && b.elem != nil {
-				g.lru.MoveToBack(b.elem)
+			if b.elem != nil {
+				sh.lru.MoveToBack(b.elem)
 			}
-			g.mu.Unlock()
+			sh.mu.Unlock()
 		})
 	}, nil
 }
 
-// evictLocked bounds memory when many distinct JWT subjects appear, using TTL
-// expiry followed by LRU eviction of idle entries so len(g.callers) never
-// exceeds maxTrackedCallers. Reports whether space is available for a new entry.
-func (g *guard) evictLocked(now time.Time) bool {
-	if len(g.callers) < maxTrackedCallers {
+func (sh *guardShard) evictLocked(now time.Time) bool {
+	if len(sh.callers) < perShardCallerCap {
 		return true
 	}
-	if g.lru != nil {
-		for e := g.lru.Front(); e != nil; {
-			next := e.Next()
-			k, _ := e.Value.(string)
-			b := g.callers[k]
-			if b == nil {
-				g.lru.Remove(e)
-				e = next
-				continue
-			}
-			if b.streams == 0 && now.Sub(b.lastSeen) > 10*time.Minute {
-				delete(g.callers, k)
-				g.lru.Remove(e)
-			} else if now.Sub(b.lastSeen) <= 10*time.Minute {
-				break
-			}
+	for e := sh.lru.Front(); e != nil; {
+		next := e.Next()
+		k, _ := e.Value.(string)
+		b := sh.callers[k]
+		if b == nil {
+			sh.lru.Remove(e)
 			e = next
+			continue
 		}
-		for len(g.callers) >= maxTrackedCallers {
-			evicted := false
-			for e := g.lru.Front(); e != nil; e = e.Next() {
-				k, _ := e.Value.(string)
-				b := g.callers[k]
-				if b == nil || b.streams == 0 {
-					delete(g.callers, k)
-					g.lru.Remove(e)
-					evicted = true
-					break
-				}
-			}
-			if !evicted {
-				break
-			}
-		}
-		return len(g.callers) < maxTrackedCallers
-	}
-	for k, b := range g.callers {
-		if b.streams == 0 && now.Sub(b.lastSeen) > 10*time.Minute {
-			delete(g.callers, k)
-		}
-	}
-	for k, b := range g.callers {
-		if len(g.callers) < maxTrackedCallers {
+		if b.streams == 0 && now.Sub(b.lastSeen) > callerIdleEvictTTL {
+			delete(sh.callers, k)
+			sh.lru.Remove(e)
+		} else if now.Sub(b.lastSeen) <= callerIdleEvictTTL {
 			break
 		}
-		if b.streams == 0 {
-			delete(g.callers, k)
+		e = next
+	}
+	for len(sh.callers) >= perShardCallerCap {
+		evicted := false
+		for e := sh.lru.Front(); e != nil; e = e.Next() {
+			k, _ := e.Value.(string)
+			b := sh.callers[k]
+			if b == nil || b.streams == 0 {
+				delete(sh.callers, k)
+				sh.lru.Remove(e)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			break
 		}
 	}
-	return len(g.callers) < maxTrackedCallers
+	return len(sh.callers) < perShardCallerCap
 }
 
 func (g *guard) audit(r *http.Request, p *identity.Principal, status int, stream bool, start time.Time) {
 	path := r.URL.Path
 	isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
-	isExec := strings.HasSuffix(path, "exec")
-	isSTS := strings.HasPrefix(path, "/v1/sts/") || strings.HasPrefix(path, "/v1/iam:") || strings.HasSuffix(path, "volumes:file-session")
+	isExec := isTroubleshootingActionPath(path, "exec")
+	isSTS := strings.HasPrefix(path, "/v1/sts/") || strings.HasSuffix(path, "/volumes:file-session")
 	denied := status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests
 	if !isWrite && !isExec && !isSTS && !denied {
 		return
@@ -326,8 +498,6 @@ func hasCredential(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// isScopedKeyAllowedPath lists the only /v1 paths a scope-restricted data-plane
-// key (e.g. scopes: ["metrics:read"]) may call on kp-apiserver.
 func isScopedKeyAllowedPath(path string) bool {
 	switch path {
 	case "/v1/whoami", "/v1/version", "/v1/.well-known/jwks.json":
@@ -337,20 +507,36 @@ func isScopedKeyAllowedPath(path string) bool {
 	}
 }
 
-// isStreamRequest reports long-lived watch, log-follow, and exec requests.
+// isStreamRequest classifies long-lived watch, log, and exec streams while
+// avoiding false positives on resources literally named "logs" or "exec" (S-29).
 func isStreamRequest(r *http.Request) bool {
-	q := r.URL.Query()
-	if v := q.Get("watch"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil && b {
-			return true
+	if r.Method == http.MethodGet {
+		if v := r.URL.Query().Get("watch"); v != "" {
+			if b, err := strconv.ParseBool(v); err == nil && b {
+				return true
+			}
 		}
 	}
 	p := strings.TrimRight(r.URL.Path, "/")
-	return strings.HasSuffix(p, "logs") || strings.HasSuffix(p, "exec")
+	return isTroubleshootingActionPath(p, "logs") || isTroubleshootingActionPath(p, "exec")
 }
 
-// auditWriter records the response status for the audit line while keeping
-// streaming (Flush) and http.ResponseController (Unwrap) working.
+// isTroubleshootingActionPath matches "/v1/namespaces/{ns}/{resource}/{name}:{action}"
+// and "/v1/namespaces/{ns}/{resource}/{name}/{action}", but NEVER a resource item
+// path "/v1/namespaces/{ns}/{resource}/{action}" where the resource itself is named "logs".
+func isTroubleshootingActionPath(p, action string) bool {
+	p = strings.TrimRight(p, "/")
+	if strings.HasSuffix(p, ":"+action) {
+		return true
+	}
+	// Slash-style action requires 6 segments: ["v1","namespaces",ns,resource,name,action].
+	if !strings.HasSuffix(p, "/"+action) {
+		return false
+	}
+	segs := strings.Split(strings.Trim(p, "/"), "/")
+	return len(segs) == 6 && segs[0] == "v1" && segs[1] == "namespaces" && segs[4] != "" && segs[5] == action
+}
+
 type auditWriter struct {
 	http.ResponseWriter
 	status int

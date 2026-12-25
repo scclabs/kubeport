@@ -471,7 +471,17 @@ export const RESOURCES: ResourceDef[] = [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
       { label: "Namespace", mono: true, value: (o) => firstStr(o, "status.namespace", "spec.namespace") },
       { label: "Pools", mono: true, value: (o) => str(o, "spec.resourcePools") },
-      { label: "Max GPUs", mono: true, value: (o) => str(o, "spec.quota.maxGPUs") },
+      {
+        label: "Max GPUs",
+        mono: true,
+        value: (o) =>
+          firstStr(
+            o,
+            "spec.quotas.compute.nvidia.com/gpu",
+            "spec.quotas.compute.gpu",
+            "spec.quota.maxGPUs",
+          ),
+      },
       { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
@@ -870,7 +880,7 @@ export const RESOURCES: ResourceDef[] = [
         path: "flavorRef",
         label: "Flavor ref (JSON)",
         type: "json",
-        defaultValue: '{"name":"gpu-5090-1x"}',
+        defaultValue: '{"apiGroup":"workspace.scclabs.dev","kind":"InstanceType","name":"gpu-5090-1x"}',
       },
       {
         path: "engine",
@@ -1146,6 +1156,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: true,
     adminOnly: true,
+    singletonName: "default",
     description: "On-demand dufs HTTP/WebDAV file server mounting namespace PVCs with idle auto-sleep.",
     columns: [
       { label: "Auth", mono: true, value: (o) => str(o, "spec.authMode") },
@@ -1724,11 +1735,16 @@ export function initialFormValues(def: ResourceDef, clusterName = ""): Record<st
 export function validateName(
   name: string,
   locale: "en" | "zh" = "en",
-  def?: Pick<ResourceDef, "maxNameLength" | "forbidNameSuffix" | "allowDotsInName">,
+  def?: Pick<ResourceDef, "maxNameLength" | "forbidNameSuffix" | "allowDotsInName" | "singletonName">,
 ): string | undefined {
   const trimmed = name.trim();
   if (!trimmed) {
     return locale === "zh" ? "名称不能为空。" : "Name is required.";
+  }
+  if (def?.singletonName && trimmed !== def.singletonName) {
+    return locale === "zh"
+      ? `该资源为命名空间单例，名称必须为 "${def.singletonName}"。`
+      : `Per-namespace singleton resource; name must be "${def.singletonName}".`;
   }
   const maxLen = def?.maxNameLength ?? (def?.allowDotsInName ? 253 : 63);
   const pattern = def?.allowDotsInName

@@ -92,6 +92,8 @@ while read -r name version repository _rest; do
         if (match(doc, /name:[[:space:]]*[A-Za-z0-9.-]+\.scclabs\.dev/)) {
           crdname = substr(doc, RSTART + 5, RLENGTH - 5)
           gsub(/^[[:space:]]+|[[:space:]]+$/, "", crdname)
+          sub(/[[:space:]]+$/, "", doc)
+          doc = doc "\n"
           path = out "/" crdname ".yaml"
           printf "%s", doc > path
           close(path)
@@ -101,6 +103,7 @@ while read -r name version repository _rest; do
       doc = ""
     }
     /^---[[:space:]]*$/ { flush(); next }
+    /^# Source: / { next }
     { doc = doc $0 "\n" }
     END { flush() }
   ' "$TMP/$name.rendered.yaml"

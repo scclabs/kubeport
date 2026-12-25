@@ -339,10 +339,11 @@ export interface WorkloadCloneDraft {
   maxRestarts?: string;
   maxRuntimeSeconds?: string;
   checkpointDir?: string;
+  checkpointPreStopCommand?: string;
 
   // InferenceDeployment
   engineType?: "vllm" | "sglang" | "triton";
-  capacityPolicy?: "Guaranteed" | "Spot";
+  capacityPolicy?: "Guaranteed" | "Preemptible";
   modelSource?: "none" | "modeldock" | "pvc" | "uri";
   modelRefName?: string;
   modelSubPath?: string;
@@ -479,6 +480,10 @@ export function extractWorkloadCloneDraft(
     if (typeof maxRun === "number") draft.maxRuntimeSeconds = String(maxRun);
     const ckptDir = getPath(obj, "spec.checkpoint.dir");
     if (typeof ckptDir === "string" && ckptDir.trim()) draft.checkpointDir = ckptDir.trim();
+    const ckptPreStop = getPath(obj, "spec.checkpoint.preStopCommand");
+    if (typeof ckptPreStop === "string" && ckptPreStop.trim()) {
+      draft.checkpointPreStopCommand = ckptPreStop.trim();
+    }
     draft.envRows = extractEnvRows(getPath(obj, "spec.env"));
 
     const volRows: VolumeRow[] = [];
@@ -527,7 +532,11 @@ export function extractWorkloadCloneDraft(
   const engType = String(getPath(obj, "spec.engine.type") ?? "");
   if (engType === "vllm" || engType === "sglang" || engType === "triton") draft.engineType = engType;
   const capPol = String(getPath(obj, "spec.scheduling.capacityPolicy") ?? "");
-  if (capPol === "Guaranteed" || capPol === "Spot") draft.capacityPolicy = capPol;
+  if (capPol === "Guaranteed") {
+    draft.capacityPolicy = "Guaranteed";
+  } else if (capPol === "Preemptible" || capPol === "Spot") {
+    draft.capacityPolicy = "Preemptible";
+  }
   draft.suspend = String(getPath(obj, "spec.desiredState") ?? "") === "Stopped";
 
   const modelSrc = getPath(obj, "spec.modelSource") as Record<string, unknown> | undefined;

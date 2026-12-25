@@ -28,7 +28,7 @@ export default defineConfig({
           if (id.includes("node_modules/lucide-react")) {
             return "icons";
           }
-          if (id.includes("/src/resources/definitions") || id.includes("/src/resources/fieldLabels")) {
+          if (id.includes("/src/resources/definitions") || id.includes("/src/fieldLabels")) {
             return "schema";
           }
           return undefined;
@@ -42,7 +42,6 @@ export default defineConfig({
       "/.well-known": { target: backend, changeOrigin: true },
       "/healthz": { target: backend, changeOrigin: true },
       "/readyz": { target: backend, changeOrigin: true },
-      "/docs": { target: backend, changeOrigin: true },
     },
   },
 });

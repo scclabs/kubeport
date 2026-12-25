@@ -213,7 +213,8 @@ describe("buildManifest", () => {
       if (!resource.namespaced) {
         continue;
       }
-      const name = `smoke-${resource.singular}`.replace(/[^a-z0-9-]/g, "");
+      const name =
+        resource.singletonName ?? `smoke-${resource.singular}`.replace(/[^a-z0-9-]/g, "");
       const values = valuesFor(resource);
       const { manifest, error } = buildManifest(resource, name, WORKSPACE, values);
       expect(error).toBeUndefined();

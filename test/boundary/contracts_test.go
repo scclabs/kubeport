@@ -306,50 +306,84 @@ func TestOpenAPICoversAllPinnedCRDsAndMatchesProxyRules(t *testing.T) {
 	}
 }
 
-// TestHelmValuesRBACMatchesResourcePolicy ensures charts/kubeport/values.yaml
-// writeAPIGroups and writeResources stay in lockstep with contracts.Resources()
-// so no writable CRD is missing RBAC and no read-only metering CRD gets write RBAC.
-func TestHelmValuesRBACMatchesResourcePolicy(t *testing.T) {
+// TestRenderedApiserverClusterRoleMatchesResourcePolicy renders charts/kubeport
+// via `helm template` and ensures kp-apiserver's exact per-group ClusterRole
+// rules stay in 1:1 lockstep with contracts.Resources() (zero cross-group
+// Cartesian products, read-only metering CRDs never get write RBAC, and
+// k8sProxy.enabled=false drops CRD/PVC write verbs).
+func TestRenderedApiserverClusterRoleMatchesResourcePolicy(t *testing.T) {
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "values.yaml"))
+	crds, err := contracts.LoadCRDs()
 	if err != nil {
-		t.Fatalf("read values.yaml: %v", err)
+		t.Fatalf("LoadCRDs: %v", err)
 	}
-	var values struct {
-		API struct {
-			RBAC struct {
-				WriteAPIGroups []string `json:"writeAPIGroups"`
-				WriteResources []string `json:"writeResources"`
-			} `json:"rbac"`
-		} `json:"api"`
-	}
-	if err := yaml.Unmarshal(raw, &values); err != nil {
-		t.Fatalf("parse values.yaml: %v", err)
-	}
-	groups := map[string]bool{}
-	for _, g := range values.API.RBAC.WriteAPIGroups {
-		groups[g] = true
-	}
-	resources := map[string]bool{}
-	for _, r := range values.API.RBAC.WriteResources {
-		resources[r] = true
+	hasStatus := map[string]bool{"/persistentvolumeclaims": true}
+	for _, c := range crds {
+		hasStatus[c.Group+"/"+c.Plural] = c.HasStatus
 	}
 
-	for _, p := range contracts.Resources() {
-		if p.Group == "" {
-			continue // Core PVCs are granted in their own explicit RBAC rule.
+	checkMode := func(proxyEnabled bool) {
+		flagVal := "false"
+		if proxyEnabled {
+			flagVal = "true"
 		}
-		if p.Writes {
-			if !groups[p.Group] {
-				t.Errorf("charts/kubeport/values.yaml api.rbac.writeAPIGroups missing writable group %q", p.Group)
+		rendered := renderRootChartOffline(t, root, "--set", "api.enabled=true", "--set", "api.k8sProxy.enabled="+flagVal)
+		if rendered == "" {
+			return
+		}
+		type rbacDoc struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Rules []struct {
+				APIGroups []string `json:"apiGroups"`
+				Resources []string `json:"resources"`
+				Verbs     []string `json:"verbs"`
+			} `json:"rules"`
+		}
+		got := map[string]map[string]bool{}
+		for rawDoc := range strings.SplitSeq(rendered, "\n---") {
+			var doc rbacDoc
+			if yaml.Unmarshal([]byte(rawDoc), &doc) != nil || doc.Kind != "ClusterRole" || doc.Metadata.Name != "kp-kp-apiserver" {
+				continue
 			}
-			if !resources[p.Resource] {
-				t.Errorf("charts/kubeport/values.yaml api.rbac.writeResources missing writable resource %q", p.Resource)
+			for _, r := range doc.Rules {
+				for _, g := range r.APIGroups {
+					for _, res := range r.Resources {
+						key := g + "/" + res
+						if got[key] == nil {
+							got[key] = map[string]bool{}
+						}
+						for _, v := range r.Verbs {
+							got[key][v] = true
+						}
+					}
+				}
 			}
-		} else if resources[p.Resource] {
-			t.Errorf("charts/kubeport/values.yaml api.rbac.writeResources must not include read-only resource %q", p.Resource)
+		}
+
+		for _, p := range contracts.Resources() {
+			key := p.Group + "/" + p.Resource
+			verbs := got[key]
+			if !verbs["get"] || !verbs["list"] || !verbs["watch"] {
+				t.Errorf("k8sProxy=%v: ClusterRole missing get/list/watch on %s (got %v)", proxyEnabled, key, verbs)
+			}
+			wantWrite := proxyEnabled && p.Writes
+			if verbs["create"] != wantWrite || verbs["delete"] != wantWrite || verbs["update"] != wantWrite {
+				t.Errorf("k8sProxy=%v: ClusterRole write verbs on %s = %v, wantWrite=%v", proxyEnabled, key, verbs, wantWrite)
+			}
+			if hasStatus[key] && !got[key+"/status"]["get"] {
+				t.Errorf("k8sProxy=%v: ClusterRole missing status get on %s/status", proxyEnabled, key)
+			}
+			if !hasStatus[key] && len(got[key+"/status"]) > 0 {
+				t.Errorf("k8sProxy=%v: ClusterRole grants phantom %s/status", proxyEnabled, key)
+			}
 		}
 	}
+
+	checkMode(true)
+	checkMode(false)
 }
 
 // TestTenantRBACMatchesResourcePolicy keeps the impersonated tenant ClusterRole
@@ -404,6 +438,15 @@ func TestTenantRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 
+	crds, err := contracts.LoadCRDs()
+	if err != nil {
+		t.Fatalf("LoadCRDs: %v", err)
+	}
+	hasStatus := map[string]bool{"/persistentvolumeclaims": true}
+	for _, c := range crds {
+		hasStatus[c.Group+"/"+c.Plural] = c.HasStatus
+	}
+
 	const (
 		readVerbs  = "get,list,watch"
 		writeVerbs = "create,delete,get,list,patch,update,watch"
@@ -425,7 +468,9 @@ func TestTenantRBACMatchesResourcePolicy(t *testing.T) {
 		} else {
 			want[key] = readVerbs
 		}
-		want[key+"/status"] = "get"
+		if hasStatus[key] {
+			want[key+"/status"] = "get"
+		}
 	}
 
 	for key, verbs := range want {
@@ -554,6 +599,15 @@ func TestTenantViewerRBACMatchesResourcePolicy(t *testing.T) {
 		}
 	}
 
+	crds, err := contracts.LoadCRDs()
+	if err != nil {
+		t.Fatalf("LoadCRDs: %v", err)
+	}
+	hasStatus := map[string]bool{"/persistentvolumeclaims": true}
+	for _, c := range crds {
+		hasStatus[c.Group+"/"+c.Plural] = c.HasStatus
+	}
+
 	const readVerbs = "get,list,watch"
 	want := map[string]string{
 		"/pods":     readVerbs,
@@ -566,7 +620,9 @@ func TestTenantViewerRBACMatchesResourcePolicy(t *testing.T) {
 		}
 		key := p.Group + "/" + p.Resource
 		want[key] = readVerbs
-		want[key+"/status"] = "get"
+		if hasStatus[key] {
+			want[key+"/status"] = "get"
+		}
 	}
 	for key, verbs := range want {
 		if got[key] != verbs {

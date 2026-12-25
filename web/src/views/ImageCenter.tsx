@@ -441,6 +441,15 @@ function ScanBadge({ scan, zh }: { scan?: ImageScanSummary; zh: boolean }) {
   return null;
 }
 
+function useDebouncedValue<T>(value: T, delayMs = 250): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(id);
+  }, [value, delayMs]);
+  return debounced;
+}
+
 export function HarborRegistryPanel({
   workspace,
   canMutate,
@@ -462,6 +471,9 @@ export function HarborRegistryPanel({
   const [publicQuery, setPublicQuery] = useState("");
   const [publicCategory, setPublicCategory] = useState("");
   const [publicFramework, setPublicFramework] = useState("");
+  const debouncedPublicQuery = useDebouncedValue(publicQuery);
+  const debouncedPublicCategory = useDebouncedValue(publicCategory);
+  const debouncedPublicFramework = useDebouncedValue(publicFramework);
   const [publicError, setPublicError] = useState("");
 
   const [quota, setQuota] = useState<ImageQuota | null>(null);
@@ -469,6 +481,7 @@ export function HarborRegistryPanel({
   const [repoTotal, setRepoTotal] = useState(0);
   const [repoPage, setRepoPage] = useState(1);
   const [repoQuery, setRepoQuery] = useState("");
+  const debouncedRepoQuery = useDebouncedValue(repoQuery);
   const [repoError, setRepoError] = useState("");
 
   const [selectedRepo, setSelectedRepo] = useState("");
@@ -515,15 +528,15 @@ export function HarborRegistryPanel({
     setPublicError("");
     try {
       const res = await listPublicImages({
-        category: publicCategory || undefined,
-        framework: publicFramework || undefined,
-        q: publicQuery || undefined,
+        category: debouncedPublicCategory || undefined,
+        framework: debouncedPublicFramework || undefined,
+        q: debouncedPublicQuery || undefined,
       });
       setPublicImages(res.items ?? []);
     } catch (err) {
       setPublicError(describe(err).message);
     }
-  }, [enabled, publicCategory, publicFramework, publicQuery]);
+  }, [enabled, debouncedPublicCategory, debouncedPublicFramework, debouncedPublicQuery]);
 
   const refreshWorkspace = useCallback(async () => {
     if (!enabled || !workspace) {
@@ -539,7 +552,7 @@ export function HarborRegistryPanel({
     setRobotError("");
     try {
       const [repoRes, robotRes, quotaRes] = await Promise.allSettled([
-        listImageRepositories(workspace, { page: repoPage, pageSize: 20, q: repoQuery || undefined }),
+        listImageRepositories(workspace, { page: repoPage, pageSize: 20, q: debouncedRepoQuery || undefined }),
         robotsEnabled ? listImageRobots(workspace) : Promise.resolve(null),
         getImageQuota(workspace),
       ]);
@@ -563,7 +576,7 @@ export function HarborRegistryPanel({
     } finally {
       setLoading(false);
     }
-  }, [enabled, workspace, repoPage, repoQuery, robotsEnabled]);
+  }, [enabled, workspace, repoPage, debouncedRepoQuery, robotsEnabled]);
 
   const refresh = useCallback(async () => {
     setLoading(true);

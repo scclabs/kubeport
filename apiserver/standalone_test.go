@@ -30,10 +30,9 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/pkg/domain"
 	"github.com/scclabs/kubeport/pkg/identity"
-	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 const (
@@ -43,7 +42,7 @@ const (
 
 func newTestHTTPServer(t *testing.T, s *Server) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(server.New(s.Routes(), s.log).Handler())
+	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -94,15 +93,15 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 }
 
 func registerTestCRDs(s *Server) {
-	devboxKind := kinds.Kind{
+	devboxKind := domain.Kind{
 		Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1",
 		Plural: "devboxes", Namespaced: true, Aliases: []string{"db"},
 	}
-	wsKind := kinds.Kind{
+	wsKind := domain.Kind{
 		Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1",
 		Plural: "workspaces", Aliases: []string{"ws"},
 	}
-	trainKind := kinds.Kind{
+	trainKind := domain.Kind{
 		Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1",
 		Plural: "traintasks", Namespaced: true, Aliases: []string{"tt"},
 	}
@@ -241,17 +240,17 @@ func TestSingleClusterEndpoints(t *testing.T) {
 	srvAnon := newTestHTTPServer(t, sAnon)
 	var healthAnon map[string]any
 	getJSON(t, srvAnon, "/healthz", "", &healthAnon)
-	if healthAnon["status"] != "ok" || healthAnon["cluster"] != "gpu-bj-1" {
+	if healthAnon["status"] != "ok" || healthAnon["cluster"] != nil {
 		t.Fatalf("anonymous health = %+v", healthAnon)
 	}
 	if st, _ := getStatus(t, srvAnon, "/v1/kinds", ""); st != http.StatusNotFound {
 		t.Fatalf("anonymous /v1/kinds = %d, want 404", st)
 	}
 
-	// /healthz and /v1/version.
+	// /healthz returns only {"status":"ok"}; cluster identity lives on /v1/version.
 	var health map[string]any
 	getJSON(t, srv, "/healthz", "", &health)
-	if health["status"] != "ok" || health["cluster"] != "gpu-bj-1" {
+	if health["status"] != "ok" || health["cluster"] != nil {
 		t.Fatalf("health = %+v", health)
 	}
 
@@ -281,11 +280,6 @@ func TestSingleClusterEndpoints(t *testing.T) {
 	}
 	if st, body := getStatus(t, srv, "/v1/k8s/apis/workspace.scclabs.dev/v1alpha1/workspaces", testSecret); st != http.StatusOK {
 		t.Fatalf("GET /v1/k8s/.../workspaces status = %d (%s), want 200", st, body)
-	}
-
-	// Wrong cluster fails 404.
-	if st, _ := getStatus(t, srv, "/v1/namespaces/team-a/overview?cluster=other", testSecret); st != http.StatusNotFound {
-		t.Fatalf("wrong cluster status = %d, want 404", st)
 	}
 
 	// STS minting defaults cluster and includes namespace/workspace claims.
@@ -326,7 +320,7 @@ func TestDisableConsole(t *testing.T) {
 
 	sInsp := newStandaloneTestServer(t, k8sSrv.URL)
 	srvInsp := newTestHTTPServer(t, sInsp)
-	if st, body := getStatus(t, srvInsp, "/docs", ""); st != http.StatusOK || !strings.Contains(string(body), "OpenAPI Explorer") {
-		t.Fatalf("embedded inspector /docs: status=%d body_len=%d", st, len(body))
+	if st, body := getStatus(t, srvInsp, "/docs", ""); st != http.StatusOK || !strings.Contains(string(body), "<html") {
+		t.Fatalf("console /docs: status=%d body_len=%d", st, len(body))
 	}
 }

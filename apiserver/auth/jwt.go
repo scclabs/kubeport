@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -40,30 +41,26 @@ const (
 	defaultJWKSRefreshInterval = 5 * time.Minute
 	minUnknownKeyRefreshGap    = 10 * time.Second
 	defaultJWKSRefreshTimeout  = 10 * time.Second
+	maxJWKSStaleness           = 24 * time.Hour
+	negativeKidTTL             = 30 * time.Second
+	maxNegativeKids            = 256
+	maxJWTTokenBytes           = 16384
+	minRSABitLen               = 2048
 	jwtClockSkew               = 30 * time.Second
 )
 
 // TrustedJWTOptions configures stateless verification of upstream delegated
 // Bearer JWTs against a trusted JWKS endpoint.
 type TrustedJWTOptions struct {
-	JWKSURL  string
-	Issuer   string
-	Audience string
-	// AllowAdmin lets a JWT with namespaces ["*"] act as a cluster admin.
-	// Off by default: a compromised or misconfigured issuer must not be able
-	// to mint cluster-wide credentials; admins use static API keys instead.
-	AllowAdmin bool
-	// GroupsClaim names the IdP claim holding group membership (default
-	// "groups"). It is consulted only when the JWT carries no namespaces claim.
-	GroupsClaim string
-	// NamespacePrefix maps group names such as "kp-ns-team-a" to the namespace
-	// "team-a". Empty disables group-derived namespaces.
+	JWKSURL         string
+	Issuer          string
+	Audience        string
+	AllowAdmin      bool
+	GroupsClaim     string
 	NamespacePrefix string
-	// AdminGroup grants cluster admin (namespaces ["*"]) to members. This is an
-	// explicit operator decision, independent of AllowAdmin.
-	AdminGroup string
-	HTTPClient *http.Client
-	Now        func() time.Time
+	AdminGroup      string
+	HTTPClient      *http.Client
+	Now             func() time.Time
 }
 
 type jwksVerifier struct {
@@ -80,6 +77,7 @@ type jwksVerifier struct {
 	mu            sync.RWMutex
 	keys          map[string]parsedJWK
 	noKidCounts   map[string]int
+	badKids       map[string]time.Time
 	fetchedAt     time.Time
 	lastRefresh   time.Time
 	refreshFlight callGroup[struct{}]
@@ -97,25 +95,28 @@ type jwtHeader struct {
 	Kid string `json:"kid,omitempty"`
 }
 
-type trustedClaims struct {
-	Iss        string   `json:"iss"`
-	Sub        string   `json:"sub"`
-	Aud        any      `json:"aud,omitempty"`
-	Exp        int64    `json:"exp"`
-	Nbf        int64    `json:"nbf,omitempty"`
-	Iat        int64    `json:"iat,omitempty"`
-	Jti        string   `json:"jti,omitempty"`
-	Role       string   `json:"role,omitempty"`
-	Namespaces []string `json:"namespaces,omitempty"`
-}
-
 func newJWKSVerifier(opts *TrustedJWTOptions) (*jwksVerifier, error) {
 	if opts == nil || strings.TrimSpace(opts.JWKSURL) == "" {
 		return nil, errors.New("trusted jwks verifier: JWKSURL is required")
 	}
 	cl := opts.HTTPClient
 	if cl == nil {
-		cl = &http.Client{Timeout: 5 * time.Second}
+		cl = &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return errors.New("jwks: too many redirects")
+				}
+				prev := via[len(via)-1]
+				if prev.URL.Scheme == "https" && req.URL.Scheme != "https" {
+					return errors.New("jwks: refusing HTTPS to HTTP redirect downgrade")
+				}
+				if !strings.EqualFold(prev.URL.Host, req.URL.Host) {
+					return errors.New("jwks: refusing cross-host redirect")
+				}
+				return nil
+			},
+		}
 	}
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -136,12 +137,54 @@ func newJWKSVerifier(opts *TrustedJWTOptions) (*jwksVerifier, error) {
 		client:     cl,
 		now:        nowFn,
 		keys:       map[string]parsedJWK{},
+		badKids:    map[string]time.Time{},
 	}, nil
+}
+
+func parseNumericDate(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return int64(f), true
+		}
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return int64(v), true
+		}
+	case int64:
+		return v, true
+	}
+	return 0, false
+}
+
+func parseStringSliceClaim(raw any) ([]string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
 }
 
 // Verify parses a JWS compact serialization token, validates signature + claims,
 // and projects the upstream caller's subject into a caller Principal.
 func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Principal, error) {
+	if len(token) > maxJWTTokenBytes {
+		return nil, fmt.Errorf("%w: JWT exceeds maximum length", identity.ErrUnauthenticated)
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, identity.ErrUnauthenticated
@@ -190,35 +233,50 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 		}
 	}
 
-	var claims trustedClaims
-	if err := json.Unmarshal(payRaw, &claims); err != nil {
-		return nil, identity.ErrUnauthenticated
-	}
+	dec := json.NewDecoder(bytes.NewReader(payRaw))
+	dec.UseNumber()
 	var rawClaims map[string]any
-	if err := json.Unmarshal(payRaw, &rawClaims); err != nil {
+	if err := dec.Decode(&rawClaims); err != nil || rawClaims == nil {
 		return nil, identity.ErrUnauthenticated
 	}
+
 	now := v.now().Unix()
-	if claims.Exp == 0 || now > claims.Exp+int64(jwtClockSkew.Seconds()) {
+	skew := int64(jwtClockSkew.Seconds())
+	exp, hasExp := parseNumericDate(rawClaims["exp"])
+	if !hasExp || exp <= 0 || now > exp+skew {
 		return nil, fmt.Errorf("%w: JWT expired", identity.ErrUnauthenticated)
 	}
-	if claims.Nbf != 0 && now+int64(jwtClockSkew.Seconds()) < claims.Nbf {
-		return nil, fmt.Errorf("%w: JWT not yet valid", identity.ErrUnauthenticated)
+	if nbfRaw, exists := rawClaims["nbf"]; exists && nbfRaw != nil {
+		nbf, ok := parseNumericDate(nbfRaw)
+		if !ok || now+skew < nbf {
+			return nil, fmt.Errorf("%w: JWT not yet valid", identity.ErrUnauthenticated)
+		}
 	}
-	if v.issuer != "" && claims.Iss != v.issuer {
-		return nil, fmt.Errorf("%w: unexpected JWT issuer %q", identity.ErrUnauthenticated, claims.Iss)
+	if iatRaw, exists := rawClaims["iat"]; exists && iatRaw != nil {
+		iat, ok := parseNumericDate(iatRaw)
+		if !ok || iat > now+skew {
+			return nil, fmt.Errorf("%w: JWT issued in the future", identity.ErrUnauthenticated)
+		}
 	}
-	if v.aud != "" && !audMatches(claims.Aud, v.aud) {
+
+	iss, _ := rawClaims["iss"].(string)
+	if v.issuer != "" && iss != v.issuer {
+		return nil, fmt.Errorf("%w: unexpected JWT issuer %q", identity.ErrUnauthenticated, iss)
+	}
+	if v.aud != "" && !audMatches(rawClaims["aud"], v.aud) {
 		return nil, fmt.Errorf("%w: unexpected JWT audience", identity.ErrUnauthenticated)
 	}
-	sub := strings.TrimSpace(claims.Sub)
+	subRaw, _ := rawClaims["sub"].(string)
+	sub := strings.TrimSpace(subRaw)
 	if sub == "" {
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
-	// Fail closed: a delegated JWT must name its namespaces explicitly, either
-	// through the namespaces claim or through IdP group membership mapped by
-	// --oidc-groups-claim/--oidc-namespace-prefix/--oidc-admin-group.
-	namespaces := claims.Namespaces
+
+	explicitNamespaces, ok := parseStringSliceClaim(rawClaims["namespaces"])
+	if !ok {
+		return nil, fmt.Errorf("%w: malformed JWT namespaces claim", identity.ErrUnauthenticated)
+	}
+	namespaces := explicitNamespaces
 	adminFromGroup := false
 	if len(namespaces) == 0 {
 		namespaces, adminFromGroup = v.namespacesFromGroups(v.claimGroups(rawClaims))
@@ -227,15 +285,40 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if err != nil {
 		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
 	}
-	role, err := identity.ParseRole(claims.Role)
+
+	roleStr, _ := rawClaims["role"].(string)
+	role, err := identity.ParseRole(roleStr)
 	if err != nil {
 		return nil, fmt.Errorf("%w: JWT %s", identity.ErrUnauthenticated, err.Error())
 	}
-	if !v.allowAdmin && !adminFromGroup && (slices.Contains(namespaces, "*") || role == identity.RoleClusterAdmin) {
+
+	isUniversal := slices.Contains(namespaces, "*")
+	if !v.allowAdmin && !adminFromGroup && (isUniversal || role == identity.RoleClusterAdmin) {
 		return nil, fmt.Errorf("%w: JWT may not grant namespaces [\"*\"] (cluster admin) unless --trusted-jwt-allow-admin is set", identity.ErrUnauthenticated)
 	}
+	// Block prefix-wildcard escalation (e.g. ["a*", ..., "9*"]) and system-namespace
+	// grants on all non-admin JWTs: every tenant namespace must be a strict
+	// RFC-1123 DNS label outside protected control-plane namespaces.
+	if !isUniversal {
+		for _, ns := range namespaces {
+			if !identity.IsValidNamespaceName(ns) {
+				return nil, fmt.Errorf("%w: JWT namespace %q must be a literal RFC-1123 namespace name (wildcards are forbidden)", identity.ErrUnauthenticated, ns)
+			}
+			if identity.IsSystemNamespace(ns) {
+				return nil, fmt.Errorf("%w: JWT may not grant protected system namespace %q", identity.ErrUnauthenticated, ns)
+			}
+		}
+	}
+	// When an explicit cluster audience is configured (delegated jump-link mode)
+	// and the token carries explicit tenant namespaces, require an explicit role
+	// claim so an omitted role never silently escalates a viewer to workspace-member.
+	if v.aud != "" && len(explicitNamespaces) > 0 && !isUniversal && !adminFromGroup && role == "" {
+		return nil, fmt.Errorf("%w: delegated JWT must specify an explicit role claim", identity.ErrUnauthenticated)
+	}
+
 	p := &identity.Principal{
 		User:       sub,
+		AuthSource: "jwt",
 		Role:       role,
 		Namespaces: namespaces,
 	}
@@ -245,8 +328,6 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	return p, nil
 }
 
-// claimGroups reads the configured group claim, accepting either a string or a
-// list; anything else is treated as absent so verification fails closed.
 func (v *jwksVerifier) claimGroups(raw map[string]any) []string {
 	value, ok := raw[v.groups]
 	if !ok {
@@ -271,8 +352,6 @@ func (v *jwksVerifier) claimGroups(raw map[string]any) []string {
 	return nil
 }
 
-// namespacesFromGroups maps IdP groups to namespaces. The admin group is an
-// explicit operator decision, so it grants ["*"] even without AllowAdmin.
 func (v *jwksVerifier) namespacesFromGroups(groups []string) ([]string, bool) {
 	if len(groups) == 0 {
 		return nil, false
@@ -289,7 +368,7 @@ func (v *jwksVerifier) namespacesFromGroups(groups []string) ([]string, bool) {
 			continue
 		}
 		ns := strings.TrimSpace(strings.TrimPrefix(group, v.nsPrefix))
-		if ns != "" && !slices.Contains(out, ns) {
+		if identity.IsValidNamespaceName(ns) && !identity.IsSystemNamespace(ns) && !slices.Contains(out, ns) {
 			out = append(out, ns)
 		}
 	}
@@ -346,28 +425,54 @@ func (v *jwksVerifier) lookupKey(ctx context.Context, kid, alg string) (parsedJW
 	v.mu.RLock()
 	k, ok, ambiguous := findKeyLocked(v.keys, v.noKidCounts, kid, alg)
 	fresh := !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) < defaultJWKSRefreshInterval
+	staleBeyondMax := !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) > maxJWKSStaleness
+	_, negHit := false, false
+	if kid != "" {
+		if exp, exists := v.badKids[kid]; exists && now.Before(exp) {
+			negHit = true
+		}
+	}
 	v.mu.RUnlock()
+
 	if ambiguous && fresh {
 		return parsedJWK{}, fmt.Errorf("%w: ambiguous signing key (missing kid with multiple %s keys)", identity.ErrUnauthenticated, alg)
 	}
 	if ok && fresh {
 		return k, nil
 	}
+	if !ok && negHit && fresh {
+		return parsedJWK{}, fmt.Errorf("%w: unknown signing key %q", identity.ErrUnauthenticated, kid)
+	}
 	if err := v.refresh(ctx, !ok); err != nil {
-		if ok && !ambiguous {
-			// Serve cached key briefly if JWKS is transiently unreachable.
+		if ok && !ambiguous && !staleBeyondMax {
 			return k, nil
 		}
 		return parsedJWK{}, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
 	}
-	v.mu.RLock()
-	defer v.mu.RUnlock()
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	k, ok, ambiguous = findKeyLocked(v.keys, v.noKidCounts, kid, alg)
 	if ambiguous {
 		return parsedJWK{}, fmt.Errorf("%w: ambiguous signing key (missing kid with multiple %s keys)", identity.ErrUnauthenticated, alg)
 	}
 	if ok {
+		if kid != "" {
+			delete(v.badKids, kid)
+		}
 		return k, nil
+	}
+	if kid != "" {
+		if len(v.badKids) >= maxNegativeKids {
+			for bk, exp := range v.badKids {
+				if !now.Before(exp) {
+					delete(v.badKids, bk)
+				}
+			}
+			if len(v.badKids) >= maxNegativeKids {
+				clear(v.badKids)
+			}
+		}
+		v.badKids[kid] = now.Add(negativeKidTTL)
 	}
 	return parsedJWK{}, fmt.Errorf("%w: unknown signing key %q", identity.ErrUnauthenticated, kid)
 }
@@ -461,7 +566,7 @@ func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error 
 				continue
 			}
 			nVal := new(big.Int).SetBytes(nb)
-			if nVal.BitLen() < 1024 {
+			if nVal.BitLen() < minRSABitLen {
 				continue
 			}
 			eb, err := base64.RawURLEncoding.DecodeString(item.E)
@@ -491,6 +596,7 @@ func (v *jwksVerifier) doRefresh(ctx context.Context, forUnknownKey bool) error 
 	v.mu.Lock()
 	v.keys = parsed
 	v.noKidCounts = noKidCounts
+	clear(v.badKids)
 	v.fetchedAt = v.now()
 	v.mu.Unlock()
 	return nil

@@ -28,9 +28,24 @@ func TestMetadataKeysLiveInWellknown(t *testing.T) {
 	root := repoRoot(t)
 	forbidden := []string{
 		"kubeport.scclabs.dev/created-by",
-		"fileserver.scclabs.dev/last-active",
 		"kubeport.scclabs.dev/volume-state",
 		"kubeport.scclabs.dev/volume-role",
+		"workspace.scclabs.dev/name",
+		"workspace.scclabs.dev/identity-tier",
+		"workspace.scclabs.dev/access-namespace",
+		"workspace.scclabs.dev/access-role",
+		"workspace.scclabs.dev/subject",
+		"workspace.scclabs.dev/suspended",
+		"workspace.scclabs.dev/access-frozen",
+		"workspace.scclabs.dev/expires-at",
+		"fileserver.scclabs.dev/last-active",
+		"fileserver.scclabs.dev/ignore",
+		"fileserver.scclabs.dev/fileserver",
+		"voltrash.scclabs.dev/trashed-at",
+		"voltrash.scclabs.dev/expire-at",
+		"image.scclabs.dev/category",
+		"image.scclabs.dev/framework",
+		"image.scclabs.dev/cuda",
 	}
 	wellknownDir := filepath.Join(root, "pkg", "wellknown")
 

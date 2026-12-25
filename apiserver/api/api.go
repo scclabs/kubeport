@@ -13,13 +13,7 @@
 // limitations under the License.
 
 // Package api is the API server's HTTP contract: the structured error
-// vocabulary and the two response writers.
-//
-// It sits below the handlers so the vocabulary is one type with one spelling.
-// An error code is not a log message — kpctl and AI agents branch on it, and
-// the console maps it to a sentence — so a code typed by hand in two places is
-// a bug waiting for the day the two spellings disagree. The handlers still
-// decide which code applies; this package only guarantees there is one.
+// vocabulary, request body helpers, and OpenAPI 3.1 specification builder.
 package api
 
 import (
@@ -28,10 +22,7 @@ import (
 	"net/http"
 )
 
-// Error is a failure the API server reports to a caller.
-//
-// The JSON shape is deliberately identical to what kpctl prints in agent mode,
-// so one decoder handles the CLI's own failures and the API server's.
+// Error is a structured failure envelope returned by kp-apiserver.
 type Error struct {
 	Status    int    `json:"-"`
 	Code      string `json:"code"`
@@ -42,33 +33,22 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
-// Routing headers a caller may set instead of passing namespace/cluster in the path.
-const (
-	// HeaderCluster selects the target cluster.
-	HeaderCluster = "X-Kubeport-Cluster"
-	// HeaderNamespace selects the target Kubernetes namespace.
-	HeaderNamespace = "X-Kubeport-Namespace"
-	// HeaderWorkspace is kept as a compatible fallback alias for HeaderNamespace.
-	HeaderWorkspace = "X-Kubeport-Workspace"
-)
+// HeaderNamespace selects the target Kubernetes namespace on cluster-level queries.
+const HeaderNamespace = "X-Kubeport-Namespace"
 
-// Codes stable enough to branch on. The full set is free-form — a new endpoint
-// may introduce a new code — but these are the ones a client already branches
-// on, so they are named once here rather than retyped at each site.
+// Stable machine-readable error codes returned by kp-apiserver.
 const (
-	CodeUnauthenticated     = "UNAUTHENTICATED"
-	CodeForbidden           = "FORBIDDEN"
-	CodeCapabilityDisabled  = "CAPABILITY_DISABLED"
-	CodeVolumeInUse         = "VOLUME_IN_USE"
-	CodeIdempotencyConflict = "IDEMPOTENCY_CONFLICT"
-	CodeNotFound            = "NOT_FOUND"
-	CodeAlreadyExists       = "ALREADY_EXISTS"
-	CodeConflict            = "CONFLICT"
-	CodeBadRequest          = "BAD_REQUEST"
-	CodeInvalid             = "INVALID"
-	CodeMethodNotAllowed    = "METHOD_NOT_ALLOWED"
-	CodeClusterBusy         = "CLUSTER_BUSY"
-	CodeClusterError        = "CLUSTER_ERROR"
+	CodeUnauthenticated    = "UNAUTHENTICATED"
+	CodeForbidden          = "FORBIDDEN"
+	CodeCapabilityDisabled = "CAPABILITY_DISABLED"
+	CodeNotFound           = "NOT_FOUND"
+	CodeAlreadyExists      = "ALREADY_EXISTS"
+	CodeConflict           = "CONFLICT"
+	CodeBadRequest         = "BAD_REQUEST"
+	CodeInvalid            = "INVALID"
+	CodeMethodNotAllowed   = "METHOD_NOT_ALLOWED"
+	CodeClusterBusy        = "CLUSTER_BUSY"
+	CodeClusterError       = "CLUSTER_ERROR"
 )
 
 // BadRequest reports a malformed or incomplete call.

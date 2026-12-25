@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "kubeport Helm Values",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "apf": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string" },
+        "matchingPrecedence": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "nominalConcurrencyShares": { "type": "integer", "minimum": 1 },
+        "queues": { "type": "integer", "minimum": 1 },
+        "handSize": { "type": "integer", "minimum": 1 },
+        "queueLengthLimit": { "type": "integer", "minimum": 1 },
+        "tenantGroups": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "imageTag": { "type": "string" },
+        "replicas": { "type": "integer", "minimum": 0 },
+        "listenAddr": { "type": "string", "minLength": 2 },
+        "clusterName": { "type": "string" },
+        "displayName": { "type": "string" },
+        "region": { "type": "string" },
+        "enableConsole": { "type": "boolean" },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "listenAddr": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+          }
+        },
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minAvailable": { "type": ["integer", "string"] }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "impersonation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "k8sProxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "rbac": {
+          "type": "object",
+          "description": "Deprecated (no-op): ClusterRole rules are strictly generated 1:1 from contracts/policy.go; retained in schema so helm upgrade --reuse-values from <=0.9.0 succeeds."
+        },
+        "defaultStorageClass": { "type": "string" },
+        "sharedStorageClass": { "type": "string" },
+        "defaultRegistry": { "type": "string" },
+        "harbor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string" },
+            "publicProject": { "type": "string" },
+            "projectPrefix": { "type": "string" },
+            "insecureSkipVerify": { "type": "boolean" },
+            "caConfigMap": { "type": "string" },
+            "caConfigMapKey": { "type": "string" },
+            "existingSecret": { "type": "string" },
+            "usernameKey": { "type": "string" },
+            "passwordKey": { "type": "string" },
+            "robotDefaultDurationDays": { "type": "integer", "minimum": 1 },
+            "robotMaxDurationDays": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "storageClasses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "displayName": { "type": "string" },
+              "accessModes": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "keysSecret": { "type": "string" },
+        "keysSecretKey": { "type": "string" },
+        "keysReloadInterval": { "type": "string" },
+        "workspaceIdentity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "accountsNamespace": { "type": "string", "minLength": 1 },
+            "managersNamespace": { "type": "string", "minLength": 1 }
+          }
+        },
+        "rateLimit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "qps": { "type": "number", "minimum": 0 },
+            "burst": { "type": "integer", "minimum": 0 },
+            "maxStreams": { "type": "integer", "minimum": 0 },
+            "ipQps": { "type": "number", "minimum": 0 },
+            "ipBurst": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "trustedJwksUrl": { "type": "string" },
+        "trustedJwtIssuer": { "type": "string" },
+        "trustedJwtAudience": { "type": "string" },
+        "trustedJwtAllowAdmin": { "type": "boolean" },
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuer": { "type": "string" },
+            "clientId": { "type": "string" },
+            "scopes": { "type": "array", "items": { "type": "string" } },
+            "redirectUri": { "type": "string" },
+            "groupsClaim": { "type": "string" },
+            "namespacePrefix": { "type": "string" },
+            "adminGroup": { "type": "string" }
+          }
+        },
+        "allowAnonymous": { "type": "boolean" },
+        "externalURL": { "type": "string" },
+        "sts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "signingKeySecret": { "type": "string" },
+            "signingKeySecretKey": { "type": "string" }
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+          }
+        },
+        "gateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "parentName": { "type": "string" },
+            "parentNamespace": { "type": "string" },
+            "sectionName": { "type": "string" },
+            "host": { "type": "string" },
+            "annotations": { "type": "object" }
+          }
+        },
+        "resources": { "type": "object" }
+      }
+    },
+    "podAnnotations": { "type": "object" },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array" },
+    "workspace": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "observability": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "metering": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "devbox": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "training": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "inference": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "sshgw": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "fileserver": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "voltrash": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "imgbuild": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "modeldock": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "datadock": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+  }
+}

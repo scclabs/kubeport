@@ -48,7 +48,7 @@ import {
   useSavedAccounts,
   type SavedAccount,
 } from "./accounts";
-import { storedAccountKind } from "./auth";
+import { currentAccount, storedAccountKind } from "./auth";
 import { href, navigate, parseRoute, type Route } from "./router";
 import {
   fallbackOverviewScope,
@@ -57,7 +57,6 @@ import {
   storeWorkspace,
   subscribeWorkspace,
 } from "./workspace";
-import { CommandPalette } from "./CommandPalette";
 import { ToastHost, notify } from "./toast";
 import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
 import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
@@ -66,7 +65,6 @@ import {
   getRoleCapabilities,
   isClusterFeatureEnabled,
   isResourceAvailable,
-  isResourceEnabledByCluster,
   type UserRole,
 } from "./rbac";
 import { Notice } from "./ui";
@@ -104,9 +102,6 @@ import { ControlledSheet } from "./components/ui/sheet";
 import { Skeleton } from "./components/ui/skeleton";
 import { SimpleTooltip } from "./components/ui/tooltip";
 import type { Fleet, Telemetry, WorkspaceSummary } from "./viewprops";
-import { OverviewView } from "./views/Overview";
-import { ResourceView } from "./views/Resources";
-import { LoginPanel, SettingsView } from "./views/Settings";
 import {
   RESOURCE_TAB_GROUPS,
   getPath,
@@ -125,12 +120,36 @@ import {
   resourceVisual,
 } from "./icons";
 
+const OverviewView = lazy(() =>
+  import("./views/Overview").then((m) => ({ default: m.OverviewView })),
+);
+
+const ResourceView = lazy(() =>
+  import("./views/Resources").then((m) => ({ default: m.ResourceView })),
+);
+
+const SettingsView = lazy(() =>
+  import("./views/Settings").then((m) => ({ default: m.SettingsView })),
+);
+
+const LoginPanel = lazy(() =>
+  import("./views/Settings").then((m) => ({ default: m.LoginPanel })),
+);
+
+const CommandPalette = lazy(() =>
+  import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+
 const MeteringView = lazy(() =>
   import("./views/Metering").then((m) => ({ default: m.MeteringView })),
 );
 
 const UsersView = lazy(() =>
   import("./views/Users").then((m) => ({ default: m.UsersView })),
+);
+
+const ApiDocsView = lazy(() =>
+  import("./views/ApiDocs").then((m) => ({ default: m.ApiDocsView })),
 );
 
 export type { Fleet, ViewProps } from "./viewprops";
@@ -261,57 +280,13 @@ export function App({ route }: { route: Route }) {
   }, [blocked]);
 
   const loadSeqRef = useRef(0);
-  const telemetrySeqRef = useRef(0);
   const clusterRef = useRef<Cluster | undefined>(undefined);
   clusterRef.current = cluster;
-
-  const loadTelemetry = useCallback(async () => {
-    const seq = ++telemetrySeqRef.current;
-    const canReadOverview = Boolean(workspace) || capabilities.canViewAllScopes;
-    const canReadPools =
-      capabilities.isPlatformAdmin && isResourceEnabledByCluster("resourcepools", clusterCapabilities);
-    const [ovRes, poolsRes] = await Promise.allSettled([
-      canReadOverview ? getOverview(workspace || undefined) : Promise.reject(new Error("workspace required")),
-      canReadPools ? listFleetResourcePools({ workspace: workspace || undefined }) : Promise.reject(new Error("pools skipped")),
-    ]);
-    if (seq !== telemetrySeqRef.current) {
-      return;
-    }
-    let podsRunning: number | undefined;
-    let podsTotal: number | undefined;
-    if (ovRes.status === "fulfilled") {
-      if (ovRes.value.pods) {
-        podsRunning = ovRes.value.pods.running;
-        podsTotal = ovRes.value.pods.total;
-      }
-      setWorkspaceSummary(ovRes.value.workspace);
-    }
-    let gpusUsed = 0;
-    let gpusTotal = 0;
-    let nodes = 0;
-    let poolCount: number | undefined;
-    if (poolsRes.status === "fulfilled") {
-      const pools = (poolsRes.value.items ?? []).map((it) => it.object);
-      poolCount = pools.length;
-      for (const p of pools) {
-        const pm = poolMetrics(p);
-        gpusTotal += pm.totalGPU;
-        gpusUsed += pm.allocatedGPU;
-        nodes += pm.totalNodes;
-      }
-    }
-    setTelemetryData({
-      podsRunning,
-      podsTotal,
-      gpusUsed: poolCount !== undefined ? gpusUsed : undefined,
-      gpusTotal: poolCount !== undefined ? gpusTotal : undefined,
-      nodes: poolCount !== undefined ? nodes : undefined,
-      poolCount,
-    });
-  }, [workspace, capabilities.canViewAllScopes, capabilities.isPlatformAdmin, clusterCapabilities]);
+  const lockedNamespace = currentAccount()?.lockedNamespace;
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    const activeAcctAtStart = currentAccount();
     const tokenAtStart = storedKey();
     const hadKey = Boolean(tokenAtStart);
     try {
@@ -343,7 +318,9 @@ export function App({ route }: { route: Route }) {
       };
 
       const rememberedScope = storedWorkspace();
-      let scope = resolveInitialOverviewScope(rememberedScope, who);
+      let scope = activeAcctAtStart?.lockedNamespace
+        ? activeAcctAtStart.lockedNamespace
+        : resolveInitialOverviewScope(rememberedScope, who);
       if (scope !== rememberedScope) {
         clearStaleScope(rememberedScope, scope);
       }
@@ -351,7 +328,7 @@ export function App({ route }: { route: Route }) {
       if (seq !== loadSeqRef.current) {
         return;
       }
-      if (overviewRes.status === "rejected") {
+      if (overviewRes.status === "rejected" && !activeAcctAtStart?.lockedNamespace) {
         const fallbackScope = fallbackOverviewScope(scope, overviewRes.reason, who);
         if (fallbackScope !== undefined) {
           const retryRes = (await Promise.allSettled([getOverview(fallbackScope || undefined)]))[0];
@@ -365,7 +342,14 @@ export function App({ route }: { route: Route }) {
           }
         }
       }
-      if (who && tokenAtStart && storedKey() === tokenAtStart) {
+      // Never persist ephemeral sessionStorage jump-link tokens into localStorage (S-04).
+      if (
+        who &&
+        tokenAtStart &&
+        storedKey() === tokenAtStart &&
+        !activeAcctAtStart?.ephemeral &&
+        !currentAccount()?.ephemeral
+      ) {
         const whoPrincipal = who.principal || who.user;
         if (whoPrincipal) {
           const whoCaps = getRoleCapabilities(who);
@@ -386,13 +370,8 @@ export function App({ route }: { route: Route }) {
         setCluster(currentCluster);
         setOverviewClusters(overviewRes.value.clusters ?? []);
         setWorkspaceSummary(overviewRes.value.workspace);
-        if (overviewRes.value.pods) {
-          setTelemetryData((prev) => ({
-            ...prev,
-            podsRunning: overviewRes.value.pods?.running,
-            podsTotal: overviewRes.value.pods?.total,
-          }));
-        }
+        const podsRunning = overviewRes.value.pods?.running;
+        const podsTotal = overviewRes.value.pods?.total;
         setError(undefined);
         setAuthRejected(false);
 
@@ -409,9 +388,10 @@ export function App({ route }: { route: Route }) {
         ]);
 
         const isClusterAdmin = Boolean(who?.platformAdmin || who?.isClusterAdmin);
-        const [capsRes, wsRes] = await Promise.allSettled([
+        const [capsRes, wsRes, poolsRes] = await Promise.allSettled([
           getClusterCapabilities(),
           isClusterAdmin ? listFleetKind("workspaces") : Promise.reject(new Error("workspace-scoped")),
+          isClusterAdmin ? listFleetResourcePools({ workspace: scope || undefined }) : Promise.reject(new Error("workspace-scoped")),
         ]);
         if (seq !== loadSeqRef.current) {
           return;
@@ -420,8 +400,33 @@ export function App({ route }: { route: Route }) {
           setClusterCapabilities(capsRes.value);
         }
 
+        let gpusUsed = 0;
+        let gpusTotal = 0;
+        let nodes = 0;
+        let poolCount: number | undefined;
+        if (poolsRes.status === "fulfilled") {
+          const pools = (poolsRes.value.items ?? []).map((it) => it.object);
+          poolCount = pools.length;
+          for (const p of pools) {
+            const pm = poolMetrics(p);
+            gpusTotal += pm.totalGPU;
+            gpusUsed += pm.allocatedGPU;
+            nodes += pm.totalNodes;
+          }
+        }
+        setTelemetryData({
+          podsRunning,
+          podsTotal,
+          gpusUsed: poolCount !== undefined ? gpusUsed : undefined,
+          gpusTotal: poolCount !== undefined ? gpusTotal : undefined,
+          nodes: poolCount !== undefined ? nodes : undefined,
+          poolCount,
+        });
+
         let wsList: WorkspaceSummary[] = [];
-        if (wsRes.status === "fulfilled") {
+        if (activeAcctAtStart?.lockedNamespace) {
+          wsList = [{ name: activeAcctAtStart.lockedNamespace }];
+        } else if (wsRes.status === "fulfilled") {
           const byName = new Map<
             string,
             {
@@ -477,7 +482,12 @@ export function App({ route }: { route: Route }) {
           setCluster(undefined);
           setOverviewClusters([]);
           setAuthRejected(hadKey);
-          if (hadKey && tokenAtStart && storedKey() === tokenAtStart) {
+          if (
+            hadKey &&
+            tokenAtStart &&
+            storedKey() === tokenAtStart &&
+            !activeAcctAtStart?.ephemeral
+          ) {
             markAccountInvalid(tokenAtStart);
           }
         } else {
@@ -515,33 +525,47 @@ export function App({ route }: { route: Route }) {
       return;
     }
     const timer = window.setInterval(() => {
-      void load();
-      if (cluster) {
-        void loadTelemetry();
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
       }
+      void load();
     }, REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [paused, load, loadTelemetry, cluster]);
-
-  useEffect(() => {
-    if (cluster) {
-      void loadTelemetry();
-    }
-  }, [cluster, loadTelemetry]);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [paused, load]);
 
   useEffect(() => subscribeWorkspace(setWorkspaceState), []);
 
-  // A deep link carries ?workspace=; adopt it so the sidebar selector and the
-  // views agree with the URL instead of the last remembered choice.
+  // A deep link carries ?workspace=; adopt it unless locked by an ephemeral jump-link session.
   useEffect(() => {
+    if (lockedNamespace) {
+      if (storedWorkspace() !== lockedNamespace) {
+        storeWorkspace(lockedNamespace);
+      }
+      return;
+    }
     if (route.workspace && route.workspace !== storedWorkspace()) {
       storeWorkspace(route.workspace);
     }
-  }, [route.workspace]);
+  }, [route.workspace, lockedNamespace]);
 
   const workspaces = useMemo(() => allWorkspaces.map((w) => w.name), [allWorkspaces]);
 
   useEffect(() => {
+    if (lockedNamespace) {
+      if (workspace !== lockedNamespace) {
+        storeWorkspace(lockedNamespace);
+      }
+      return;
+    }
     if (!initialized || !identity) return;
     if (!capabilities.canViewAllScopes) {
       if (workspaces.length > 0 && (!workspace || !workspaces.includes(workspace))) {
@@ -550,17 +574,21 @@ export function App({ route }: { route: Route }) {
         storeWorkspace("");
       }
     }
-  }, [initialized, identity, capabilities.canViewAllScopes, workspaces, workspace]);
+  }, [initialized, identity, capabilities.canViewAllScopes, workspaces, workspace, lockedNamespace]);
 
   const setWorkspace = useCallback(
     (next: string) => {
+      if (lockedNamespace) {
+        storeWorkspace(lockedNamespace);
+        return;
+      }
       const trimmed = next.trim();
       storeWorkspace(trimmed);
       if (route.view !== "settings") {
         navigate({ ...route, workspace: trimmed || undefined });
       }
     },
-    [route],
+    [route, lockedNamespace],
   );
 
   const togglePause = useCallback(() => setPaused((p) => !p), []);
@@ -653,9 +681,6 @@ export function App({ route }: { route: Route }) {
       },
       reload: () => {
         void load();
-        if (cluster) {
-          void loadTelemetry();
-        }
       },
     }),
     [
@@ -679,7 +704,6 @@ export function App({ route }: { route: Route }) {
       openTerminal,
       openCommandPalette,
       load,
-      loadTelemetry,
     ],
   );
 
@@ -721,10 +745,27 @@ export function App({ route }: { route: Route }) {
   }
 
   if (blocked) {
+    if (route.view === "docs") {
+      return (
+        <div className="console-app">
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <ApiDocsView workspace={workspace} standalone />
+          </Suspense>
+          <ToastHost />
+        </div>
+      );
+    }
     return (
       <div className="console-app">
         <div className="login-page">
           <div className="login-top-tools">
+            <a
+              href="#/docs"
+              className="sidebar-tool-btn px-2 text-[11.5px] font-medium"
+              title={t("nav.apiDocs")}
+            >
+              API
+            </a>
             <ThemeToggleButton theme={theme} onClick={cycleTheme} />
             <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
           </div>
@@ -745,7 +786,9 @@ export function App({ route }: { route: Route }) {
             ) : hasKey && error ? (
               <Notice kind="error" message={error} />
             ) : null}
-            <LoginPanel fleet={fleet} />
+            <Suspense fallback={<Skeleton className="h-64 w-full rounded-xl" />}>
+              <LoginPanel fleet={fleet} />
+            </Suspense>
           </div>
         </div>
         <ToastHost />
@@ -764,6 +807,8 @@ export function App({ route }: { route: Route }) {
         return <SettingsView {...props} />;
       case "users":
         return <UsersView {...props} />;
+      case "docs":
+        return <ApiDocsView {...props} />;
       default:
         return <OverviewView {...props} />;
     }
@@ -818,15 +863,19 @@ export function App({ route }: { route: Route }) {
         />
       </ControlledSheet>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        fleet={fleet}
-        workspace={workspace}
-        setWorkspace={setWorkspace}
-        onSwitchAccount={switchAccount}
-        onAddAccount={openAddAccount}
-      />
+      {paletteOpen ? (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            fleet={fleet}
+            workspace={workspace}
+            setWorkspace={setWorkspace}
+            onSwitchAccount={switchAccount}
+            onAddAccount={openAddAccount}
+          />
+        </Suspense>
+      ) : null}
       <AddAccountModal
         open={addAccountOpen}
         onClose={() => {
@@ -1261,6 +1310,13 @@ function Sidebar({
               />
             ) : null}
             <SidebarLink
+              id="docs"
+              label={t("nav.apiDocs")}
+              hrefUrl={href({ view: "docs", workspace: scopedWs })}
+              active={route.view === "docs"}
+              collapsed={collapsed}
+            />
+            <SidebarLink
               id="settings"
               label={t("nav.globalConfig")}
               hrefUrl={href({ view: "settings" })}
@@ -1516,14 +1572,16 @@ function AddAccountModal({
           <DialogTitle>{t("auth.addAccountTitle")}</DialogTitle>
           <DialogDescription>{t("auth.addAccountSub")}</DialogDescription>
         </DialogHeader>
-        <LoginPanel
-          fleet={fleet}
-          showSavedAccounts={false}
-          initialApiKey=""
-          initialUser={initialUser}
-          noticeMessage={noticeMessage}
-          onAuthenticated={onClose}
-        />
+        <Suspense fallback={<Skeleton className="h-48 w-full rounded-xl" />}>
+          <LoginPanel
+            fleet={fleet}
+            showSavedAccounts={false}
+            initialApiKey=""
+            initialUser={initialUser}
+            noticeMessage={noticeMessage}
+            onAuthenticated={onClose}
+          />
+        </Suspense>
       </DialogContent>
     </Dialog>
   );

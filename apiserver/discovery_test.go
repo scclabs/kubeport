@@ -303,8 +303,19 @@ func TestLiveCRDSchemaOverrideAndAllowlist(t *testing.T) {
 		t.Fatalf("conditional GET = %d, want 304", resp304.StatusCode)
 	}
 
-	// ?installed=true produces a filtered spec with its own cached ETag.
+	// ?installed=true requires authentication (#13) and produces a filtered spec with its own cached ETag.
+	reqUnauthInst, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json?installed=true", http.NoBody)
+	respUnauthInst, err := http.DefaultClient.Do(reqUnauthInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respUnauthInst.Body.Close()
+	if respUnauthInst.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/openapi.json?installed=true = %d, want 401", respUnauthInst.StatusCode)
+	}
+
 	reqInst, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json?installed=true", http.NoBody)
+	reqInst.Header.Set("Authorization", "Bearer "+testSecret)
 	respInst, err := http.DefaultClient.Do(reqInst)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +329,7 @@ func TestLiveCRDSchemaOverrideAndAllowlist(t *testing.T) {
 		t.Fatalf("expected distinct installed ETag, got %q (full=%q)", instETag, etag)
 	}
 	reqInst304, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/openapi.json?installed=true", http.NoBody)
+	reqInst304.Header.Set("Authorization", "Bearer "+testSecret)
 	reqInst304.Header.Set("If-None-Match", instETag)
 	respInst304, err := http.DefaultClient.Do(reqInst304)
 	if err != nil {

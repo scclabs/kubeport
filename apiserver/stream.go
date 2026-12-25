@@ -21,16 +21,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
-func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) {
+const logChunkWriteTimeout = 30 * time.Second
+
+func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kind *domain.Kind, gvr schema.GroupVersionResource, name, ns string) {
 	if !kind.Namespaced {
 		writeErr(w, api.BadRequest(kind.Kind+" is cluster-scoped and has no pod logs", ""))
 		return
@@ -40,8 +45,25 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 		return
 	}
 	q := r.URL.Query()
-	container := q.Get("container")
-	follow := q.Get("follow") == "true"
+	follow := false
+	if v := q.Get("follow"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			writeErr(w, api.BadRequest("invalid follow query parameter", "pass follow=true or follow=false"))
+			return
+		}
+		follow = b
+	}
+	previous := false
+	if v := q.Get("previous"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			writeErr(w, api.BadRequest("invalid previous query parameter", "pass previous=true or previous=false"))
+			return
+		}
+		previous = b
+	}
+
 	tail := int64(200)
 	if v := q.Get("tailLines"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -75,34 +97,28 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 		replicaPtr = &v
 	}
 
-	pod, err := s.resolveWorkloadPod(r.Context(), sc, kind, name, ns, q.Get("pod"), q.Get("role"), rankPtr, replicaPtr, false)
+	pod, err := s.resolveWorkloadPodWithGVR(r.Context(), sc, kind, gvr, name, ns, q.Get("pod"), q.Get("role"), rankPtr, replicaPtr, false)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if container == "" {
-		if len(pod.Spec.Containers) == 0 {
-			writeErr(w, &api.Error{
-				Status:  http.StatusConflict,
-				Code:    "NO_CONTAINER",
-				Message: "pod " + pod.Name + " has no containers",
-				Hint:    "the pod may still be initializing",
-			})
-			return
-		}
-		container = pod.Spec.Containers[0].Name
+
+	container, cErr := selectPodContainer(pod, q.Get("container"))
+	if cErr != nil {
+		writeErr(w, cErr)
+		return
 	}
 
-	opts := &corev1.PodLogOptions{Container: container, Follow: follow, TailLines: &tail}
-	if q.Get("previous") == "true" {
-		opts.Previous = true
-	}
-	cs := sc.cs
+	opts := &corev1.PodLogOptions{Container: container, Follow: follow, Previous: previous, TailLines: &tail}
+	cs := sc.streamCS
 	if cs == nil {
-		var err error
-		cs, err = clientsetFor(sc.cfg)
-		if err != nil {
-			writeErr(w, FromAPI(err))
+		cs = sc.cs
+	}
+	if cs == nil {
+		var csErr error
+		cs, csErr = clientsetFor(sc.cfg)
+		if csErr != nil {
+			writeErr(w, FromAPI(csErr))
 			return
 		}
 	}
@@ -117,13 +133,18 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	w.Header().Set("X-Kubeport-Pod", pod.Name)
 	w.Header().Set("X-Kubeport-Container", container)
 	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
 	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
 	bufPtr := logStreamBufPool.Get().(*[]byte)
 	defer logStreamBufPool.Put(bufPtr)
 	buf := *bufPtr
 	for {
 		n, readErr := stream.Read(buf)
 		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(logChunkWriteTimeout))
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
@@ -140,9 +161,15 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	}
 }
 
-// resolveWorkloadPod finds the Pod associated with a Pod or custom resource in ns
-// using the N-hop ownerReferences graph index and standard workload labels.
-func (s *Server) resolveWorkloadPod(ctx context.Context, sc *scoped, kind *kinds.Kind, name, ns, explicitPod, role string, rank, replica *int32, requireRunning bool) (*corev1.Pod, error) {
+func (s *Server) resolveWorkloadPod(ctx context.Context, sc *scoped, kind *domain.Kind, name, ns, explicitPod, role string, rank, replica *int32, requireRunning bool) (*corev1.Pod, error) {
+	var gvr schema.GroupVersionResource
+	if kind != nil {
+		gvr = domain.KindGVR(kind)
+	}
+	return s.resolveWorkloadPodWithGVR(ctx, sc, kind, gvr, name, ns, explicitPod, role, rank, replica, requireRunning)
+}
+
+func (s *Server) resolveWorkloadPodWithGVR(ctx context.Context, sc *scoped, kind *domain.Kind, gvr schema.GroupVersionResource, name, ns, explicitPod, role string, rank, replica *int32, requireRunning bool) (*corev1.Pod, error) {
 	cs := sc.cs
 	if cs == nil {
 		var err error
@@ -151,7 +178,16 @@ func (s *Server) resolveWorkloadPod(ctx context.Context, sc *scoped, kind *kinds
 			return nil, FromAPI(err)
 		}
 	}
-	pod, err := s.cache.ResolveTargetPod(ctx, cs, kind, name, ns, explicitPod, role, rank, replica, requireRunning)
+	var targetUID types.UID
+	if gvr.Resource != "" && s.cache != nil {
+		if _, exists, authoritative := s.cache.LookupExistingMeta(gvr, ns, name); authoritative && !exists {
+			return nil, api.NotFound(kind.Kind+" "+name+" not found in namespace "+ns, "")
+		}
+		if obj, err := s.cache.Get(ctx, gvr, ns, name); err == nil && obj != nil {
+			targetUID = obj.GetUID()
+		}
+	}
+	pod, err := s.cache.ResolveTargetPodWithUID(ctx, cs, kind, name, ns, targetUID, explicitPod, role, rank, replica, requireRunning)
 	if err != nil {
 		return nil, FromAPI(err)
 	}

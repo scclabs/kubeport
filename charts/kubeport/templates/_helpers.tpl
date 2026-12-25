@@ -16,6 +16,24 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: kubeport
 {{- end -}}
 
+{{- /* accountsNamespace returns the configured workspace accounts namespace. */ -}}
+{{- define "kubeport.accountsNamespace" -}}
+{{- if and .Values.api .Values.api.workspaceIdentity .Values.api.workspaceIdentity.accountsNamespace -}}
+{{- .Values.api.workspaceIdentity.accountsNamespace -}}
+{{- else -}}
+workspace-accounts
+{{- end -}}
+{{- end -}}
+
+{{- /* managersNamespace returns the configured workspace managers namespace. */ -}}
+{{- define "kubeport.managersNamespace" -}}
+{{- if and .Values.api .Values.api.workspaceIdentity .Values.api.workspaceIdentity.managersNamespace -}}
+{{- .Values.api.workspaceIdentity.managersNamespace -}}
+{{- else -}}
+workspace-managers
+{{- end -}}
+{{- end -}}
+
 {{- /* apiserverURL returns the in-cluster service URL for kp-apiserver when api.enabled is true. */ -}}
 {{- define "kubeport.apiserverURL" -}}
 {{- if .Values.api.enabled -}}

@@ -28,18 +28,25 @@ import (
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"cluster": s.cfg.ClusterName,
+		"status": "ok",
 	})
 }
 
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
+	if !s.isReady() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
+	ver := version.Version
+	if ver == "" {
+		ver = "dev"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":   Version,
+		"version":   ver,
 		"commit":    version.Commit,
 		"buildDate": version.BuildDate,
 		"brand":     s.brandName(),
@@ -50,7 +57,7 @@ func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
 	p, err := s.authenticate(r)
 	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), "run `"+s.cliBinary()+" auth login`"))
+		writeErr(w, api.Unauthenticated(err.Error(), "provide a valid Bearer token (workspace ServiceAccount JWT, static API key, or OIDC JWT)"))
 		return nil, false
 	}
 	if p.HasRestrictedScopes() {
@@ -60,20 +67,49 @@ func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Princ
 		))
 		return nil, false
 	}
-	cluster := r.Header.Get(api.HeaderCluster)
-	if cluster == "" {
-		cluster = r.URL.Query().Get("cluster")
-	}
-	if cluster != "" && s.cfg.ClusterName != "" && cluster != s.cfg.ClusterName {
-		writeErr(w, api.NotFound("cluster "+cluster+" not found", "omit ?cluster or target "+s.cfg.ClusterName))
-		return nil, false
-	}
 	return p, true
 }
 
+func (s *Server) requireNamespace(w http.ResponseWriter, r *http.Request, p *identity.Principal) (string, bool) {
+	ns := resolveRequestedNamespace(r)
+	if ns == "" {
+		writeErr(w, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/..."))
+		return "", false
+	}
+	if !identity.IsValidNamespaceName(ns) {
+		writeErr(w, api.BadRequest("invalid namespace name "+ns, "namespace must be a valid RFC-1123 DNS label"))
+		return "", false
+	}
+	if !p.AllowsNamespace(ns) {
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
+		return "", false
+	}
+	if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
+		writeErr(w, err)
+		return "", false
+	}
+	return ns, true
+}
+
+func (s *Server) requireFeature(w http.ResponseWriter, r *http.Request, feature string) bool {
+	if feature == "" {
+		return true
+	}
+	s.syncDiscovery(r.Context(), false)
+	if !s.cache.FeatureEnabled(r.Context(), feature) {
+		writeErr(w, &api.Error{
+			Status:  http.StatusNotImplemented,
+			Code:    api.CodeCapabilityDisabled,
+			Message: "capability " + feature + " is not enabled on this cluster",
+			Hint:    "enable the corresponding operator subchart or check GET /v1/capabilities",
+		})
+		return false
+	}
+	return true
+}
+
 // authConfig is public: the login page needs to know which credential modes
-// the gateway offers before the caller has any credential. It never exposes
-// keys, JWKS contents, or group mappings.
+// the gateway offers before the caller has any credential.
 func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
 	mode := "keys"
 	if s.cfg.AllowAnonymous {
@@ -153,11 +189,15 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			"pass ?namespace= or use /v1/namespaces/{namespace}/overview"))
 		return
 	}
-	if ns != "" && !p.AllowsNamespace(ns) {
-		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
-		return
-	}
 	if ns != "" {
+		if !identity.IsValidNamespaceName(ns) {
+			writeErr(w, api.BadRequest("invalid namespace name "+ns, ""))
+			return
+		}
+		if !p.AllowsNamespace(ns) {
+			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
+			return
+		}
 		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
@@ -170,12 +210,10 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"volumes":   s.volumeCount(r.Context(), ns),
 		"pods":      s.podCounts(r.Context(), p, ns),
 	}
-	// The cluster-wide namespace count is admin-only: a namespace-scoped
-	// caller must not learn how many other tenants share the cluster.
 	if p.IsClusterAdmin() {
 		out["namespaces"] = s.countNamespaces(r.Context())
 	}
-	if ws := s.workspaceSummary(r.Context(), ns); ws != nil {
+	if ws := s.workspaceSummaryForCaller(r.Context(), ns, p); ws != nil {
 		out["workspace"] = ws
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -188,10 +226,11 @@ func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	ns := strings.TrimSpace(chi.URLParam(r, "namespace"))
 	if ns == "" {
-		ns = strings.TrimSpace(chi.URLParam(r, "workspace"))
-	}
-	if ns == "" {
 		writeErr(w, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/overview"))
+		return
+	}
+	if !identity.IsValidNamespaceName(ns) {
+		writeErr(w, api.BadRequest("invalid namespace name "+ns, ""))
 		return
 	}
 	if !p.AllowsNamespace(ns) {
@@ -209,7 +248,7 @@ func (s *Server) namespaceOverview(w http.ResponseWriter, r *http.Request) {
 		"volumes":   s.volumeCount(r.Context(), ns),
 		"pods":      s.podCounts(r.Context(), p, ns),
 	}
-	if ws := s.workspaceSummary(r.Context(), ns); ws != nil {
+	if ws := s.workspaceSummaryForCaller(r.Context(), ns, p); ws != nil {
 		out["workspace"] = ws
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -225,6 +264,11 @@ type ListItem struct {
 	Ready             bool   `json:"ready"`
 }
 
-func writeJSON(w http.ResponseWriter, _ int, v any) { api.WriteJSON(w, http.StatusOK, v) }
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	if status <= 0 {
+		status = http.StatusOK
+	}
+	api.WriteJSON(w, status, v)
+}
 
 func writeErr(w http.ResponseWriter, err error) { api.WriteErr(w, err, FromAPI) }

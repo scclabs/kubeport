@@ -32,12 +32,13 @@ apf:
   # 可追加企业 OIDC 租户组（需与 kube-apiserver --oidc-groups-prefix 一致）。
   tenantGroups:
     - system:serviceaccounts:workspace-accounts
+    - kubeport:tenants
 
-# 可选组件：无状态单集群管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI Inspector。
+# 可选组件：无状态单集群管理网关（kp-apiserver）与内嵌 Web 运维控制台（含 /docs OpenAPI 3.1 Schema Explorer）。
 # 默认关闭（api.enabled=false），伞状 Chart 默认仅部署 Kubernetes Operator 子项目。
 # 网关不参与业务逻辑翻译或后台协调：所有业务资源 CRUD 均由下游算子以原生 CRD 承接；
-# 按需设 api.enabled=true 开启身份鉴权、命名空间隔离、Web 控制台（/）、Inspector（/docs）、
-# Ed25519 STS/JWKS、脱敏目录、用量聚合、8 跳 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
+# 按需设 api.enabled=true 开启身份鉴权、命名空间隔离、Web 控制台（/ 与 /docs）、
+# Ed25519 STS/JWKS、脱敏目录、8 跳 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
 api:
   enabled: false
   # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
@@ -50,8 +51,19 @@ api:
   clusterName: ""
   displayName: ""
   region: ""
-  # 设为 false 可关闭内嵌控制台 / 与 /docs Inspector，仅保留纯 API 网关模式。
+  # 设为 false 可关闭内嵌控制台 / 与 /docs，仅保留纯无头 API 网关模式。
   enableConsole: true
+  # 可选：独立 Prometheus /metrics 监听端口（如 ":9090"）。
+  metrics:
+    enabled: false
+    listenAddr: ":9090"
+    port: 9090
+  # 可选：高可用 PodDisruptionBudget 与入向 NetworkPolicy。
+  pdb:
+    enabled: false
+    minAvailable: 1
+  networkPolicy:
+    enabled: false
   # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
   impersonation:
     enabled: false
@@ -90,76 +102,6 @@ api:
   #     displayName: NVMe 块存储
   #     accessModes: [ReadWriteOnce]
   storageClasses: []
-  # RBAC 采用最小权限模型，严禁包含 secrets 或 rbac.authorization.k8s.io。
-  # writeAPIGroups 与 writeResources 仅在 api.k8sProxy.enabled=true 时授予透传写权限；
-  # 关闭透传时 kp-apiserver 降至只读（仅保留 fileservers 唤醒心跳 patch 与 pods/exec）。
-  rbac:
-    writeAPIGroups:
-      - workspace.scclabs.dev
-      - datadock.scclabs.dev
-      - devbox.scclabs.dev
-      - sshgw.scclabs.dev
-      - fileserver.scclabs.dev
-      - imgbuild.scclabs.dev
-      - modeldock.scclabs.dev
-      - training.scclabs.dev
-      - inference.scclabs.dev
-      - voltrash.scclabs.dev
-      - obs.scclabs.dev
-    writeResources:
-      - workspaces
-      - workspacetemplates
-      - instancetypes
-      - resourcepools
-      - metricstenants
-      - metricsviews
-      - tenantalertrules
-      - clusterdatasets
-      - clusterdatasetpools
-      - datasets
-      - devboxes
-      - devboxcommits
-      - devboxoperations
-      - devboxtemplates
-      - imageprewarms
-      - sshaccesspolicies
-      - sshgatewayclasses
-      - sshgateways
-      - sshreferencegrants
-      - sshroutes
-      - fileservers
-      - imagebuilds
-      - clustermodelpools
-      - clustermodels
-      - models
-      - modelsyncjobs
-      - modelwarmups
-      - traintasks
-      - clusterinferenceflavors
-      - inferencedeployments
-      - inferenceroutes
-      - trashedvolumes
-    readOnlyAPIGroups:
-      - workspace.scclabs.dev
-      - datadock.scclabs.dev
-      - devbox.scclabs.dev
-      - sshgw.scclabs.dev
-      - fileserver.scclabs.dev
-      - imgbuild.scclabs.dev
-      - modeldock.scclabs.dev
-      - training.scclabs.dev
-      - inference.scclabs.dev
-      - metering.scclabs.dev
-      - voltrash.scclabs.dev
-      - obs.scclabs.dev
-      - kueue.x-k8s.io
-      - trainer.kubeflow.org
-      - jobset.x-k8s.io
-      - leaderworkerset.x-k8s.io
-      - inference.networking.k8s.io
-      - gateway.networking.k8s.io
-      - apps
-      - batch
   # 静态 API Key Secret 引用配置。Secret 以目录方式挂载（非 subPath），kp-apiserver
   # 每 keysReloadInterval 轮询并热加载：新增/轮换/吊销 Key 只需更新 Secret，无需重启。
   # 每个 Key 必须声明 namespaces，可选 expiresAt（RFC 3339）与 rateLimit。
@@ -178,7 +120,9 @@ api:
   rateLimit:
     qps: 0
     burst: 0
-    maxStreams: 0
+    maxStreams: 64
+    ipQps: 0
+    ipBurst: 0
   # 上游委派 Bearer JWT（JWKS）校验配置。JWT 必须携带非空 namespaces 声明，
   # 或通过下方 oidc.namespacePrefix / oidc.adminGroup 将 IdP 组映射为命名空间；
   # namespaces ["*"]（集群管理员）默认拒绝，仅在 trustedJwtAllowAdmin=true 时放行
@@ -231,10 +175,7 @@ api:
 
 podAnnotations: {}
 nodeSelector: {}
-tolerations:
-  - key: node-role.kubernetes.io/control-plane
-    operator: Exists
-    effect: NoSchedule
+tolerations: []
 
 # ---------------------------------------------------------------------------
 # 生态独立算子 Subcharts（全部 12 个默认开启，可通过 <name>.enabled=false 按需裁减）

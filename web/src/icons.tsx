@@ -168,6 +168,8 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "indigo", glyph: <RouteSplitGlyph /> };
     case "aigateway":
       return { color: "purple", glyph: <RouteSplitGlyph /> };
+    case "docs":
+      return { color: "teal", glyph: <DocBookIcon /> };
     case "settings":
       return { color: "gray", glyph: <HexGearGlyph /> };
     default:

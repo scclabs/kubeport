@@ -24,6 +24,8 @@ import (
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const (
@@ -41,45 +44,57 @@ const (
 	// managed by `kubectl ws platform`.
 	DefaultWorkspaceManagersNS = "workspace-managers"
 
-	defaultTokenReviewCacheTTL    = 5 * time.Second
+	defaultTokenReviewCacheTTL    = 15 * time.Second
+	negativeTokenReviewCacheTTL   = 3 * time.Second
 	defaultWorkspaceVerifyTimeout = 10 * time.Second
-	maxTokenReviewCacheEntries    = 1024
+	maxTokenReviewCacheEntries    = 4096
+	maxNegativeTokenEntries       = 2048
 
 	labelManagedBy       = "app.kubernetes.io/managed-by"
-	labelIdentityTier    = "workspace.scclabs.dev/identity-tier"
-	labelAccessNamespace = "workspace.scclabs.dev/access-namespace"
-	labelAccessRole      = "workspace.scclabs.dev/access-role"
-	labelWorkspaceName   = "workspace.scclabs.dev/name"
-	annSubject           = "workspace.scclabs.dev/subject"
-	annSuspended         = "workspace.scclabs.dev/suspended"
-	annAccessFrozen      = "workspace.scclabs.dev/access-frozen"
-	annExpiresAt         = "workspace.scclabs.dev/expires-at"
+	labelIdentityTier    = wellknown.WorkspaceIdentityTierLabel
+	labelAccessNamespace = wellknown.WorkspaceAccessNamespaceLabel
+	labelAccessRole      = wellknown.WorkspaceAccessRoleLabel
+	labelWorkspaceName   = wellknown.LabelWorkspaceName
+	annSubject           = wellknown.WorkspaceSubjectAnnotation
+	annSuspended         = wellknown.WorkspaceSuspendedAnnotation
+	annAccessFrozen      = wellknown.WorkspaceAccessFrozenAnnotation
+	annExpiresAt         = wellknown.WorkspaceExpiresAtAnnotation
 )
 
-var (
-	gvrWorkspaces = schema.GroupVersionResource{
-		Group:    "workspace.scclabs.dev",
-		Version:  "v1alpha1",
-		Resource: "workspaces",
-	}
-)
+var gvrWorkspaces = schema.GroupVersionResource{
+	Group:    "workspace.scclabs.dev",
+	Version:  "v1alpha1",
+	Resource: "workspaces",
+}
+
+// WorkspaceState summarizes the live governance state of a Workspace CR resolved
+// from the local O(1) informer index.
+type WorkspaceState struct {
+	Namespace    string
+	Suspended    bool
+	HoldAndDrain bool
+	Deleting     bool
+}
 
 // WorkspaceAuthOptions configures Kubernetes TokenReview authentication for
 // bound ServiceAccount tokens minted by the workspace subproject.
 type WorkspaceAuthOptions struct {
-	// Clientset executes TokenReviews and live ServiceAccount lookups.
-	Clientset kubernetes.Interface
-	// Dynamic optionally cross-checks Workspace CRs for zero-lag suspension
-	// and workspace namespace resolution.
-	Dynamic dynamic.Interface
-	// AccountsNamespace is the Tier-2 ServiceAccount namespace (default "workspace-accounts").
+	Clientset         kubernetes.Interface
+	Dynamic           dynamic.Interface
 	AccountsNamespace string
-	// ManagersNamespace is the Tier-1 ServiceAccount namespace (default "workspace-managers").
 	ManagersNamespace string
-	// Audiences optionally constrains TokenReview audiences.
-	Audiences []string
-	// CacheTTL bounds positive TokenReview signature caching (default 5s).
-	CacheTTL time.Duration
+	Audiences         []string
+	CacheTTL          time.Duration
+
+	// LookupServiceAccount optionally resolves a ServiceAccount from the local
+	// namespace-scoped informer cache, eliminating synchronous kube-apiserver
+	// GET calls on the authentication hot path. When nil or not yet synced,
+	// workspaceVerifier falls back to Clientset.
+	LookupServiceAccount func(ns, name string) (sa *corev1.ServiceAccount, synced bool)
+	// LookupWorkspaceByName and LookupWorkspaceByNamespace optionally resolve
+	// Workspace suspension state in O(1) from the local informer index.
+	LookupWorkspaceByName      func(name string) (state WorkspaceState, found, synced bool)
+	LookupWorkspaceByNamespace func(ns string) (state WorkspaceState, found, synced bool)
 }
 
 type cachedTokenReview struct {
@@ -95,16 +110,20 @@ type reviewResult struct {
 }
 
 type workspaceVerifier struct {
-	cs         kubernetes.Interface
-	dyn        dynamic.Interface
-	accountsNS string
-	managersNS string
-	audiences  []string
-	cacheTTL   time.Duration
-	nowFunc    func() time.Time
+	cs               kubernetes.Interface
+	dyn              dynamic.Interface
+	accountsNS       string
+	managersNS       string
+	audiences        []string
+	cacheTTL         time.Duration
+	nowFunc          func() time.Time
+	lookupSA         func(ns, name string) (*corev1.ServiceAccount, bool)
+	lookupWSByName   func(name string) (WorkspaceState, bool, bool)
+	lookupWSByTarget func(ns string) (WorkspaceState, bool, bool)
 
 	mu           sync.RWMutex
 	cache        map[string]cachedTokenReview
+	negCache     map[string]time.Time
 	reviewFlight callGroup[reviewResult]
 	verifyFlight callGroup[*identity.Principal]
 }
@@ -126,20 +145,21 @@ func newWorkspaceVerifier(opts *WorkspaceAuthOptions) *workspaceVerifier {
 		ttl = defaultTokenReviewCacheTTL
 	}
 	return &workspaceVerifier{
-		cs:         opts.Clientset,
-		dyn:        opts.Dynamic,
-		accountsNS: accNS,
-		managersNS: mgrNS,
-		audiences:  opts.Audiences,
-		cacheTTL:   ttl,
-		nowFunc:    time.Now,
-		cache:      make(map[string]cachedTokenReview),
+		cs:               opts.Clientset,
+		dyn:              opts.Dynamic,
+		accountsNS:       accNS,
+		managersNS:       mgrNS,
+		audiences:        opts.Audiences,
+		cacheTTL:         ttl,
+		nowFunc:          time.Now,
+		lookupSA:         opts.LookupServiceAccount,
+		lookupWSByName:   opts.LookupWorkspaceByName,
+		lookupWSByTarget: opts.LookupWorkspaceByNamespace,
+		cache:            make(map[string]cachedTokenReview),
+		negCache:         make(map[string]time.Time),
 	}
 }
 
-// unverifiedSAClaims extracts only the ServiceAccount namespace hint and exp
-// from a 3-part JWT before running TokenReview so non-K8s OIDC tokens never hit
-// kube-apiserver. Cryptographic verification always goes through TokenReview.
 type unverifiedSAClaims struct {
 	Sub string `json:"sub"`
 	Exp int64  `json:"exp"`
@@ -149,6 +169,9 @@ type unverifiedSAClaims struct {
 }
 
 func decodeUnverifiedSAClaims(token string) (unverifiedSAClaims, bool) {
+	if len(token) > maxJWTTokenBytes {
+		return unverifiedSAClaims{}, false
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return unverifiedSAClaims{}, false
@@ -174,8 +197,7 @@ func (v *workspaceVerifier) matchesClaims(c unverifiedSAClaims) bool {
 	return false
 }
 
-// MatchesToken reports whether token claims to be a Kubernetes ServiceAccount
-// token in one of the dedicated workspace identity namespaces.
+// MatchesToken reports whether token claims to be a workspace ServiceAccount token.
 func (v *workspaceVerifier) MatchesToken(token string) bool {
 	if v == nil {
 		return false
@@ -187,9 +209,7 @@ func (v *workspaceVerifier) MatchesToken(token string) bool {
 	return v.matchesClaims(c)
 }
 
-// VerifyIfMatches decodes token once and verifies it if it targets one of the
-// workspace ServiceAccount namespaces. Concurrent in-flight calls for the same
-// token coalesce via singleflight.
+// VerifyIfMatches verifies token if it targets a workspace ServiceAccount namespace.
 func (v *workspaceVerifier) VerifyIfMatches(ctx context.Context, token string) (bool, *identity.Principal, error) {
 	if v == nil || v.cs == nil {
 		return false, nil, nil
@@ -219,11 +239,29 @@ func (v *workspaceVerifier) verifyClaims(ctx context.Context, token string, unve
 		return nil, identity.ErrKeyExpired
 	}
 	hash := identity.HashToken(token)
+	v.mu.RLock()
+	negExp, negHit := v.negCache[hash]
+	v.mu.RUnlock()
+	if negHit && now.Before(negExp) {
+		return nil, identity.ErrUnauthenticated
+	}
 	return v.verifyFlight.Do(hash, func() (*identity.Principal, error) {
 		verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWorkspaceVerifyTimeout)
 		defer cancel()
 		return v.verifyUncoalesced(verifyCtx, token, hash, unverified.Exp, now)
 	})
+}
+
+func (v *workspaceVerifier) getServiceAccount(ctx context.Context, ns, name string) (*corev1.ServiceAccount, error) {
+	if v.lookupSA != nil {
+		if sa, synced := v.lookupSA(ns, name); synced {
+			if sa == nil {
+				return nil, identity.ErrUnauthenticated
+			}
+			return sa, nil
+		}
+	}
+	return v.cs.CoreV1().ServiceAccounts(ns).Get(ctx, name, metav1.GetOptions{})
 }
 
 func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash string, jwtExp int64, now time.Time) (*identity.Principal, error) {
@@ -236,13 +274,10 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		return nil, identity.ErrUnauthenticated
 	}
 
-	sa, err := v.cs.CoreV1().ServiceAccounts(saNS).Get(ctx, saName, metav1.GetOptions{})
+	sa, err := v.getServiceAccount(ctx, saNS, saName)
 	if err != nil || sa == nil || sa.DeletionTimestamp != nil {
 		return nil, identity.ErrUnauthenticated
 	}
-	// Bound ServiceAccount tokens embed the SA UID; checking it against the live
-	// SA ensures `kubectl ws access revoke` / `platform revoke` UID rotation
-	// invalidates tokens immediately even within the short TokenReview cache window.
 	if userUID != "" && string(sa.UID) != "" && userUID != string(sa.UID) {
 		v.evictToken(token)
 		return nil, identity.ErrUnauthenticated
@@ -266,7 +301,7 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		}
 	}
 
-	subject := resolveSubjectName(sa.Name, sa.Annotations[annSubject], sa.Labels)
+	subject := sanitizeImpersonatedIdentifier(resolveSubjectName(sa.Name, sa.Annotations[annSubject], sa.Labels))
 
 	if saNS == v.managersNS {
 		if sa.Labels[labelIdentityTier] != "platform" {
@@ -275,6 +310,7 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 		return &identity.Principal{
 			User:       subject,
 			KeyID:      "workspace-platform",
+			AuthSource: "sa",
 			Role:       identity.RoleClusterAdmin,
 			Namespaces: []string{"*"},
 		}, nil
@@ -289,12 +325,9 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 	}
 
 	ns, holdSuspended, err := v.resolveTenantNamespace(ctx, sa.Labels)
-	if err != nil || ns == "" {
+	if err != nil || ns == "" || identity.IsSystemNamespace(ns) {
 		return nil, identity.ErrUnauthenticated
 	}
-	// When a Workspace is suspended with policy Hold (the default), running
-	// workloads are preserved while new admissions are blocked; downgrade the
-	// caller to read-only so users and agents can still inspect status/logs/diagnose.
 	if holdSuspended {
 		role = identity.RoleWorkspaceViewer
 	}
@@ -302,6 +335,7 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 	return &identity.Principal{
 		User:       subject,
 		KeyID:      "workspace",
+		AuthSource: "sa",
 		Role:       role,
 		Namespaces: []string{ns},
 	}, nil
@@ -310,17 +344,25 @@ func (v *workspaceVerifier) verifyUncoalesced(ctx context.Context, token, hash s
 func (v *workspaceVerifier) reviewTokenHash(ctx context.Context, token, hash string, jwtExp int64, now time.Time) (username, uid string, err error) {
 	v.mu.RLock()
 	cached, hit := v.cache[hash]
+	negExp, negHit := v.negCache[hash]
 	v.mu.RUnlock()
 	if hit && now.Before(cached.expiresAt) && (cached.jwtExp == 0 || now.Unix() < cached.jwtExp) {
 		return cached.username, cached.uid, nil
+	}
+	if negHit && now.Before(negExp) {
+		return "", "", identity.ErrUnauthenticated
 	}
 
 	res, err := v.reviewFlight.Do(hash, func() (reviewResult, error) {
 		v.mu.RLock()
 		c2, hit2 := v.cache[hash]
+		n2, neg2 := v.negCache[hash]
 		v.mu.RUnlock()
 		if hit2 && now.Before(c2.expiresAt) && (c2.jwtExp == 0 || now.Unix() < c2.jwtExp) {
 			return reviewResult{username: c2.username, uid: c2.uid}, nil
+		}
+		if neg2 && now.Before(n2) {
+			return reviewResult{}, identity.ErrUnauthenticated
 		}
 
 		reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWorkspaceVerifyTimeout)
@@ -335,18 +377,29 @@ func (v *workspaceVerifier) reviewTokenHash(ctx context.Context, token, hash str
 			return reviewResult{}, fmt.Errorf("%w: tokenreview failed", identity.ErrUnauthenticated)
 		}
 		if !tr.Status.Authenticated || strings.TrimSpace(tr.Status.User.Username) == "" {
+			v.recordNegativeReview(hash, now)
 			return reviewResult{}, identity.ErrUnauthenticated
 		}
 
 		v.mu.Lock()
+		delete(v.negCache, hash)
 		if len(v.cache) >= maxTokenReviewCacheEntries {
+			evicted := 0
 			for k, entry := range v.cache {
 				if !now.Before(entry.expiresAt) {
 					delete(v.cache, k)
+					evicted++
 				}
 			}
-			if len(v.cache) >= maxTokenReviewCacheEntries {
-				clear(v.cache)
+			// Sample-evict a small batch rather than wiping all 4,096 tokens at once.
+			if evicted == 0 {
+				for k := range v.cache {
+					delete(v.cache, k)
+					evicted++
+					if evicted >= 64 {
+						break
+					}
+				}
 			}
 		}
 		v.cache[hash] = cachedTokenReview{
@@ -364,6 +417,30 @@ func (v *workspaceVerifier) reviewTokenHash(ctx context.Context, token, hash str
 	return res.username, res.uid, nil
 }
 
+func (v *workspaceVerifier) recordNegativeReview(hash string, now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.negCache) >= maxNegativeTokenEntries {
+		evicted := 0
+		for k, exp := range v.negCache {
+			if !now.Before(exp) {
+				delete(v.negCache, k)
+				evicted++
+			}
+		}
+		if evicted == 0 {
+			for k := range v.negCache {
+				delete(v.negCache, k)
+				evicted++
+				if evicted >= 64 {
+					break
+				}
+			}
+		}
+	}
+	v.negCache[hash] = now.Add(negativeTokenReviewCacheTTL)
+}
+
 func (v *workspaceVerifier) evictToken(token string) {
 	hash := identity.HashToken(token)
 	v.mu.Lock()
@@ -371,35 +448,80 @@ func (v *workspaceVerifier) evictToken(token string) {
 	v.mu.Unlock()
 }
 
+func extractWorkspaceState(ws *unstructured.Unstructured) WorkspaceState {
+	wsNS := ws.GetName()
+	if statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace"); strings.TrimSpace(statusNS) != "" {
+		wsNS = strings.TrimSpace(statusNS)
+	} else if specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace"); strings.TrimSpace(specNS) != "" {
+		wsNS = strings.TrimSpace(specNS)
+	}
+	suspended, _, _ := unstructured.NestedBool(ws.Object, "spec", "suspend")
+	policy, _, _ := unstructured.NestedString(ws.Object, "spec", "suspendPolicy")
+	return WorkspaceState{
+		Namespace:    wsNS,
+		Suspended:    suspended,
+		HoldAndDrain: suspended && strings.EqualFold(strings.TrimSpace(policy), "HoldAndDrain"),
+		Deleting:     ws.GetDeletionTimestamp() != nil,
+	}
+}
+
 func (v *workspaceVerifier) resolveTenantNamespace(ctx context.Context, labels map[string]string) (ns string, holdSuspended bool, err error) {
 	accessNS := strings.TrimSpace(labels[labelAccessNamespace])
 	wsName := strings.TrimSpace(labels[labelWorkspaceName])
 
-	if wsName != "" && v.dyn != nil {
-		ws, err := v.dyn.Resource(gvrWorkspaces).Get(ctx, wsName, metav1.GetOptions{})
-		if err != nil || ws == nil || ws.GetDeletionTimestamp() != nil {
-			return "", false, identity.ErrUnauthenticated
+	if wsName != "" {
+		var st WorkspaceState
+		var ok bool
+		if v.lookupWSByName != nil {
+			if cached, found, synced := v.lookupWSByName(wsName); synced {
+				if !found || cached.Deleting {
+					return "", false, identity.ErrUnauthenticated
+				}
+				st, ok = cached, true
+			}
 		}
-		if suspended, _, _ := unstructured.NestedBool(ws.Object, "spec", "suspend"); suspended {
-			policy, _, _ := unstructured.NestedString(ws.Object, "spec", "suspendPolicy")
-			if strings.EqualFold(strings.TrimSpace(policy), "HoldAndDrain") {
+		if !ok && v.dyn != nil {
+			ws, getErr := v.dyn.Resource(gvrWorkspaces).Get(ctx, wsName, metav1.GetOptions{})
+			if getErr != nil || ws == nil || ws.GetDeletionTimestamp() != nil {
 				return "", false, identity.ErrUnauthenticated
 			}
-			holdSuspended = true
+			st, ok = extractWorkspaceState(ws), true
 		}
-		wsNS := wsName
-		if statusNS, _, _ := unstructured.NestedString(ws.Object, "status", "namespace"); strings.TrimSpace(statusNS) != "" {
-			wsNS = strings.TrimSpace(statusNS)
-		} else if specNS, _, _ := unstructured.NestedString(ws.Object, "spec", "namespace"); strings.TrimSpace(specNS) != "" {
-			wsNS = strings.TrimSpace(specNS)
+		if ok {
+			if st.HoldAndDrain {
+				return "", false, identity.ErrUnauthenticated
+			}
+			if accessNS != "" && accessNS != st.Namespace {
+				return "", false, identity.ErrUnauthenticated
+			}
+			return st.Namespace, st.Suspended, nil
 		}
-		if accessNS != "" && accessNS != wsNS {
-			return "", false, identity.ErrUnauthenticated
-		}
-		return wsNS, holdSuspended, nil
 	}
 
 	if accessNS != "" {
+		// Even when workspace.scclabs.dev/name is absent (e.g. wsn-<ns>-* accounts),
+		// verify whether a Workspace CR governs accessNS so Hold/HoldAndDrain
+		// suspension cannot be bypassed.
+		if v.lookupWSByTarget != nil {
+			if cached, found, synced := v.lookupWSByTarget(accessNS); synced && found {
+				if cached.Deleting || cached.HoldAndDrain {
+					return "", false, identity.ErrUnauthenticated
+				}
+				return accessNS, cached.Suspended, nil
+			}
+		} else if v.dyn != nil {
+			if ws, getErr := v.dyn.Resource(gvrWorkspaces).Get(ctx, accessNS, metav1.GetOptions{}); getErr == nil && ws != nil {
+				st := extractWorkspaceState(ws)
+				if st.Deleting || st.HoldAndDrain {
+					return "", false, identity.ErrUnauthenticated
+				}
+				if st.Namespace == accessNS {
+					return accessNS, st.Suspended, nil
+				}
+			} else if getErr != nil && !apierrors.IsNotFound(getErr) {
+				return "", false, identity.ErrUnauthenticated
+			}
+		}
 		return accessNS, false, nil
 	}
 	if wsName != "" {

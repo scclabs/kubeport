@@ -87,7 +87,8 @@ var (
 )
 
 // LoadCRDs parses and caches every pinned CRD from embedded contracts/crds/.
-// The returned slice is deterministically sorted by group then plural name.
+// Each returned CRDContract owns a defensive deep copy of its Schema map so
+// concurrent OpenAPI builders can never race on shared nested maps.
 func LoadCRDs() ([]CRDContract, error) {
 	loadOnce.Do(func() {
 		cachedCRDs, cachedError = parseEmbeddedCRDs()
@@ -96,7 +97,10 @@ func LoadCRDs() ([]CRDContract, error) {
 		return nil, cachedError
 	}
 	out := make([]CRDContract, len(cachedCRDs))
-	copy(out, cachedCRDs)
+	for i := range cachedCRDs {
+		out[i] = cachedCRDs[i]
+		out[i].Schema = cloneAnyMap(cachedCRDs[i].Schema)
+	}
 	return out, nil
 }
 

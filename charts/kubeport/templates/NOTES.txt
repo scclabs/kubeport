@@ -5,6 +5,8 @@ KubePort ({{ .Chart.Version }}) 已部署至命名空间 {{ .Release.Namespace }
 [节点底座提示 - DevBox]
   DevBox 无特权根盘持久化依赖 kube-system 中的独立 L0 Release overlay-nri（若尚未安装请执行）：
     helm upgrade --install overlay-nri oci://ghcr.io/scclabs/charts/overlay-nri --version 0.3.3 -n kube-system
+  单机或无外部块存储 CSI 的节点可按需安装本地回环块设备驱动 loop-csi：
+    helm upgrade --install loop-csi oci://ghcr.io/scclabs/charts/loop-csi --version 0.2.1 -n kube-system
   如需在 DevBox 内使用无特权容器沙箱 Docker Engine，可按需安装 docker-nri：
     helm upgrade --install docker-nri oci://ghcr.io/scclabs/charts/docker-nri --version 0.7.2 -n kube-system
   如需隔离容器内 /proc 与 cgroup 资源视图（使 nproc/free 反映容器配额），可按需安装 resview-nri：

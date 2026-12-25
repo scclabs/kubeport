@@ -66,6 +66,8 @@ describe("console hash router", () => {
       workspace: "team-a",
     });
     expect(parseRoute("#/settings")).toEqual({ view: "settings" });
+    expect(parseRoute("#/docs")).toEqual({ view: "docs", workspace: undefined });
+    expect(parseRoute("#/docs?workspace=team-a")).toEqual({ view: "docs", workspace: "team-a" });
   });
 
   it("formats hrefs cleanly with optional cluster and action params", () => {
@@ -87,5 +89,7 @@ describe("console hash router", () => {
       "#/metering/resourceusages?workspace=team-a",
     );
     expect(href({ view: "settings" })).toBe("#/settings");
+    expect(href({ view: "docs" })).toBe("#/docs");
+    expect(href({ view: "docs", workspace: "team-a" })).toBe("#/docs?workspace=team-a");
   });
 });

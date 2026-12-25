@@ -12,19 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package auth handles caller authentication for the API server.
+// Package auth handles caller authentication for kp-apiserver.
 //
-// It turns a bearer credential into an *identity.Principal used for auditing
-// (annotation created-by), namespace isolation, and STS token issuance.
-//
-// Three credentials resolve here without any server-side session database:
-//  1. Bound Kubernetes ServiceAccount JWTs issued by the `workspace` subproject
+// Three stateless credential channels resolve here without any database:
+//  1. Bound Kubernetes ServiceAccount JWTs managed by the `workspace` operator
 //     (`workspace-managers` Tier-1 platform admins and `workspace-accounts`
-//     Tier-2 `kubectl ws access` / `pkg/access` tenant accounts),
-//     verified via Kubernetes `TokenReview` + live ServiceAccount / Workspace state.
+//     Tier-2 tenant accounts), verified via Kubernetes `TokenReview` and
+//     ServiceAccount / Workspace state.
 //  2. Static API keys (`kp_sk_...`) from `--keys-file` for headless automation
-//     and scoped data-plane integrations (e.g. `metrics:read`).
-//  3. Delegated Bearer JWTs verified against `--trusted-jwks-url` (e.g. OIDC PKCE).
+//     and scoped data-plane integrations.
+//  3. Delegated / OIDC Bearer JWTs verified against `--trusted-jwks-url`.
 package auth
 
 import (
@@ -33,50 +30,36 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// ErrNoStore is what New returns when no credential source is configured.
+// ErrNoStore is returned by New when no credential source is configured.
 var ErrNoStore = errors.New("apiserver: no credential verifier configured; pass --keys-file, --trusted-jwks-url, workspace TokenReview client, or --allow-anonymous")
 
 // Options configures API server authentication.
 type Options struct {
-	// KeysFile is the YAML key store.
-	KeysFile string
-	// Workspace configures Kubernetes TokenReview authentication for bound
-	// ServiceAccount tokens managed by the workspace operator.
-	Workspace *WorkspaceAuthOptions
-	// TrustedJWKSURL validates short-lived Bearer JWTs minted by an upstream
-	// identity provider or control plane.
-	TrustedJWKSURL string
-	// TrustedJWTIssuer requires incoming delegated JWTs to carry this iss claim.
-	TrustedJWTIssuer string
-	// TrustedJWTAudience optionally restricts accepted JWT aud claims.
-	TrustedJWTAudience string
-	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"].
-	TrustedJWTAllowAdmin bool
-	// TrustedJWTGroupsClaim names the IdP claim holding group membership
-	// (default "groups"), used only when the JWT has no namespaces claim.
-	TrustedJWTGroupsClaim string
-	// TrustedJWTNamespacePrefix maps groups like "kp-ns-team-a" to namespace
-	// "team-a". Empty disables group-derived namespaces.
+	KeysFile                  string
+	Workspace                 *WorkspaceAuthOptions
+	TrustedJWKSURL            string
+	TrustedJWTIssuer          string
+	TrustedJWTAudience        string
+	TrustedJWTAllowAdmin      bool
+	TrustedJWTGroupsClaim     string
 	TrustedJWTNamespacePrefix string
-	// TrustedJWTAdminGroup grants cluster admin to members of this IdP group.
-	TrustedJWTAdminGroup string
-	// TrustedHTTPClient optionally overrides the HTTP client used to fetch TrustedJWKSURL.
-	TrustedHTTPClient *http.Client
-	// AllowAnonymous admits requests with no token. Only for a private
-	// network or behind an authenticating ingress.
-	AllowAnonymous bool
+	TrustedJWTAdminGroup      string
+	TrustedHTTPClient         *http.Client
+	AllowAnonymous            bool
 }
 
 // Store resolves bearer tokens to principals.
 type Store struct {
-	keys      *identity.Store
-	workspace *workspaceVerifier
-	jwt       *jwksVerifier
+	keys         *identity.Store
+	workspace    *workspaceVerifier
+	jwt          *jwksVerifier
+	reloadErrors atomic.Uint64
 }
 
 // New builds the authenticator, failing closed.
@@ -111,10 +94,16 @@ func New(opts *Options) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !opts.AllowAnonymous {
+			keys.DisallowAnonymous()
+		}
 		st.keys = keys
 		return st, nil
 	case opts.AllowAnonymous || st.jwt != nil || st.workspace != nil:
 		keys, _ := identity.NewStore(nil, opts.AllowAnonymous)
+		if !opts.AllowAnonymous {
+			keys.DisallowAnonymous()
+		}
 		st.keys = keys
 		return st, nil
 	default:
@@ -123,14 +112,8 @@ func New(opts *Options) (*Store, error) {
 }
 
 // Authenticate resolves the bearer token in r.
-//
-// Workspace ServiceAccount JWTs, delegated OIDC/JWKS JWTs, and static API keys
-// all travel as Authorization: Bearer credentials and are routed deterministically
-// by token structure and subject namespace.
 func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	if s == nil || s.keys == nil {
-		// Only reachable in tests that construct a Store directly; New never
-		// returns one without keys.
 		return identity.Anonymous(), nil
 	}
 	token := Bearer(r)
@@ -148,10 +131,16 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	return s.keys.Authenticate(token)
 }
 
+// ReloadErrorCount reports cumulative key-file hot-reload failures for metrics.
+func (s *Store) ReloadErrorCount() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.reloadErrors.Load()
+}
+
 // WatchKeys polls the key file every interval (default 5s) until ctx ends and
-// hot-swaps the key set when it changes, so issuing, rotating, expiring, or
-// revoking an API key only requires editing the mounted Secret. Failed reloads
-// keep the previous key set and are logged.
+// hot-swaps the key set when it changes.
 func (s *Store) WatchKeys(ctx context.Context, interval time.Duration, log *slog.Logger) {
 	if s == nil || s.keys == nil {
 		return
@@ -172,6 +161,7 @@ func (s *Store) WatchKeys(ctx context.Context, interval time.Duration, log *slog
 			changed, err := s.keys.Reload()
 			switch {
 			case err != nil:
+				s.reloadErrors.Add(1)
 				log.Warn("auth: key file reload failed; keeping previous keys", "err", err.Error())
 			case changed:
 				log.Info("auth: key file reloaded", "keys", s.keys.Len())
@@ -185,7 +175,7 @@ func Bearer(r *http.Request) string {
 	const prefix = "Bearer "
 	auth := r.Header.Get("Authorization")
 	if len(auth) > len(prefix) && auth[:len(prefix)] == prefix {
-		return auth[len(prefix):]
+		return strings.TrimSpace(auth[len(prefix):])
 	}
 	return ""
 }

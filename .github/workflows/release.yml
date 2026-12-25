@@ -1,4 +1,4 @@
-# Publish kp-apiserver container image and Helm chart.
+# Publish kp-apiserver container image, OCI Helm chart, and GitHub Release artifacts.
 name: release
 
 on:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
   id-token: write
 
@@ -53,7 +53,7 @@ jobs:
             BIN=${{ matrix.bin }}
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp || github.run_started_at || 'unknown' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: true
@@ -77,3 +77,68 @@ jobs:
             helm package "$chart" --version "$version" --app-version "$version" --destination /tmp/charts
             helm push "/tmp/charts/${name}-${version}.tgz" "oci://${REGISTRY}/scclabs/charts"
           done
+
+  github-release:
+    runs-on: ubuntu-latest
+    needs: [images, charts]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: login ghcr for chart dependencies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+      - name: build release archives and extract changelog notes
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          make web-build
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"; goarch="${target#*/}"
+            stage="dist/stage_${goos}_${goarch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags "-s -w \
+                -X github.com/scclabs/kubeport/pkg/version.Version=${GITHUB_REF_NAME} \
+                -X github.com/scclabs/kubeport/pkg/version.Commit=${GITHUB_SHA} \
+                -X github.com/scclabs/kubeport/pkg/version.BuildDate=${stamp}" \
+              -o "${stage}/kp-apiserver" ./cmd/kp-apiserver
+            cp LICENSE README.md "$stage/"
+            tar -C "$stage" -czf "dist/kp-apiserver_${version}_${goos}_${goarch}.tar.gz" kp-apiserver LICENSE README.md
+            rm -rf "$stage"
+          done
+          helm dependency build charts/kubeport
+          helm package charts/kubeport --version "$version" --app-version "$version" --destination dist
+          tar -czf "dist/kubeport-skill_${version}.tar.gz" -C skills kubeport
+          ( cd dist && sha256sum ./*.tar.gz ./*.tgz > checksums.txt && cat checksums.txt )
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="## [${GITHUB_REF_NAME}]" '
+              index($0, ver) == 1 { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > dist/release-notes.md
+          fi
+          if [ ! -s dist/release-notes.md ]; then
+            printf "Release %s\n" "${GITHUB_REF_NAME}" > dist/release-notes.md
+          fi
+      - name: publish github release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: dist/release-notes.md
+          files: |
+            dist/*.tar.gz
+            dist/*.tgz
+            dist/checksums.txt

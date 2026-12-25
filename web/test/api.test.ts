@@ -134,7 +134,7 @@ describe("single-cluster /v1 API routing", () => {
     expect(calls[0].url).toBe("/v1/namespaces/team-a/trashedvolumes/tv-1");
     expect(calls[0].headers["content-type"]).toBe("application/merge-patch+json");
     expect(calls[1].url).toBe("/v1/namespaces/team-a/traintasks/job-1:diagnose");
-    expect(calls[2].url).toBe("/v1/namespaces/team-a/volumes/data-pvc:diagnose");
+    expect(calls[2].url).toBe("/v1/namespaces/team-a/persistentvolumeclaims/data-pvc:diagnose");
     expect(calls[3].method).toBe("POST");
     expect(calls[3].url).toBe("/v1/namespaces/team-a/devboxes/dev-1:exec");
     expect(calls[4].method).toBe("POST");
@@ -157,6 +157,8 @@ describe("single-cluster /v1 API routing", () => {
       '"sharedvolumes"',
       '"clouddisks"',
       '"objectmounts"',
+      "kpctl",
+      "/volumes/",
     ];
     for (const file of collectSourceFiles(srcDir)) {
       const text = readFileSync(file, "utf8");

@@ -17,26 +17,30 @@ package k8sproxy
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 )
 
-// strippedMetadataFields are Kubernetes control-plane machinery fields removed
-// from proxied CRD/PVC JSON responses by default so internal platform callers
-// do not receive bulky Server-Side Apply / GC / deprecated boilerplate.
-// Callers may pass ?includeManagedFields=true to receive raw responses verbatim.
-var strippedMetadataFields = []string{
-	"managedFields",
-	"selfLink",
-	"clusterName",
-	"finalizers",
-	"ownerReferences",
-	"deletionGracePeriodSeconds",
-}
+const (
+	kubectlLastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+	maxWatchLineBytes            = 4 << 20
+)
 
-const kubectlLastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+func isStrippedMetaKey(key string) bool {
+	switch key {
+	case "managedFields",
+		"selfLink",
+		"clusterName",
+		"finalizers",
+		"ownerReferences",
+		"deletionGracePeriodSeconds":
+		return true
+	default:
+		return false
+	}
+}
 
 // isJSONContentType reports whether an HTTP Content-Type header carries JSON.
 func isJSONContentType(ct string) bool {
@@ -45,31 +49,22 @@ func isJSONContentType(ct string) bool {
 }
 
 // sanitizeJSONBody strips Kubernetes management metadata from a single resource
-// or a List envelope while preserving integer precision (json.Number) and
-// leaving spec/status completely untouched. Non-object JSON passes through
-// unmodified.
+// or a List envelope in a single zero-reflection byte pass, preserving exact
+// numeric precision and allocating at most one output byte slice.
 func sanitizeJSONBody(raw []byte) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !hasAnyStrippedKey(trimmed) {
 		return raw
 	}
-	obj, ok := decodeJSONObject(trimmed)
-	if !ok {
-		return raw
-	}
-	if !pruneResourceObject(obj) {
-		return raw
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
+	out := make([]byte, 0, len(trimmed))
+	out, end, changed, ok := copyResourceOrListObject(out, trimmed, 0)
+	if !ok || skipWS(trimmed, end) != len(trimmed) || !changed {
 		return raw
 	}
 	return out
 }
 
 func hasAnyStrippedKey(raw []byte) bool {
-	// Single-pass SIMD-assisted scan: jump between '"' bytes using bytes.IndexByte
-	// and check only the 7 target key prefixes.
 	for i := 0; i < len(raw); {
 		rel := bytes.IndexByte(raw[i:], '"')
 		if rel < 0 {
@@ -115,18 +110,522 @@ func hasAnyStrippedKey(raw []byte) bool {
 	return false
 }
 
-// flushSanitizedWatch streams an upstream NDJSON watch response line by line,
-// optionally stripping Kubernetes management metadata (prune) from each
-// event's "object" and dropping events whose object keep rejects, flushing
-// immediately to the client.
-func flushSanitizedWatch(w http.ResponseWriter, body io.Reader, prune bool, keep func(map[string]any) bool) {
+func skipWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// scanJSONString scans a JSON string literal starting at b[i] == '"', returning
+// the unescaped content (zero-alloc slice when no backslash escapes appear),
+// the index immediately after the closing quote, and ok.
+func scanJSONString(b []byte, i int) (val string, next int, ok bool) {
+	if i >= len(b) || b[i] != '"' {
+		return "", 0, false
+	}
+	start := i + 1
+	hasEscape := false
+	for j := start; j < len(b); j++ {
+		c := b[j]
+		if c == '\\' {
+			hasEscape = true
+			j++
+			if j >= len(b) {
+				return "", 0, false
+			}
+			continue
+		}
+		if c == '"' {
+			if !hasEscape {
+				return string(b[start:j]), j + 1, true
+			}
+			return unescapeSimple(b[start:j]), j + 1, true
+		}
+		if c < 0x20 {
+			return "", 0, false
+		}
+	}
+	return "", 0, false
+}
+
+func unescapeSimple(b []byte) string {
+	var out strings.Builder
+	out.Grow(len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\\' && i+1 < len(b) {
+			i++
+			out.WriteByte(b[i])
+			continue
+		}
+		out.WriteByte(b[i])
+	}
+	return out.String()
+}
+
+// skipJSONValue advances past any valid JSON value starting at b[i].
+func skipJSONValue(b []byte, i int) (int, bool) {
+	i = skipWS(b, i)
+	if i >= len(b) {
+		return 0, false
+	}
+	switch b[i] {
+	case '"':
+		_, next, ok := scanJSONString(b, i)
+		return next, ok
+	case '{':
+		i = skipWS(b, i+1)
+		if i < len(b) && b[i] == '}' {
+			return i + 1, true
+		}
+		for {
+			i = skipWS(b, i)
+			_, nextKey, ok := scanJSONString(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = skipWS(b, nextKey)
+			if i >= len(b) || b[i] != ':' {
+				return 0, false
+			}
+			nextVal, ok := skipJSONValue(b, i+1)
+			if !ok {
+				return 0, false
+			}
+			i = skipWS(b, nextVal)
+			if i >= len(b) {
+				return 0, false
+			}
+			if b[i] == '}' {
+				return i + 1, true
+			}
+			if b[i] != ',' {
+				return 0, false
+			}
+			i++
+		}
+	case '[':
+		i = skipWS(b, i+1)
+		if i < len(b) && b[i] == ']' {
+			return i + 1, true
+		}
+		for {
+			nextVal, ok := skipJSONValue(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = skipWS(b, nextVal)
+			if i >= len(b) {
+				return 0, false
+			}
+			if b[i] == ']' {
+				return i + 1, true
+			}
+			if b[i] != ',' {
+				return 0, false
+			}
+			i++
+		}
+	case 't':
+		if i+4 <= len(b) && string(b[i:i+4]) == "true" {
+			return i + 4, true
+		}
+		return 0, false
+	case 'f':
+		if i+5 <= len(b) && string(b[i:i+5]) == "false" {
+			return i + 5, true
+		}
+		return 0, false
+	case 'n':
+		if i+4 <= len(b) && string(b[i:i+4]) == "null" {
+			return i + 4, true
+		}
+		return 0, false
+	default:
+		// Number literal.
+		start := i
+		for i < len(b) {
+			c := b[i]
+			if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' {
+				i++
+				continue
+			}
+			break
+		}
+		return i, i > start
+	}
+}
+
+// appendCompactJSON appends b[start:end] into dst while eliding insignificant
+// JSON whitespace outside string literals.
+func appendCompactJSON(dst, src []byte) []byte {
+	inStr := false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inStr {
+			dst = append(dst, c)
+			if c == '\\' && i+1 < len(src) {
+				i++
+				dst = append(dst, src[i])
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '"':
+			inStr = true
+			dst = append(dst, c)
+		default:
+			dst = append(dst, c)
+		}
+	}
+	return dst
+}
+
+func copyResourceOrListObject(dst, b []byte, i int) (out []byte, next int, changed, ok bool) {
+	i = skipWS(b, i)
+	if i >= len(b) || b[i] != '{' {
+		return dst, 0, false, false
+	}
+	dst = append(dst, '{')
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return append(dst, '}'), i + 1, false, true
+	}
+	wroteField := false
+	for {
+		i = skipWS(b, i)
+		keyStart := i
+		key, keyEnd, strOK := scanJSONString(b, i)
+		if !strOK {
+			return dst, 0, false, false
+		}
+		i = skipWS(b, keyEnd)
+		if i >= len(b) || b[i] != ':' {
+			return dst, 0, false, false
+		}
+		valStart := skipWS(b, i+1)
+
+		switch key {
+		case "metadata":
+			if wroteField {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, b[keyStart:keyEnd]...)
+			dst = append(dst, ':')
+			var c bool
+			var mOK bool
+			dst, i, c, mOK = copyMetadataObject(dst, b, valStart)
+			if !mOK {
+				return dst, 0, false, false
+			}
+			if c {
+				changed = true
+			}
+			wroteField = true
+		case "items":
+			if valStart < len(b) && b[valStart] == '[' {
+				if wroteField {
+					dst = append(dst, ',')
+				}
+				dst = append(dst, b[keyStart:keyEnd]...)
+				dst = append(dst, ':')
+				var c bool
+				var aOK bool
+				dst, i, c, aOK = copyItemsArray(dst, b, valStart)
+				if !aOK {
+					return dst, 0, false, false
+				}
+				if c {
+					changed = true
+				}
+				wroteField = true
+				break
+			}
+			fallthrough
+		case "object":
+			if valStart < len(b) && b[valStart] == '{' {
+				if wroteField {
+					dst = append(dst, ',')
+				}
+				dst = append(dst, b[keyStart:keyEnd]...)
+				dst = append(dst, ':')
+				var c bool
+				var oOK bool
+				dst, i, c, oOK = copyResourceOrListObject(dst, b, valStart)
+				if !oOK {
+					return dst, 0, false, false
+				}
+				if c {
+					changed = true
+				}
+				wroteField = true
+				break
+			}
+			fallthrough
+		default:
+			valEnd, vOK := skipJSONValue(b, valStart)
+			if !vOK {
+				return dst, 0, false, false
+			}
+			if wroteField {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, b[keyStart:keyEnd]...)
+			dst = append(dst, ':')
+			dst = appendCompactJSON(dst, b[valStart:valEnd])
+			i = valEnd
+			wroteField = true
+		}
+
+		i = skipWS(b, i)
+		if i >= len(b) {
+			return dst, 0, false, false
+		}
+		if b[i] == '}' {
+			return append(dst, '}'), i + 1, changed, true
+		}
+		if b[i] != ',' {
+			return dst, 0, false, false
+		}
+		i++
+	}
+}
+
+func copyItemsArray(dst, b []byte, i int) (out []byte, next int, changed, ok bool) {
+	i = skipWS(b, i)
+	if i >= len(b) || b[i] != '[' {
+		return dst, 0, false, false
+	}
+	dst = append(dst, '[')
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == ']' {
+		return append(dst, ']'), i + 1, false, true
+	}
+	first := true
+	for {
+		i = skipWS(b, i)
+		if !first {
+			dst = append(dst, ',')
+		}
+		first = false
+		if i < len(b) && b[i] == '{' {
+			var c bool
+			var itemOK bool
+			dst, i, c, itemOK = copyResourceOrListObject(dst, b, i)
+			if !itemOK {
+				return dst, 0, false, false
+			}
+			if c {
+				changed = true
+			}
+		} else {
+			end, vOK := skipJSONValue(b, i)
+			if !vOK {
+				return dst, 0, false, false
+			}
+			dst = appendCompactJSON(dst, b[i:end])
+			i = end
+		}
+		i = skipWS(b, i)
+		if i >= len(b) {
+			return dst, 0, false, false
+		}
+		if b[i] == ']' {
+			return append(dst, ']'), i + 1, changed, true
+		}
+		if b[i] != ',' {
+			return dst, 0, false, false
+		}
+		i++
+	}
+}
+
+func copyMetadataObject(dst, b []byte, i int) (out []byte, next int, changed, ok bool) {
+	i = skipWS(b, i)
+	if i >= len(b) || b[i] != '{' {
+		valEnd, vOK := skipJSONValue(b, i)
+		if !vOK {
+			return dst, 0, false, false
+		}
+		return appendCompactJSON(dst, b[i:valEnd]), valEnd, false, true
+	}
+	dst = append(dst, '{')
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return append(dst, '}'), i + 1, false, true
+	}
+	wroteField := false
+	for {
+		i = skipWS(b, i)
+		keyStart := i
+		key, keyEnd, strOK := scanJSONString(b, i)
+		if !strOK {
+			return dst, 0, false, false
+		}
+		i = skipWS(b, keyEnd)
+		if i >= len(b) || b[i] != ':' {
+			return dst, 0, false, false
+		}
+		valStart := skipWS(b, i+1)
+
+		switch {
+		case isStrippedMetaKey(key):
+			valEnd, vOK := skipJSONValue(b, valStart)
+			if !vOK {
+				return dst, 0, false, false
+			}
+			changed = true
+			i = valEnd
+		case key == "annotations" && valStart < len(b) && b[valStart] == '{':
+			checkpoint := len(dst)
+			if wroteField {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, b[keyStart:keyEnd]...)
+			dst = append(dst, ':')
+			var annChanged, annEmpty, annOK bool
+			dst, i, annChanged, annEmpty, annOK = copyAnnotationsObject(dst, b, valStart)
+			if !annOK {
+				return dst, 0, false, false
+			}
+			if annChanged {
+				changed = true
+			}
+			if annChanged && annEmpty {
+				// Drop `"annotations":{}` when last-applied-configuration was its only entry.
+				dst = dst[:checkpoint]
+			} else {
+				wroteField = true
+			}
+		default:
+			valEnd, vOK := skipJSONValue(b, valStart)
+			if !vOK {
+				return dst, 0, false, false
+			}
+			if wroteField {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, b[keyStart:keyEnd]...)
+			dst = append(dst, ':')
+			dst = appendCompactJSON(dst, b[valStart:valEnd])
+			i = valEnd
+			wroteField = true
+		}
+
+		i = skipWS(b, i)
+		if i >= len(b) {
+			return dst, 0, false, false
+		}
+		if b[i] == '}' {
+			return append(dst, '}'), i + 1, changed, true
+		}
+		if b[i] != ',' {
+			return dst, 0, false, false
+		}
+		i++
+	}
+}
+
+func copyAnnotationsObject(dst, b []byte, i int) (out []byte, next int, changed, empty, ok bool) {
+	i = skipWS(b, i)
+	if i >= len(b) || b[i] != '{' {
+		return dst, 0, false, false, false
+	}
+	dst = append(dst, '{')
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return append(dst, '}'), i + 1, false, true, true
+	}
+	wroteField := false
+	for {
+		i = skipWS(b, i)
+		keyStart := i
+		key, keyEnd, strOK := scanJSONString(b, i)
+		if !strOK {
+			return dst, 0, false, false, false
+		}
+		i = skipWS(b, keyEnd)
+		if i >= len(b) || b[i] != ':' {
+			return dst, 0, false, false, false
+		}
+		valStart := skipWS(b, i+1)
+		valEnd, vOK := skipJSONValue(b, valStart)
+		if !vOK {
+			return dst, 0, false, false, false
+		}
+
+		if key == kubectlLastAppliedAnnotation {
+			changed = true
+		} else {
+			if wroteField {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, b[keyStart:keyEnd]...)
+			dst = append(dst, ':')
+			dst = appendCompactJSON(dst, b[valStart:valEnd])
+			wroteField = true
+		}
+		i = skipWS(b, valEnd)
+		if i >= len(b) {
+			return dst, 0, false, false, false
+		}
+		if b[i] == '}' {
+			return append(dst, '}'), i + 1, changed, !wroteField, true
+		}
+		if b[i] != ',' {
+			return dst, 0, false, false, false
+		}
+		i++
+	}
+}
+
+// readBoundedLine reads one '\n'-delimited watch event bounded to maxBytes so a
+// malformed or oversized watch frame cannot exhaust gateway memory.
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	line, err := r.ReadSlice('\n')
+	if err == nil {
+		return line, nil
+	}
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		return line, err
+	}
+	var buf []byte
+	buf = append(buf, line...)
+	for errors.Is(err, bufio.ErrBufferFull) {
+		if len(buf) > maxBytes {
+			return nil, errors.New("watch event exceeds maximum line size")
+		}
+		var frag []byte
+		frag, err = r.ReadSlice('\n')
+		buf = append(buf, frag...)
+	}
+	if len(buf) > maxBytes {
+		return nil, errors.New("watch event exceeds maximum line size")
+	}
+	return buf, err
+}
+
+// flushSanitizedWatch streams an upstream NDJSON watch response line by line
+// with bounded per-line memory and zero-reflection sanitization.
+func flushSanitizedWatch(w http.ResponseWriter, body io.Reader, prune bool) {
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReaderSize(body, 32<<10)
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readBoundedLine(reader, maxWatchLineBytes)
 		if len(line) > 0 {
-			out, emit := processWatchEventLine(line, prune, keep)
-			if emit {
+			out := processWatchEventLine(line, prune)
+			if len(out) > 0 {
 				if _, writeErr := w.Write(out); writeErr != nil {
 					return
 				}
@@ -141,83 +640,17 @@ func flushSanitizedWatch(w http.ResponseWriter, body io.Reader, prune bool, keep
 	}
 }
 
-func processWatchEventLine(line []byte, prune bool, keep func(map[string]any) bool) ([]byte, bool) {
+func processWatchEventLine(line []byte, prune bool) []byte {
+	if !prune {
+		return line
+	}
 	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		// Undecodable lines cannot be checked; drop them when filtering.
-		return line, keep == nil
+	if len(trimmed) == 0 || trimmed[0] != '{' || !hasAnyStrippedKey(trimmed) {
+		return line
 	}
-	if keep == nil && (!prune || !hasAnyStrippedKey(trimmed)) {
-		return line, true
+	cleaned := sanitizeJSONBody(trimmed)
+	if len(cleaned) == len(trimmed) && bytes.Equal(cleaned, trimmed) {
+		return line
 	}
-	ev, ok := decodeJSONObject(trimmed)
-	if !ok {
-		return line, keep == nil
-	}
-	inner, ok := ev["object"].(map[string]any)
-	if !ok {
-		return line, true
-	}
-	if keep != nil && !keep(inner) {
-		return nil, false
-	}
-	if !prune || !pruneResourceObject(inner) {
-		return line, true
-	}
-	out, err := json.Marshal(ev)
-	if err != nil {
-		return line, true
-	}
-	return append(out, '\n'), true
-}
-
-func decodeJSONObject(raw []byte) (map[string]any, bool) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return nil, false
-	}
-	return obj, true
-}
-
-func pruneResourceObject(obj map[string]any) bool {
-	changed := false
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if pruneMetadata(meta) {
-			changed = true
-		}
-	}
-	if items, ok := obj["items"].([]any); ok {
-		for _, rawItem := range items {
-			if item, ok := rawItem.(map[string]any); ok {
-				if meta, ok := item["metadata"].(map[string]any); ok {
-					if pruneMetadata(meta) {
-						changed = true
-					}
-				}
-			}
-		}
-	}
-	return changed
-}
-
-func pruneMetadata(meta map[string]any) bool {
-	changed := false
-	for _, field := range strippedMetadataFields {
-		if _, exists := meta[field]; exists {
-			delete(meta, field)
-			changed = true
-		}
-	}
-	if ann, ok := meta["annotations"].(map[string]any); ok {
-		if _, exists := ann[kubectlLastAppliedAnnotation]; exists {
-			delete(ann, kubectlLastAppliedAnnotation)
-			if len(ann) == 0 {
-				delete(meta, "annotations")
-			}
-			changed = true
-		}
-	}
-	return changed
+	return append(cleaned, '\n')
 }

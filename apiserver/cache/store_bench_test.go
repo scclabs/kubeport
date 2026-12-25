@@ -30,7 +30,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	toolscache "k8s.io/client-go/tools/cache"
 
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func newSyncedBenchStore(b *testing.B, numPods int) *Store {
@@ -92,25 +92,22 @@ func newSyncedBenchStore(b *testing.B, numPods int) *Store {
 	listMapping := map[schema.GroupVersionResource]string{
 		GVRNamespaces:   "NamespaceList",
 		GVRPods:         "PodList",
-		GVRServices:     "ServiceList",
 		GVRPVCs:         "PersistentVolumeClaimList",
 		GVREvents:       "EventList",
-		GVRNodes:        "NodeList",
 		GVRConfigMaps:   "ConfigMapList",
 		GVRStorageClass: "StorageClassList",
 		GVRReplicaSets:  "ReplicaSetList",
 		GVRStatefulSets: "StatefulSetList",
 		GVRDeployments:  "DeploymentList",
 		GVRJobs:         "JobList",
-		GVRCronJobs:     "CronJobList",
 		GVRDevBoxes:     "DevBoxList",
 		{Group: "trainer.kubeflow.org", Version: "v1alpha1", Resource: "trainjobs"}:      "TrainJobList",
 		{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"}:             "JobSetList",
 		{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"}: "LeaderWorkerSetList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listMapping, objs...)
-	cat := kinds.NewCatalog(
-		kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
+	cat := domain.NewCatalog(
+		domain.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
 	)
 	st := NewStore(&StoreConfig{
 		ClusterName: "bench",
@@ -211,7 +208,7 @@ func BenchmarkStoreStorageClasses(b *testing.B) {
 
 func BenchmarkOwnerGraphResolvePods_Scale100(b *testing.B) {
 	st := newSyncedBenchStore(b, 100)
-	k := &kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true}
+	k := &domain.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -227,7 +224,7 @@ func BenchmarkOwnerGraphResolvePods_Scale100(b *testing.B) {
 
 func BenchmarkOwnerGraphResolvePods_Scale10000(b *testing.B) {
 	st := newSyncedBenchStore(b, 10000)
-	k := &kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true}
+	k := &domain.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {

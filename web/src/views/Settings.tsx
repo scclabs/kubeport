@@ -1329,14 +1329,17 @@ function CLICard({
   };
 
   const snippet =
-    "# 1. Mint a bound Workspace ServiceAccount token via kubectl ws / TokenRequest\n" +
+    "# 1. Export kubeconfig or mint a bound Workspace ServiceAccount token via kubectl ws\n" +
+    "kubectl ws access kubeconfig -n <workspace> <subject> > ~/.kube/kubeport.yaml\n" +
     "TOKEN=$(kubectl -n workspace-accounts create token wsn-<workspace>-<subject> --duration=12h)\n\n" +
-    "# 2. Configure kpctl against this kp-apiserver gateway\n" +
-    "kpctl auth login --server " +
+    "# 2. Query kp-apiserver OpenAPI 3.1 REST endpoints directly\n" +
+    'curl -sS -H "Authorization: Bearer $TOKEN" ' +
     window.location.origin +
-    ' --api-key "$TOKEN"\n' +
-    "kpctl auth whoami\n" +
-    "kpctl auth sts -w <workspace> --audience ssh-gateway";
+    "/v1/whoami\n" +
+    'curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\\n' +
+    '  -d \'{"namespace":"<workspace>","audience":"ssh-gateway","scope":"ssh:connect"}\' \\\n  ' +
+    window.location.origin +
+    "/v1/sts/token";
   return (
     <PageSection
       id={id}

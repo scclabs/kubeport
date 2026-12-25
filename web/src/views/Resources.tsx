@@ -193,6 +193,10 @@ function ResourceManager({
         })
       : undefined;
     const cl = routeCluster || matched?.cluster || undefined;
+    if (matched) {
+      setInspecting({ object: matched.object, tab: "overview", cluster: cl });
+      return;
+    }
     if (!cl && (fleet.clusters?.length ?? 0) > 1 && fleetList.pending) {
       return;
     }
@@ -414,7 +418,7 @@ function ResourceManager({
     (isPoolView && allItems.length > 0) ||
     def.id === "imagebuilds";
 
-  const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
+  const cliListCmd = `kubectl get ${def.id}${def.namespaced && workspace ? ` -n ${workspace}` : ""}`;
 
   const closeCreate = () => {
     setCreating(false);
@@ -534,15 +538,26 @@ function ResourceManager({
         title={pageTitle}
         badges={<Badge variant="secondary">{scopeLabel}</Badge>}
         actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void copyText(cliListCmd, `${t("common.copy")}: ${cliListCmd}`)}
-            title={cliListCmd}
-          >
-            <BookOpenIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>{t("shell.helpDocs")}</span>
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void copyText(cliListCmd, `${t("common.copy")}: ${cliListCmd}`)}
+              title={cliListCmd}
+            >
+              <CopyIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="font-mono text-xs">kubectl</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => navigate({ view: "docs", workspace: workspace || undefined })}
+              title={t("nav.apiDocs")}
+            >
+              <BookOpenIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>{t("shell.helpDocs")}</span>
+            </Button>
+          </div>
         }
       />
 

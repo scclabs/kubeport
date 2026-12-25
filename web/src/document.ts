@@ -29,6 +29,8 @@ export function pageTitle(route: Route): string {
     }
     case "settings":
       return "Settings · kubeport";
+    case "docs":
+      return "API Reference · kubeport";
     case "metering":
       return `${route.workspace ? `${route.workspace} · ` : ""}Metering · kubeport`;
     default:

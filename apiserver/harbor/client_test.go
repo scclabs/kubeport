@@ -216,7 +216,7 @@ func TestClientProjectRobotsAndIDORProtection(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if req.Name == "kp-team-a-dup" {
+			if req.Name == "kp-6-team-a-dup" {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
@@ -295,11 +295,21 @@ func TestClientProjectRobotsAndIDORProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProjectRobot: %v", err)
 	}
-	if created.ShortName != "kp-team-a-laptop" || created.Secret != "s3cr3t-value" || created.DurationDays != 30 {
+	if created.ShortName != "kp-6-team-a-laptop" || created.Secret != "s3cr3t-value" || created.DurationDays != 30 {
 		t.Fatalf("unexpected created robot: %+v", created)
 	}
-	if !strings.Contains(created.DockerLoginCommand, "docker login") || !strings.Contains(created.DockerLoginCommand, "robot$kp-team-a-laptop") {
+	if !strings.Contains(created.DockerLoginCommand, "docker login") || !strings.Contains(created.DockerLoginCommand, "robot$kp-6-team-a-laptop") {
 		t.Fatalf("unexpected docker login command: %q", created.DockerLoginCommand)
+	}
+
+	// Length-prefixed naming eliminates cross-project collisions ("team"+"prod-ci" vs "team-prod"+"ci").
+	if p1, p2 := managedProjectRobotPrefix("team")+"prod-ci", managedProjectRobotPrefix("team-prod")+"ci"; p1 == p2 {
+		t.Fatalf("robot naming collision: %q == %q", p1, p2)
+	}
+
+	// Comma injection in Harbor q= filters must fail closed.
+	if _, _, err := cl.ListRepositories(t.Context(), "team-a", 1, 20, "foo,bar=1"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for comma in query, got %v", err)
 	}
 
 	// IDOR & non-kubeport robot deletion must be rejected with ErrNotFound without calling DELETE.

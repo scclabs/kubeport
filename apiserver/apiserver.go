@@ -12,20 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package apiserver implements KubePort's stateless single-cluster management,
+// Package apiserver implements kubeport's stateless single-cluster management,
 // authentication, catalog, troubleshooting, and whitelisted Kubernetes CRD
-// aggregation REST gateway, Ed25519 STS token issuer, and embedded OpenAPI 3.1
-// Inspector.
+// aggregation REST gateway, Ed25519 STS token issuer, Prometheus metrics, and
+// embedded Web Console.
 package apiserver
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -33,36 +38,37 @@ import (
 
 	"github.com/scclabs/kubeport/apiserver/auth"
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/apiserver/handlers"
 	"github.com/scclabs/kubeport/apiserver/harbor"
 	"github.com/scclabs/kubeport/apiserver/k8sproxy"
-	"github.com/scclabs/kubeport/apiserver/server"
 	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/pkg/domain"
 	"github.com/scclabs/kubeport/pkg/identity"
-	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/wellknown"
+	"github.com/scclabs/kubeport/web"
 )
 
-const defaultClusterName = "local"
-
-// Version is the API server build, injected with -ldflags at release time.
-var Version = "dev"
+const (
+	defaultClusterName   = "local"
+	maxConcurrentExecOps = 32
+)
 
 // Config configures the stateless single-cluster kp-apiserver process.
 type Config struct {
-	// ListenAddr is the API/console listen address.
+	// ListenAddr is the API/console HTTP listen address.
 	ListenAddr string
-	// InspectorFile points at an inspector.html file on disk for dev live-reload.
-	InspectorFile string
+	// MetricsAddr optionally binds a dedicated unauthenticated Prometheus /metrics listener.
+	MetricsAddr string
 	// ConsoleDir serves the web console bundle from a directory instead of the
 	// copy embedded at build time (front-end development only).
 	ConsoleDir string
-	// DisableConsole disables serving the web console (including the embedded bundle).
+	// Console optionally overrides the fs.FS serving the SPA bundle (for unit tests).
+	Console fs.FS
+	// DisableConsole disables serving the web console (/ and /docs).
 	DisableConsole bool
-	// DefaultTimeout bounds a single upstream request with no deadline of its own.
+	// DefaultTimeout bounds a single unary upstream request with no deadline of its own.
 	DefaultTimeout time.Duration
 	// KeysFile is the API key store. Empty with AllowAnonymous=false and no
-	// TrustedJWKSURL rejects every request.
+	// TrustedJWKSURL/Workspace token rejects every request.
 	KeysFile string
 	// AllowAnonymous admits requests without a token (private networks only).
 	AllowAnonymous bool
@@ -70,7 +76,7 @@ type Config struct {
 	// rotation/revocation (default 5s; negative disables reloading).
 	KeysReloadInterval time.Duration
 	// WorkspaceAccountsNamespace holds Tier-2 workspace ServiceAccounts
-	// managed by `kubectl ws access` / `pkg/access` (default "workspace-accounts").
+	// managed by `kubectl ws access` (default "workspace-accounts").
 	WorkspaceAccountsNamespace string
 	// WorkspaceManagersNamespace holds Tier-1 platform admin ServiceAccounts
 	// managed by `kubectl ws platform` (default "workspace-managers").
@@ -78,9 +84,9 @@ type Config struct {
 	// RateLimit is the default per-caller request budget (zero disables);
 	// API keys may override it with their own rateLimit block.
 	RateLimit RateLimitDefaults
-	// ConsoleURL is the API server's external URL used as the STS JWT issuer.
+	// ConsoleURL is the API server's external URL used as STS JWT issuer and OpenAPI server URL.
 	ConsoleURL string
-	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS JWT issuance.
+	// STSSigningKey is a PKCS#8 Ed25519 private key PEM (or multi-key bundle) for STS JWT issuance.
 	STSSigningKey []byte
 	// ClusterName is the logical cluster identifier advertised by the gateway.
 	ClusterName string
@@ -92,35 +98,28 @@ type Config struct {
 	LocalConfig *rest.Config
 	// BrandName overrides the platform brand name reported by /v1/version.
 	BrandName string
-	// CLIBinary overrides the CLI command name referenced in API error hints.
-	CLIBinary string
 	// TrustedJWKSURL enables stateless verification of upstream control-plane Bearer JWTs.
 	TrustedJWKSURL string
 	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
 	TrustedJWTIssuer string
 	// TrustedJWTAudience constrains accepted delegated JWT `aud` claims when set.
 	TrustedJWTAudience string
-	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"]
-	// (cluster admin). Off by default; admins use static API keys.
+	// TrustedJWTAllowAdmin lets delegated JWTs carry namespaces ["*"] (cluster admin).
 	TrustedJWTAllowAdmin bool
-	// TrustedJWTGroupsClaim names the IdP claim holding group membership
-	// (default "groups") when a JWT carries no namespaces claim.
+	// TrustedJWTGroupsClaim names the IdP claim holding group membership (default "groups").
 	TrustedJWTGroupsClaim string
-	// TrustedJWTNamespacePrefix maps IdP groups like "kp-ns-team-a" to the
-	// namespace "team-a" for delegated JWTs.
+	// TrustedJWTNamespacePrefix maps IdP groups like "kp-ns-team-a" to namespace "team-a".
 	TrustedJWTNamespacePrefix string
 	// TrustedJWTAdminGroup grants cluster admin to members of this IdP group.
 	TrustedJWTAdminGroup string
-	// OIDCIssuer and OIDCClientID advertise stateless browser PKCE login via
-	// /v1/auth/config. Empty disables the OIDC button; API keys still work.
+	// OIDCIssuer and OIDCClientID advertise stateless browser PKCE login via /v1/auth/config.
 	OIDCIssuer      string
 	OIDCClientID    string
 	OIDCScopes      []string
 	OIDCRedirectURI string
 	// EnableImpersonation forwards Impersonate-User/Group for namespace-restricted principals.
 	EnableImpersonation bool
-	// DisableK8sProxy disables the whitelisted native Kubernetes resource
-	// passthrough at /v1/k8s/... (enabled by default).
+	// DisableK8sProxy disables the whitelisted native Kubernetes resource passthrough at /v1/k8s/...
 	DisableK8sProxy bool
 	// SystemNamespace holds cluster-wide platform ConfigMaps.
 	SystemNamespace string
@@ -130,11 +129,9 @@ type Config struct {
 	SharedStorageClass string
 	// DefaultRegistry overrides the default OCI registry prefix reported by /v1/capabilities.
 	DefaultRegistry string
-	// HarborURL enables the stateless Harbor v2 image catalog, private repository
-	// browser/delete, and scoped Project Robot external push/pull token endpoints.
+	// HarborURL enables the stateless Harbor v2 image catalog, repository browser, and Project Robot tokens.
 	HarborURL string
-	// HarborUsername and HarborPassword hold the dedicated non-admin platform
-	// System Robot credentials injected via environment/secretKeyRef.
+	// HarborUsername and HarborPassword hold the dedicated non-admin platform System Robot credentials.
 	HarborUsername string
 	HarborPassword string
 	// HarborCAFile optionally points to a PEM Root CA bundle for Harbor TLS verification.
@@ -152,30 +149,45 @@ type Config struct {
 	// EnableVolTrash overrides automatic detection of voltrash capability when non-nil.
 	EnableVolTrash *bool
 	// Catalog optionally pre-seeds the addressable Kubernetes kinds (defaults to CoreKinds).
-	Catalog *kinds.Catalog
+	Catalog *domain.Catalog
 	// Discovery optionally overrides Kubernetes API discovery (for tests).
 	Discovery discovery.DiscoveryInterface
 }
 
-// Server is the running single-cluster REST API gateway and inspector host.
+// Server is the running single-cluster REST API gateway and console host.
 type Server struct {
 	cfg        Config
 	log        *slog.Logger
 	keys       *auth.Store
 	sts        *sts.Issuer
-	kinds      *kinds.Catalog
+	kinds      *domain.Catalog
 	cache      *cache.Store
-	handlers   *handlers.Handler
+	harbor     *harbor.Client
 	k8sProxy   http.HandlerFunc
 	aggregated http.HandlerFunc
 	guard      *guard
+	metrics    gatewayMetrics
+	execSem    chan struct{}
+
+	mountOnce  sync.Once
+	httpRouter http.Handler
+	httpSrv    *http.Server
+	metricsSrv *http.Server
+
+	started         atomic.Bool
+	shuttingDown    atomic.Bool
+	initialDiscDone atomic.Bool
 
 	localCfg       *rest.Config
 	localDyn       dynamic.Interface
 	localCS        kubernetes.Interface
+	streamDyn      dynamic.Interface
+	streamCS       kubernetes.Interface
 	localTransport http.RoundTripper
-	impMu          sync.Mutex
-	impPool        map[string]*scoped
+
+	impMu   sync.Mutex
+	impPool map[string]*scoped
+
 	localVerMu     sync.RWMutex
 	localVer       string
 	localVerProbed bool
@@ -183,15 +195,12 @@ type Server struct {
 	discMu       sync.Mutex
 	disc         discovery.DiscoveryInterface
 	discSyncedAt time.Time
+	discRunning  bool
+	discWaitCh   chan struct{}
 
-	liveOpenAPIMu        sync.RWMutex
-	liveSchemas          map[string]map[string]any // keyed by "<group>/<version>/<Kind>"
-	liveSchemaHash       string
-	liveOpenAPIJSON      []byte
-	liveOpenAPIETag      string
-	installedOpenAPIKey  string
-	installedOpenAPIJSON []byte
-	installedOpenAPIETag string
+	liveOpenAPISnap  atomic.Pointer[openAPISnapshot]
+	instOpenAPIMu    sync.RWMutex
+	instOpenAPICache installedOpenAPISnapshot
 }
 
 // New wires the stateless single-cluster API server against cfg.LocalConfig.
@@ -208,9 +217,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if cfg.BrandName == "" {
 		cfg.BrandName = "kubeport"
 	}
-	if cfg.CLIBinary == "" {
-		cfg.CLIBinary = "kpctl"
-	}
 	if log == nil {
 		log = slog.Default()
 	}
@@ -220,14 +226,12 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		localCfg.Timeout = cfg.DefaultTimeout
 	}
 	if localCfg.QPS == 0 {
-		localCfg.QPS = 50
+		localCfg.QPS = 200
 	}
 	if localCfg.Burst == 0 {
-		localCfg.Burst = 100
+		localCfg.Burst = 400
 	}
 
-	// A console OIDC login always targets the same IdP whose JWTs the gateway
-	// verifies, so its issuer is the natural default for the trusted issuer.
 	if cfg.OIDCIssuer != "" && cfg.TrustedJWTIssuer == "" {
 		cfg.TrustedJWTIssuer = cfg.OIDCIssuer
 	}
@@ -236,10 +240,13 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	if err != nil {
 		return nil, err
 	}
+	if stsIssuer.IsEphemeral() {
+		log.Warn("apiserver: --sts-signing-key not configured; generated an ephemeral Ed25519 key (STS tokens will not validate across restarts or replicas)")
+	}
 
 	kindCat := cfg.Catalog
 	if kindCat == nil {
-		kindCat = kinds.NewCatalog()
+		kindCat = domain.NewCatalog()
 	}
 	if cfg.SystemNamespace == "" {
 		cfg.SystemNamespace = wellknown.DefaultSystemNS
@@ -251,42 +258,35 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		cfg.WorkspaceManagersNamespace = auth.DefaultWorkspaceManagersNS
 	}
 
-	localTransport, _ := rest.TransportFor(localCfg)
-	// Informer watches and streaming :logs?follow=true calls share dynClient/csClient;
-	// client-go Watch/Stream does not clear http.Client.Timeout, so keep Timeout=0
-	// and rely on per-request context deadlines instead.
-	streamCfg := rest.CopyConfig(localCfg)
-	streamCfg.Timeout = 0
-	var dynClient dynamic.Interface
-	var csClient kubernetes.Interface
-	if localTransport != nil {
-		baseHTTP := &http.Client{Transport: localTransport}
-		dynClient, _ = dynamic.NewForConfigAndClient(streamCfg, baseHTTP)
-		csClient, _ = kubernetes.NewForConfigAndClient(streamCfg, baseHTTP)
-	} else {
-		dynClient, _ = dynamic.NewForConfig(streamCfg)
-		csClient, _ = kubernetes.NewForConfig(streamCfg)
+	localTransport, err := rest.TransportFor(localCfg)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build kubernetes transport: %w", err)
 	}
 
-	keys, err := auth.New(&auth.Options{
-		KeysFile:                  cfg.KeysFile,
-		AllowAnonymous:            cfg.AllowAnonymous,
-		TrustedJWKSURL:            cfg.TrustedJWKSURL,
-		TrustedJWTIssuer:          cfg.TrustedJWTIssuer,
-		TrustedJWTAudience:        cfg.TrustedJWTAudience,
-		TrustedJWTAllowAdmin:      cfg.TrustedJWTAllowAdmin,
-		TrustedJWTGroupsClaim:     cfg.TrustedJWTGroupsClaim,
-		TrustedJWTNamespacePrefix: cfg.TrustedJWTNamespacePrefix,
-		TrustedJWTAdminGroup:      cfg.TrustedJWTAdminGroup,
-		Workspace: &auth.WorkspaceAuthOptions{
-			Clientset:         csClient,
-			Dynamic:           dynClient,
-			AccountsNamespace: cfg.WorkspaceAccountsNamespace,
-			ManagersNamespace: cfg.WorkspaceManagersNamespace,
-		},
-	})
+	// Unary client-go handles enforce DefaultTimeout; informer watches, :logs,
+	// and :exec use streamCfg (Timeout=0) governed by per-request contexts.
+	unaryCfg := rest.CopyConfig(localCfg)
+	unaryCfg.Timeout = 0 // Timeout enforced via http.Client.Timeout below
+	unaryHTTP := &http.Client{Transport: localTransport, Timeout: localCfg.Timeout}
+	unaryDyn, err := dynamic.NewForConfigAndClient(unaryCfg, unaryHTTP)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("apiserver: build dynamic client: %w", err)
+	}
+	unaryCS, err := kubernetes.NewForConfigAndClient(unaryCfg, unaryHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build typed clientset: %w", err)
+	}
+
+	streamCfg := rest.CopyConfig(localCfg)
+	streamCfg.Timeout = 0
+	streamHTTP := &http.Client{Transport: localTransport}
+	streamDyn, err := dynamic.NewForConfigAndClient(streamCfg, streamHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build stream dynamic client: %w", err)
+	}
+	streamCS, err := kubernetes.NewForConfigAndClient(streamCfg, streamHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build stream clientset: %w", err)
 	}
 
 	var harborClient *harbor.Client
@@ -314,16 +314,58 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 	cacheStore := cache.NewStore(&cache.StoreConfig{
 		ClusterName:       cfg.ClusterName,
 		SystemNamespace:   cfg.SystemNamespace,
+		AccountsNamespace: cfg.WorkspaceAccountsNamespace,
+		ManagersNamespace: cfg.WorkspaceManagersNamespace,
 		DefaultStorageCls: cfg.DefaultStorageClass,
 		SharedStorageCls:  cfg.SharedStorageClass,
 		DefaultRegistry:   cfg.DefaultRegistry,
 		HarborEnabled:     harborClient != nil,
 		EnableVolTrash:    cfg.EnableVolTrash,
 		Kinds:             kindCat,
-		Dynamic:           dynClient,
-		Clientset:         csClient,
+		Dynamic:           streamDyn,
+		Clientset:         unaryCS,
 		Log:               log,
 	})
+
+	keys, err := auth.New(&auth.Options{
+		KeysFile:                  cfg.KeysFile,
+		AllowAnonymous:            cfg.AllowAnonymous,
+		TrustedJWKSURL:            cfg.TrustedJWKSURL,
+		TrustedJWTIssuer:          cfg.TrustedJWTIssuer,
+		TrustedJWTAudience:        cfg.TrustedJWTAudience,
+		TrustedJWTAllowAdmin:      cfg.TrustedJWTAllowAdmin,
+		TrustedJWTGroupsClaim:     cfg.TrustedJWTGroupsClaim,
+		TrustedJWTNamespacePrefix: cfg.TrustedJWTNamespacePrefix,
+		TrustedJWTAdminGroup:      cfg.TrustedJWTAdminGroup,
+		Workspace: &auth.WorkspaceAuthOptions{
+			Clientset:            unaryCS,
+			Dynamic:              unaryDyn,
+			AccountsNamespace:    cfg.WorkspaceAccountsNamespace,
+			ManagersNamespace:    cfg.WorkspaceManagersNamespace,
+			LookupServiceAccount: cacheStore.LookupServiceAccount,
+			LookupWorkspaceByName: func(wsName string) (auth.WorkspaceState, bool, bool) {
+				gov, found, synced := cacheStore.WorkspaceGovernanceByName(wsName)
+				return auth.WorkspaceState{
+					Namespace:    gov.Namespace,
+					Suspended:    gov.Suspended,
+					HoldAndDrain: gov.HoldAndDrain,
+					Deleting:     gov.Deleting,
+				}, found, synced
+			},
+			LookupWorkspaceByNamespace: func(ns string) (auth.WorkspaceState, bool, bool) {
+				gov, found, synced := cacheStore.WorkspaceGovernanceByNamespace(ns)
+				return auth.WorkspaceState{
+					Namespace:    gov.Namespace,
+					Suspended:    gov.Suspended,
+					HoldAndDrain: gov.HoldAndDrain,
+					Deleting:     gov.Deleting,
+				}, found, synced
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
 
 	s := &Server{
 		cfg:            cfg,
@@ -332,76 +374,38 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // v
 		sts:            stsIssuer,
 		kinds:          kindCat,
 		cache:          cacheStore,
+		harbor:         harborClient,
+		execSem:        make(chan struct{}, maxConcurrentExecOps),
 		localCfg:       localCfg,
-		localDyn:       dynClient,
-		localCS:        csClient,
+		localDyn:       unaryDyn,
+		localCS:        unaryCS,
+		streamDyn:      streamDyn,
+		streamCS:       streamCS,
 		localTransport: localTransport,
 		disc:           cfg.Discovery,
 	}
-	s.guard = newGuard(s.keys.Authenticate, cfg.RateLimit, log)
-	s.handlers = handlers.New(&handlers.Deps{
-		ClusterName:  cfg.ClusterName,
-		CLIBinary:    cfg.CLIBinary,
-		Cache:        cacheStore,
-		Harbor:       harborClient,
-		STS:          stsIssuer,
-		Log:          log,
-		Authenticate: s.authenticate,
-		RequireNamespaceExists: func(ctx context.Context, cluster, ns string) error {
-			return s.requireNamespaceExists(ctx, cluster, ns)
-		},
-		ResolveHarborProject: func(ctx context.Context, ns string) string {
-			ws := s.workspaceSummary(ctx, ns)
-			if ws == nil {
-				return ""
-			}
-			return unstructuredNestedString(ws, "status", "registry", "project")
-		},
-		SyncDiscovery: s.syncDiscovery,
-		DynamicFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (dynamic.Interface, error) {
-			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
-			if sErr != nil {
-				return nil, sErr
-			}
-			return sc.dyn, nil
-		},
-		ClientsetFor: func(ctx context.Context, p *identity.Principal, cluster, ns string) (kubernetes.Interface, error) {
-			sc, sErr := s.scopeFor(ctx, cluster, p, ns)
-			if sErr != nil {
-				return nil, sErr
-			}
-			if sc.cs != nil {
-				return sc.cs, nil
-			}
-			return clientsetFor(sc.cfg)
-		},
-		StreamLogs: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
-			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
-			if sErr != nil {
-				writeErr(w, FromAPI(sErr))
-				return
-			}
-			s.streamLogs(w, r, sc, kind, name, ns)
-		},
-		ExecWorkload: func(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, name, ns string) {
-			sc, sErr := s.scopeFor(r.Context(), cfg.ClusterName, p, ns)
-			if sErr != nil {
-				writeErr(w, FromAPI(sErr))
-				return
-			}
-			s.execWorkload(w, r, sc, kind, name, ns)
-		},
-		MapError: FromAPI,
-	})
+	s.guard = newGuardWithMetrics(s.keys.Authenticate, cfg.RateLimit, log, &s.metrics)
+
 	if !cfg.DisableK8sProxy {
 		proxy, pErr := k8sproxy.New(&k8sproxy.Options{
 			BaseConfig:             localCfg,
 			Authenticate:           s.authenticate,
 			RequireNamespaceExists: s.requireNamespaceExists,
-			EnableImpersonation:    cfg.EnableImpersonation,
-			ClusterName:            cfg.ClusterName,
-			DefaultTimeout:         cfg.DefaultTimeout,
-			Log:                    log,
+			LookupExisting: func(_ context.Context, info *k8sproxy.PathInfo) (k8sproxy.ExistingObjectInfo, bool) {
+				if info == nil || info.Name == "" {
+					return k8sproxy.ExistingObjectInfo{}, false
+				}
+				gvr := schema.GroupVersionResource{Group: info.Group, Version: info.Version, Resource: info.Resource}
+				creator, exists, authoritative := cacheStore.LookupExistingMeta(gvr, info.Namespace, info.Name)
+				if !authoritative {
+					return k8sproxy.ExistingObjectInfo{}, false
+				}
+				return k8sproxy.ExistingObjectInfo{Exists: exists, CreatedBy: creator}, true
+			},
+			EnableImpersonation: cfg.EnableImpersonation,
+			ClusterName:         cfg.ClusterName,
+			DefaultTimeout:      cfg.DefaultTimeout,
+			Log:                 log,
 		})
 		if pErr != nil {
 			return nil, pErr
@@ -421,14 +425,74 @@ func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	return s.keys.Authenticate(r)
 }
 
-// Start launches the REST API server, blocking until ctx is cancelled.
+func (s *Server) consoleFS() fs.FS {
+	if s.cfg.Console != nil {
+		return s.cfg.Console
+	}
+	if s.cfg.ConsoleDir != "" {
+		return os.DirFS(s.cfg.ConsoleDir)
+	}
+	return web.Dist()
+}
+
+func (s *Server) isReady() bool {
+	if s.shuttingDown.Load() {
+		return false
+	}
+	if !s.started.Load() {
+		return true
+	}
+	return s.initialDiscDone.Load() && (s.cache == nil || s.cache.HasSynced())
+}
+
+// Start launches the REST API server (and optional Prometheus metrics server),
+// blocking until ctx is cancelled.
 func (s *Server) Start(ctx context.Context) error {
-	gateway := server.New(s.Routes(), s.log)
+	s.started.Store(true)
+	handler := s.Handler()
+
+	s.httpSrv = &http.Server{
+		Addr:              s.cfg.ListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+
+	if s.cfg.MetricsAddr != "" {
+		mMux := http.NewServeMux()
+		mMux.Handle("/metrics", s.MetricsHandler())
+		s.metricsSrv = &http.Server{
+			Addr:              s.cfg.MetricsAddr,
+			Handler:           mMux,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    1 << 16,
+		}
+		go func() {
+			s.log.Info("apiserver: prometheus metrics listening", "addr", s.cfg.MetricsAddr)
+			if err := s.metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Error("apiserver: metrics server failed", "err", err)
+			}
+		}()
+	}
 
 	go func() {
 		s.refreshLocalVersion(ctx)
-		s.syncDiscovery(ctx, false)
+		s.syncDiscovery(ctx, true)
+		s.initialDiscDone.Store(true)
 		s.cache.Start(ctx)
+
+		ticker := time.NewTicker(discoveryTTL)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.syncDiscovery(ctx, false)
+			}
+		}
 	}()
 
 	if s.cfg.KeysFile != "" && s.cfg.KeysReloadInterval >= 0 {
@@ -437,9 +501,10 @@ func (s *Server) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		s.shuttingDown.Store(true)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := gateway.Shutdown(shutdownCtx); err != nil {
+		if err := s.Shutdown(shutdownCtx); err != nil {
 			s.log.Error("apiserver: shutdown", "err", err)
 		}
 	}()
@@ -452,7 +517,27 @@ func (s *Server) Start(ctx context.Context) error {
 		"callerQPS", s.cfg.RateLimit.QPS,
 		"callerMaxStreams", s.cfg.RateLimit.MaxStreams,
 	)
-	return gateway.Serve(s.cfg.ListenAddr)
+	if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// Shutdown drains active connections on the main and metrics HTTP servers.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.shuttingDown.Store(true)
+	var firstErr error
+	if s.httpSrv != nil {
+		if err := s.httpSrv.Shutdown(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if s.metricsSrv != nil {
+		if err := s.metricsSrv.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // Close releases server resources.
@@ -469,13 +554,6 @@ func (s *Server) brandName() string {
 		return s.cfg.BrandName
 	}
 	return "kubeport"
-}
-
-func (s *Server) cliBinary() string {
-	if s.cfg.CLIBinary != "" {
-		return s.cfg.CLIBinary
-	}
-	return "kpctl"
 }
 
 func (s *Server) localClusterItem(ctx context.Context) ListItem {
@@ -508,31 +586,17 @@ func (s *Server) localK8sVersion(ctx context.Context) string {
 	return ver
 }
 
-func (s *Server) refreshLocalVersion(ctx context.Context) {
-	if s.localCfg == nil {
+func (s *Server) refreshLocalVersion(_ context.Context) {
+	disc, err := s.discoveryClient()
+	if err != nil || disc == nil {
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	cfg := rest.CopyConfig(s.localCfg)
-	if deadline, ok := probeCtx.Deadline(); ok {
-		if d := time.Until(deadline); d > 0 && (cfg.Timeout == 0 || d < cfg.Timeout) {
-			cfg.Timeout = d
-		}
+	info, vErr := disc.ServerVersion()
+	if vErr != nil || info == nil || info.GitVersion == "" {
+		return
 	}
-	cs, err := discovery.NewDiscoveryClientForConfig(cfg)
-	var ver string
-	if err == nil {
-		if info, vErr := cs.ServerVersion(); vErr == nil && info != nil {
-			ver = info.GitVersion
-		}
-	}
-
 	s.localVerMu.Lock()
-	if ver != "" {
-		s.localVer = ver
-	}
+	s.localVer = info.GitVersion
 	s.localVerProbed = true
 	s.localVerMu.Unlock()
 }

@@ -30,7 +30,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
@@ -67,10 +67,10 @@ func TestStoreCapabilitiesAndPlatformConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := kinds.NewCatalog(
-		kinds.Kind{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes"},
-		kinds.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
-		kinds.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true},
+	cat := domain.NewCatalog(
+		domain.Kind{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes"},
+		domain.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
+		domain.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true},
 	)
 	st := NewStore(&StoreConfig{
 		ClusterName: "bz1-dev1",
@@ -180,19 +180,19 @@ func TestSharedStorageClassStaysEmptyWithoutRWX(t *testing.T) {
 // to be maintained as two parallel switches and could drift silently.
 func TestFeatureRulesAreSingleSourceOfTruth(t *testing.T) {
 	seen := map[string]bool{}
-	var catalog []kinds.Kind
+	var catalog []domain.Kind
 	for _, rule := range featureRules {
 		if seen[rule.name] {
 			t.Fatalf("duplicate feature rule %q", rule.name)
 		}
 		seen[rule.name] = true
 		for _, probe := range rule.probes {
-			catalog = append(catalog, kinds.Kind{
+			catalog = append(catalog, domain.Kind{
 				Group: probe.group, Version: "v1alpha1", Plural: probe.plural,
 			})
 		}
 	}
-	st := NewStore(&StoreConfig{Kinds: kinds.NewCatalog(catalog...)})
+	st := NewStore(&StoreConfig{Kinds: domain.NewCatalog(catalog...)})
 	caps := st.Capabilities(t.Context())
 	if len(caps.Features) != len(featureRules) {
 		t.Fatalf("Capabilities published %d features, table declares %d: %+v",
@@ -212,40 +212,58 @@ func TestFeatureRulesAreSingleSourceOfTruth(t *testing.T) {
 	}
 }
 
-func TestShouldCacheGroupAllowlist(t *testing.T) {
-	allowed := []string{
-		"workspace.scclabs.dev",
-		"datadock.scclabs.dev",
-		"devbox.scclabs.dev",
-		"sshgw.scclabs.dev",
-		"fileserver.scclabs.dev",
-		"imgbuild.scclabs.dev",
-		"modeldock.scclabs.dev",
-		"training.scclabs.dev",
-		"inference.scclabs.dev",
-		"metering.scclabs.dev",
-		"voltrash.scclabs.dev",
-		"apps",
-		"batch",
-		"kueue.x-k8s.io",
-		"trainer.kubeflow.org",
-		"jobset.x-k8s.io",
-		"leaderworkerset.x-k8s.io",
+func TestShouldCacheResourceAllowlist(t *testing.T) {
+	allowed := [][2]string{
+		{"workspace.scclabs.dev", "workspaces"},
+		{"workspace.scclabs.dev", "instancetypes"},
+		{"workspace.scclabs.dev", "resourcepools"},
+		{"datadock.scclabs.dev", "datasets"},
+		{"devbox.scclabs.dev", "devboxes"},
+		{"sshgw.scclabs.dev", "sshroutes"},
+		{"fileserver.scclabs.dev", "fileservers"},
+		{"imgbuild.scclabs.dev", "imagebuilds"},
+		{"modeldock.scclabs.dev", "models"},
+		{"training.scclabs.dev", "traintasks"},
+		{"inference.scclabs.dev", "inferencedeployments"},
+		{"metering.scclabs.dev", "resourceusagesummaries"},
+		{"voltrash.scclabs.dev", "trashedvolumes"},
+		{"obs.scclabs.dev", "tenantalertrules"},
+		{"apps", "deployments"},
+		{"apps", "replicasets"},
+		{"apps", "statefulsets"},
+		{"batch", "jobs"},
+		{"kueue.x-k8s.io", "workloads"},
+		{"trainer.kubeflow.org", "trainjobs"},
+		{"jobset.x-k8s.io", "jobsets"},
+		{"leaderworkerset.x-k8s.io", "leaderworkersets"},
 	}
-	for _, g := range allowed {
-		if !shouldCacheGroup(g) {
-			t.Errorf("shouldCacheGroup(%q) = false, want true", g)
+	for _, pair := range allowed {
+		if !ShouldCacheResource(pair[0], pair[1]) {
+			t.Errorf("ShouldCacheResource(%q, %q) = false, want true", pair[0], pair[1])
 		}
 	}
-	disallowed := []string{
-		"nodehealth.scclabs.dev",
-		"unknown.scclabs.dev",
-		"rbac.authorization.k8s.io",
-		"cert-manager.io",
+	// Sibling resources in shared API groups that are NOT granted in kp-apiserver ClusterRole
+	// must NEVER start informers (otherwise HasSynced() fails under least-privilege RBAC).
+	disallowed := [][2]string{
+		{"apps", "daemonsets"},
+		{"apps", "controllerrevisions"},
+		{"batch", "cronjobs"},
+		{"kueue.x-k8s.io", "clusterqueues"},
+		{"kueue.x-k8s.io", "cohorts"},
+		{"kueue.x-k8s.io", "localqueues"},
+		{"kueue.x-k8s.io", "resourceflavors"},
+		{"kueue.x-k8s.io", "topologies"},
+		{"kueue.x-k8s.io", "admissionchecks"},
+		{"trainer.kubeflow.org", "trainingruntimes"},
+		{"trainer.kubeflow.org", "clustertrainingruntimes"},
+		{"nodehealth.scclabs.dev", "nodereports"},
+		{"egress-proxy.scclabs.dev", "egressproxies"},
+		{"rbac.authorization.k8s.io", "clusterroles"},
+		{"cert-manager.io", "certificates"},
 	}
-	for _, g := range disallowed {
-		if shouldCacheGroup(g) {
-			t.Errorf("shouldCacheGroup(%q) = true, want false", g)
+	for _, pair := range disallowed {
+		if ShouldCacheResource(pair[0], pair[1]) {
+			t.Errorf("ShouldCacheResource(%q, %q) = true, want false", pair[0], pair[1])
 		}
 	}
 }
@@ -254,10 +272,8 @@ func TestStoreInformerTransformStripsMetadataAndScopesConfigMaps(t *testing.T) {
 	listMapping := map[schema.GroupVersionResource]string{
 		GVRNamespaces:   "NamespaceList",
 		GVRPods:         "PodList",
-		GVRServices:     "ServiceList",
 		GVRPVCs:         "PersistentVolumeClaimList",
 		GVREvents:       "EventList",
-		GVRNodes:        "NodeList",
 		GVRConfigMaps:   "ConfigMapList",
 		GVRStorageClass: "StorageClassList",
 		GVRReplicaSets:  "ReplicaSetList",
@@ -326,7 +342,7 @@ func TestStoreInformerTransformStripsMetadataAndScopesConfigMaps(t *testing.T) {
 	if _, err := dyn.Resource(GVRDevBoxes).Namespace("team-a").Create(t.Context(), devbox, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("seed devbox: %v", err)
 	}
-	cat := kinds.NewCatalog(kinds.Kind{
+	cat := domain.NewCatalog(domain.Kind{
 		Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true,
 	})
 	st := NewStore(&StoreConfig{

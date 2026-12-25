@@ -7,7 +7,7 @@
  * namespace-scoped Principal.
  */
 
-import { oidcDiscovery, type AuthConfig } from "./api";
+import { assertSafeOIDCEndpoint, oidcDiscovery, type AuthConfig } from "./api";
 import { saveAccount, type Account } from "./auth";
 
 const PENDING_KEY = "kp.oidc.pending";
@@ -18,6 +18,7 @@ export const OIDC_ERROR_KEY = "kp.oidc.error";
 interface PendingLogin {
   verifier: string;
   state: string;
+  nonce: string;
   redirectUri: string;
   issuer: string;
   clientId: string;
@@ -52,19 +53,6 @@ export function callbackURL(configured?: string): string {
   return `${window.location.origin}${path.endsWith("/") ? path : `${path}/`}auth/callback`;
 }
 
-function assertSafeOIDCEndpoint(endpoint: string, field: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(endpoint);
-  } catch {
-    throw new Error(`the IdP discovery document has an invalid ${field}`);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`the IdP discovery document ${field} must use https or http`);
-  }
-  return parsed.toString();
-}
-
 export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Promise<void> {
   if (!oidc.issuer || !oidc.clientId) {
     throw new Error("OIDC is enabled but issuer/clientId is missing from /v1/auth/config");
@@ -76,10 +64,12 @@ export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Pro
   const authEndpoint = assertSafeOIDCEndpoint(discovery.authorization_endpoint, "authorization_endpoint");
   const verifier = randomString();
   const state = randomString(24);
+  const nonce = randomString(24);
   const redirectUri = callbackURL(oidc.redirectUri);
   const pending: PendingLogin = {
     verifier,
     state,
+    nonce,
     redirectUri,
     issuer: oidc.issuer,
     clientId: oidc.clientId,
@@ -93,6 +83,7 @@ export async function startOIDCLogin(oidc: NonNullable<AuthConfig["oidc"]>): Pro
     redirect_uri: redirectUri,
     scope: (oidc.scopes && oidc.scopes.length ? oidc.scopes : ["openid", "profile", "email"]).join(" "),
     state,
+    nonce,
     code_challenge: await challengeFor(verifier),
     code_challenge_method: "S256",
   });
@@ -183,12 +174,28 @@ export async function completeOIDCLogin(search: string): Promise<CallbackResult>
     }
     const token = (await res.json()) as {
       access_token?: string;
+      id_token?: string;
       refresh_token?: string;
       expires_in?: number;
       scope?: string;
     };
     if (!token.access_token) {
       return { error: "the IdP returned no access_token" };
+    }
+    if (token.id_token && pending.nonce) {
+      const idParts = token.id_token.split(".");
+      if (idParts.length === 3) {
+        try {
+          const b64 = idParts[1].replace(/-/g, "+").replace(/_/g, "/");
+          const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+          const claims = JSON.parse(atob(padded)) as { nonce?: string };
+          if (claims.nonce && claims.nonce !== pending.nonce) {
+            return { error: "OIDC nonce mismatch; the id_token may have been replayed" };
+          }
+        } catch {
+          return { error: "the IdP returned an unreadable id_token" };
+        }
+      }
     }
     const user = jwtSubject(token.access_token) || "oidc-user";
     const account: Account = {

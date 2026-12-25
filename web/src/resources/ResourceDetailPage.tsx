@@ -77,6 +77,27 @@ export type DetailTab = "overview" | "diagnose" | "logs" | "exec" | "edit";
 
 export { stripServerFields };
 
+/**
+ * safeExternalHref validates untrusted CRD status URLs before rendering them in
+ * `<a href=...>`, allowing only `http:` and `https:` schemes so malicious status
+ * values (`javascript:...`, `data:...`) can never execute script (S-04).
+ */
+export function safeExternalHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const base = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1";
+    const parsed = new URL(trimmed, base);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function ResourceDetailPage({
   def,
   object: initialObject,
@@ -140,10 +161,18 @@ export function ResourceDetailPage({
   const [jsonDirty, setJsonDirty] = useState(false);
   const [jsonError, setJsonError] = useState("");
 
+  const hasInitialManifest =
+    Boolean(initMeta.creationTimestamp) ||
+    Boolean(initialObject.spec && typeof initialObject.spec === "object");
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const live = useAsync(
-    () => getKind(def.id, name, ns || undefined, cluster),
-    [def.id, name, ns, cluster],
+    () =>
+      hasInitialManifest && refreshNonce === 0
+        ? Promise.resolve(initialObject)
+        : getKind(def.id, name, ns || undefined, cluster),
+    [def.id, name, ns, cluster, refreshNonce],
   );
+  const reloadDetail = () => setRefreshNonce((n) => n + 1);
   const obj = live.data ?? initialObject;
   const phase = phaseOf(obj);
   const meta = metaOf(obj);
@@ -176,7 +205,7 @@ export function ResourceDetailPage({
       setShowScaleForm(false);
       setShowRestoreRenameForm(false);
       setConfirmPurge(false);
-      live.reload();
+      reloadDetail();
       onChanged();
     },
   );
@@ -204,7 +233,7 @@ export function ResourceDetailPage({
         zh ? `已下发开发机操作：${opType}` : `Submitted DevBoxOperation (${opType})`,
         "success",
       );
-      live.reload();
+      reloadDetail();
       onChanged();
     },
   );
@@ -261,7 +290,7 @@ export function ResourceDetailPage({
     () => {
       notify(zh ? `已保存 ${name}` : `Saved ${def.kind} ${name}`, "success");
       setJsonDirty(false);
-      live.reload();
+      reloadDetail();
       onChanged();
     },
   );
@@ -324,7 +353,7 @@ export function ResourceDetailPage({
         )
       : [];
   const conditions = directConditions.length > 0 ? directConditions : parentConditions;
-  const cliCommand = `kpctl get ${def.id} ${name}${ns ? ` -w ${ns}` : ""}`;
+  const cliCommand = `kubectl get ${def.id} ${name}${ns ? ` -n ${ns}` : ""}`;
 
   const tabItems = [
     {
@@ -696,7 +725,7 @@ export function ResourceDetailPage({
               variant="outline"
               size="sm"
               onClick={() =>
-                void copyText(cliCommand, zh ? "已复制 kpctl 命令" : "Copied kpctl command")
+                void copyText(cliCommand, zh ? "已复制 kubectl 命令" : "Copied kubectl command")
               }
               title={cliCommand}
             >
@@ -706,7 +735,7 @@ export function ResourceDetailPage({
             <Button
               variant="outline"
               size="icon-sm"
-              onClick={() => live.reload()}
+              onClick={reloadDetail}
               title={t("common.refresh")}
               aria-label={t("common.refresh")}
             >
@@ -1038,11 +1067,13 @@ export function ResourceDetailPage({
                   </div>
                 ) : null}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {fileSession.url ? (
+                  { safeExternalHref(fileSession.url) ? (
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => void copyText(fileSession.url!, zh ? "已复制文件服务 URL" : "Copied URL")}
+                      onClick={() =>
+                        void copyText(safeExternalHref(fileSession.url)!, zh ? "已复制文件服务 URL" : "Copied URL")
+                      }
                     >
                       <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{zh ? "复制 URL" : "Copy URL"}</span>
@@ -1230,30 +1261,37 @@ export function ResourceDetailPage({
                           {zh ? "Web 应用端口 (Jupyter / TensorBoard / WebIDE)" : "Published Web Ports"}
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {portEntries.map(([portName, url]) => (
-                            <div
-                              key={portName}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
-                            >
-                              <a
-                                href={url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          {portEntries.map(([portName, url]) => {
+                            const safeUrl = safeExternalHref(url);
+                            return (
+                              <div
+                                key={portName}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
                               >
-                                <span className="capitalize">{portName}</span>
-                                <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
-                              </a>
-                              <button
-                                type="button"
-                                className="text-muted-foreground hover:text-foreground"
-                                title={url}
-                                onClick={() => void copyText(url, `${portName} URL`)}
-                              >
-                                <CopyIcon className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            </div>
-                          ))}
+                                {safeUrl ? (
+                                  <a
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                  >
+                                    <span className="capitalize">{portName}</span>
+                                    <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                ) : (
+                                  <span className="font-mono text-muted-foreground">{portName}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="text-muted-foreground hover:text-foreground"
+                                  title={url}
+                                  onClick={() => void copyText(url, `${portName} URL`)}
+                                >
+                                  <CopyIcon className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     ) : null}
@@ -1416,22 +1454,27 @@ export function ResourceDetailPage({
                         <span className="text-xs font-medium text-muted-foreground">
                           {zh ? "任务服务端点：" : "Endpoints:"}
                         </span>
-                        {endpoints.map((ep, idx) => (
-                          <Badge key={idx} variant="outline" className="gap-1.5 font-mono text-[11px]">
-                            <span>{ep.name || ep.role || `port-${ep.port ?? ""}`}</span>
-                            {ep.url ? (
-                              <a
-                                href={ep.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-0.5 text-primary hover:underline"
-                              >
-                                {ep.url}
-                                <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
-                              </a>
-                            ) : null}
-                          </Badge>
-                        ))}
+                        {endpoints.map((ep, idx) => {
+                          const safeEpUrl = safeExternalHref(ep.url);
+                          return (
+                            <Badge key={idx} variant="outline" className="gap-1.5 font-mono text-[11px]">
+                              <span>{ep.name || ep.role || `port-${ep.port ?? ""}`}</span>
+                              {safeEpUrl ? (
+                                <a
+                                  href={safeEpUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                                >
+                                  {ep.url}
+                                  <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                                </a>
+                              ) : ep.url ? (
+                                <span className="text-muted-foreground">{ep.url}</span>
+                              ) : null}
+                            </Badge>
+                          );
+                        })}
                       </div>
                     ) : null}
 

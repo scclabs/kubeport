@@ -27,44 +27,59 @@ import (
 )
 
 func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveNamespaceGet(w, r, map[string]bool{"ws-a": true}) {
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer k8sSrv.Close()
+
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all", Namespaces: []string{"*"}}, Hash: identity.HashToken(testSecret)},
 		{Principal: identity.Principal{User: "bob", KeyID: "west", Namespaces: []string{"ws-a"}}, Hash: identity.HashToken(westSecret)},
 	})
-	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/.well-known/jwks.json", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("JWKS status = %d, want 200", resp.StatusCode)
-	}
-	var jwks struct {
-		Keys []map[string]string `json:"keys"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		t.Fatalf("decode JWKS: %v", err)
-	}
-	if len(jwks.Keys) != 1 || jwks.Keys[0]["kty"] != "OKP" || jwks.Keys[0]["crv"] != "Ed25519" {
-		t.Fatalf("unexpected JWKS: %+v", jwks)
+	for _, jwksPath := range []string{"/.well-known/jwks.json", "/v1/.well-known/jwks.json"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+jwksPath, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("%s status = %d, want 200", jwksPath, resp.StatusCode)
+		}
+		var jwks struct {
+			Keys []map[string]string `json:"keys"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+			_ = resp.Body.Close()
+			t.Fatalf("decode JWKS: %v", err)
+		}
+		_ = resp.Body.Close()
+		if len(jwks.Keys) != 1 || jwks.Keys[0]["kty"] != "OKP" || jwks.Keys[0]["crv"] != "Ed25519" {
+			t.Fatalf("unexpected JWKS: %+v", jwks)
+		}
 	}
 
-	if st, _ := postJSONStatus(t, srv, "/v1/sts/token", "", map[string]any{"cluster": "gpu-bj-1", "namespace": "ws-a"}); st != http.StatusUnauthorized {
+	if st, _ := postJSONStatus(t, srv, "/v1/sts/token", "", map[string]any{"namespace": "ws-a"}); st != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated STS status = %d, want 401", st)
 	}
-	if st, _ := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"cluster": "az2", "namespace": "ws-a"}); st != http.StatusNotFound {
-		t.Fatalf("unknown cluster STS status = %d, want 404", st)
+	// Arbitrary unapproved audience or scope is rejected (S-09).
+	if st, _ := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"namespace": "ws-a", "audience": "evil-svc"}); st != http.StatusBadRequest {
+		t.Fatalf("unapproved STS audience status = %d, want 400", st)
+	}
+	if st, _ := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"namespace": "ws-a", "audience": "fileserver", "scope": "admin:root"}); st != http.StatusBadRequest {
+		t.Fatalf("unapproved STS scope status = %d, want 400", st)
 	}
 
 	st, body := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
-		"cluster":     "gpu-bj-1",
 		"namespace":   "ws-a",
 		"audience":    "ssh-gateway",
 		"scope":       "ssh:connect",

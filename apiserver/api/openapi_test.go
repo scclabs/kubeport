@@ -29,6 +29,8 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 
 	// Management, auth, catalog, metering, troubleshooting, aggregated CRDs, and raw k8s proxy.
 	for _, p := range []string{
+		"/.well-known/jwks.json",
+		"/v1/.well-known/jwks.json",
 		"/v1/version",
 		"/v1/capabilities",
 		"/v1/whoami",
@@ -44,7 +46,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/storageclasses/{name}",
 		"/v1/namespaces/{namespace}/storageclasses",
 		"/v1/namespaces/{namespace}/storageclasses/{name}",
-		"/v1/namespaces/{namespace}/usage",
 		"/v1/images/public",
 		"/v1/namespaces/{namespace}/image-quota",
 		"/v1/namespaces/{namespace}/image-repositories",
@@ -53,7 +54,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/image-robots",
 		"/v1/namespaces/{namespace}/image-robots/{robotId}",
 		"/v1/namespaces/{namespace}/volumes:file-session",
-		"/v1/namespaces/{namespace}/volumes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/persistentvolumeclaims",
 		"/v1/namespaces/{namespace}/persistentvolumeclaims/{name}",
 		"/v1/namespaces/{namespace}/persistentvolumeclaims/{name}:diagnose",
@@ -74,6 +74,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/inferencedeployments/{name}:exec",
 		"/v1/clustermodels",
 		"/v1/namespaces/{namespace}/resourceusages",
+		"/v1/namespaces/{namespace}/resourceusagesummaries",
 		"/v1/k8s/{path}",
 	} {
 		if _, ok := paths[p]; !ok {
@@ -81,10 +82,12 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		}
 	}
 
-	// Retired legacy primitive and translated DTO routes must never appear.
+	// Retired legacy primitive, metering OLAP, and translated DTO routes must never appear.
 	for _, removed := range []string{
 		"/v1/kinds", "/v1/schema", "/v1/apply", "/v1/raw",
 		"/v1/namespaces/{namespace}/volumes",
+		"/v1/namespaces/{namespace}/volumes/{name}:diagnose",
+		"/v1/namespaces/{namespace}/usage",
 		"/v1/instancetypes/{name}/status",
 		"/v1/devboxtemplates/{name}/status",
 		"/v1/namespaces/{namespace}/sshreferencegrants/{name}/status",
@@ -92,6 +95,31 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		if _, ok := paths[removed]; ok {
 			t.Fatalf("removed path %q must not be documented", removed)
 		}
+	}
+
+	// Images routes return 503 when Harbor is unconfigured (never 501).
+	imgPubOp := paths["/v1/images/public"].(map[string]any)["get"].(map[string]any)
+	imgResps := imgPubOp["responses"].(map[string]any)
+	if _, ok := imgResps["503"]; !ok {
+		t.Fatal("/v1/images/public must document 503 CAPABILITY_DISABLED")
+	}
+	if _, ok := imgResps["501"]; ok {
+		t.Fatal("/v1/images/public must not document 501")
+	}
+
+	// ExecRequest must document timeoutSeconds.
+	execProps := schemas["ExecRequest"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := execProps["timeoutSeconds"]; !ok {
+		t.Fatal("ExecRequest schema missing timeoutSeconds")
+	}
+
+	// Retired kpctl binary must never appear in OpenAPI metadata.
+	rawDoc, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal OpenAPI: %v", err)
+	}
+	if strings.Contains(string(rawDoc), "kpctl") {
+		t.Fatal("OpenAPI document must not reference retired kpctl CLI")
 	}
 
 	// Inference subchart CRDs must expose x-feature: "inferences" on their OpenAPI tags.
@@ -173,7 +201,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"InstanceTypeList",
 		"StorageClassView",
 		"FileSessionResponse",
-		"UsageQueryResponse",
 		"DiagnoseResponse",
 		"ObjectMeta",
 		"ListMeta",
@@ -195,13 +222,17 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		}
 	}
 
+	if _, ok := schemas["UsageQueryResponse"]; ok {
+		t.Fatal("retired UsageQueryResponse schema must not be registered")
+	}
+
 	tags := doc["tags"].([]map[string]any)
 	var tagNames []string
 	for _, tg := range tags {
 		tagNames = append(tagNames, tg["name"].(string))
 	}
 	joined := strings.Join(tagNames, ",")
-	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Usage", "Troubleshooting", "DevBox", "InferenceDeployment", "Workspace", "PersistentVolumeClaim", "KubernetesProxy"} {
+	for _, want := range []string{"Capabilities", "InstanceTypes", "StorageClasses", "Troubleshooting", "DevBox", "InferenceDeployment", "Workspace", "PersistentVolumeClaim", "ResourceUsageSummary", "KubernetesProxy"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing gateway tag %q in %v", want, tagNames)
 		}

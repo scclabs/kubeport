@@ -32,12 +32,15 @@ import (
 
 const maxImpersonatedClients = 512
 
-// scoped is a direct handle onto the single cluster served by kp-apiserver.
+// scoped is a direct handle onto the single cluster served by kp-apiserver,
+// exposing separate unary (timeout-bounded) and streaming (Timeout=0) clients.
 type scoped struct {
-	cluster string
-	dyn     dynamic.Interface
-	cs      kubernetes.Interface
-	cfg     *rest.Config
+	cluster   string
+	dyn       dynamic.Interface
+	cs        kubernetes.Interface
+	streamCS  kubernetes.Interface
+	cfg       *rest.Config
+	streamCfg *rest.Config
 }
 
 // scope resolves the target cluster using kp-apiserver's own ServiceAccount.
@@ -45,23 +48,10 @@ func (s *Server) scope(ctx context.Context, cluster string) (*scoped, error) {
 	return s.scopeFor(ctx, cluster, nil, "")
 }
 
-func (s *Server) checkCluster(cluster string) *api.Error {
-	if cluster != "" && cluster != s.cfg.ClusterName {
-		return api.NotFound(
-			fmt.Sprintf("cluster %q not found", cluster),
-			fmt.Sprintf("this gateway serves cluster %q", s.cfg.ClusterName),
-		)
-	}
-	return nil
-}
-
-// scopeFor validates the requested cluster name and applies Kubernetes User
-// Impersonation when EnableImpersonation is active for a namespace-restricted
-// principal. Pooled clients share the server's underlying HTTP transport.
-func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Principal, ns string) (*scoped, error) {
-	if err := s.checkCluster(cluster); err != nil {
-		return nil, err
-	}
+// scopeFor applies Kubernetes User Impersonation when EnableImpersonation is
+// active for a namespace-restricted principal. Pooled clients share the
+// server's underlying HTTP transport.
+func (s *Server) scopeFor(_ context.Context, _ string, p *identity.Principal, ns string) (*scoped, error) {
 	if s.cfg.EnableImpersonation && p != nil && !p.IsClusterAdmin() && strings.TrimSpace(ns) != "" && !p.AllowsNamespace(strings.TrimSpace(ns)) {
 		return nil, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+strings.TrimSpace(ns), "")
 	}
@@ -70,7 +60,20 @@ func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Princip
 
 	impersonating := cfg.Impersonate.UserName != ""
 	if !impersonating && s.localDyn != nil {
-		return &scoped{cluster: s.cfg.ClusterName, dyn: s.localDyn, cs: s.localCS, cfg: cfg}, nil
+		stCfg := rest.CopyConfig(cfg)
+		stCfg.Timeout = 0
+		stCS := s.streamCS
+		if stCS == nil {
+			stCS = s.localCS
+		}
+		return &scoped{
+			cluster:   s.cfg.ClusterName,
+			dyn:       s.localDyn,
+			cs:        s.localCS,
+			streamCS:  stCS,
+			cfg:       cfg,
+			streamCfg: stCfg,
+		}, nil
 	}
 	if impersonating {
 		poolKey := cfg.Impersonate.UserName + "\x00" + strings.Join(cfg.Impersonate.Groups, "\x00")
@@ -82,10 +85,13 @@ func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Princip
 		s.impMu.Unlock()
 
 		var (
-			dyn dynamic.Interface
-			cs  kubernetes.Interface
-			err error
+			dyn      dynamic.Interface
+			cs       kubernetes.Interface
+			streamCS kubernetes.Interface
+			err      error
 		)
+		stCfg := rest.CopyConfig(cfg)
+		stCfg.Timeout = 0
 		if s.localTransport != nil {
 			baseNoImp := rest.CopyConfig(cfg)
 			baseNoImp.Impersonate = rest.ImpersonationConfig{}
@@ -96,38 +102,67 @@ func (s *Server) scopeFor(_ context.Context, cluster string, p *identity.Princip
 				Groups:   cfg.Impersonate.Groups,
 				Extra:    cfg.Impersonate.Extra,
 			}, s.localTransport)
-			httpClient := &http.Client{Transport: impRT}
-			dyn, err = dynamic.NewForConfigAndClient(baseNoImp, httpClient)
+			unaryClient := &http.Client{Transport: impRT, Timeout: s.localCfg.Timeout}
+			streamClient := &http.Client{Transport: impRT}
+			dyn, err = dynamic.NewForConfigAndClient(baseNoImp, unaryClient)
 			if err == nil {
-				cs, err = kubernetes.NewForConfigAndClient(baseNoImp, httpClient)
+				cs, err = kubernetes.NewForConfigAndClient(baseNoImp, unaryClient)
+			}
+			if err == nil {
+				streamCS, err = kubernetes.NewForConfigAndClient(baseNoImp, streamClient)
 			}
 		} else {
-			noTimeoutCfg := rest.CopyConfig(cfg)
-			noTimeoutCfg.Timeout = 0
-			dyn, err = dynamic.NewForConfig(noTimeoutCfg)
+			dyn, err = dynamic.NewForConfig(cfg)
 			if err == nil {
-				cs, err = kubernetes.NewForConfig(noTimeoutCfg)
+				cs, err = kubernetes.NewForConfig(cfg)
+			}
+			if err == nil {
+				streamCS, err = kubernetes.NewForConfig(stCfg)
 			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("apiserver: build client for %s: %w", s.cfg.ClusterName, err)
+			return nil, fmt.Errorf("apiserver: build impersonated client: %w", err)
 		}
-		sc := &scoped{cluster: s.cfg.ClusterName, dyn: dyn, cs: cs, cfg: cfg}
+		sc := &scoped{
+			cluster:   s.cfg.ClusterName,
+			dyn:       dyn,
+			cs:        cs,
+			streamCS:  streamCS,
+			cfg:       cfg,
+			streamCfg: stCfg,
+		}
 		s.impMu.Lock()
 		if s.impPool == nil {
 			s.impPool = make(map[string]*scoped)
 		}
 		if len(s.impPool) >= maxImpersonatedClients {
-			clear(s.impPool)
+			evicted := 0
+			for k := range s.impPool {
+				delete(s.impPool, k)
+				evicted++
+				if evicted >= maxImpersonatedClients/4 {
+					break
+				}
+			}
 		}
 		s.impPool[poolKey] = sc
 		s.impMu.Unlock()
 		return sc, nil
 	}
+
+	stCfg := rest.CopyConfig(cfg)
+	stCfg.Timeout = 0
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("apiserver: build client for %s: %w", s.cfg.ClusterName, err)
+		return nil, fmt.Errorf("apiserver: build dynamic client: %w", err)
 	}
-	cs, _ := kubernetes.NewForConfig(cfg)
-	return &scoped{cluster: s.cfg.ClusterName, dyn: dyn, cs: cs, cfg: cfg}, nil
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build typed client: %w", err)
+	}
+	stCS, err := kubernetes.NewForConfig(stCfg)
+	if err != nil {
+		return nil, fmt.Errorf("apiserver: build stream client: %w", err)
+	}
+	return &scoped{cluster: s.cfg.ClusterName, dyn: dyn, cs: cs, streamCS: stCS, cfg: cfg, streamCfg: stCfg}, nil
 }

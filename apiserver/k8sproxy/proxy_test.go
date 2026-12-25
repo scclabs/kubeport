@@ -423,3 +423,151 @@ func TestProxyRejectsEncodedPathAndQuerySmuggling(t *testing.T) {
 		t.Fatal("upstream must never be called for smuggled path")
 	}
 }
+
+func TestProxyCreatedByWriteOnceImmutability(t *testing.T) {
+	tenant := &identity.Principal{User: "bob", Namespaces: []string{"team-a"}}
+	captured := &capturedRequest{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured.method = r.Method
+		captured.path = r.URL.Path
+		captured.body, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"kind":"DevBox"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	existingCreator := "alice"
+	existingFound := true
+	h, err := New(&Options{
+		BaseConfig:   &rest.Config{Host: srv.URL},
+		Authenticate: func(*http.Request) (*identity.Principal, error) { return tenant, nil },
+		LookupExisting: func(_ context.Context, _ *PathInfo) (ExistingObjectInfo, bool) {
+			return ExistingObjectInfo{Exists: existingFound, CreatedBy: existingCreator}, true
+		},
+		ClusterName: "local",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1a. PUT omitting created-by restores original creator "alice".
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/v1/namespaces/team-a/devboxes/box1",
+		strings.NewReader(`{"metadata":{"name":"box1"},"spec":{"image":"img"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(string(captured.body), `"`+wellknown.AnnotationCreatedBy+`":"alice"`) {
+		t.Fatalf("PUT did not preserve original creator alice: %s", captured.body)
+	}
+
+	// 1b. PUT attempting to spoof created-by="mallory" is rejected with 400.
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/v1/namespaces/team-a/devboxes/box1",
+		strings.NewReader(`{"metadata":{"name":"box1","annotations":{"`+wellknown.AnnotationCreatedBy+`":"mallory"}},"spec":{"image":"img"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT spoofing created-by = %d, want 400", rec.Code)
+	}
+
+	// 2. Merge-patch attempting to delete (null) or overwrite created-by is rejected with 400.
+	for _, badPatch := range []string{
+		`{"metadata":{"annotations":{"` + wellknown.AnnotationCreatedBy + `":null}}}`,
+		`{"metadata":{"annotations":{"` + wellknown.AnnotationCreatedBy + `":"mallory"}}}`,
+		`{"metadata":{"annotations":null}}`,
+	} {
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/namespaces/team-a/devboxes/box1", strings.NewReader(badPatch))
+		req.Header.Set("Content-Type", "application/merge-patch+json")
+		rec = httptest.NewRecorder()
+		h.ServeAggregated(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("merge-patch %s = %d, want 400", badPatch, rec.Code)
+		}
+	}
+
+	// 3. JSON-Patch attempting to mutate created-by via RFC 6901 ~1 escaping is rejected with 400.
+	for _, badJP := range []string{
+		`[{"op":"replace","path":"/metadata/annotations/kubeport.scclabs.dev~1created-by","value":"mallory"}]`,
+		`[{"op":"remove","path":"/metadata/annotations/kubeport.scclabs.dev~1created-by"}]`,
+		`[{"op":"remove","path":"/metadata/annotations"}]`,
+		`[{"op":"move","from":"/metadata/annotations/other","path":"/metadata/annotations/kubeport.scclabs.dev~1created-by"}]`,
+	} {
+		req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/namespaces/team-a/devboxes/box1", strings.NewReader(badJP))
+		req.Header.Set("Content-Type", "application/json-patch+json")
+		rec = httptest.NewRecorder()
+		h.ServeAggregated(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("json-patch %s = %d, want 400", badJP, rec.Code)
+		}
+	}
+
+	// 4. Server-Side Apply create (when object does not yet exist) stamps caller principal.
+	existingFound = false
+	existingCreator = ""
+	ssaCreate := "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: newbox\nspec:\n  image: ubuntu\n"
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/namespaces/team-a/devboxes/newbox?fieldManager=kubectl", strings.NewReader(ssaCreate))
+	req.Header.Set("Content-Type", "application/apply-patch+yaml")
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SSA create status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(string(captured.body), `"`+wellknown.AnnotationCreatedBy+`":"bob"`) {
+		t.Fatalf("SSA create did not stamp created-by=bob: %s", captured.body)
+	}
+}
+
+func TestProxyQueryValidationAndResponseBounds(t *testing.T) {
+	tenant := &identity.Principal{User: "bob", Namespaces: []string{"team-a"}}
+	var respPayload string
+	var respContentType string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if respContentType != "" {
+			w.Header().Set("Content-Type", respContentType)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, respPayload)
+	}))
+	t.Cleanup(srv.Close)
+
+	h, err := New(&Options{
+		BaseConfig:       &rest.Config{Host: srv.URL},
+		Authenticate:     func(*http.Request) (*identity.Principal, error) { return tenant, nil },
+		MaxResponseBytes: 512,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// ?watch=True on POST must be rejected (watch is GET-only).
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/namespaces/team-a/devboxes?watch=True",
+		strings.NewReader(`{"metadata":{"name":"b1"},"spec":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST with ?watch=True = %d, want 400", rec.Code)
+	}
+
+	// ?propagationPolicy=Orphan must be rejected for non-admin tenants (S-13).
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodDelete, "/v1/namespaces/team-a/devboxes/b1?propagationPolicy=Orphan", http.NoBody)
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("tenant DELETE with propagationPolicy=Orphan = %d, want 403", rec.Code)
+	}
+
+	// Non-JSON response exceeding MaxResponseBytes is rejected cleanly (S-20).
+	respContentType = "text/plain"
+	respPayload = strings.Repeat("x", 1024)
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/namespaces/team-a/devboxes/b1", http.NoBody)
+	rec = httptest.NewRecorder()
+	h.ServeAggregated(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("oversized non-JSON response = %d, want 502", rec.Code)
+	}
+}

@@ -19,11 +19,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
@@ -131,12 +132,12 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := kinds.NewCatalog(
-		kinds.Kind{Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1", Plural: "traintasks", Namespaced: true},
-		kinds.Kind{Name: "inferencedeployment", Kind: "InferenceDeployment", Group: "inference.scclabs.dev", Version: "v1alpha1", Plural: "inferencedeployments", Namespaced: true},
-		kinds.Kind{Name: "jobset", Kind: "JobSet", Group: "jobset.x-k8s.io", Version: "v1alpha2", Plural: "jobsets", Namespaced: true},
-		kinds.Kind{Name: "trainjob", Kind: "TrainJob", Group: "trainer.kubeflow.org", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true},
-		kinds.Kind{Name: "leaderworkerset", Kind: "LeaderWorkerSet", Group: "leaderworkerset.x-k8s.io", Version: "v1", Plural: "leaderworkersets", Namespaced: true},
+	cat := domain.NewCatalog(
+		domain.Kind{Name: "traintask", Kind: "TrainTask", Group: "training.scclabs.dev", Version: "v1alpha1", Plural: "traintasks", Namespaced: true},
+		domain.Kind{Name: "inferencedeployment", Kind: "InferenceDeployment", Group: "inference.scclabs.dev", Version: "v1alpha1", Plural: "inferencedeployments", Namespaced: true},
+		domain.Kind{Name: "jobset", Kind: "JobSet", Group: "jobset.x-k8s.io", Version: "v1alpha2", Plural: "jobsets", Namespaced: true},
+		domain.Kind{Name: "trainjob", Kind: "TrainJob", Group: "trainer.kubeflow.org", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true},
+		domain.Kind{Name: "leaderworkerset", Kind: "LeaderWorkerSet", Group: "leaderworkerset.x-k8s.io", Version: "v1", Plural: "leaderworkersets", Namespaced: true},
 	)
 	st := NewStore(&StoreConfig{Kinds: cat, Dynamic: dyn, Clientset: cs})
 
@@ -154,5 +155,63 @@ func TestResolveTargetPod4HopTrainTaskAnd3HopLWS(t *testing.T) {
 	podInf, err := st.ResolveTargetPod(t.Context(), cs, &infKind, "llm-1", "team-a", "", "", &rank1, &rep0, true)
 	if err != nil || podInf.Name != "llm-1-0-1" {
 		t.Fatalf("3-hop InferenceDeployment pod = (%v, %v), want llm-1-0-1", podInf, err)
+	}
+}
+
+func TestResolveTargetPodBlocksGenericAppLabelHijackAndMismatchedUID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/namespaces/team-a/pods":
+			_, _ = w.Write([]byte(`{
+				"apiVersion":"v1","kind":"PodList",
+				"items":[
+					{
+						"metadata":{
+							"name":"fileserver-default-abc",
+							"namespace":"team-a",
+							"labels":{"app.kubernetes.io/name":"default","app.kubernetes.io/instance":"default"},
+							"ownerReferences":[{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","name":"default","uid":"fs-uid"}]
+						},
+						"spec":{"containers":[{"name":"webdav"}]},
+						"status":{"phase":"Running"}
+					},
+					{
+						"metadata":{
+							"name":"devbox-real-pod",
+							"namespace":"team-a",
+							"ownerReferences":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","name":"box-1","uid":"real-uid"}]
+						},
+						"spec":{"containers":[{"name":"dev"}]},
+						"status":{"phase":"Running"}
+					}
+				]
+			}`))
+		default:
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &rest.Config{Host: srv.URL}
+	dyn, _ := dynamic.NewForConfig(cfg)
+	cs, _ := kubernetes.NewForConfig(cfg)
+	cat := domain.NewCatalog(
+		domain.Kind{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true},
+	)
+	st := NewStore(&StoreConfig{Kinds: cat, Dynamic: dyn, Clientset: cs})
+	dbKind, _ := cat.Lookup("DevBox")
+
+	// S-02: DevBox named "default" must NEVER match FileServer's Pod via app.kubernetes.io/name=default.
+	if pod, err := st.ResolveTargetPod(t.Context(), cs, &dbKind, "default", "team-a", "", "", nil, nil, true); err == nil {
+		t.Fatalf("generic app.kubernetes.io/name hijacked FileServer pod: %+v", pod)
+	}
+
+	// Mismatched UID must reject stale/forged ownerReferences.
+	if pod, err := st.ResolveTargetPodWithUID(t.Context(), cs, &dbKind, "box-1", "team-a", types.UID("different-uid"), "", "", nil, nil, true); err == nil {
+		t.Fatalf("mismatched owner UID should not match pod: %+v", pod)
+	}
+	if pod, err := st.ResolveTargetPodWithUID(t.Context(), cs, &dbKind, "box-1", "team-a", types.UID("real-uid"), "", "", nil, nil, true); err != nil || pod.Name != "devbox-real-pod" {
+		t.Fatalf("matching owner UID failed: (%v, %v)", pod, err)
 	}
 }

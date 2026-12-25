@@ -28,8 +28,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w \
       -X github.com/scclabs/kubeport/pkg/version.Version=${VERSION} \
       -X github.com/scclabs/kubeport/pkg/version.Commit=${COMMIT} \
-      -X github.com/scclabs/kubeport/pkg/version.BuildDate=${BUILD_DATE} \
-      -X github.com/scclabs/kubeport/apiserver.Version=${VERSION}" \
+      -X github.com/scclabs/kubeport/pkg/version.BuildDate=${BUILD_DATE}" \
     -o /out/app ./cmd/${BIN}
 
 FROM gcr.io/distroless/static:nonroot

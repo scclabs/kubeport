@@ -9,7 +9,6 @@ import {
   isResourceEnabledByCluster,
   isSidebarResourceVisible,
 } from "./rbac";
-import { isExperimentalResourceEnabled, useExperimentalFeatures } from "./features";
 import { useSavedAccounts, type SavedAccount } from "./accounts";
 import { setLangMode, useI18n, type LangMode } from "./i18n";
 import { notify } from "./toast";
@@ -57,7 +56,6 @@ export function CommandPalette({
   onAddAccount?: () => void;
 }) {
   const { t, tCat, tRes, tRole, locale } = useI18n();
-  const [experimental] = useExperimentalFeatures();
   const savedAccounts = useSavedAccounts();
 
   const commands = useMemo<CommandEntry[]>(() => {
@@ -159,6 +157,18 @@ export function CommandPalette({
       });
     }
     out.push({
+      id: "nav:docs",
+      section: t("palette.secNavigate"),
+      title: t("nav.apiDocs"),
+      subtitle:
+        locale === "zh"
+          ? "OpenAPI 3.1 接口文档、CRD Schema 与在线调试"
+          : "OpenAPI 3.1 reference, CRD schemas & interactive request runner",
+      keywords: ["openapi", "api", "docs", "swagger", "schema", "curl", "接口", "文档", "调试"],
+      visualId: "docs",
+      run: () => navigate({ view: "docs", workspace: scopedWs }),
+    });
+    out.push({
       id: "nav:settings",
       section: t("palette.secNavigate"),
       title: t("settings.title"),
@@ -171,7 +181,6 @@ export function CommandPalette({
     for (const r of RESOURCES) {
       if (!isSidebarResourceVisible(r, caps)) continue;
       if (!isResourceEnabledByCluster(r.id, clusterCaps)) continue;
-      if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
       const cat = CATEGORIES.find((c) => c.id === r.category);
       const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";
       const resTitle = tRes(r.id, r.label);
@@ -364,7 +373,7 @@ export function CommandPalette({
     }
 
     return out;
-  }, [fleet, workspace, setWorkspace, locale, experimental, savedAccounts, onSwitchAccount, onAddAccount, t, tCat, tRes, tRole]);
+  }, [fleet, workspace, setWorkspace, locale, savedAccounts, onSwitchAccount, onAddAccount, t, tCat, tRes, tRole]);
 
   const byId = useMemo(() => new Map(commands.map((c) => [c.id, c])), [commands]);
 

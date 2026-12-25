@@ -623,4 +623,71 @@ func TestTrustedJWTRoleAndAudienceFailClosed(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected cluster-admin JWT to fail closed when AllowAdmin is false")
 	}
+
+	// Omitting role on an audience-bound delegated jump-link JWT must fail closed
+	// rather than silently escalating a viewer to writable workspace-member.
+	if _, err := auth(map[string]any{
+		"iss":        "https://cloud.example.com",
+		"aud":        "kp-console:bz1-dev1",
+		"sub":        "carol@acme",
+		"namespaces": []string{"team-a"},
+		"exp":        now.Add(15 * time.Minute).Unix(),
+	}); err == nil {
+		t.Fatal("expected delegated jump-link JWT without role claim to fail closed")
+	}
+
+	// Prefix-wildcard namespace bypass (["a*", ..., "9*"]) and system-namespace
+	// grants must be rejected outright.
+	for _, badNS := range [][]string{
+		{"a*", "b*", "k*", "t*"},
+		{"team-*"},
+		{"kube-system"},
+		{"kubeport-system"},
+		{"workspace-accounts"},
+	} {
+		if _, err := auth(map[string]any{
+			"iss":        "https://cloud.example.com",
+			"aud":        "kp-console:bz1-dev1",
+			"sub":        "mallory@acme",
+			"role":       "workspace-admin",
+			"namespaces": badNS,
+			"exp":        now.Add(15 * time.Minute).Unix(),
+		}); err == nil {
+			t.Fatalf("expected JWT namespaces %v to be rejected", badNS)
+		}
+	}
+}
+
+func TestSingleflightLeaderPanicFailsClosed(t *testing.T) {
+	var g callGroup[*identity.Principal]
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	waiterErr := make(chan error, 1)
+
+	go func() {
+		defer func() { _ = recover() }()
+		_, _ = g.Do("k", func() (*identity.Principal, error) {
+			close(entered)
+			<-release
+			panic("boom")
+		})
+	}()
+
+	<-entered
+	go func() {
+		p, err := g.Do("k", func() (*identity.Principal, error) {
+			return &identity.Principal{User: "unexpected"}, nil
+		})
+		if p != nil && err == nil {
+			waiterErr <- nil
+			return
+		}
+		waiterErr <- err
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+
+	if err := <-waiterErr; err == nil {
+		t.Fatal("coalesced waiter observed nil error after leader panic")
+	}
 }

@@ -37,41 +37,36 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "keygen" {
+		os.Exit(runKeygen(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	var (
-		kubeconfig          = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
-		clusterName         = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
-		clusterDisplayName  = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
-		clusterRegion       = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
-		enableConsole       = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
-		listenAddr          = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		inspectorFile       = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
-		consoleDir          = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
-		keysFile            = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
-		workspaceAccountsNS = flag.String("workspace-accounts-namespace", envOr("KP_APISERVER_WORKSPACE_ACCOUNTS_NAMESPACE", auth.DefaultWorkspaceAccountsNS), "namespace holding Tier-2 workspace ServiceAccounts (kubectl ws access / pkg/access)")
-		workspaceManagersNS = flag.String("workspace-managers-namespace", envOr("KP_APISERVER_WORKSPACE_MANAGERS_NAMESPACE", auth.DefaultWorkspaceManagersNS), "namespace holding Tier-1 platform admin ServiceAccounts (kubectl ws platform)")
-		externalURL         = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
-		anon                = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		stsKey              = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
-		brandName           = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
-		cliBinary           = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kubectl"), "CLI binary name referenced in API error hints")
-		trustedJWKSURL      = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
-		trustedJWTIssuer    = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
-		trustedJWTAudience  = flag.String("trusted-jwt-audience", envOr("KP_APISERVER_TRUSTED_JWT_AUDIENCE", ""), "expected JWT aud claim when verifying delegated Bearer JWTs")
-
-		trustedJWTGroups = flag.String("oidc-groups-claim", envOr("KP_APISERVER_OIDC_GROUPS_CLAIM", "groups"), "IdP claim carrying group membership when a JWT has no namespaces claim")
-
-		jwtNamespacePrefix = flag.String("oidc-namespace-prefix", envOr("KP_APISERVER_OIDC_NAMESPACE_PREFIX", ""), "IdP group prefix mapped to namespaces (e.g. kp-ns- maps kp-ns-team-a to team-a)")
-
-		jwtAdminGroup = flag.String("oidc-admin-group", envOr("KP_APISERVER_OIDC_ADMIN_GROUP", ""), "IdP group whose members become cluster admins")
-
-		oidcIssuer = flag.String("oidc-issuer", envOr("KP_APISERVER_OIDC_ISSUER", ""), "public IdP issuer advertised to the console for stateless PKCE login")
-
-		oidcClientID = flag.String("oidc-client-id", envOr("KP_APISERVER_OIDC_CLIENT_ID", ""), "public OIDC client id used by the console (PKCE, no secret)")
-
-		oidcScopes = flag.String("oidc-scopes", envOr("KP_APISERVER_OIDC_SCOPES", "openid,profile,email"), "comma-separated OIDC scopes requested by the console")
-
-		oidcRedirectURI = flag.String("oidc-redirect-uri", envOr("KP_APISERVER_OIDC_REDIRECT_URI", ""), "optional public redirect_uri (defaults to <console>/auth/callback)")
-
+		kubeconfig                 = flag.String("kubeconfig", envOr("KUBECONFIG", ""), "path to a kubeconfig file (empty uses in-cluster config or default loading rules)")
+		clusterName                = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
+		clusterDisplayName         = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
+		clusterRegion              = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
+		enableConsole              = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console and /docs OpenAPI Explorer (set false for headless API-only mode)")
+		listenAddr                 = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		metricsAddr                = flag.String("metrics-addr", envOr("KP_APISERVER_METRICS_ADDR", ""), "optional dedicated Prometheus /metrics listen address (e.g. :9090)")
+		consoleDir                 = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "serve the web console bundle from this directory instead of the embedded copy (front-end dev only)")
+		keysFile                   = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		workspaceAccountsNS        = flag.String("workspace-accounts-namespace", envOr("KP_APISERVER_WORKSPACE_ACCOUNTS_NAMESPACE", auth.DefaultWorkspaceAccountsNS), "namespace holding Tier-2 workspace ServiceAccounts (kubectl ws access)")
+		workspaceManagersNS        = flag.String("workspace-managers-namespace", envOr("KP_APISERVER_WORKSPACE_MANAGERS_NAMESPACE", auth.DefaultWorkspaceManagersNS), "namespace holding Tier-1 platform admin ServiceAccounts (kubectl ws platform)")
+		externalURL                = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer and OpenAPI server URL)")
+		anon                       = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		stsKey                     = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM; multi-key PEM bundle enables zero-downtime key rotation)")
+		brandName                  = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		trustedJWKSURL             = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs")
+		trustedJWTIssuer           = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		trustedJWTAudience         = flag.String("trusted-jwt-audience", envOr("KP_APISERVER_TRUSTED_JWT_AUDIENCE", ""), "expected JWT aud claim when verifying delegated Bearer JWTs")
+		trustedJWTGroups           = flag.String("oidc-groups-claim", envOr("KP_APISERVER_OIDC_GROUPS_CLAIM", "groups"), "IdP claim carrying group membership when a JWT has no namespaces claim")
+		jwtNamespacePrefix         = flag.String("oidc-namespace-prefix", envOr("KP_APISERVER_OIDC_NAMESPACE_PREFIX", ""), "IdP group prefix mapped to namespaces (e.g. kp-ns- maps kp-ns-team-a to team-a)")
+		jwtAdminGroup              = flag.String("oidc-admin-group", envOr("KP_APISERVER_OIDC_ADMIN_GROUP", ""), "IdP group whose members become cluster admins")
+		oidcIssuer                 = flag.String("oidc-issuer", envOr("KP_APISERVER_OIDC_ISSUER", ""), "public IdP issuer advertised to the console for stateless PKCE login")
+		oidcClientID               = flag.String("oidc-client-id", envOr("KP_APISERVER_OIDC_CLIENT_ID", ""), "public OIDC client id used by the console (PKCE, no secret)")
+		oidcScopes                 = flag.String("oidc-scopes", envOr("KP_APISERVER_OIDC_SCOPES", "openid,profile,email"), "comma-separated OIDC scopes requested by the console")
+		oidcRedirectURI            = flag.String("oidc-redirect-uri", envOr("KP_APISERVER_OIDC_REDIRECT_URI", ""), "optional public redirect_uri (defaults to <console>/auth/callback)")
 		trustedJWTAdmin            = flag.Bool("trusted-jwt-allow-admin", envBoolOr("KP_APISERVER_TRUSTED_JWT_ALLOW_ADMIN", false), "accept delegated JWTs whose namespaces claim is [\"*\"] (cluster admin)")
 		enableImpersonation        = flag.Bool("enable-impersonation", envBoolOr("KP_APISERVER_ENABLE_IMPERSONATION", false), "forward Kubernetes User Impersonation headers for namespace-restricted callers")
 		enableK8sProxy             = flag.Bool("enable-k8s-proxy", envBoolOr("KP_APISERVER_ENABLE_K8S_PROXY", true), "expose the whitelisted native Kubernetes passthrough at /v1/k8s/...")
@@ -91,7 +86,9 @@ func main() {
 		keysReload                 = flag.Duration("keys-reload-interval", envDurationOr("KP_APISERVER_KEYS_RELOAD_INTERVAL", 5*time.Second), "how often --keys-file is re-read for hot key rotation (negative disables)")
 		callerQPS                  = flag.Float64("caller-qps", envFloatOr("KP_APISERVER_CALLER_QPS", 0), "default per-caller sustained request rate (0 disables; keys may override via rateLimit)")
 		callerBurst                = flag.Int("caller-burst", int(envFloatOr("KP_APISERVER_CALLER_BURST", 0)), "default per-caller burst (0 derives 2x QPS)")
-		callerMaxStreams           = flag.Int("caller-max-streams", int(envFloatOr("KP_APISERVER_CALLER_MAX_STREAMS", 0)), "default per-caller concurrent watch/logs/exec streams (0 disables)")
+		callerMaxStreams           = flag.Int("caller-max-streams", envIntOr("KP_APISERVER_CALLER_MAX_STREAMS", 64), "default per-caller concurrent watch/logs/exec streams (0 disables)")
+		callerIPQPS                = flag.Float64("caller-ip-qps", envFloatOr("KP_APISERVER_CALLER_IP_QPS", 0), "pre-auth invalid-credential rate limit per client IP (0 uses default 100 QPS; negative disables)")
+		callerIPBurst              = flag.Int("caller-ip-burst", envIntOr("KP_APISERVER_CALLER_IP_BURST", 0), "pre-auth invalid-credential burst per client IP (0 derives from QPS)")
 		debug                      = flag.Bool("debug", envBoolOr("KP_APISERVER_DEBUG", false), "enable debug logging")
 	)
 	flag.Parse()
@@ -109,15 +106,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// STS signing key accepts either inline PEM (from an env Secret) or a file path.
 	var stsSigningKey []byte
 	if *stsKey != "" {
 		if strings.Contains(*stsKey, "BEGIN ") {
 			stsSigningKey = []byte(*stsKey)
 		} else {
-			raw, err := os.ReadFile(*stsKey) // #nosec G304 -- operator-supplied path
-			if err != nil {
-				log.Error("unable to read --sts-signing-key", "err", err)
+			raw, readErr := os.ReadFile(*stsKey) // #nosec G304 -- operator-supplied path
+			if readErr != nil {
+				log.Error("unable to read --sts-signing-key", "err", readErr)
 				os.Exit(1)
 			}
 			stsSigningKey = raw
@@ -130,7 +126,7 @@ func main() {
 		ClusterRegion:              *clusterRegion,
 		LocalConfig:                cfg,
 		ListenAddr:                 *listenAddr,
-		InspectorFile:              *inspectorFile,
+		MetricsAddr:                *metricsAddr,
 		ConsoleDir:                 *consoleDir,
 		DisableConsole:             !*enableConsole,
 		KeysFile:                   *keysFile,
@@ -141,30 +137,23 @@ func main() {
 			QPS:        *callerQPS,
 			Burst:      *callerBurst,
 			MaxStreams: *callerMaxStreams,
+			IPQPS:      *callerIPQPS,
+			IPBurst:    *callerIPBurst,
 		},
-		ConsoleURL:         *externalURL,
-		AllowAnonymous:     *anon,
-		STSSigningKey:      stsSigningKey,
-		BrandName:          *brandName,
-		CLIBinary:          *cliBinary,
-		TrustedJWKSURL:     *trustedJWKSURL,
-		TrustedJWTIssuer:   *trustedJWTIssuer,
-		TrustedJWTAudience: *trustedJWTAudience,
-
-		TrustedJWTGroupsClaim: *trustedJWTGroups,
-
-		TrustedJWTNamespacePrefix: *jwtNamespacePrefix,
-
-		TrustedJWTAdminGroup: *jwtAdminGroup,
-
-		OIDCIssuer: *oidcIssuer,
-
-		OIDCClientID: *oidcClientID,
-
-		OIDCScopes: splitCSV(*oidcScopes),
-
-		OIDCRedirectURI: *oidcRedirectURI,
-
+		ConsoleURL:                     *externalURL,
+		AllowAnonymous:                 *anon,
+		STSSigningKey:                  stsSigningKey,
+		BrandName:                      *brandName,
+		TrustedJWKSURL:                 *trustedJWKSURL,
+		TrustedJWTIssuer:               *trustedJWTIssuer,
+		TrustedJWTAudience:             *trustedJWTAudience,
+		TrustedJWTGroupsClaim:          *trustedJWTGroups,
+		TrustedJWTNamespacePrefix:      *jwtNamespacePrefix,
+		TrustedJWTAdminGroup:           *jwtAdminGroup,
+		OIDCIssuer:                     *oidcIssuer,
+		OIDCClientID:                   *oidcClientID,
+		OIDCScopes:                     splitCSV(*oidcScopes),
+		OIDCRedirectURI:                *oidcRedirectURI,
 		TrustedJWTAllowAdmin:           *trustedJWTAdmin,
 		EnableImpersonation:            *enableImpersonation,
 		DisableK8sProxy:                !*enableK8sProxy,
@@ -186,8 +175,12 @@ func main() {
 		log.Error("unable to build apiserver", "err", err)
 		os.Exit(1)
 	}
+	ver := version.Version
+	if ver == "" {
+		ver = "dev"
+	}
 	log.Info("starting kp-apiserver",
-		"version", versionOrFallback(),
+		"version", ver,
 		"commit", version.Commit,
 		"buildDate", version.BuildDate,
 		"cluster", *clusterName,
@@ -203,13 +196,6 @@ func main() {
 	}
 }
 
-func versionOrFallback() string {
-	if version.Version != "" && version.Version != "dev" {
-		return version.Version
-	}
-	return apiserver.Version
-}
-
 func loadKubeConfig(kubeconfig string) (*rest.Config, error) {
 	if strings.TrimSpace(kubeconfig) != "" {
 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
@@ -221,7 +207,6 @@ func loadKubeConfig(kubeconfig string) (*rest.Config, error) {
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 }
 
-// splitCSV trims and drops empty entries, so an unset flag yields nil.
 func splitCSV(raw string) []string {
 	var out []string
 	for _, item := range strings.Split(raw, ",") {

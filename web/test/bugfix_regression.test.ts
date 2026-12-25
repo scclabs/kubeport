@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   apiFetch,
+  assertSafeOIDCEndpoint,
   describe as describeError,
   execWorkload,
   fetchLogs,
@@ -13,6 +14,7 @@ import {
   usageTotals,
   type ClusterCapabilities,
 } from "../src/api";
+import { safeExternalHref } from "../src/resources/ResourceDetailPage";
 import { removeAccount, storedAccounts, upsertAccount } from "../src/accounts";
 import { currentAccount, listAccounts, saveAccount } from "../src/auth";
 import {
@@ -117,29 +119,41 @@ describe("web console bugfix regressions", () => {
     expect(defaultClusterTab(platformAdmin)).toBe("resourcepools");
   });
 
-  it("usageTotals queries groupBy=instanceType and preserves CPU-only metrics when gpuHours is 0", async () => {
+  it("usageTotals aggregates native ResourceUsageSummary CRDs and preserves CPU-only metrics when gpuHours is 0", async () => {
     const urls: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       urls.push(String(input));
       return new Response(
         JSON.stringify({
-          namespace: "team-a",
-          totals: { cpuCoreHours: 12.5, gpuHours: 0 },
-          buckets: [
+          items: [
             {
-              key: "cpu-8c-32g",
-              metrics: { cpuCoreHours: 12.5, memoryGiBHours: 50, gpuHours: 0 },
-              records: 4,
+              metadata: {
+                name: "sum-1",
+                namespace: "team-a",
+                labels: { "workspace.scclabs.dev/instance-type": "cpu-8c-32g" },
+              },
+              spec: {
+                meterRef: "default",
+                windowStart: "2026-12-01T00:00:00Z",
+                windowEnd: "2026-12-01T01:00:00Z",
+              },
+              status: {
+                recordCount: 4,
+                usage: {
+                  cpuMilliCoreSeconds: 12.5 * 1000 * 3600,
+                  memoryByteSeconds: 50 * 1024 * 1024 * 1024 * 3600,
+                  extendedSeconds: { "nvidia.com/gpu": 0 },
+                },
+              },
             },
           ],
-          recordCount: 4,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }) as typeof fetch;
 
     const res = await usageTotals("team-a");
-    expect(urls).toEqual(["/v1/namespaces/team-a/usage?groupBy=instanceType"]);
+    expect(urls).toEqual(["/v1/namespaces/team-a/resourceusagesummaries"]);
     expect(res.byInstanceType).toEqual([
       { instanceType: "cpu-8c-32g", metric: "cpu-core-hours", quantity: "12.5", records: 4 },
       { instanceType: "cpu-8c-32g", metric: "memory-gib-hours", quantity: "50", records: 4 },
@@ -359,8 +373,13 @@ describe("web console bugfix regressions", () => {
       version: "v1",
     });
 
-    // FileServer volumes is string[]
-    const fs = buildManifest(RESOURCE_BY_ID.fileservers, "fs-1", "team-a", {
+    // FileServer enforces singleton metadata.name="default" and volumes is string[]
+    expect(
+      buildManifest(RESOURCE_BY_ID.fileservers, "fs-1", "team-a", {
+        ...initialFormValues(RESOURCE_BY_ID.fileservers),
+      }).error,
+    ).toContain("default");
+    const fs = buildManifest(RESOURCE_BY_ID.fileservers, "default", "team-a", {
       ...initialFormValues(RESOURCE_BY_ID.fileservers),
       volumes: "shared, datasets",
     });
@@ -455,14 +474,27 @@ describe("web console bugfix regressions", () => {
       if (url === "/v1/sts/token") {
         return new Response(JSON.stringify({ access_token: "eyJ.sts", token_type: "Bearer", expires_in: 900, expires_at: "2026-12-18T00:00:00Z", kid: "k1" }), { status: 200 });
       }
-      if (url.includes("/usage")) {
+      if (url.includes("/resourceusagesummaries")) {
         return new Response(
           JSON.stringify({
-            namespace: "team-a",
-            groupBy: "workload",
-            totals: { gpuHours: 4, estimatedCost: 12.5 },
-            buckets: [{ key: "dev-1", kind: "DevBox", metrics: { gpuHours: 4, estimatedCost: 12.5 }, records: 2 }],
-            recordCount: 2,
+            items: [
+              {
+                metadata: { name: "sum-dev-1", namespace: "team-a" },
+                spec: {
+                  meterRef: "default",
+                  windowStart: "2026-12-18T00:00:00Z",
+                  windowEnd: "2026-12-18T02:00:00Z",
+                  workloadRef: { kind: "DevBox", name: "dev-1" },
+                },
+                status: {
+                  recordCount: 2,
+                  activeSeconds: 7200,
+                  usage: {
+                    extendedSeconds: { "nvidia.com/gpu": 4 * 3600 },
+                  },
+                },
+              },
+            ],
           }),
           { status: 200 },
         );
@@ -490,7 +522,7 @@ describe("web console bugfix regressions", () => {
     });
 
     const usage = await usageTotals("team-a", undefined, undefined, "workload");
-    expect(usage.totals.map((m) => m.metric)).toEqual(["gpu-hours", "estimated-cost"]);
+    expect(usage.totals.map((m) => m.metric)).toEqual(["gpu-hours", "running-hours"]);
     expect(usage.byInstanceType?.[0]?.kind).toBe("DevBox");
 
     const logs = await fetchLogs("traintasks", "tt-1", "team-a", { role: "worker", rank: 1, tailLines: 50 });
@@ -505,12 +537,26 @@ describe("web console bugfix regressions", () => {
       "GET /v1/storageclasses",
       "GET /v1/namespaces/team-a/storageclasses",
       "POST /v1/sts/token",
-      "GET /v1/namespaces/team-a/usage?groupBy=workload",
+      "GET /v1/namespaces/team-a/resourceusagesummaries",
       "GET /v1/namespaces/team-a/traintasks/tt-1:logs?tailLines=50&role=worker&rank=1",
       "POST /v1/namespaces/team-a/traintasks/tt-1:exec",
     ]);
     expect(calls[3].body).toEqual({ namespace: "team-a", audience: "ssh-gateway", scope: "ssh:connect", ttl_seconds: 900 });
     expect(calls[6].body).toEqual({ command: ["nvidia-smi"], role: "worker", rank: 1, timeoutSeconds: 45 });
+
+    // Security regressions (S-04, S-25): block javascript:/data: hrefs & non-HTTPS remote OIDC endpoints.
+    expect(safeExternalHref("javascript:alert(1)")).toBeUndefined();
+    expect(safeExternalHref("data:text/html,<script>alert(1)</script>")).toBeUndefined();
+    expect(safeExternalHref("https://jupyter.example.com/lab")).toBe("https://jupyter.example.com/lab");
+    expect(assertSafeOIDCEndpoint("https://idp.example.com/oauth/token", "token_endpoint")).toBe(
+      "https://idp.example.com/oauth/token",
+    );
+    expect(assertSafeOIDCEndpoint("http://127.0.0.1:5556/dex/token", "token_endpoint")).toBe(
+      "http://127.0.0.1:5556/dex/token",
+    );
+    expect(() =>
+      assertSafeOIDCEndpoint("http://attacker.example.com/token", "token_endpoint"),
+    ).toThrow();
   });
 
   it("enforces CRD CEL constraints, name rules, SSHRoute parent conditions, and accurate poolMetrics", () => {

@@ -8,6 +8,13 @@ Licensed under the Apache License, Version 2.0 (the "License");
 {{- if and .Values.api.k8sProxy (hasKey .Values.api.k8sProxy "enabled") }}
 {{- $k8sProxyEnabled = .Values.api.k8sProxy.enabled }}
 {{- end }}
+{{- $fileserverEnabled := true }}
+{{- if and (hasKey .Values "fileserver") (kindIs "map" .Values.fileserver) (hasKey .Values.fileserver "enabled") }}
+{{- $fileserverEnabled = .Values.fileserver.enabled }}
+{{- end }}
+{{- $accountsNS := include "kubeport.accountsNamespace" . }}
+{{- $managersNS := include "kubeport.managersNamespace" . }}
+{{- $crdVerbs := ternary (list "get" "list" "watch" "create" "update" "patch" "delete") (list "get" "list" "watch") $k8sProxyEnabled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -25,52 +32,128 @@ metadata:
     {{- include "kubeport.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 rules:
-  {{- if and $k8sProxyEnabled .Values.api.rbac .Values.api.rbac.writeAPIGroups .Values.api.rbac.writeResources }}
-  - apiGroups:
-      {{- range .Values.api.rbac.writeAPIGroups }}
-      - {{ . | quote }}
-      {{- end }}
-    resources:
-      {{- range .Values.api.rbac.writeResources }}
-      - {{ . | quote }}
-      {{- end }}
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  {{- end }}
-  {{- if and .Values.api.rbac .Values.api.rbac.readOnlyAPIGroups }}
-  - apiGroups:
-      {{- range .Values.api.rbac.readOnlyAPIGroups }}
-      - {{ . | quote }}
-      {{- end }}
-    resources: ["*"]
-    verbs: ["get", "list", "watch"]
-  {{- end }}
-  # Activity heartbeat patch for /v1/namespaces/{ns}/volumes:file-session wake-up.
+  # Exact per-group CRD permissions aligned 1:1 with contracts/policy.go (zero wildcards).
+  - apiGroups: ["datadock.scclabs.dev"]
+    resources: ["clusterdatasetpools", "clusterdatasets", "datasets"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["datadock.scclabs.dev"]
+    resources: ["clusterdatasetpools/status", "clusterdatasets/status", "datasets/status"]
+    verbs: ["get"]
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits", "devboxes", "devboxoperations", "devboxtemplates", "imageprewarms"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["devbox.scclabs.dev"]
+    resources: ["devboxcommits/status", "devboxes/status", "devboxoperations/status", "imageprewarms/status"]
+    verbs: ["get"]
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["fileserver.scclabs.dev"]
+    resources: ["fileservers/status"]
+    verbs: ["get"]
+  {{- if and (not $k8sProxyEnabled) $fileserverEnabled }}
+  # Wake-up last-active heartbeat patch for POST /v1/namespaces/{ns}/volumes:file-session.
   - apiGroups: ["fileserver.scclabs.dev"]
     resources: ["fileservers"]
     verbs: ["get", "patch"]
+  {{- end }}
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["imgbuild.scclabs.dev"]
+    resources: ["imagebuilds/status"]
+    verbs: ["get"]
+  - apiGroups: ["inference.scclabs.dev"]
+    resources: ["clusterinferenceflavors", "inferencedeployments", "inferenceroutes"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["inference.scclabs.dev"]
+    resources: ["inferencedeployments/status", "inferenceroutes/status"]
+    verbs: ["get"]
+  # metering.scclabs.dev billing records are strictly read-only even when k8sProxy is enabled.
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters", "resourceusages", "resourceusagesummaries"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metering.scclabs.dev"]
+    resources: ["resourcemeters/status", "resourceusages/status", "resourceusagesummaries/status"]
+    verbs: ["get"]
+  - apiGroups: ["modeldock.scclabs.dev"]
+    resources: ["clustermodelpools", "clustermodels", "models", "modelsyncjobs", "modelwarmups"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["modeldock.scclabs.dev"]
+    resources: ["clustermodelpools/status", "clustermodels/status", "models/status", "modelsyncjobs/status", "modelwarmups/status"]
+    verbs: ["get"]
+  - apiGroups: ["obs.scclabs.dev"]
+    resources: ["metricstenants", "metricsviews", "tenantalertrules"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["obs.scclabs.dev"]
+    resources: ["metricstenants/status", "metricsviews/status", "tenantalertrules/status"]
+    verbs: ["get"]
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshaccesspolicies", "sshgatewayclasses", "sshgateways", "sshreferencegrants", "sshroutes"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["sshgw.scclabs.dev"]
+    resources: ["sshaccesspolicies/status", "sshgatewayclasses/status", "sshgateways/status", "sshroutes/status"]
+    verbs: ["get"]
+  - apiGroups: ["training.scclabs.dev"]
+    resources: ["traintasks"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["training.scclabs.dev"]
+    resources: ["traintasks/status"]
+    verbs: ["get"]
+  - apiGroups: ["voltrash.scclabs.dev"]
+    resources: ["trashedvolumes"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["voltrash.scclabs.dev"]
+    resources: ["trashedvolumes/status"]
+    verbs: ["get"]
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes", "resourcepools", "workspaces", "workspacetemplates"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["resourcepools/status", "workspaces/status"]
+    verbs: ["get"]
+  # Read-only topology & scheduling controllers traversed by 8-hop ownerReferences & :diagnose.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["workloads"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["trainer.kubeflow.org"]
+    resources: ["trainjobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["jobset.x-k8s.io"]
+    resources: ["jobsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["leaderworkerset.x-k8s.io"]
+    resources: ["leaderworkersets"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
-  # Kubernetes discovery (ServerPreferredResources) and version probes.
-  - nonResourceURLs: ["/api", "/api/*", "/apis", "/apis/*", "/version"]
+  - nonResourceURLs: ["/api", "/api/*", "/apis", "/apis/*", "/openapi/v3", "/openapi/v3/*", "/version"]
     verbs: ["get"]
   {{- if and .Values.api.impersonation .Values.api.impersonation.enabled }}
+  # Gateway enforces "kubeport:" prefix on all impersonated users/groups in code (never system:*).
   - apiGroups: [""]
     resources: ["users", "groups"]
     verbs: ["impersonate"]
   {{- end }}
+  # Safe core resources only (NEVER secrets, nodes, services, cluster-wide configmaps, or serviceaccounts).
   - apiGroups: [""]
     resources:
       - namespaces
       - pods
       - pods/log
-      - services
       - persistentvolumeclaims
       - events
-      - nodes
-      - configmaps
-      - serviceaccounts
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["get"]
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]
@@ -102,6 +185,70 @@ subjects:
     name: {{ $apiName }}
     namespace: {{ .Release.Namespace }}
 ---
+# Namespace-scoped ConfigMap access in the system release namespace only (S-15).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $apiName }}-system-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $apiName }}-system-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $apiName }}-system-config
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
+{{- range $saNS := (list $accountsNS $managersNS | uniq) }}
+---
+# Namespace-scoped ServiceAccount metadata access strictly in workspace identity namespaces (S-15).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $apiName }}-identity-reader
+  namespace: {{ $saNS }}
+  labels:
+    {{- include "kubeport.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $apiName }}-identity-reader
+  namespace: {{ $saNS }}
+  labels:
+    {{- include "kubeport.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $apiName }}-identity-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -132,8 +279,11 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $apiName }}
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -149,6 +299,9 @@ spec:
             - --cluster-region={{ .Values.api.region }}
             {{- end }}
             - --listen-addr={{ .Values.api.listenAddr }}
+            {{- if and .Values.api.metrics .Values.api.metrics.enabled }}
+            - --metrics-addr={{ .Values.api.metrics.listenAddr | default ":9090" }}
+            {{- end }}
             - --enable-console={{ .Values.api.enableConsole }}
             - --system-namespace={{ .Release.Namespace }}
             - --enable-k8s-proxy={{ $k8sProxyEnabled }}
@@ -162,8 +315,14 @@ spec:
             {{- if .burst }}
             - --caller-burst={{ .burst }}
             {{- end }}
-            {{- if .maxStreams }}
+            {{- if hasKey . "maxStreams" }}
             - --caller-max-streams={{ .maxStreams }}
+            {{- end }}
+            {{- if .ipQps }}
+            - --caller-ip-qps={{ .ipQps }}
+            {{- end }}
+            {{- if .ipBurst }}
+            - --caller-ip-burst={{ .ipBurst }}
             {{- end }}
             {{- end }}
             {{- if .Values.api.defaultStorageClass }}
@@ -202,14 +361,8 @@ spec:
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             - --keys-reload-interval={{ .Values.api.keysReloadInterval | default "5s" }}
             {{- end }}
-            {{- with .Values.api.workspaceIdentity }}
-            {{- if .accountsNamespace }}
-            - --workspace-accounts-namespace={{ .accountsNamespace }}
-            {{- end }}
-            {{- if .managersNamespace }}
-            - --workspace-managers-namespace={{ .managersNamespace }}
-            {{- end }}
-            {{- end }}
+            - --workspace-accounts-namespace={{ $accountsNS }}
+            - --workspace-managers-namespace={{ $managersNS }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}
             {{- end }}
@@ -291,12 +444,24 @@ spec:
           ports:
             - name: http
               containerPort: {{ $apiPort }}
+            {{- if and .Values.api.metrics .Values.api.metrics.enabled }}
+            {{- $metricsPort := ((.Values.api.metrics.listenAddr | default ":9090" | toString | splitList ":" | last) | default "9090") | int }}
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 5
+            periodSeconds: 10
           readinessProbe:
             httpGet: { path: /readyz, port: http }
-            initialDelaySeconds: 3
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 2
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
           securityContext:
@@ -342,10 +507,61 @@ spec:
     - name: http
       port: {{ .Values.api.service.port }}
       targetPort: http
+    {{- if and .Values.api.metrics .Values.api.metrics.enabled }}
+    - name: metrics
+      port: {{ .Values.api.metrics.port | default 9090 }}
+      targetPort: metrics
+    {{- end }}
   selector:
     app.kubernetes.io/name: kubeport
     app.kubernetes.io/component: apiserver
     app.kubernetes.io/instance: {{ .Release.Name }}
+{{- if and .Values.api.pdb .Values.api.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+spec:
+  minAvailable: {{ .Values.api.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport
+      app.kubernetes.io/component: apiserver
+      app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+{{- if and .Values.api.networkPolicy .Values.api.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport
+      app.kubernetes.io/component: apiserver
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        {{- $apiPort := ((.Values.api.listenAddr | default ":8080" | toString | splitList ":" | last) | default "8080") | int }}
+        - protocol: TCP
+          port: {{ $apiPort }}
+        {{- if and .Values.api.metrics .Values.api.metrics.enabled }}
+        {{- $metricsPort := ((.Values.api.metrics.listenAddr | default ":9090" | toString | splitList ":" | last) | default "9090") | int }}
+        - protocol: TCP
+          port: {{ $metricsPort }}
+        {{- end }}
+{{- end }}
 {{- if .Values.api.gateway.enabled }}
 ---
 apiVersion: gateway.networking.k8s.io/v1

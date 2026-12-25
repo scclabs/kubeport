@@ -3,10 +3,9 @@
  *
  * The console is served by kp-apiserver from the same origin as `/v1`, so a
  * request needs no proxy: it attaches the active Bearer credential and speaks
- * the same aggregated REST API `kpctl` uses. The credential lives in
- * localStorage (a static API key or an OIDC access token obtained with
- * Authorization Code + PKCE) and never in a cookie, so a cross-site request
- * cannot ride the operator's authority.
+ * the same aggregated OpenAPI 3.1 REST API. The credential lives in
+ * localStorage (or sessionStorage for ephemeral jump-link callbacks) and never
+ * in a cookie, so a cross-site request cannot ride the operator's authority.
  *
  * Namespace scope is carried in the URL (`/v1/namespaces/{ns}/{resource}`),
  * which is the only form kp-apiserver's zero-translation passthrough accepts.
@@ -67,9 +66,34 @@ interface OIDCDiscovery {
 
 const discoveryCache = new Map<string, OIDCDiscovery>();
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+}
+
+/**
+ * assertSafeOIDCEndpoint enforces HTTPS on every IdP URL except loopback dev
+ * servers (`http://localhost` / `http://127.0.0.1`), preventing token or code
+ * leakage over plaintext HTTP or non-HTTP schemes.
+ */
+export function assertSafeOIDCEndpoint(endpoint: string, field: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error(`the IdP discovery document has an invalid ${field}`);
+  }
+  if (parsed.protocol === "https:") {
+    return parsed.toString();
+  }
+  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
+    return parsed.toString();
+  }
+  throw new Error(`the IdP ${field} must use https (or loopback http for local development)`);
+}
+
 /** Fetch and cache an IdP's discovery document. */
 export async function oidcDiscovery(issuer: string): Promise<OIDCDiscovery> {
-  const clean = issuer.replace(/\/+$/, "");
+  const clean = assertSafeOIDCEndpoint(issuer, "issuer").replace(/\/+$/, "");
   const cached = discoveryCache.get(clean);
   if (cached) {
     return cached;
@@ -103,12 +127,13 @@ async function refreshOIDC(account: Account): Promise<boolean> {
       if (!discovery.token_endpoint) {
         return false;
       }
+      const tokenEndpoint = assertSafeOIDCEndpoint(discovery.token_endpoint, "token_endpoint");
       const body = new URLSearchParams({
         grant_type: "refresh_token",
         client_id: account.clientId,
         refresh_token: account.refreshToken,
       });
-      const res = await fetch(discovery.token_endpoint, {
+      const res = await fetch(tokenEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body,
@@ -952,11 +977,6 @@ export function diagnoseKind(
   name: string,
   workspace: string,
 ): Promise<DiagnoseResult> {
-  if (kind === "persistentvolumeclaims") {
-    return request<DiagnoseResult>(
-      `/v1/namespaces/${encodeURIComponent(workspace)}/volumes/${encodeURIComponent(name)}:diagnose`,
-    );
-  }
   return request<DiagnoseResult>(`${itemPath(kind, name, workspace)}:diagnose`);
 }
 
@@ -1431,65 +1451,209 @@ export async function getWorkspaceCapacity(workspace: string): Promise<Workspace
   };
 }
 
-/** usageTotals reads the namespace's metered usage for a window. */
+function numField(obj: unknown, key: string): number {
+  if (!obj || typeof obj !== "object") return 0;
+  const v = (obj as Record<string, unknown>)[key];
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+function strMapVal(obj: unknown, key: string): string {
+  if (!obj || typeof obj !== "object") return "";
+  const v = (obj as Record<string, unknown>)[key];
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function formatUsageHours(val: number): string {
+  const rounded = Math.round(val * 10000) / 10000;
+  return String(rounded);
+}
+
+/**
+ * usageTotals aggregates native `ResourceUsageSummary` CRDs (falling back to
+ * `ResourceUsage` CRDs when no rollup summaries exist) directly on the client,
+ * with zero custom OLAP endpoint on kp-apiserver.
+ */
 export async function usageTotals(
   workspace: string,
   from?: string,
   to?: string,
   groupBy: UsageGroupBy = "instanceType",
 ): Promise<UsageTotals> {
-  const q = new URLSearchParams();
-  q.set("groupBy", groupBy);
-  if (from) q.set("from", from);
-  if (to) q.set("to", to);
-  const qs = q.toString();
-  const raw = await requestJSON<{
-    namespace?: string;
-    from?: string;
-    to?: string;
-    groupBy?: UsageGroupBy;
-    totals?: Record<string, number>;
-    buckets?: Array<{ key?: string; kind?: string; metrics?: Record<string, number>; records?: number }>;
-    recordCount?: number;
-  }>(
-    `/v1/namespaces/${encodeURIComponent(workspace)}/usage${qs ? `?${qs}` : ""}`,
+  const fromMs = from ? Date.parse(from) : Number.NaN;
+  const toMs = to ? Date.parse(to) : Number.NaN;
+
+  let records = await listFull("resourceusagesummaries", workspace).catch(
+    (): Array<Record<string, unknown>> => [],
   );
-  const metricMap: Array<[string, string]> = [
-    ["cpuCoreHours", "cpu-core-hours"],
-    ["memoryGiBHours", "memory-gib-hours"],
-    ["gpuHours", "gpu-hours"],
-    ["rdmaHours", "rdma-hours"],
-    ["storageGiBHours", "storage-gib-hours"],
-    ["runningHours", "running-hours"],
-    ["estimatedCost", "estimated-cost"],
-  ];
-  const totals: MetricTotal[] = [];
-  for (const [key, metric] of metricMap) {
-    const value = raw.totals?.[key];
-    if (typeof value === "number" && value !== 0) {
-      totals.push({ metric, quantity: String(value), records: raw.recordCount ?? 0 });
+  const hasInstanceTypeDim = (rec: Record<string, unknown>): boolean => {
+    const spec = (rec.spec ?? {}) as Record<string, unknown>;
+    const meta = (rec.metadata ?? {}) as Record<string, unknown>;
+    return Boolean(
+      strMapVal(spec.groupByDimensions, "workspace.scclabs.dev/instance-type") ||
+        strMapVal(spec.groupByDimensions, "instanceType") ||
+        strMapVal(spec.dimensions, "workspace.scclabs.dev/instance-type") ||
+        strMapVal(spec.dimensions, "instanceType") ||
+        strMapVal(meta.labels, "workspace.scclabs.dev/instance-type"),
+    );
+  };
+  if (records.length === 0 || (groupBy === "instanceType" && !records.some(hasInstanceTypeDim))) {
+    const rawUsages = await listFull("resourceusages", workspace).catch(
+      (): Array<Record<string, unknown>> => [],
+    );
+    if (rawUsages.length > 0) {
+      records = rawUsages;
     }
   }
+
+  const metricOrder = [
+    "cpu-core-hours",
+    "memory-gib-hours",
+    "gpu-hours",
+    "rdma-hours",
+    "storage-gib-hours",
+    "running-hours",
+  ] as const;
+
+  const globalSums = new Map<string, number>();
+  const buckets = new Map<
+    string,
+    { key: string; kind?: string; sums: Map<string, number>; records: number }
+  >();
+  let totalRecords = 0;
+
+  const GIB = 1024 * 1024 * 1024;
+  for (const item of records) {
+    const spec = (item.spec ?? {}) as Record<string, unknown>;
+    const status = (item.status ?? {}) as Record<string, unknown>;
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+
+    const winStart = typeof spec.windowStart === "string" ? Date.parse(spec.windowStart) : Number.NaN;
+    const winEnd = typeof spec.windowEnd === "string" ? Date.parse(spec.windowEnd) : Number.NaN;
+    if (Number.isFinite(fromMs) && Number.isFinite(winEnd) && winEnd <= fromMs) {
+      continue;
+    }
+    if (Number.isFinite(toMs) && Number.isFinite(winStart) && winStart >= toMs) {
+      continue;
+    }
+
+    const recCount = Math.max(1, Math.floor(numField(status, "recordCount") || 1));
+    totalRecords += recCount;
+
+    const usage = (status.usage ?? {}) as Record<string, unknown>;
+    const cpuHours = numField(usage, "cpuMilliCoreSeconds") / (1000 * 3600);
+    const memHours = numField(usage, "memoryByteSeconds") / (GIB * 3600);
+    const storageBytesSec =
+      numField(usage, "storageByteSeconds") +
+      numField(usage, "ephemeralStorageByteSeconds") +
+      numField(usage, "snapshotStorageByteSeconds");
+    const storageHours = storageBytesSec / (GIB * 3600);
+    const runningHours = numField(status, "activeSeconds") / 3600;
+
+    let gpuSec = 0;
+    let rdmaSec = 0;
+    if (usage.extendedSeconds && typeof usage.extendedSeconds === "object") {
+      for (const [extKey, extVal] of Object.entries(usage.extendedSeconds as Record<string, unknown>)) {
+        const v = typeof extVal === "number" ? extVal : Number(extVal) || 0;
+        if (v <= 0) continue;
+        const lower = extKey.toLowerCase();
+        if (lower.includes("gpu")) {
+          gpuSec += v;
+        } else if (lower.includes("rdma")) {
+          rdmaSec += v;
+        }
+      }
+    }
+    const gpuHours = gpuSec / 3600;
+    const rdmaHours = rdmaSec / 3600;
+
+    const workloadRef = (spec.workloadRef ?? {}) as Record<string, unknown>;
+    const resourceRef = (spec.resourceRef ?? {}) as Record<string, unknown>;
+    const resolvedKind =
+      (typeof workloadRef.kind === "string" && workloadRef.kind) ||
+      (typeof spec.resourceKind === "string" && spec.resourceKind) ||
+      (typeof resourceRef.kind === "string" && resourceRef.kind) ||
+      undefined;
+    const resolvedWorkload =
+      (typeof workloadRef.name === "string" && workloadRef.name) ||
+      (typeof resourceRef.name === "string" && resourceRef.name) ||
+      (typeof meta.name === "string" && meta.name) ||
+      "unknown";
+    const resolvedInstanceType =
+      strMapVal(spec.groupByDimensions, "workspace.scclabs.dev/instance-type") ||
+      strMapVal(spec.groupByDimensions, "instanceType") ||
+      strMapVal(spec.dimensions, "workspace.scclabs.dev/instance-type") ||
+      strMapVal(spec.dimensions, "instanceType") ||
+      strMapVal(meta.labels, "workspace.scclabs.dev/instance-type") ||
+      resolvedWorkload;
+
+    let bucketKey = resolvedInstanceType;
+    let bucketKind: string | undefined;
+    if (groupBy === "workload") {
+      bucketKey = resolvedWorkload;
+      bucketKind = resolvedKind;
+    } else if (groupBy === "kind") {
+      bucketKey = resolvedKind || "Resource";
+    }
+
+    const mapId = `${bucketKey}\u0000${bucketKind ?? ""}`;
+    let bucket = buckets.get(mapId);
+    if (!bucket) {
+      bucket = { key: bucketKey, kind: bucketKind, sums: new Map<string, number>(), records: 0 };
+      buckets.set(mapId, bucket);
+    }
+    bucket.records += recCount;
+
+    const entries: Array<[string, number]> = [
+      ["cpu-core-hours", cpuHours],
+      ["memory-gib-hours", memHours],
+      ["gpu-hours", gpuHours],
+      ["rdma-hours", rdmaHours],
+      ["storage-gib-hours", storageHours],
+      ["running-hours", runningHours],
+    ];
+    for (const [m, val] of entries) {
+      if (val > 0) {
+        globalSums.set(m, (globalSums.get(m) ?? 0) + val);
+        bucket.sums.set(m, (bucket.sums.get(m) ?? 0) + val);
+      }
+    }
+  }
+
+  const totals: MetricTotal[] = [];
+  for (const m of metricOrder) {
+    const val = globalSums.get(m);
+    if (val && val > 0) {
+      totals.push({ metric: m, quantity: formatUsageHours(val), records: totalRecords });
+    }
+  }
+
   const byInstanceType: SpecUsageTotal[] = [];
-  for (const bucket of raw.buckets ?? []) {
-    for (const [key, metric] of metricMap) {
-      const value = bucket.metrics?.[key];
-      if (typeof value === "number" && value !== 0) {
+  const sortedBuckets = [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+  for (const b of sortedBuckets) {
+    for (const m of metricOrder) {
+      const val = b.sums.get(m);
+      if (val && val > 0) {
         byInstanceType.push({
-          instanceType: bucket.key ?? "",
-          ...(bucket.kind ? { kind: bucket.kind } : {}),
-          metric,
-          quantity: String(value),
-          records: bucket.records ?? 0,
+          instanceType: b.key,
+          ...(b.kind ? { kind: b.kind } : {}),
+          metric: m,
+          quantity: formatUsageHours(val),
+          records: b.records,
         });
       }
     }
   }
+
   return {
     workspace,
-    from: raw.from,
-    to: raw.to,
-    groupBy: raw.groupBy ?? groupBy,
+    from,
+    to,
+    groupBy,
     totals,
     byInstanceType,
     clusters: [
@@ -1497,7 +1661,7 @@ export async function usageTotals(
         cluster: "",
         totals,
         byInstanceType,
-        recordCount: raw.recordCount ?? 0,
+        recordCount: totalRecords,
       },
     ],
   };
@@ -1659,6 +1823,12 @@ export interface CreatedImageRobot extends ImageRobot {
 
 export function getClusterCapabilities(): Promise<ClusterCapabilities> {
   return requestJSON<ClusterCapabilities>("/v1/capabilities");
+}
+
+export function fetchOpenAPISpec(installedOnly = false): Promise<Record<string, unknown>> {
+  return requestJSON<Record<string, unknown>>(
+    installedOnly ? "/v1/openapi.json?installed=true" : "/v1/openapi.json",
+  );
 }
 
 export function listPublicImages(params?: {

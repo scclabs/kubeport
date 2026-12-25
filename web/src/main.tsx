@@ -6,6 +6,24 @@ import { pageTitle, useDocumentTitle, useRoute } from "./document";
 import { completeOIDCLogin, OIDC_ERROR_KEY } from "./oidc";
 import "./style.css";
 
+function initThemeClass(): void {
+  try {
+    const mode = localStorage.getItem("kp.theme");
+    const dark =
+      mode === "dark" ||
+      (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const root = document.documentElement;
+    root.classList.toggle("dark", dark);
+    if (mode === "light" || mode === "dark") {
+      root.setAttribute("data-theme", mode);
+    }
+  } catch {
+    /* storage or matchMedia unavailable */
+  }
+}
+
+initThemeClass();
+
 function Root() {
   const route = useRoute();
   useDocumentTitle(pageTitle(route));
@@ -13,6 +31,12 @@ function Root() {
 }
 
 async function bootstrap() {
+  // 0. Support direct `/docs` URL entry by normalizing into the hash router (`#/docs`).
+  const trimmedPath = window.location.pathname.replace(/\/+$/, "");
+  if (trimmedPath === "/docs" && (!window.location.hash || window.location.hash === "#/")) {
+    window.history.replaceState({}, "", `/#/docs${window.location.search ? "" : ""}`);
+  }
+
   // 1. Handle delegated hash callback (`#/auth/callback?token=<jwt>&namespace=<ws>`)
   //    from kubeport-cloud. Persists in sessionStorage and immediately strips the
   //    token from the URL/history before rendering.

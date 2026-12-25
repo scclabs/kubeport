@@ -139,3 +139,44 @@ func TestVerifyWithAudience(t *testing.T) {
 		t.Fatal("empty audience token must be rejected when expectedAudience is specified")
 	}
 }
+
+func TestDualKeyRotationAndTTLOverflowClamping(t *testing.T) {
+	_, priv1, _ := ed25519.GenerateKey(rand.Reader)
+	_, priv2, _ := ed25519.GenerateKey(rand.Reader)
+	der1, _ := x509.MarshalPKCS8PrivateKey(priv1)
+	der2, _ := x509.MarshalPKCS8PrivateKey(priv2)
+	pem1 := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der1})
+	pem2 := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der2})
+
+	oldIss, err := NewIssuer("kubeport-apiserver", pem1)
+	if err != nil || oldIss.IsEphemeral() {
+		t.Fatalf("oldIss err=%v ephemeral=%v", err, oldIss.IsEphemeral())
+	}
+	oldTok, err := oldIss.Issue(&TokenRequest{Subject: "alice", Audience: "fileserver"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bundle with new key first + old key second signs with priv2 and still verifies priv1.
+	rotated, err := NewIssuer("kubeport-apiserver", append(append([]byte{}, pem2...), pem1...))
+	if err != nil {
+		t.Fatalf("rotated issuer: %v", err)
+	}
+	if rotated.KeyID() == oldIss.KeyID() {
+		t.Fatal("rotated issuer should sign with the first (new) key")
+	}
+	if _, err := rotated.VerifyWithAudience(oldTok.AccessToken, "fileserver"); err != nil {
+		t.Fatalf("rotated issuer failed to verify in-flight old-key token: %v", err)
+	}
+	if keys, _ := rotated.JWKS()["keys"].([]map[string]string); len(keys) != 2 {
+		t.Fatalf("rotated JWKS keys = %d, want 2", len(keys))
+	}
+
+	// Huge ttlSeconds values that would overflow int64 nanoseconds must clamp to MaxTTL.
+	if got := ClampTTLSeconds(1<<62 - 1); got != MaxTTL {
+		t.Fatalf("ClampTTLSeconds(overflow) = %v, want %v", got, MaxTTL)
+	}
+	if got := ClampTTLSeconds(-10); got != DefaultTTL {
+		t.Fatalf("ClampTTLSeconds(-10) = %v, want %v", got, DefaultTTL)
+	}
+}

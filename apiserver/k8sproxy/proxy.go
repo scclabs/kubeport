@@ -24,6 +24,8 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,44 +40,41 @@ import (
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
+const writeBodyReadTimeout = 30 * time.Second
+
+// ExistingObjectInfo reports whether a target resource already exists and its
+// recorded kubeport.scclabs.dev/created-by annotation, enabling write-once
+// immutability enforcement across PUT, PATCH, and Server-Side Apply.
+type ExistingObjectInfo struct {
+	Exists    bool
+	CreatedBy string
+}
+
 // Options configures the passthrough handler.
 type Options struct {
-	// BaseConfig is the gateway's own Kubernetes REST config. Requests use this
-	// identity unless EnableImpersonation applies a namespace-scoped caller.
-	BaseConfig *rest.Config
-	// Authenticate resolves the kubeport Principal, exactly as the Domain API does.
-	Authenticate func(*http.Request) (*identity.Principal, error)
-	// RequireNamespaceExists optionally rejects requests targeting a non-existent
-	// namespace before forwarding them upstream.
+	BaseConfig             *rest.Config
+	Authenticate           func(*http.Request) (*identity.Principal, error)
 	RequireNamespaceExists func(ctx context.Context, cluster, ns string) error
-	// EnableImpersonation forwards Kubernetes User Impersonation for
-	// namespace-restricted callers, matching the Domain API behavior.
-	EnableImpersonation bool
-	// ClusterName rejects requests that explicitly target another cluster.
-	ClusterName string
-	// DefaultTimeout bounds non-watch requests. Watches are unbounded and follow
-	// the client's request context.
-	DefaultTimeout time.Duration
-	// MaxBodyBytes caps write payloads (default 8 MiB).
-	MaxBodyBytes int64
-	// MaxResponseBytes caps buffered (non-watch) upstream JSON responses the
-	// gateway decodes for sanitizing (default 64 MiB). Larger lists
-	// must paginate with ?limit=&continue=.
-	MaxResponseBytes int64
-	// PathPrefix is the gateway mount point (default /v1/k8s).
-	PathPrefix string
-	// Log records passthrough decisions.
-	Log *slog.Logger
+	LookupExisting         func(ctx context.Context, info *PathInfo) (ExistingObjectInfo, bool)
+	EnableImpersonation    bool
+	ClusterName            string
+	DefaultTimeout         time.Duration
+	MaxBodyBytes           int64
+	MaxResponseBytes       int64
+	PathPrefix             string
+	Log                    *slog.Logger
 }
 
-// Handler proxies whitelisted Kubernetes resource requests.
+// Handler proxies whitelisted Kubernetes resource requests, isolating unary
+// CRUD/LIST traffic from long-lived watch streams onto separate transports so
+// hundreds of watches cannot starve unary requests via HTTP/2 stream limits.
 type Handler struct {
-	opts   Options
-	client *http.Client
+	opts        Options
+	unaryClient *http.Client
+	watchClient *http.Client
 }
 
-// New builds a passthrough handler. It performs the one-time transport setup and
-// no request I/O.
+// New builds a passthrough handler.
 func New(opts *Options) (*Handler, error) {
 	if opts == nil || opts.BaseConfig == nil {
 		return nil, errors.New("k8sproxy: BaseConfig is required")
@@ -98,13 +97,19 @@ func New(opts *Options) (*Handler, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	transport, err := rest.TransportFor(rest.CopyConfig(opts.BaseConfig))
+	unaryTransport, err := rest.TransportFor(rest.CopyConfig(opts.BaseConfig))
 	if err != nil {
-		return nil, fmt.Errorf("k8sproxy: build transport: %w", err)
+		return nil, fmt.Errorf("k8sproxy: build unary transport: %w", err)
 	}
-	// No client timeout: watch responses stay open for as long as the client
-	// keeps the request. Non-watch calls get a context deadline in ServeHTTP.
-	return &Handler{opts: *opts, client: &http.Client{Transport: transport}}, nil
+	watchTransport, err := rest.TransportFor(rest.CopyConfig(opts.BaseConfig))
+	if err != nil {
+		return nil, fmt.Errorf("k8sproxy: build watch transport: %w", err)
+	}
+	return &Handler{
+		opts:        *opts,
+		unaryClient: &http.Client{Transport: unaryTransport},
+		watchClient: &http.Client{Transport: watchTransport},
+	}, nil
 }
 
 // ServeHTTP handles raw Kubernetes paths mounted at PathPrefix (/v1/k8s/...).
@@ -126,13 +131,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveInfo(w, r, &info, false)
 }
 
-// ServeAggregated handles concise REST aggregation paths:
-//   - /v1/namespaces/{namespace}/{resource}[/{name}[/{subresource}]]
-//   - /v1/{resource}[/{name}[/{subresource}]]
-//
-// It resolves the plural resource against the passthrough rule table,
-// auto-fills omitted apiVersion/kind on POST/PUT, and forwards the native
-// Kubernetes payload without field translation.
+// ServeAggregated handles concise REST aggregation paths under /v1.
 func (h *Handler) ServeAggregated(w http.ResponseWriter, r *http.Request) {
 	if apiErr := validateRequestPath(r); apiErr != nil {
 		writeErr(w, apiErr)
@@ -156,8 +155,8 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		writeErr(w, api.Unauthenticated(err.Error(), "provide a valid Bearer token (kubeconfig SA token, API key, or delegated JWT)"))
 		return
 	}
-	if cluster := firstNonEmpty(r.Header.Get(api.HeaderCluster), r.URL.Query().Get("cluster")); cluster != "" && h.opts.ClusterName != "" && cluster != h.opts.ClusterName {
-		writeErr(w, api.NotFound("cluster "+cluster+" not found", "omit ?cluster or target "+h.opts.ClusterName))
+	if p.HasRestrictedScopes() {
+		writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is restricted to data-plane scopes", ""))
 		return
 	}
 	if apiErr := Validate(info, r.Method, p); apiErr != nil {
@@ -170,10 +169,16 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 			if errors.As(nsErr, &ae) {
 				writeErr(w, ae)
 			} else {
-				writeErr(w, api.NotFound(nsErr.Error(), ""))
+				writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "verify namespace existence failed", Retryable: true})
 			}
 			return
 		}
+	}
+
+	cleanQuery, watch, includeManaged, qErr := sanitizeUpstreamQuery(r.Method, r.URL.Query(), p)
+	if qErr != nil {
+		writeErr(w, qErr)
+		return
 	}
 
 	rule, _ := Lookup(info.Group, info.Version, info.Resource)
@@ -183,14 +188,8 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		return
 	}
 
-	query := r.URL.Query()
-	query.Del("cluster")
-	query.Del("raw")
-	includeManaged := query.Get("includeManagedFields") == "true" || query.Get("includeManagedFields") == "1"
-	query.Del("includeManagedFields")
-	watch := query.Get("watch") == "true" || query.Get("watch") == "1"
 	target := strings.TrimRight(h.opts.BaseConfig.Host, "/") + info.UpstreamPath()
-	if encoded := query.Encode(); encoded != "" {
+	if encoded := cleanQuery.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
 
@@ -203,7 +202,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 
 	upReq, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(body))
 	if err != nil {
-		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "build upstream request: " + err.Error()})
+		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "build upstream request failed"})
 		return
 	}
 	if accept := r.Header.Get("Accept"); accept != "" {
@@ -215,7 +214,7 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	upReq.Header.Set("User-Agent", "kubeport-gateway")
 	h.setImpersonation(upReq, p, info.Namespace)
 
-	h.opts.Log.Info("k8sproxy request",
+	h.opts.Log.Debug("k8sproxy request",
 		"requestId", middleware.GetReqID(r.Context()),
 		"method", r.Method,
 		"group", info.Group,
@@ -228,12 +227,18 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 		"watch", watch,
 	)
 
-	resp, err := h.client.Do(upReq)
+	client := h.unaryClient
+	if watch {
+		client = h.watchClient
+	}
+	resp, err := client.Do(upReq)
 	if err != nil {
+		h.opts.Log.Warn("k8sproxy upstream error", "method", r.Method, "resource", info.Resource, "err", err)
 		writeErr(w, &api.Error{
-			Status:  http.StatusBadGateway,
-			Code:    api.CodeClusterError,
-			Message: "kubernetes upstream request failed: " + err.Error(),
+			Status:    http.StatusBadGateway,
+			Code:      api.CodeClusterError,
+			Message:   "kubernetes upstream request failed",
+			Retryable: true,
 		})
 		return
 	}
@@ -256,36 +261,120 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, info *PathIn
 	if watch {
 		copyResponseHeaders(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 		if sanitize {
-			flushSanitizedWatch(w, resp.Body, true, nil)
+			flushSanitizedWatch(w, resp.Body, true)
 			return
 		}
 		flushCopy(w, resp.Body)
 		return
 	}
-	if sanitize {
-		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, h.opts.MaxResponseBytes+1))
-		if err != nil {
-			writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "read upstream response: " + err.Error(), Retryable: true})
-			return
-		}
-		if int64(len(rawResp)) > h.opts.MaxResponseBytes {
-			writeErr(w, &api.Error{
-				Status:  http.StatusBadGateway,
-				Code:    api.CodeClusterError,
-				Message: fmt.Sprintf("upstream response exceeds %d bytes", h.opts.MaxResponseBytes),
-				Hint:    "paginate with ?limit=500&continue=<token> or narrow with labelSelector",
-			})
-			return
-		}
-		copyResponseHeaders(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(sanitizeJSONBody(rawResp))
+
+	// Enforce MaxResponseBytes on ALL non-watch responses (including ?includeManagedFields=true
+	// and non-JSON media types) so callers cannot trigger unbounded response streaming.
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, h.opts.MaxResponseBytes+1))
+	if err != nil {
+		h.opts.Log.Warn("k8sproxy read upstream response failed", "resource", info.Resource, "err", err)
+		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: api.CodeClusterError, Message: "read upstream response failed", Retryable: true})
+		return
+	}
+	if int64(len(rawResp)) > h.opts.MaxResponseBytes {
+		writeErr(w, &api.Error{
+			Status:  http.StatusBadGateway,
+			Code:    api.CodeClusterError,
+			Message: fmt.Sprintf("upstream response exceeds %d bytes", h.opts.MaxResponseBytes),
+			Hint:    "paginate with ?limit=500&continue=<token> or narrow with labelSelector",
+		})
 		return
 	}
 	copyResponseHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if sanitize {
+		_, _ = w.Write(sanitizeJSONBody(rawResp))
+		return
+	}
+	_, _ = w.Write(rawResp)
+}
+
+func sanitizeUpstreamQuery(method string, q url.Values, p *identity.Principal) (out url.Values, watch, includeManaged bool, apiErr *api.Error) {
+	if rawInc := q.Get("includeManagedFields"); rawInc != "" {
+		b, err := strconv.ParseBool(rawInc)
+		if err != nil {
+			return nil, false, false, api.BadRequest("invalid includeManagedFields parameter", "use true or false")
+		}
+		includeManaged = b
+	}
+	if rawWatch := q.Get("watch"); rawWatch != "" {
+		b, err := strconv.ParseBool(rawWatch)
+		if err != nil {
+			return nil, false, false, api.BadRequest("invalid watch query parameter", "use true or false")
+		}
+		if b && method != http.MethodGet {
+			return nil, false, false, api.BadRequest("watch=true is only supported on GET requests", "")
+		}
+		watch = b
+	}
+
+	out = url.Values{}
+	copyAllowed := func(keys ...string) {
+		for _, k := range keys {
+			if vals, ok := q[k]; ok {
+				out[k] = vals
+			}
+		}
+	}
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+			n, err := strconv.Atoi(rawLim)
+			if err != nil || n <= 0 || n > 10000 {
+				return nil, false, false, api.BadRequest("invalid limit parameter", "pass an integer between 1 and 10000")
+			}
+			out.Set("limit", strconv.Itoa(n))
+		}
+		if rawTimeout := strings.TrimSpace(q.Get("timeoutSeconds")); rawTimeout != "" {
+			n, err := strconv.Atoi(rawTimeout)
+			if err != nil || n <= 0 || n > 3600 {
+				return nil, false, false, api.BadRequest("invalid timeoutSeconds parameter", "pass an integer between 1 and 3600")
+			}
+			out.Set("timeoutSeconds", strconv.Itoa(n))
+		}
+		copyAllowed("continue", "labelSelector", "fieldSelector",
+			"resourceVersion", "resourceVersionMatch",
+			"allowWatchBookmarks", "sendInitialEvents", "pretty")
+		if watch {
+			out.Set("watch", "true")
+		}
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		copyAllowed("dryRun", "fieldManager", "fieldValidation")
+		if rawForce := q.Get("force"); rawForce != "" {
+			b, err := strconv.ParseBool(rawForce)
+			if err != nil {
+				return nil, false, false, api.BadRequest("invalid force query parameter", "use true or false")
+			}
+			if b {
+				out.Set("force", "true")
+			}
+		}
+	case http.MethodDelete:
+		copyAllowed("dryRun", "gracePeriodSeconds")
+		if prop := strings.TrimSpace(q.Get("propagationPolicy")); prop != "" {
+			switch prop {
+			case "Background", "Foreground":
+				out.Set("propagationPolicy", prop)
+			case "Orphan":
+				if !p.IsClusterAdmin() {
+					return nil, false, false, api.Forbidden("propagationPolicy=Orphan requires cluster-admin scope", "use Background or Foreground")
+				}
+				out.Set("propagationPolicy", prop)
+			default:
+				return nil, false, false, api.BadRequest("invalid propagationPolicy "+prop, "use Background or Foreground")
+			}
+		}
+	}
+	return out, watch, includeManaged, nil
 }
 
 func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *PathInfo, rule *Rule, p *identity.Principal, fillGVK bool) (body []byte, contentType string, apiErr *api.Error) {
@@ -303,6 +392,9 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 			Hint:    "use application/json, application/apply-patch+yaml, application/merge-patch+json or application/json-patch+json",
 		}
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(writeBodyReadTimeout))
+	defer func() { _ = http.NewResponseController(w).SetReadDeadline(time.Time{}) }()
+
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.opts.MaxBodyBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
@@ -315,18 +407,30 @@ func (h *Handler) readWriteBody(w http.ResponseWriter, r *http.Request, info *Pa
 		}
 		return nil, "", api.BadRequest("read request body: "+err.Error(), "")
 	}
-	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p, info, rule, fillGVK)
+
+	var existing ExistingObjectInfo
+	var existingKnown bool
+	if (r.Method == http.MethodPut || r.Method == http.MethodPatch) && info.Name != "" && h.opts.LookupExisting != nil {
+		existing, existingKnown = h.opts.LookupExisting(r.Context(), info)
+	}
+
+	stamped, auditErr := stampAudit(raw, mediaType, r.Method, p, info, rule, fillGVK, existing, existingKnown)
 	if auditErr != nil {
 		return nil, "", auditErr
 	}
 	return stamped, mediaType, nil
 }
 
-// stampAudit validates the body against the path, fills omitted apiVersion/kind
-// on concise aggregated POST/PUT requests, and stamps the creator annotation on
-// POST (create). On PUT/PATCH updates it intentionally leaves created-by
-// untouched so partial patches never overwrite the original creator.
-func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, info *PathInfo, rule *Rule, fillGVK bool) ([]byte, *api.Error) {
+func stampAudit(
+	raw []byte,
+	mediaType, method string,
+	p *identity.Principal,
+	info *PathInfo,
+	rule *Rule,
+	fillGVK bool,
+	existing ExistingObjectInfo,
+	existingKnown bool,
+) ([]byte, *api.Error) {
 	caller := p.QualifiedUser()
 	switch mediaType {
 	case "application/json", "application/apply-patch+yaml", "application/merge-patch+json":
@@ -355,12 +459,20 @@ func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, inf
 			Hint:    "use application/json, application/apply-patch+yaml, application/merge-patch+json or application/json-patch+json",
 		}
 	}
-	jsonBody, err := yaml.YAMLToJSON(raw)
-	if err != nil {
-		return nil, api.BadRequest("request body is not valid JSON/YAML: "+err.Error(), "")
+
+	// Fast path: skip YAMLToJSON double conversion when Content-Type is already JSON.
+	jsonBody := raw
+	if mediaType == "application/apply-patch+yaml" {
+		var err error
+		jsonBody, err = yaml.YAMLToJSON(raw)
+		if err != nil {
+			return nil, api.BadRequest("request body is not valid JSON/YAML: "+err.Error(), "")
+		}
 	}
+	dec := json.NewDecoder(bytes.NewReader(jsonBody))
+	dec.UseNumber()
 	var obj map[string]any
-	if err := json.Unmarshal(jsonBody, &obj); err != nil || obj == nil {
+	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return nil, api.BadRequest("request body must be a JSON/YAML object", "")
 	}
 
@@ -382,7 +494,11 @@ func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, inf
 		}
 	}
 
-	meta, _ := obj["metadata"].(map[string]any)
+	rawMeta, hasMetaKey := obj["metadata"]
+	if hasMetaKey && rawMeta == nil && method == http.MethodPatch {
+		return nil, api.BadRequest("metadata cannot be set to null in PATCH", "")
+	}
+	meta, _ := rawMeta.(map[string]any)
 	if meta != nil {
 		if info.Namespace != "" {
 			if ns, ok := meta["namespace"].(string); ok && ns != "" && ns != info.Namespace {
@@ -396,7 +512,7 @@ func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, inf
 		}
 	}
 
-	if method == http.MethodPost {
+	ensureAnnotations := func() map[string]any {
 		if meta == nil {
 			meta = map[string]any{}
 			obj["metadata"] = meta
@@ -406,7 +522,52 @@ func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, inf
 			ann = map[string]any{}
 			meta["annotations"] = ann
 		}
-		ann[wellknown.AnnotationCreatedBy] = caller
+		return ann
+	}
+
+	switch method {
+	case http.MethodPost:
+		// Write-once creation audit attribution (always overwrites caller-supplied value).
+		ensureAnnotations()[wellknown.AnnotationCreatedBy] = caller
+
+	case http.MethodPut, http.MethodPatch:
+		// Enforce write-once immutability of kubeport.scclabs.dev/created-by across
+		// PUT, Merge/Strategic-Merge Patch, and Server-Side Apply.
+		var rawSupplied any
+		var hasSupplied bool
+		if meta != nil {
+			if rawAnn, hasAnn := meta["annotations"]; hasAnn && rawAnn == nil && method == http.MethodPatch {
+				return nil, api.BadRequest("metadata.annotations cannot be set to null in PATCH", "")
+			}
+			if ann, ok := meta["annotations"].(map[string]any); ok {
+				rawSupplied, hasSupplied = ann[wellknown.AnnotationCreatedBy]
+			}
+		}
+		if hasSupplied && rawSupplied == nil {
+			return nil, api.BadRequest("annotation "+wellknown.AnnotationCreatedBy+" is immutable and cannot be deleted", "")
+		}
+		suppliedStr, _ := rawSupplied.(string)
+
+		if existingKnown {
+			if !existing.Exists {
+				if mediaType == "application/apply-patch+yaml" {
+					// SSA creating a brand-new object must stamp the authenticated creator.
+					ensureAnnotations()[wellknown.AnnotationCreatedBy] = caller
+				}
+			} else {
+				if hasSupplied && existing.CreatedBy != "" && suppliedStr != existing.CreatedBy {
+					return nil, api.BadRequest("annotation "+wellknown.AnnotationCreatedBy+" is immutable", "")
+				}
+				if hasSupplied && existing.CreatedBy == "" && suppliedStr != caller && !p.IsClusterAdmin() {
+					return nil, api.BadRequest("annotation "+wellknown.AnnotationCreatedBy+" cannot be forged", "")
+				}
+				if method == http.MethodPut && existing.CreatedBy != "" && !hasSupplied {
+					ensureAnnotations()[wellknown.AnnotationCreatedBy] = existing.CreatedBy
+				}
+			}
+		} else if hasSupplied && !p.IsClusterAdmin() && suppliedStr != caller {
+			return nil, api.BadRequest("annotation "+wellknown.AnnotationCreatedBy+" is immutable", "")
+		}
 	}
 
 	out, err := json.Marshal(obj)
@@ -416,9 +577,6 @@ func stampAudit(raw []byte, mediaType, method string, p *identity.Principal, inf
 	return out, nil
 }
 
-// normalizeUpstreamStatus converts a Kubernetes Status error payload returned
-// by kube-apiserver into kubeport's unified *api.Error envelope while keeping
-// the HTTP status code intact. Non-Status bodies return (nil, false) to pass through.
 func normalizeUpstreamStatus(statusCode int, raw []byte) (*api.Error, bool) {
 	var st struct {
 		Kind    string `json:"kind"`
@@ -458,17 +616,52 @@ func normalizeUpstreamStatus(statusCode int, raw []byte) (*api.Error, bool) {
 	}
 }
 
+func unescapeJSONPointerSegment(seg string) string {
+	seg = strings.ReplaceAll(seg, "~1", "/")
+	return strings.ReplaceAll(seg, "~0", "~")
+}
+
+func isProtectedAuditJSONPatchPath(opName, rawPath string, value any) bool {
+	trimmed := strings.TrimPrefix(rawPath, "/")
+	segs := strings.Split(trimmed, "/")
+	for i := range segs {
+		segs[i] = unescapeJSONPointerSegment(segs[i])
+	}
+	if len(segs) >= 3 && segs[0] == "metadata" && segs[1] == "annotations" && segs[2] == wellknown.AnnotationCreatedBy {
+		return true
+	}
+	if len(segs) == 2 && segs[0] == "metadata" && segs[1] == "annotations" {
+		if opName == "remove" {
+			return true
+		}
+		if m, ok := value.(map[string]any); ok {
+			if _, touches := m[wellknown.AnnotationCreatedBy]; touches {
+				return true
+			}
+		}
+	}
+	if len(segs) == 1 && segs[0] == "metadata" && opName == "remove" {
+		return true
+	}
+	return false
+}
+
 func validateJSONPatch(raw []byte) ([]byte, *api.Error) {
 	var ops []map[string]any
 	if err := json.Unmarshal(raw, &ops); err != nil {
 		return nil, api.BadRequest("JSON Patch body must be a JSON array of patch operations: "+err.Error(), "")
 	}
 	for i, op := range ops {
-		if _, ok := op["op"].(string); !ok {
+		opName, ok := op["op"].(string)
+		if !ok {
 			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"op\"", i), "")
 		}
-		if _, ok := op["path"].(string); !ok {
+		p, ok := op["path"].(string)
+		if !ok {
 			return nil, api.BadRequest(fmt.Sprintf("JSON Patch operation %d is missing string field \"path\"", i), "")
+		}
+		if isProtectedAuditJSONPatchPath(opName, p, op["value"]) {
+			return nil, api.BadRequest("annotation "+wellknown.AnnotationCreatedBy+" is immutable and cannot be modified via JSON Patch", "")
 		}
 	}
 	return raw, nil
@@ -494,7 +687,6 @@ func copyResponseHeaders(dst, src http.Header) {
 			continue
 		}
 		if strings.EqualFold(k, "Content-Length") {
-			// The body is streamed; let net/http choose framing.
 			continue
 		}
 		for _, v := range values {
@@ -519,7 +711,6 @@ var streamBufPool = sync.Pool{
 	},
 }
 
-// flushCopy streams an upstream watch response without buffering it.
 func flushCopy(w http.ResponseWriter, body io.Reader) {
 	flusher, _ := w.(http.Flusher)
 	bufPtr := streamBufPool.Get().(*[]byte)
@@ -591,13 +782,4 @@ func hasUnsafePathBytes(p string) bool {
 		}
 	}
 	return false
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

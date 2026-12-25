@@ -16,17 +16,17 @@ package apiserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 type execRequest struct {
@@ -39,7 +39,11 @@ type execRequest struct {
 	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
 }
 
-const maxExecOutput = 4 << 20
+const (
+	maxExecOutput          = 1 << 20 // 1 MiB per stdout/stderr stream (S-14)
+	defaultExecTimeoutSecs = 60
+	maxExecTimeoutSecs     = 300
+)
 
 type execResponse struct {
 	Pod       string `json:"pod,omitempty"`
@@ -49,7 +53,7 @@ type execResponse struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) {
+func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped, kind *domain.Kind, gvr schema.GroupVersionResource, name, ns string) {
 	if !kind.Namespaced {
 		writeErr(w, api.BadRequest(kind.Kind+" is cluster-scoped and has no pods to exec into", ""))
 		return
@@ -62,18 +66,40 @@ func (s *Server) execWorkload(w http.ResponseWriter, r *http.Request, sc *scoped
 	if !ok {
 		return
 	}
-	pod, err := s.resolveWorkloadPod(r.Context(), sc, kind, name, ns, req.Pod, req.Role, req.Rank, req.Replica, true)
+
+	// Enforce process-wide concurrent SPDY exec cap (S-14).
+	if s.execSem != nil {
+		select {
+		case s.execSem <- struct{}{}:
+			defer func() { <-s.execSem }()
+		default:
+			writeErr(w, api.TooManyRequests("gateway concurrent exec session capacity reached", "wait for active exec commands to finish and retry"))
+			return
+		}
+	}
+
+	pod, err := s.resolveWorkloadPodWithGVR(r.Context(), sc, kind, gvr, name, ns, req.Pod, req.Role, req.Rank, req.Replica, true)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	execCtx := r.Context()
-	if req.TimeoutSeconds > 0 {
-		var cancel context.CancelFunc
-		execCtx, cancel = context.WithTimeout(execCtx, time.Duration(req.TimeoutSeconds)*time.Second)
-		defer cancel()
+
+	container, cErr := selectPodContainer(pod, req.Container)
+	if cErr != nil {
+		writeErr(w, cErr)
+		return
 	}
-	resp := s.runExec(execCtx, sc, pod, req.Container, req.Command)
+
+	timeoutSecs := req.TimeoutSeconds
+	if timeoutSecs == 0 {
+		timeoutSecs = defaultExecTimeoutSecs
+	} else if timeoutSecs > maxExecTimeoutSecs {
+		timeoutSecs = maxExecTimeoutSecs
+	}
+	execCtx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSecs)*time.Second)
+	defer cancel()
+
+	resp := s.runExec(execCtx, sc, pod, container, req.Command)
 	resp.Pod = pod.Name
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -85,7 +111,7 @@ func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
 		return nil, false
 	}
 	var req execRequest
-	if err := json.Unmarshal(rawBody, &req); err != nil {
+	if err := api.UnmarshalBodyStrict(rawBody, &req); err != nil {
 		writeErr(w, api.BadRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
 		return nil, false
 	}
@@ -93,7 +119,36 @@ func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
 		writeErr(w, api.BadRequest("exec needs a command", `{"command": ["sh","-c","echo hi"]}`))
 		return nil, false
 	}
+	if req.TimeoutSeconds < 0 {
+		writeErr(w, api.BadRequest("timeoutSeconds must be non-negative", "pass a timeout between 1 and 300 seconds"))
+		return nil, false
+	}
 	return &req, true
+}
+
+func selectPodContainer(pod *corev1.Pod, requested string) (string, *api.Error) {
+	if requested == "" {
+		if len(pod.Spec.Containers) == 0 {
+			return "", &api.Error{
+				Status:  http.StatusConflict,
+				Code:    "NO_CONTAINER",
+				Message: "pod " + pod.Name + " has no containers",
+				Hint:    "the pod may still be initializing",
+			}
+		}
+		return pod.Spec.Containers[0].Name, nil
+	}
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == requested {
+			return requested, nil
+		}
+	}
+	for i := range pod.Spec.InitContainers {
+		if pod.Spec.InitContainers[i].Name == requested {
+			return requested, nil
+		}
+	}
+	return "", api.BadRequest("container "+requested+" not found on pod "+pod.Name, "")
 }
 
 func (s *Server) runExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string, command []string) execResponse {
@@ -128,13 +183,20 @@ func (s *Server) runExecTo(ctx context.Context, sc *scoped, pod *corev1.Pod, con
 
 func (s *Server) streamExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string,
 	command []string, streams remotecommand.StreamOptions) error {
-	cs := sc.cs
+	cs := sc.streamCS
+	if cs == nil {
+		cs = sc.cs
+	}
 	if cs == nil {
 		var err error
 		cs, err = clientsetFor(sc.cfg)
 		if err != nil {
 			return FromAPI(err)
 		}
+	}
+	execCfg := sc.streamCfg
+	if execCfg == nil {
+		execCfg = sc.cfg
 	}
 	opts := &corev1.PodExecOptions{
 		Container: container,
@@ -149,10 +211,10 @@ func (s *Server) streamExec(ctx context.Context, sc *scoped, pod *corev1.Pod, co
 		Name(pod.Name).
 		SubResource("exec").
 		VersionedParams(opts, scheme.ParameterCodec)
-	executor, err := remotecommand.NewSPDYExecutor(sc.cfg, http.MethodPost, request.URL())
+	executor, err := remotecommand.NewSPDYExecutor(execCfg, http.MethodPost, request.URL())
 	if err != nil {
 		return &api.Error{Status: http.StatusBadGateway, Code: "EXEC_UNAVAILABLE",
-			Message: "cannot reach pod exec endpoint: " + err.Error()}
+			Message: "cannot reach pod exec endpoint"}
 	}
 	return executor.StreamWithContext(ctx, streams)
 }

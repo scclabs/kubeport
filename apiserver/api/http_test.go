@@ -18,11 +18,11 @@ import (
 	"strings"
 	"testing"
 
-	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func TestUnmarshalBodyStrictRejectsUnknownFields(t *testing.T) {
-	var req domainv1.FileSessionRequest
+	var req domain.FileSessionRequest
 	if err := UnmarshalBodyStrict([]byte(`{"scope":"files:rw","ttlSeconds":600}`), &req); err != nil {
 		t.Fatalf("valid body rejected: %v", err)
 	}

@@ -12,14 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package wellknown holds API-gateway metadata constants shared by kp-apiserver
-// and kpctl without importing any Kubernetes CRD modules.
+// Package wellknown holds metadata constants shared across kp-apiserver,
+// caches, compilers, and boundary checks without importing operator Go modules.
 package wellknown
-
-import (
-	"maps"
-	"strings"
-)
 
 const (
 	// AnnotationCreatedBy records the authenticated principal that created a
@@ -30,27 +25,46 @@ const (
 	LabelVolumeState = "kubeport.scclabs.dev/volume-state" // "Active" | "Trashed"
 	LabelVolumeRole  = "kubeport.scclabs.dev/volume-role"  // "data" | "rootdisk" | "modelcache"
 
-	// VolumeStateActive and VolumeStateTrashed are the canonical LabelVolumeState values.
-	VolumeStateActive  = "Active"
+	// VolumeStateTrashed marks a PVC managed by voltrash.
 	VolumeStateTrashed = "Trashed"
 
 	// VolumeRole constants classify PersistentVolumeClaims in a namespace.
-	VolumeRoleData       = "data"
 	VolumeRoleRootDisk   = "rootdisk"
 	VolumeRoleModelCache = "modelcache"
+
+	// Workspace identity & governance metadata keys (workspace.scclabs.dev).
+	LabelWorkspaceName              = "workspace.scclabs.dev/name"
+	WorkspaceIdentityTierLabel      = "workspace.scclabs.dev/identity-tier"
+	WorkspaceAccessNamespaceLabel   = "workspace.scclabs.dev/access-namespace"
+	WorkspaceAccessRoleLabel        = "workspace.scclabs.dev/access-role"
+	WorkspaceInstanceTypeKey        = "workspace.scclabs.dev/instance-type"
+	WorkspaceSubjectAnnotation      = "workspace.scclabs.dev/subject"
+	WorkspaceSuspendedAnnotation    = "workspace.scclabs.dev/suspended"
+	WorkspaceAccessFrozenAnnotation = "workspace.scclabs.dev/access-frozen"
+	WorkspaceExpiresAtAnnotation    = "workspace.scclabs.dev/expires-at"
 
 	// Operator integration metadata read by diagnostics, overview, and file sessions.
 	AnnotationTrashedAt         = "voltrash.scclabs.dev/trashed-at"
 	AnnotationExpireAt          = "voltrash.scclabs.dev/expire-at"
 	LabelFileServerIgnore       = "fileserver.scclabs.dev/ignore"
+	LabelFileServerName         = "fileserver.scclabs.dev/fileserver"
 	AnnotationFileServerLastAct = "fileserver.scclabs.dev/last-active"
 	LabelDevBoxName             = "devbox.scclabs.dev/devbox"
-	LabelWorkspaceName          = "workspace.scclabs.dev/name"
-	LabelWorkspaceLegacy        = "workspace.scclabs.dev/project"
+	LabelInferenceDeployment    = "inference.scclabs.dev/deployment"
+	LabelInferenceRole          = "inference.scclabs.dev/role"
 
-	// Pod selector labels the :logs/:exec/:diagnose resolver honours on top of
-	// ownerReferences and upstream controller labels. Operators may set them to
-	// pin a Pod to a workload, role, worker rank or replica index.
+	// Harbor OCI image catalog annotations (image.scclabs.dev).
+	AnnotationImageCategory         = "image.scclabs.dev/category"
+	AnnotationImageFramework        = "image.scclabs.dev/framework"
+	AnnotationImageFrameworkVersion = "image.scclabs.dev/frameworkVersion"
+	AnnotationImageCUDA             = "image.scclabs.dev/cuda"
+	AnnotationImagePython           = "image.scclabs.dev/python"
+	AnnotationImageMinDriverVersion = "image.scclabs.dev/minDriverVersion"
+	AnnotationImageDisplayName      = "image.scclabs.dev/displayName"
+	AnnotationImageDescription      = "image.scclabs.dev/description"
+
+	// Pod selector labels honoured by the :logs/:exec/:diagnose resolver on top
+	// of ownerReferences and upstream controller labels.
 	LabelPodJob     = "kubeport.scclabs.dev/job"
 	LabelPodService = "kubeport.scclabs.dev/service"
 	LabelPodRole    = "kubeport.scclabs.dev/role"
@@ -61,37 +75,5 @@ const (
 	ManagedFileServerName = "default"
 	DefaultSystemNS       = "kubeport-system"
 	WorkspacePlatformCM   = "workspace-platform"
-	FileServerConfigCM    = "kp-fileserver-config"
 	StorageConfigCM       = "kp-storage-config"
 )
-
-// SanitizeName lowercases a human string into a DNS-1123 label fragment,
-// collapsing every run of disallowed characters to a single dash.
-func SanitizeName(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastDash := false
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-			lastDash = false
-		default:
-			if !lastDash {
-				b.WriteByte('-')
-				lastDash = true
-			}
-		}
-	}
-	return strings.Trim(b.String(), "-")
-}
-
-// CloneStringMap returns a shallow copy of m, or nil if m is empty.
-func CloneStringMap(m map[string]string) map[string]string {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(m))
-	maps.Copy(out, m)
-	return out
-}

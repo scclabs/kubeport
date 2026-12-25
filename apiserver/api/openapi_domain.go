@@ -14,7 +14,7 @@
 
 package api
 
-// registerDomainOpenAPI adds the gateway's management, catalog, metering,
+// registerDomainOpenAPI adds the gateway's management, catalog, Harbor image,
 // troubleshooting, and data-plane session routes to the OpenAPI document.
 func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	paths["/v1/capabilities"] = map[string]any{
@@ -60,17 +60,6 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	paths["/v1/namespaces/{namespace}/storageclasses/{name}"] = map[string]any{
 		"get": operation("StorageClasses", "Get one namespace-visible StorageClass", []any{namespacePathParam(), nameParamEx("standard-ssd")},
 			map[string]any{"200": jsonResponse("Storage class.", schemaRef("StorageClassView"))}),
-	}
-
-	paths["/v1/namespaces/{namespace}/usage"] = map[string]any{
-		"get": operation("Usage", "Query namespace metering usage",
-			[]any{
-				namespacePathParam(),
-				queryParamEx("from", "RFC3339 inclusive start time", "2026-01-01T00:00:00Z"),
-				queryParamEx("to", "RFC3339 inclusive end time", "2026-01-02T00:00:00Z"),
-				queryParamEx("groupBy", "workload (default) | kind | instanceType", "workload"),
-			},
-			map[string]any{"200": jsonResponse("Aggregated usage.", schemaRef("UsageQueryResponse"))}),
 	}
 
 	paths["/v1/images/public"] = map[string]any{
@@ -160,23 +149,18 @@ func registerDomainOpenAPI(paths map[string]any, tags *[]map[string]any) {
 	paths["/v1/namespaces/{namespace}/volumes:file-session"] = map[string]any{
 		"post": operationWithDescAndExample("Troubleshooting", "Mint short-lived FileServer STS session",
 			"Wake existing FileServer/default and mint Ed25519 STS JWT.",
-			"Wakes the namespace FileServer/default via last-active heartbeat and returns a short-lived Ed25519 STS JWT for WebDAV access.",
+			"Wakes the namespace FileServer/default (for write sessions) and returns a short-lived Ed25519 STS JWT for WebDAV access.",
 			[]any{namespacePathParam()},
 			jsonRequestBody("#/components/schemas/FileSessionRequest", map[string]any{"scope": "files:rw", "ttlSeconds": 900}),
 			map[string]any{"200": jsonResponse("STS file session.", schemaRef("FileSessionResponse"))}),
 	}
-	paths["/v1/namespaces/{namespace}/volumes/{name}:diagnose"] = map[string]any{
-		"get": operation("Troubleshooting", "Diagnose Volume provisioning and resizing", []any{namespacePathParam(), nameParamEx("shared-data")},
-			map[string]any{"200": jsonResponse("Volume diagnosis.", schemaRef("DiagnoseResponse"))}),
-	}
 
 	*tags = append(*tags,
-		map[string]any{"name": "Capabilities", "description": "Live CRD capability probing and platform defaults", "x-scope": "Cluster-scoped", "x-cli": "kpctl capabilities"},
-		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time GPU fragmentation-aware slot availability (GET) and admin CRD management (POST/PUT/PATCH/DELETE)", "x-scope": "Cluster or Namespace", "x-cli": "kpctl types", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes", "x-viewSchema": "InstanceTypeView", "x-createSchema": "InstanceType"},
-		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kpctl storageclass", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses", "x-viewSchema": "StorageClassView"},
-		map[string]any{"name": "Usage", "description": "Time-windowed ResourceUsage metering aggregation", "x-scope": "Namespaced", "x-cli": "kpctl usage", "x-feature": "usage"},
+		map[string]any{"name": "Capabilities", "description": "Live CRD capability probing and platform defaults", "x-scope": "Cluster-scoped"},
+		map[string]any{"name": "InstanceTypes", "description": "Compute flavors with real-time ResourcePool slot availability (GET) and admin CRD management (POST/PUT/PATCH/DELETE)", "x-scope": "Cluster or Namespace", "x-cli": "kubectl get instancetypes", "x-feature": "instanceTypes", "x-collectionPath": "/v1/namespaces/{namespace}/instancetypes", "x-viewSchema": "InstanceTypeView", "x-createSchema": "InstanceType"},
+		map[string]any{"name": "StorageClasses", "description": "Sanitized storage catalog without CSI parameters", "x-scope": "Cluster or Namespace", "x-cli": "kubectl get storageclasses", "x-feature": "storageClasses", "x-collectionPath": "/v1/namespaces/{namespace}/storageclasses", "x-viewSchema": "StorageClassView"},
 		map[string]any{"name": "Images", "description": "Stateless Harbor v2 public image catalog, private repository browser/delete, quota, and scoped external docker push/pull Project Robot tokens", "x-scope": "Cluster or Namespace", "x-feature": "images"},
-		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced", "x-cli": "kpctl diagnose | logs | exec | volume session"},
+		map[string]any{"name": "Troubleshooting", "description": "8-hop owner-graph :logs, :exec, :diagnose, and FileServer STS sessions", "x-scope": "Namespaced"},
 	)
 }
 

@@ -81,6 +81,11 @@ func TestGuardRateLimitsPerCallerAndCapsStreams(t *testing.T) {
 	go func() { done <- call("Bearer acme", "/v1/namespaces/acme/traintasks?watch=true") }()
 	<-entered
 	clock = clock.Add(5 * time.Second)
+	// A DevBox literally named "logs" is a unary GET, NOT a stream (S-29).
+	if got := call("Bearer acme", "/v1/namespaces/acme/devboxes/logs"); got != http.StatusOK {
+		t.Fatalf("unary GET on resource named 'logs' = %d, want 200", got)
+	}
+	clock = clock.Add(5 * time.Second)
 	if got := call("Bearer acme", "/v1/namespaces/acme/devboxes/b:logs"); got != http.StatusTooManyRequests {
 		t.Fatalf("second concurrent stream = %d, want 429", got)
 	}
@@ -207,9 +212,7 @@ func TestGuardRateLimitsCallerAndCapsCallerMap(t *testing.T) {
 			t.Fatalf("burst request %d = %d, want 200", i, rec.Code)
 		}
 	}
-	g.mu.Lock()
-	gotTracked := len(g.callers)
-	g.mu.Unlock()
+	gotTracked := g.trackedCallerCount()
 	if gotTracked > maxTrackedCallers {
 		t.Fatalf("tracked callers = %d, exceeds cap %d", gotTracked, maxTrackedCallers)
 	}
@@ -224,6 +227,20 @@ func TestGuardStreamReleaseMovesLRUToBack(t *testing.T) {
 	}, RateLimitDefaults{QPS: 100, Burst: 100, MaxStreams: 2}, slog.New(slog.NewJSONHandler(&logBuf, nil)))
 	g.now = func() time.Time { return clock }
 
+	// Pick two subjects mapping to the exact same guard shard to test per-shard LRU ordering.
+	callerA := "caller-a"
+	keyA := (&identity.Principal{User: callerA}).SubjectKey()
+	targetShard := shardIndex(keyA)
+	var callerB, keyB string
+	for i := range 1000 {
+		cand := fmt.Sprintf("caller-b-%d", i)
+		ck := (&identity.Principal{User: cand}).SubjectKey()
+		if shardIndex(ck) == targetShard {
+			callerB, keyB = cand, ck
+			break
+		}
+	}
+
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,35 +251,33 @@ func TestGuardStreamReleaseMovesLRUToBack(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	// Caller A starts a long-lived stream at t=0.
 	doneA := make(chan int, 1)
 	go func() {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/namespaces/team-a/devboxes?watch=true", http.NoBody)
-		req.Header.Set("Authorization", "Bearer caller-a")
+		req.Header.Set("Authorization", "Bearer "+callerA)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		doneA <- rec.Code
 	}()
 	<-entered
 
-	// Caller B hits at t=1m (moves to back behind caller-a).
 	clock = clock.Add(time.Minute)
 	reqB := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/whoami", http.NoBody)
-	reqB.Header.Set("Authorization", "Bearer caller-b")
+	reqB.Header.Set("Authorization", "Bearer "+callerB)
 	h.ServeHTTP(httptest.NewRecorder(), reqB)
 
-	// Caller A releases stream at t=5m -> caller-a must move to the back behind caller-b.
 	clock = clock.Add(4 * time.Minute)
 	close(release)
 	if code := <-doneA; code != http.StatusOK {
 		t.Fatalf("stream status = %d, want 200", code)
 	}
 
-	g.mu.Lock()
-	frontKey, _ := g.lru.Front().Value.(string)
-	backKey, _ := g.lru.Back().Value.(string)
-	g.mu.Unlock()
-	if frontKey != "caller-b" || backKey != "caller-a" {
-		t.Fatalf("LRU order after stream release: front=%q back=%q, want front=caller-b back=caller-a", frontKey, backKey)
+	sh := &g.shards[targetShard]
+	sh.mu.Lock()
+	frontKey, _ := sh.lru.Front().Value.(string)
+	backKey, _ := sh.lru.Back().Value.(string)
+	sh.mu.Unlock()
+	if frontKey != keyB || backKey != keyA {
+		t.Fatalf("LRU order after stream release: front=%q back=%q, want front=%q back=%q", frontKey, backKey, keyB, keyA)
 	}
 }

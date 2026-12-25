@@ -18,18 +18,20 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
@@ -40,51 +42,39 @@ type ownerKey struct {
 	name string
 }
 
-// ResolveTargetPod finds one Pod associated with a Pod or higher-level workload
-// in ns via N-hop ownerReferences traversal (covering ReplicaSet, StatefulSet,
-// Deployment, Job, CronJob, TrainJob, JobSet, LeaderWorkerSet) and standard labels.
+// ResolveTargetPod finds one Pod associated with a higher-level workload in ns
+// via N-hop ownerReferences traversal and domain-qualified workload labels.
 func (s *Store) ResolveTargetPod(
 	ctx context.Context,
 	cs kubernetes.Interface,
-	kind *kinds.Kind,
+	kind *domain.Kind,
 	name, ns, explicitPod, role string,
 	rank, replica *int32,
 	requireRunning bool,
 ) (*corev1.Pod, error) {
+	return s.ResolveTargetPodWithUID(ctx, cs, kind, name, ns, "", explicitPod, role, rank, replica, requireRunning)
+}
+
+// ResolveTargetPodWithUID resolves one Pod owned by (kind, name, targetUID),
+// verifying UID equality on 1-hop ownerReferences when targetUID is non-empty.
+func (s *Store) ResolveTargetPodWithUID(
+	ctx context.Context,
+	cs kubernetes.Interface,
+	kind *domain.Kind,
+	name, ns string,
+	targetUID types.UID,
+	explicitPod, role string,
+	rank, replica *int32,
+	requireRunning bool,
+) (*corev1.Pod, error) {
 	if ns == "" {
-		return nil, api.BadRequest("namespace is required", "pass -n / --namespace or use /v1/namespaces/{namespace}/...")
+		return nil, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/...")
 	}
 	if kind != nil && kind.Group == "" && kind.Kind == "Pod" {
-		if cs != nil {
-			pod, err := cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
-			if err != nil {
-				return nil, err
-			}
-			if requireRunning && pod.Status.Phase != corev1.PodRunning {
-				return nil, &api.Error{
-					Status:  http.StatusConflict,
-					Code:    "POD_NOT_RUNNING",
-					Message: fmt.Sprintf("Pod %s is %s, not Running", pod.Name, pod.Status.Phase),
-				}
-			}
-			return pod, nil
-		}
-		if u, err := s.Get(ctx, GVRPods, ns, name); err == nil && u != nil {
-			pod := toCorePod(u)
-			if pod != nil {
-				if requireRunning && pod.Status.Phase != corev1.PodRunning {
-					return nil, &api.Error{
-						Status:  http.StatusConflict,
-						Code:    "POD_NOT_RUNNING",
-						Message: fmt.Sprintf("Pod %s is %s, not Running", pod.Name, pod.Status.Phase),
-					}
-				}
-				return pod, nil
-			}
-		}
+		return nil, api.Forbidden("bare Pod targeting is disabled", "use workload :logs, :exec, or :diagnose endpoints")
 	}
 
-	pods, err := s.ResolveWorkloadPods(ctx, cs, kind, name, ns)
+	pods, err := s.ResolveWorkloadPodsWithUID(ctx, cs, kind, name, ns, targetUID)
 	if err != nil {
 		return nil, err
 	}
@@ -140,45 +130,94 @@ func (s *Store) ResolveTargetPod(
 }
 
 // ResolveWorkloadPods returns every Pod in ns owned (up to 8 hops) by or
-// labeled for kind/name.
+// carrying an authoritative domain-qualified label for kind/name.
 func (s *Store) ResolveWorkloadPods(
 	ctx context.Context,
 	cs kubernetes.Interface,
-	kind *kinds.Kind,
+	kind *domain.Kind,
 	name, ns string,
 ) ([]corev1.Pod, error) {
+	return s.ResolveWorkloadPodsWithUID(ctx, cs, kind, name, ns, "")
+}
+
+// ResolveWorkloadPodsWithUID resolves all Pods in ns belonging to kind/name,
+// using the O(K_owned) incremental forward adjacency index when informers are
+// synced and falling back to bounded dynamic/clientset traversal otherwise.
+func (s *Store) ResolveWorkloadPodsWithUID(
+	ctx context.Context,
+	cs kubernetes.Interface,
+	kind *domain.Kind,
+	name, ns string,
+	targetUID types.UID,
+) ([]corev1.Pod, error) {
 	if ns == "" {
-		return nil, api.BadRequest("namespace is required", "pass -n / --namespace or use /v1/namespaces/{namespace}/...")
+		return nil, api.BadRequest("namespace is required", "use /v1/namespaces/{namespace}/...")
 	}
-
 	if kind != nil && kind.Group == "" && kind.Kind == "Pod" {
-		if s != nil && s.cfg.Dynamic != nil {
-			if u, _, err := s.getReadOnly(ctx, GVRPods, ns, name); err == nil && u != nil {
-				if p := toCorePod(u); p != nil {
-					return []corev1.Pod{*p}, nil
-				}
-			}
-		}
-		if cs != nil {
-			pod, err := cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
-			if err == nil && pod != nil {
-				return []corev1.Pod{*pod}, nil
-			}
-		}
-		return nil, nil
+		return nil, api.Forbidden("bare Pod targeting is disabled", "")
 	}
 
-	ownerRefs := s.collectOwnerIndex(ctx, cs, ns)
 	kindName := ""
 	if kind != nil {
 		kindName = kind.Kind
 	}
 
+	// Fast O(K_owned) path when Pod & controller informers have synced.
+	if podsInf, ok := s.fastGraphInformersSynced(); ok {
+		ownedNames, labeledNames := s.idx.resolveOwnedPodNames(ns, kind, name)
+		if len(ownedNames) == 0 && len(labeledNames) == 0 {
+			return nil, nil
+		}
+		nsLister := podsInf.Lister().ByNamespace(ns)
+		matched := make([]corev1.Pod, 0, len(ownedNames)+len(labeledNames))
+		for _, podName := range ownedNames {
+			raw, err := nsLister.Get(podName)
+			if err != nil {
+				continue
+			}
+			u, ok := raw.(*unstructured.Unstructured)
+			if !ok || u == nil {
+				continue
+			}
+			if targetUID != "" && !matchesDirectUIDWhenSameKind(u, kindName, name, targetUID) {
+				continue
+			}
+			if p := fastToCorePod(u); p != nil {
+				matched = append(matched, *p)
+			}
+		}
+		for _, podName := range labeledNames {
+			raw, err := nsLister.Get(podName)
+			if err != nil {
+				continue
+			}
+			u, ok := raw.(*unstructured.Unstructured)
+			if !ok || u == nil {
+				continue
+			}
+			// S-02 defense-in-depth: never hijack a Pod via labels if its
+			// ownerReferences point to a conflicting *.scclabs.dev resource.
+			if hasConflictingCustomOwner(u.Object, kindName, name) {
+				continue
+			}
+			if p := fastToCorePod(u); p != nil {
+				matched = append(matched, *p)
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
+		return matched, nil
+	}
+
+	// Fallback path when background informers have not started or are still syncing.
+	ownerRefs := s.collectOwnerIndex(ctx, cs, ns)
+
 	if s != nil && s.cfg.Dynamic != nil {
 		matched := make([]corev1.Pod, 0, 4)
 		err := s.ForEach(ctx, GVRPods, ns, func(u *unstructured.Unstructured) bool {
-			if unstructuredOwnedByTarget(u, ownerRefs, kindName, name) || podMatchesLabelsMap(u.GetLabels(), kind, name) {
-				if p := toCorePod(u); p != nil {
+			owned := unstructuredOwnedByTarget(u, ownerRefs, kindName, name, targetUID)
+			labeled := !owned && !hasConflictingCustomOwner(u.Object, kindName, name) && podMatchesUnstructuredLabels(u.Object, kind, name)
+			if owned || labeled {
+				if p := fastToCorePod(u); p != nil {
 					matched = append(matched, *p)
 				}
 			}
@@ -199,7 +238,9 @@ func (s *Store) ResolveWorkloadPods(
 			}
 			for i := range podList.Items {
 				pod := &podList.Items[i]
-				if podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name) || podMatchesLabels(pod, kind, name) {
+				owned := podOwnedByTarget(pod.OwnerReferences, ownerRefs, kindName, name, targetUID)
+				labeled := !owned && !hasConflictingPodOwner(pod.OwnerReferences, kindName, name) && podMatchesLabelsMap(pod.Labels, kind, name)
+				if owned || labeled {
 					matched = append(matched, *pod)
 				}
 			}
@@ -213,11 +254,41 @@ func (s *Store) ResolveWorkloadPods(
 	return nil, nil
 }
 
+func (s *Store) fastGraphInformersSynced() (informers.GenericInformer, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.factory == nil {
+		return nil, false
+	}
+	pInf := s.informers[GVRPods]
+	pReg := s.handlerRegs[GVRPods]
+	if pInf == nil || !pInf.Informer().HasSynced() || (pReg != nil && !pReg.HasSynced()) {
+		return nil, false
+	}
+	for _, gvr := range []schema.GroupVersionResource{GVRReplicaSets, GVRStatefulSets, GVRDeployments, GVRJobs} {
+		inf := s.informers[gvr]
+		reg := s.handlerRegs[gvr]
+		if inf == nil || !inf.Informer().HasSynced() || (reg != nil && !reg.HasSynced()) {
+			return nil, false
+		}
+	}
+	for gvr, inf := range s.informers {
+		if isIntermediateControllerGVR(gvr) {
+			reg := s.handlerRegs[gvr]
+			if !inf.Informer().HasSynced() || (reg != nil && !reg.HasSynced()) {
+				return nil, false
+			}
+		}
+	}
+	return pInf, true
+}
+
 func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, ns string) map[ownerKey][]metav1.OwnerReference {
 	idx := map[ownerKey][]metav1.OwnerReference{}
 
-	// If Store has Dynamic client / informer cache, query intermediate owner types
-	// via zero-copy ForEach without DeepCopy or sorting.
 	if s != nil && s.cfg.Dynamic != nil {
 		gvrs := []struct {
 			kind    string
@@ -234,20 +305,29 @@ func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, 
 			{kind: "JobSet", group: "jobset.x-k8s.io", plural: "jobsets", require: true, gvr: s.ResolveGVR("jobset.x-k8s.io", "jobsets", schema.GroupVersionResource{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"})},
 			{kind: "LeaderWorkerSet", group: "leaderworkerset.x-k8s.io", plural: "leaderworkersets", require: true, gvr: s.ResolveGVR("leaderworkerset.x-k8s.io", "leaderworkersets", schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"})},
 		}
+		allSynced := true
+		anySucceeded := false
 		for _, entry := range gvrs {
 			if entry.require && s.cfg.Kinds != nil && !s.HasKind(entry.group, entry.plural) {
 				continue
 			}
-			_ = s.ForEach(ctx, entry.gvr, ns, func(u *unstructured.Unstructured) bool {
+			if _, synced := s.informerSynced(entry.gvr); !synced {
+				allSynced = false
+			}
+			if err := s.ForEach(ctx, entry.gvr, ns, func(u *unstructured.Unstructured) bool {
 				refs := u.GetOwnerReferences()
 				if len(refs) > 0 {
 					k := ownerKey{kind: entry.kind, name: u.GetName()}
 					idx[k] = append(idx[k], refs...)
 				}
 				return true
-			})
+			}); err == nil {
+				anySucceeded = true
+			}
 		}
-		if len(idx) > 0 || cs == nil {
+		// Never fall back to live typed List calls when dynamic/informer reads
+		// succeeded (fixing the len(idx)==0 live-API stampede on controller-less namespaces).
+		if allSynced || anySucceeded || cs == nil {
 			return idx
 		}
 	}
@@ -281,10 +361,59 @@ func (s *Store) collectOwnerIndex(ctx context.Context, cs kubernetes.Interface, 
 	return idx
 }
 
+func matchesDirectUIDWhenSameKind(u *unstructured.Unstructured, targetKind, targetName string, targetUID types.UID) bool {
+	if targetUID == "" || u == nil {
+		return true
+	}
+	meta, _ := u.Object["metadata"].(map[string]any)
+	rawRefs, _ := meta["ownerReferences"].([]any)
+	for _, r := range rawRefs {
+		rm, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		k, _ := rm["kind"].(string)
+		n, _ := rm["name"].(string)
+		uid, _ := rm["uid"].(string)
+		if strings.EqualFold(k, targetKind) && n == targetName && uid != "" && types.UID(uid) != targetUID {
+			return false
+		}
+	}
+	return true
+}
+
+func hasConflictingCustomOwner(obj map[string]any, targetKind, targetName string) bool {
+	meta, _ := obj["metadata"].(map[string]any)
+	rawRefs, _ := meta["ownerReferences"].([]any)
+	for _, r := range rawRefs {
+		rm, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		apiVer, _ := rm["apiVersion"].(string)
+		k, _ := rm["kind"].(string)
+		n, _ := rm["name"].(string)
+		if strings.Contains(apiVer, ".scclabs.dev/") && (!strings.EqualFold(k, targetKind) || n != targetName) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasConflictingPodOwner(refs []metav1.OwnerReference, targetKind, targetName string) bool {
+	for _, ref := range refs {
+		if strings.Contains(ref.APIVersion, ".scclabs.dev/") && (!strings.EqualFold(ref.Kind, targetKind) || ref.Name != targetName) {
+			return true
+		}
+	}
+	return false
+}
+
 func unstructuredOwnedByTarget(
 	u *unstructured.Unstructured,
 	ownerIdx map[ownerKey][]metav1.OwnerReference,
 	targetKind, targetName string,
+	targetUID types.UID,
 ) bool {
 	if u == nil || targetKind == "" || targetName == "" {
 		return false
@@ -294,7 +423,6 @@ func unstructuredOwnedByTarget(
 	if len(rawRefs) == 0 {
 		return false
 	}
-	// Fast 1-hop / 2-hop check with zero heap allocation for the common case.
 	if len(rawRefs) == 1 {
 		rm, ok := rawRefs[0].(map[string]any)
 		if !ok {
@@ -302,28 +430,33 @@ func unstructuredOwnedByTarget(
 		}
 		k, _ := rm["kind"].(string)
 		n, _ := rm["name"].(string)
+		uid, _ := rm["uid"].(string)
 		if strings.EqualFold(k, targetKind) && n == targetName {
-			return true
+			return targetUID == "" || uid == "" || types.UID(uid) == targetUID
 		}
 		parents := ownerIdx[ownerKey{kind: k, name: n}]
 		if len(parents) == 0 {
 			return false
 		}
-		return podOwnedByTarget(parents, ownerIdx, targetKind, targetName)
+		return podOwnedByTarget(parents, ownerIdx, targetKind, targetName, targetUID)
 	}
-	return podOwnedByTarget(u.GetOwnerReferences(), ownerIdx, targetKind, targetName)
+	return podOwnedByTarget(u.GetOwnerReferences(), ownerIdx, targetKind, targetName, targetUID)
 }
 
 func podOwnedByTarget(
 	direct []metav1.OwnerReference,
 	ownerIdx map[ownerKey][]metav1.OwnerReference,
 	targetKind, targetName string,
+	targetUID types.UID,
 ) bool {
 	if targetKind == "" || targetName == "" || len(direct) == 0 {
 		return false
 	}
 	for _, ref := range direct {
 		if strings.EqualFold(ref.Kind, targetKind) && ref.Name == targetName {
+			if targetUID != "" && ref.UID != "" && ref.UID != targetUID {
+				return false
+			}
 			return true
 		}
 	}
@@ -344,6 +477,9 @@ func podOwnedByTarget(
 		cur := queue[0]
 		queue = queue[1:]
 		if strings.EqualFold(cur.ref.Kind, targetKind) && cur.ref.Name == targetName {
+			if targetUID != "" && cur.ref.UID != "" && cur.ref.UID != targetUID {
+				continue
+			}
 			return true
 		}
 		if cur.depth >= maxOwnerHops {
@@ -361,30 +497,50 @@ func podOwnedByTarget(
 	return false
 }
 
-func podMatchesLabels(pod *corev1.Pod, kind *kinds.Kind, name string) bool {
-	return podMatchesLabelsMap(pod.Labels, kind, name)
+// candidateLabelKeysForKind returns ONLY domain-qualified workload selector keys
+// valid for kind. Generic app.kubernetes.io/name and app.kubernetes.io/instance
+// labels are strictly excluded to prevent cross-kind Pod hijacking (S-02).
+func candidateLabelKeysForKind(kind *domain.Kind) []string {
+	if kind == nil {
+		return []string{wellknown.LabelPodJob, wellknown.LabelPodService}
+	}
+	switch kind.Kind {
+	case "DevBox":
+		return []string{wellknown.LabelDevBoxName, "devbox.scclabs.dev/devbox"}
+	case "InferenceDeployment":
+		return []string{wellknown.LabelInferenceDeployment, "leaderworkerset.sigs.k8s.io/name", wellknown.LabelPodService}
+	case "TrainTask":
+		return []string{"training.scclabs.dev/traintask", "trainer.kubeflow.org/trainjob-name", "jobset.sigs.k8s.io/jobset-name", wellknown.LabelPodJob}
+	case "ImageBuild":
+		return []string{"imgbuild.scclabs.dev/imagebuild", wellknown.LabelPodJob}
+	default:
+		if kind.Group != "" && kind.Name != "" {
+			return []string{kind.Group + "/" + kind.Name}
+		}
+		return nil
+	}
 }
 
-func podMatchesLabelsMap(labels map[string]string, kind *kinds.Kind, name string) bool {
-	if len(labels) == 0 {
+func podMatchesUnstructuredLabels(obj map[string]any, kind *domain.Kind, name string) bool {
+	meta, _ := obj["metadata"].(map[string]any)
+	rawLabels, _ := meta["labels"].(map[string]any)
+	if len(rawLabels) == 0 {
 		return false
 	}
-	if labels["app.kubernetes.io/instance"] == name ||
-		labels["app.kubernetes.io/name"] == name ||
-		labels[wellknown.LabelPodJob] == name ||
-		labels[wellknown.LabelPodService] == name ||
-		labels[wellknown.LabelDevBoxName] == name ||
-		labels["inference.scclabs.dev/deployment"] == name ||
-		labels["trainer.kubeflow.org/trainjob-name"] == name ||
-		labels["jobset.sigs.k8s.io/jobset-name"] == name ||
-		labels["leaderworkerset.sigs.k8s.io/name"] == name {
-		return true
-	}
-	if kind != nil {
-		if kind.Group != "" && kind.Name != "" && labels[kind.Group+"/"+kind.Name] == name {
+	for _, k := range candidateLabelKeysForKind(kind) {
+		if v, _ := rawLabels[k].(string); v == name {
 			return true
 		}
-		if kind.Name != "" && labels[kind.Name] == name {
+	}
+	return false
+}
+
+func podMatchesLabelsMap(lbls map[string]string, kind *domain.Kind, name string) bool {
+	if len(lbls) == 0 {
+		return false
+	}
+	for _, k := range candidateLabelKeysForKind(kind) {
+		if lbls[k] == name {
 			return true
 		}
 	}
@@ -398,7 +554,7 @@ func PodMatchesRole(pod *corev1.Pod, role string) bool {
 		"role",
 		"app.kubernetes.io/component",
 		"jobset.sigs.k8s.io/replicatedjob-name",
-		"inference.scclabs.dev/role",
+		wellknown.LabelInferenceRole,
 		"trainer.kubeflow.org/job-name",
 	} {
 		if strings.EqualFold(pod.Labels[k], role) {
@@ -440,13 +596,125 @@ func PodMatchesReplica(pod *corev1.Pod, replica int32) bool {
 	return false
 }
 
-func toCorePod(u *unstructured.Unstructured) *corev1.Pod {
-	if u == nil {
+// fastToCorePod converts an unstructured Pod into a corev1.Pod containing the
+// exact fields consumed by :logs, :exec, and :diagnose without reflection.
+func fastToCorePod(u *unstructured.Unstructured) *corev1.Pod {
+	if u == nil || u.Object == nil {
 		return nil
 	}
-	var pod corev1.Pod
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &pod); err != nil {
-		return nil
+	pod := &corev1.Pod{}
+	if meta, ok := u.Object["metadata"].(map[string]any); ok {
+		pod.Name, _ = meta["name"].(string)
+		pod.Namespace, _ = meta["namespace"].(string)
+		if uid, _ := meta["uid"].(string); uid != "" {
+			pod.UID = types.UID(uid)
+		}
+		if rawLbls, ok := meta["labels"].(map[string]any); ok && len(rawLbls) > 0 {
+			lbls := make(map[string]string, len(rawLbls))
+			for k, v := range rawLbls {
+				if s, ok := v.(string); ok {
+					lbls[k] = s
+				}
+			}
+			pod.Labels = lbls
+		}
 	}
-	return &pod
+
+	if spec, ok := u.Object["spec"].(map[string]any); ok {
+		pod.Spec.NodeName, _ = spec["nodeName"].(string)
+		if cs, ok := spec["containers"].([]any); ok && len(cs) > 0 {
+			pod.Spec.Containers = make([]corev1.Container, 0, len(cs))
+			for _, item := range cs {
+				if m, ok := item.(map[string]any); ok {
+					if cname, _ := m["name"].(string); cname != "" {
+						pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: cname})
+					}
+				}
+			}
+		}
+		if ics, ok := spec["initContainers"].([]any); ok && len(ics) > 0 {
+			pod.Spec.InitContainers = make([]corev1.Container, 0, len(ics))
+			for _, item := range ics {
+				if m, ok := item.(map[string]any); ok {
+					if cname, _ := m["name"].(string); cname != "" {
+						pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Name: cname})
+					}
+				}
+			}
+		}
+	}
+
+	if status, ok := u.Object["status"].(map[string]any); ok {
+		if ph, _ := status["phase"].(string); ph != "" {
+			pod.Status.Phase = corev1.PodPhase(ph)
+		}
+		pod.Status.Reason, _ = status["reason"].(string)
+		pod.Status.Message, _ = status["message"].(string)
+		if csts, ok := status["containerStatuses"].([]any); ok && len(csts) > 0 {
+			pod.Status.ContainerStatuses = extractContainerStatuses(csts)
+		}
+		if icsts, ok := status["initContainerStatuses"].([]any); ok && len(icsts) > 0 {
+			pod.Status.InitContainerStatuses = extractContainerStatuses(icsts)
+		}
+	}
+	return pod
+}
+
+func extractContainerStatuses(list []any) []corev1.ContainerStatus {
+	out := make([]corev1.ContainerStatus, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		var cs corev1.ContainerStatus
+		cs.Name, _ = m["name"].(string)
+		cs.Ready, _ = m["ready"].(bool)
+		cs.RestartCount = extractInt32(m["restartCount"])
+		if st, ok := m["state"].(map[string]any); ok {
+			cs.State = extractContainerState(st)
+		}
+		if lst, ok := m["lastState"].(map[string]any); ok {
+			cs.LastTerminationState = extractContainerState(lst)
+		}
+		out = append(out, cs)
+	}
+	return out
+}
+
+func extractContainerState(m map[string]any) corev1.ContainerState {
+	var st corev1.ContainerState
+	if w, ok := m["waiting"].(map[string]any); ok {
+		reason, _ := w["reason"].(string)
+		msg, _ := w["message"].(string)
+		st.Waiting = &corev1.ContainerStateWaiting{Reason: reason, Message: msg}
+	}
+	if t, ok := m["terminated"].(map[string]any); ok {
+		reason, _ := t["reason"].(string)
+		msg, _ := t["message"].(string)
+		st.Terminated = &corev1.ContainerStateTerminated{
+			ExitCode: extractInt32(t["exitCode"]),
+			Reason:   reason,
+			Message:  msg,
+		}
+	}
+	if _, ok := m["running"].(map[string]any); ok {
+		st.Running = &corev1.ContainerStateRunning{}
+	}
+	return st
+}
+
+func extractInt32(v any) int32 {
+	switch n := v.(type) {
+	case int64:
+		return int32(n)
+	case int32:
+		return n
+	case int:
+		return int32(n)
+	case float64:
+		return int32(n)
+	default:
+		return 0
+	}
 }

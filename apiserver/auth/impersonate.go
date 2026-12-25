@@ -22,41 +22,62 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
+// ImpersonatedTenantsGroup is attached to all authorized impersonated tenant
+// requests so Kubernetes APF FlowSchemas can match impersonated gateway traffic.
+const ImpersonatedTenantsGroup = "kubeport:tenants"
+
+// sanitizeImpersonatedIdentifier strips ASCII control bytes so untrusted upstream
+// subjects can never corrupt HTTP Impersonate-User headers or forge system:* identities.
+func sanitizeImpersonatedIdentifier(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := range len(raw) {
+		ch := raw[i]
+		if ch >= 0x20 && ch != 0x7f {
+			b.WriteByte(ch)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "unknown"
+	}
+	return out
+}
+
 // ForPrincipal returns a copy of base configured with Kubernetes User
 // Impersonation headers when enabled is true and p is a namespace-restricted
 // principal. Cluster admins and empty-namespace calls use base directly.
+//
+// Security invariant: every emitted UserName and Group is strictly prefixed
+// with "kubeport:" and can never produce "system:*" (such as system:masters).
 func ForPrincipal(base *rest.Config, p *identity.Principal, ns string, enabled bool) *rest.Config {
 	cfg := rest.CopyConfig(base)
 	trimmedNS := strings.TrimSpace(ns)
 	if !enabled || p == nil || p.IsClusterAdmin() || trimmedNS == "" {
 		return cfg
 	}
-	// Defense-in-depth: if caller is not permitted in trimmedNS (or is restricted
-	// to data-plane scopes), impersonate the user with no namespace groups so
-	// Kubernetes RBAC fails closed instead of granting access or falling back to
-	// the gateway's own ServiceAccount.
-	if !p.AllowsNamespace(trimmedNS) || p.HasRestrictedScopes() {
+	userName := "kubeport:" + sanitizeImpersonatedIdentifier(p.QualifiedUser())
+	if !identity.IsValidNamespaceName(trimmedNS) || !p.AllowsNamespace(trimmedNS) || p.HasRestrictedScopes() {
 		cfg.Impersonate = rest.ImpersonationConfig{
-			UserName: "kubeport:" + p.QualifiedUser(),
+			UserName: userName,
 		}
 		return cfg
 	}
 	if p.EffectiveRole() == identity.RoleWorkspaceViewer {
 		cfg.Impersonate = rest.ImpersonationConfig{
-			UserName: "kubeport:" + p.QualifiedUser(),
-			Groups:   []string{"kubeport:ns-view:" + trimmedNS},
+			UserName: userName,
+			Groups:   []string{"kubeport:ns-view:" + trimmedNS, ImpersonatedTenantsGroup},
 		}
 		return cfg
 	}
-	cfg.Impersonate = rest.ImpersonationConfig{
-		UserName: "kubeport:" + p.QualifiedUser(),
-		Groups:   []string{"kubeport:ns:" + trimmedNS},
-	}
-	// A workspace admin also joins the admin group of the same namespace, so
-	// kubeport:namespace-admin (tenant-rbac-admin.yaml) grants the write verbs
-	// on admin-writable namespaced kinds that kubeport:namespace-member omits.
+	groups := []string{"kubeport:ns:" + trimmedNS}
 	if p.IsWorkspaceAdmin(trimmedNS) {
-		cfg.Impersonate.Groups = append(cfg.Impersonate.Groups, "kubeport:ns-admin:"+trimmedNS)
+		groups = append(groups, "kubeport:ns-admin:"+trimmedNS)
+	}
+	groups = append(groups, ImpersonatedTenantsGroup)
+	cfg.Impersonate = rest.ImpersonationConfig{
+		UserName: userName,
+		Groups:   groups,
 	}
 	return cfg
 }

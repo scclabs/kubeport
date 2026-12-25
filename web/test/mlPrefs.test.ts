@@ -240,7 +240,7 @@ describe("Workload clone draft extractor", () => {
     expect(draft.name).toBe("vllm-qwen-v2");
     expect(draft.instanceType).toBe("gpu.h100.4x");
     expect(draft.engineType).toBe("vllm");
-    expect(draft.capacityPolicy).toBe("Spot");
+    expect(draft.capacityPolicy).toBe("Preemptible");
     expect(draft.modelSource).toBe("modeldock");
     expect(draft.modelRefName).toBe("qwen3-32b");
     expect(draft.topologyMode).toBe("Disaggregated");

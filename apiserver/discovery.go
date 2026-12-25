@@ -28,7 +28,7 @@ import (
 	"k8s.io/client-go/discovery"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 const (
@@ -36,10 +36,6 @@ const (
 	discoveryMissMinRefresh = 2 * time.Second
 )
 
-// excludedAPIGroups blocks cluster-admin, identity, admission, and internal
-// Kubernetes discovery groups from operator-capability detection. Core v1
-// resources are also excluded here because the gateway only addresses the
-// curated domain surface, never arbitrary core primitives.
 var excludedAPIGroups = map[string]bool{
 	"":                             true,
 	"rbac.authorization.k8s.io":    true,
@@ -60,16 +56,15 @@ var excludedAPIGroups = map[string]bool{
 	"internal.apiserver.k8s.io":    true,
 }
 
-// RegisterKind registers a Kind directly on s. Used by unit tests and offline
-// embeddings that do not run cluster discovery.
+// RegisterKind registers a Kind directly on s (used by unit tests and offline embeddings).
 //
 //nolint:gocritic // value Kind matches public test-helper ergonomics
-func (s *Server) RegisterKind(k kinds.Kind) {
+func (s *Server) RegisterKind(k domain.Kind) {
+	k.BuiltIn = true
 	s.kinds.Register(k)
 }
 
-// SetDiscovery overrides the Kubernetes DiscoveryInterface used for dynamic
-// CRD discovery (primarily for unit tests).
+// SetDiscovery overrides the Kubernetes DiscoveryInterface used for dynamic CRD discovery.
 func (s *Server) SetDiscovery(d discovery.DiscoveryInterface) {
 	s.discMu.Lock()
 	s.disc = d
@@ -95,10 +90,15 @@ func (s *Server) discoveryClient() (discovery.DiscoveryInterface, error) {
 }
 
 // syncDiscovery refreshes the installed operator CRD catalog into s.kinds and
-// starts informers for newly discovered resources when the cache is stale or
-// force is true. It never fetches OpenAPI v3 schemas: the gateway's own
-// contract is the static domain OpenAPI document.
+// starts informers for newly discovered resources, coalescing concurrent callers
+// via singleflight-style wait channels so expiry never stampedes kube-apiserver.
 func (s *Server) syncDiscovery(ctx context.Context, force bool) {
+	// In production (Start called), background ticker refreshes discovery every
+	// 30s; non-forced HTTP requests return immediately once initial sync completes.
+	if !force && s.started.Load() && s.initialDiscDone.Load() {
+		return
+	}
+
 	s.discMu.Lock()
 	now := time.Now()
 	if !s.discSyncedAt.IsZero() {
@@ -111,7 +111,29 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 			return
 		}
 	}
+	if s.discRunning {
+		waitCh := s.discWaitCh
+		s.discMu.Unlock()
+		if waitCh != nil {
+			select {
+			case <-waitCh:
+			case <-ctx.Done():
+			}
+		}
+		return
+	}
+	waitCh := make(chan struct{})
+	s.discRunning = true
+	s.discWaitCh = waitCh
 	s.discMu.Unlock()
+
+	defer func() {
+		s.discMu.Lock()
+		s.discRunning = false
+		s.discWaitCh = nil
+		close(waitCh)
+		s.discMu.Unlock()
+	}()
 
 	disc, err := s.discoveryClient()
 	if err != nil || disc == nil {
@@ -124,7 +146,7 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 		return
 	}
 
-	discoveredKinds := make([]kinds.Kind, 0)
+	discoveredKinds := make([]domain.Kind, 0, 32)
 	for _, list := range lists {
 		if list == nil || list.GroupVersion == "" {
 			continue
@@ -146,7 +168,7 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 			if ar.SingularName != "" && !strings.EqualFold(ar.SingularName, ar.Kind) {
 				aliases = append(aliases, ar.SingularName)
 			}
-			discoveredKinds = append(discoveredKinds, kinds.Kind{
+			discoveredKinds = append(discoveredKinds, domain.Kind{
 				Name:       strings.ToLower(ar.Kind),
 				Kind:       ar.Kind,
 				Group:      gv.Group,
@@ -158,33 +180,70 @@ func (s *Server) syncDiscovery(ctx context.Context, force bool) {
 		}
 	}
 
-	s.discMu.Lock()
-	if len(discoveredKinds) > 0 {
+	// Replace discovered kinds when authoritative discovery succeeded (even if 0
+	// CRDs remain after uninstall) or when partial discovery returned CRDs.
+	if err == nil || len(discoveredKinds) > 0 {
 		s.kinds.ReplaceDiscovered(discoveredKinds)
 	}
+	s.discMu.Lock()
 	s.discSyncedAt = time.Now()
 	s.discMu.Unlock()
+
 	if s.cache != nil && len(discoveredKinds) > 0 {
 		s.cache.SyncInformers()
 	}
 	s.syncLiveCRDSchemas(disc)
-	_ = ctx
+}
+
+type installedOpenAPISnapshot struct {
+	key  string
+	raw  []byte
+	etag string
 }
 
 func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
-	s.syncDiscovery(r.Context(), false)
-
 	if q := r.URL.Query().Get("installed"); q == "true" || q == "1" {
+		// Filtering by installed cluster CRDs discloses live cluster topology, so
+		// require an authenticated caller (#13).
+		if _, ok := s.caller(w, r); !ok {
+			return
+		}
+		s.syncDiscovery(r.Context(), false)
 		raw, etag := s.cachedInstalledOpenAPI()
 		api.ServeJSONWithETag(w, r, raw, etag)
 		return
 	}
 
+	s.syncDiscovery(r.Context(), false)
 	if raw, etag := s.cachedLiveOpenAPI(); len(raw) > 0 {
 		api.ServeJSONWithETag(w, r, raw, etag)
 		return
 	}
+	if strings.TrimSpace(s.cfg.ConsoleURL) != "" {
+		raw, etag := s.cachedStaticWithServerURL()
+		api.ServeJSONWithETag(w, r, raw, etag)
+		return
+	}
 	api.ServeCachedOpenAPI(w, r)
+}
+
+func (s *Server) cachedStaticWithServerURL() (raw []byte, etag string) {
+	cacheKey := "static|" + strings.TrimSpace(s.cfg.ConsoleURL)
+	s.instOpenAPIMu.RLock()
+	if s.instOpenAPICache.key == cacheKey && len(s.instOpenAPICache.raw) > 0 {
+		raw, etag = s.instOpenAPICache.raw, s.instOpenAPICache.etag
+		s.instOpenAPIMu.RUnlock()
+		return raw, etag
+	}
+	s.instOpenAPIMu.RUnlock()
+
+	encoded, err := json.Marshal(api.BuildWithServerURL(nil, nil, s.cfg.ConsoleURL))
+	if err != nil {
+		return []byte("{}"), ""
+	}
+	sum := sha256.Sum256(encoded)
+	newETag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	return encoded, newETag
 }
 
 func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
@@ -203,24 +262,23 @@ func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
 	}
 	sort.Strings(installedKeys)
 
-	s.liveOpenAPIMu.RLock()
-	schemaHash := s.liveSchemaHash
-	cacheKey := schemaHash + "|" + strings.Join(installedKeys, ",")
-	if s.installedOpenAPIKey == cacheKey && len(s.installedOpenAPIJSON) > 0 {
-		raw, etag = s.installedOpenAPIJSON, s.installedOpenAPIETag
-		s.liveOpenAPIMu.RUnlock()
+	var schemaHash string
+	var liveSnap map[string]map[string]any
+	if snap := s.liveOpenAPISnap.Load(); snap != nil {
+		schemaHash = snap.schemaHash
+		liveSnap = snap.schemas
+	}
+
+	cacheKey := schemaHash + "|" + s.cfg.ConsoleURL + "|" + strings.Join(installedKeys, ",")
+	s.instOpenAPIMu.RLock()
+	if s.instOpenAPICache.key == cacheKey && len(s.instOpenAPICache.raw) > 0 {
+		raw, etag = s.instOpenAPICache.raw, s.instOpenAPICache.etag
+		s.instOpenAPIMu.RUnlock()
 		return raw, etag
 	}
-	var liveSnap map[string]map[string]any
-	if len(s.liveSchemas) > 0 {
-		liveSnap = make(map[string]map[string]any, len(s.liveSchemas))
-		for k, v := range s.liveSchemas {
-			liveSnap[k] = v
-		}
-	}
-	s.liveOpenAPIMu.RUnlock()
+	s.instOpenAPIMu.RUnlock()
 
-	doc := api.BuildWithOverrides(installed, liveSnap)
+	doc := api.BuildWithServerURL(installed, liveSnap, s.cfg.ConsoleURL)
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return []byte("{}"), ""
@@ -228,12 +286,12 @@ func (s *Server) cachedInstalledOpenAPI() (raw []byte, etag string) {
 	sum := sha256.Sum256(encoded)
 	newETag := `"` + hex.EncodeToString(sum[:8]) + `"`
 
-	s.liveOpenAPIMu.Lock()
-	if s.liveSchemaHash == schemaHash {
-		s.installedOpenAPIKey = cacheKey
-		s.installedOpenAPIJSON = encoded
-		s.installedOpenAPIETag = newETag
+	s.instOpenAPIMu.Lock()
+	s.instOpenAPICache = installedOpenAPISnapshot{
+		key:  cacheKey,
+		raw:  encoded,
+		etag: newETag,
 	}
-	s.liveOpenAPIMu.Unlock()
+	s.instOpenAPIMu.Unlock()
 	return encoded, newETag
 }

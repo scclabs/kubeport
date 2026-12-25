@@ -23,7 +23,7 @@ import (
 	"strings"
 	"sync"
 
-	domainv1 "github.com/scclabs/kubeport/pkg/domain/v1"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 const apiDocVersion = "v1"
@@ -117,6 +117,17 @@ func BuildFiltered(installed map[string]bool) map[string]any {
 // schema overrides keyed by "<group>/<version>/<Kind>". Any CRD not present in
 // liveSchemas falls back to its pinned compile-time contracts/crds/ snapshot.
 func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[string]any) map[string]any {
+	return BuildWithServerURL(installed, liveSchemas, "")
+}
+
+// BuildWithServerURL builds the OpenAPI 3.1 document with optional installed
+// CRD filtering, live CRD schema overrides, and a configured external server URL.
+func BuildWithServerURL(installed map[string]bool, liveSchemas map[string]map[string]any, serverURL string) map[string]any {
+	jwksOp := publicOperation(operation("Auth", "Public Ed25519 STS JWKS", nil,
+		map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", schemaRef("JWKSResponse"))}))
+	jwksV1Op := publicOperation(operationWithDesc("Auth", "get_v1_jwks", "Public Ed25519 STS JWKS (/v1 alias)",
+		"Returns the same RFC 8037 OKP JWKS document under the /v1 prefix for reverse-proxy deployments.",
+		nil, map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", schemaRef("JWKSResponse"))}))
 	paths := map[string]any{
 		"/healthz": map[string]any{
 			"get": publicOperation(operation("System", "Liveness probe", nil,
@@ -126,10 +137,8 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"get": publicOperation(operation("System", "Readiness probe", nil,
 				map[string]any{"200": jsonResponse("Process is ready.", schemaRef("ReadyResponse"))})),
 		},
-		"/.well-known/jwks.json": map[string]any{
-			"get": publicOperation(operation("Auth", "Public Ed25519 STS JWKS", nil,
-				map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", schemaRef("JWKSResponse"))})),
-		},
+		"/.well-known/jwks.json":    map[string]any{"get": jwksOp},
+		"/v1/.well-known/jwks.json": map[string]any{"get": jwksV1Op},
 		"/v1/version": map[string]any{
 			"get": publicOperation(operation("System", "Server version & cluster brand", nil,
 				map[string]any{"200": jsonResponse("Version and cluster identity.", schemaRef("VersionResponse"))})),
@@ -174,7 +183,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 		},
 		"/v1/sts/token": map[string]any{
 			"post": operationWithDescAndExample("Auth", "Mint Ed25519 STS JWT", "Mint a short-lived Ed25519 STS token scoped to cluster + namespace.",
-				"Accepts namespace (or legacy workspace), audience, scope, resource, ttl_seconds.",
+				"Accepts namespace, audience, scope, resource, ttl_seconds.",
 				nil,
 				jsonRequestBody("#/components/schemas/STSTokenRequest", map[string]any{"namespace": "default", "audience": "fileserver", "scope": "files:rw", "ttl_seconds": 900}),
 				map[string]any{"200": jsonResponse("Signed EdDSA JWT.", schemaRef("STSTokenResponse"))}),
@@ -209,7 +218,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 		},
 		"HealthResponse": map[string]any{
 			"type":       "object",
-			"properties": map[string]any{"status": map[string]any{"type": "string", "description": "Always ok."}, "cluster": map[string]any{"type": "string", "description": "Cluster name served by this gateway."}},
+			"properties": map[string]any{"status": map[string]any{"type": "string", "description": "Always ok."}},
 			"required":   []string{"status"},
 		},
 		"ReadyResponse": map[string]any{
@@ -292,7 +301,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"properties": map[string]any{
 				"cluster":    schemaRef("ClusterInfo"),
 				"namespaces": map[string]any{"type": "integer", "description": "Number of namespaces in the cluster (cluster admins only; omitted for namespace-scoped callers)."},
-				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, traintasks, inferencedeployments."},
+				"workloads":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}, "description": "Per-kind workload counts: devboxes, imagebuilds, models, datasets, traintasks, inferencedeployments."},
 				"volumes":    map[string]any{"type": "integer", "description": "Active (non-trashed, non-system) data volumes."},
 				"pods":       schemaRef("PodCounts"),
 				"workspace":  schemaRef("WorkspaceSummary"),
@@ -322,12 +331,13 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 		"ExecRequest": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Command and arguments to run."},
-				"container": map[string]any{"type": "string", "description": "Container override; defaults to the first container."},
-				"pod":       map[string]any{"type": "string", "description": "Explicit pod override."},
-				"role":      map[string]any{"type": "string", "description": "Worker role for multi-pod workloads."},
-				"rank":      map[string]any{"type": "integer", "description": "Worker rank for multi-pod workloads."},
-				"replica":   map[string]any{"type": "integer", "description": "Replica index."},
+				"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Command and arguments to run."},
+				"container":      map[string]any{"type": "string", "description": "Container override; defaults to the first container."},
+				"pod":            map[string]any{"type": "string", "description": "Explicit pod override."},
+				"role":           map[string]any{"type": "string", "description": "Worker role for multi-pod workloads."},
+				"rank":           map[string]any{"type": "integer", "description": "Worker rank for multi-pod workloads."},
+				"replica":        map[string]any{"type": "integer", "description": "Replica index."},
+				"timeoutSeconds": map[string]any{"type": "integer", "description": "Execution timeout in seconds (default 60, max 300)."},
 			},
 			"required": []string{"command"},
 		},
@@ -338,7 +348,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 				"stdout":    map[string]any{"type": "string", "description": "Captured standard output."},
 				"stderr":    map[string]any{"type": "string", "description": "Captured standard error."},
 				"exitCode":  map[string]any{"type": "integer", "description": "Process exit code."},
-				"truncated": map[string]any{"type": "boolean", "description": "Whether output hit the 4 MiB capture limit."},
+				"truncated": map[string]any{"type": "boolean", "description": "Whether output hit the 1 MiB capture limit."},
 			},
 			"required": []string{"stdout", "stderr", "exitCode"},
 		},
@@ -346,26 +356,30 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 			"type": "object",
 			"properties": map[string]any{
 				"namespace":   map[string]any{"type": "string", "description": "Target namespace scope."},
-				"workspace":   map[string]any{"type": "string", "description": "Legacy alias for namespace."},
-				"audience":    map[string]any{"type": "string", "description": "Intended data-plane audience, such as fileserver."},
-				"scope":       map[string]any{"type": "string", "description": "Granted scope, such as files:rw."},
+				"audience":    map[string]any{"type": "string", "description": "Intended data-plane audience (fileserver | observability | sshgw | inference)."},
+				"scope":       map[string]any{"type": "string", "description": "Granted scope (files:ro | files:rw | metrics:read | ssh:connect | inference:invoke)."},
 				"resource":    map[string]any{"type": "string", "description": "Optional resource path restriction."},
 				"ttl_seconds": map[string]any{"type": "integer", "description": "Requested lifetime in seconds."},
 			},
 		},
 	}
-	maps.Copy(schemas, domainv1.DomainComponentSchemas())
+	maps.Copy(schemas, domain.DomainComponentSchemas())
 
 	tags := []map[string]any{
-		{"name": "Overview", "description": "Single-cluster & namespace summaries", "x-scope": "Cluster-scoped", "x-cli": "kpctl cluster status"},
-		{"name": "Auth", "description": "Identity, STS token minting, JWKS, and edge auth verification", "x-scope": "Cluster-scoped", "x-cli": "kpctl auth"},
-		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped", "x-cli": "kpctl version"},
+		{"name": "Overview", "description": "Single-cluster & namespace summaries", "x-scope": "Cluster-scoped"},
+		{"name": "Auth", "description": "Identity, STS token minting, and Ed25519 JWKS", "x-scope": "Cluster-scoped"},
+		{"name": "System", "description": "OpenAPI, version, and health endpoints", "x-scope": "Cluster-scoped"},
 	}
 	registerDomainOpenAPI(paths, &tags)
 	registerCRDOpenAPI(paths, schemas, &tags, installed, liveSchemas)
 	registerK8sProxyOpenAPI(paths, &tags)
 	xTagGroups := buildTagGroups(tags)
 	decorateOperations(paths)
+
+	srvURL := strings.TrimSpace(serverURL)
+	if srvURL == "" {
+		srvURL = "/"
+	}
 
 	return map[string]any{
 		"openapi": "3.1.0",
@@ -377,7 +391,7 @@ func BuildWithOverrides(installed map[string]bool, liveSchemas map[string]map[st
 				"Kubernetes OpenAPI 3.1 schemas under concise /v1/[namespaces/{namespace}/]{plural} paths (and raw " +
 				"/v1/k8s/... aliases) without field translation or business reconciliation.",
 		},
-		"servers": []map[string]any{{"url": "/"}},
+		"servers": []map[string]any{{"url": srvURL}},
 		"security": []map[string]any{
 			{"bearerAuth": []string{}},
 		},
@@ -439,7 +453,12 @@ func decorateOperations(paths map[string]any) {
 			if _, exists := responses["403"]; !exists {
 				responses["403"] = errorResponse("Caller is not authorized for the target namespace (FORBIDDEN).")
 			}
-			if !platformTags[operationTag(op)] {
+			tag := operationTag(op)
+			if tag == "Images" {
+				if _, exists := responses["503"]; !exists {
+					responses["503"] = errorResponse("Harbor registry integration is not configured (CAPABILITY_DISABLED).")
+				}
+			} else if !platformTags[tag] {
 				if _, exists := responses["501"]; !exists {
 					responses["501"] = errorResponse("The operator module backing this endpoint is not installed (CAPABILITY_DISABLED).")
 				}

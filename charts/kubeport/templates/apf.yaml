@@ -2,12 +2,21 @@
 Copyright 2026 The scclabs Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 
-Kubernetes API Priority & Fairness (APF) isolation for direct tenant kubectl
-and AI Agent traffic. Uses Shuffle Sharding with ByUser distinguisher so one
-runaway Agent cannot starve other tenants or core platform operators.
+Kubernetes API Priority & Fairness (APF) isolation for direct tenant kubectl,
+impersonated kp-apiserver calls, and AI Agent traffic. Uses Shuffle Sharding
+with ByUser distinguisher so one runaway Agent cannot starve other tenants or
+core platform operators.
 */ -}}
 {{- if and .Values.apf .Values.apf.enabled }}
 {{- $name := .Values.apf.name | default "kubeport-tenants" }}
+{{- $defaultSAGroup := printf "system:serviceaccounts:%s" (include "kubeport.accountsNamespace" .) }}
+{{- $groups := .Values.apf.tenantGroups | default (list $defaultSAGroup "kubeport:tenants") }}
+{{- if not (has $defaultSAGroup $groups) }}
+{{- $groups = append $groups $defaultSAGroup }}
+{{- end }}
+{{- if not (has "kubeport:tenants" $groups) }}
+{{- $groups = append $groups "kubeport:tenants" }}
+{{- end }}
 apiVersion: flowcontrol.apiserver.k8s.io/v1
 kind: PriorityLevelConfiguration
 metadata:
@@ -41,7 +50,7 @@ spec:
     type: ByUser
   rules:
     - subjects:
-        {{- range (.Values.apf.tenantGroups | default (list "system:serviceaccounts:workspace-accounts")) }}
+        {{- range ($groups | uniq) }}
         - kind: Group
           group:
             name: {{ . | quote }}

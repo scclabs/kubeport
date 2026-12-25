@@ -16,17 +16,34 @@ package apiserver
 
 import (
 	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/sts"
+	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// jwks answers GET /.well-known/jwks.json with the API server's public Ed25519 JWKS.
+var allowedSTSAudiences = map[string]bool{
+	"":              true,
+	"kubeport":      true,
+	"fileserver":    true,
+	"observability": true,
+	"sshgw":         true,
+	"ssh-gateway":   true,
+	"inference":     true,
+}
+
+var allowedSTSScopes = map[string]bool{
+	"files:ro":         true,
+	"files:read":       true,
+	"files:rw":         true,
+	"metrics:read":     true,
+	"ssh:connect":      true,
+	"inference:invoke": true,
+}
+
+// jwks answers GET /.well-known/jwks.json and GET /v1/.well-known/jwks.json.
 func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	writeJSON(w, http.StatusOK, s.sts.JWKS())
@@ -42,7 +59,8 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 // stsToken answers POST /v1/sts/token, minting a short-lived Ed25519 JWT
-// strictly bounded to the caller's authorized cluster and namespace scope.
+// strictly bounded to the caller's authorized namespace and allowlisted
+// data-plane audience/scope (S-09, S-31).
 func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
@@ -50,49 +68,59 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Audience   string `json:"audience"`
-		Cluster    string `json:"cluster"`
 		Namespace  string `json:"namespace"`
-		Workspace  string `json:"workspace"`
 		Scope      string `json:"scope"`
 		Resource   string `json:"resource"`
 		TTLSeconds int64  `json:"ttl_seconds"`
 	}
-	if r.Body != nil {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-		if err != nil {
-			writeErr(w, api.BadRequest("read request body: "+err.Error(), ""))
-			return
-		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := json.Unmarshal(raw, &body); err != nil {
-				writeErr(w, api.BadRequest("invalid json body: "+err.Error(), ""))
-				return
-			}
-		}
-	}
-	if body.Cluster == "" {
-		body.Cluster = r.Header.Get(api.HeaderCluster)
-	}
-	if body.Cluster == "" {
-		body.Cluster = s.cfg.ClusterName
-	}
-	ns := strings.TrimSpace(body.Namespace)
-	if ns == "" {
-		ns = strings.TrimSpace(body.Workspace)
-	}
-	if ns == "" {
-		ns = resolveRequestedNamespace(r)
-	}
-	if err := s.checkCluster(body.Cluster); err != nil {
+	raw, err := api.ReadBodyOptional(r)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := api.UnmarshalBodyStrict(raw, &body); err != nil {
+			writeErr(w, api.BadRequest("invalid JSON body: "+err.Error(), ""))
+			return
+		}
+	}
+
+	aud := strings.TrimSpace(body.Audience)
+	if !allowedSTSAudiences[aud] {
+		writeErr(w, api.BadRequest("unsupported STS audience "+aud, "allowed audiences: fileserver, observability, sshgw, inference"))
+		return
+	}
+	if body.TTLSeconds < 0 {
+		writeErr(w, api.BadRequest("ttl_seconds must be non-negative", ""))
+		return
+	}
+	if res := strings.TrimSpace(body.Resource); res != "" {
+		if strings.Contains(res, "..") || hasControlChars(res) {
+			writeErr(w, api.BadRequest("invalid STS resource restriction", ""))
+			return
+		}
+	}
+	if scope := strings.TrimSpace(body.Scope); scope != "" {
+		if !validateSTSScopes(scope) {
+			writeErr(w, api.BadRequest("unsupported STS scope "+scope, "allowed scopes: files:ro, files:rw, metrics:read, ssh:connect, inference:invoke"))
+			return
+		}
+	}
+
+	ns := strings.TrimSpace(body.Namespace)
+	if ns == "" {
+		ns = resolveRequestedNamespace(r)
+	}
 	if ns != "" {
+		if !identity.IsValidNamespaceName(ns) {
+			writeErr(w, api.BadRequest("invalid namespace name "+ns, ""))
+			return
+		}
 		if !p.AllowsNamespace(ns) {
 			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" is not allowed in namespace "+ns, ""))
 			return
 		}
-		if err := s.requireNamespaceExists(r.Context(), body.Cluster, ns); err != nil {
+		if err := s.requireNamespaceExists(r.Context(), s.cfg.ClusterName, ns); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -100,23 +128,20 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.Forbidden("caller "+p.QualifiedUser()+" has read-only access in namespace "+ns+" and may only mint read-only STS scopes", "pass a :read or :ro scope"))
 			return
 		}
-	} else if !p.AllowsNamespace("*") {
+	} else if !p.IsClusterAdmin() {
 		writeErr(w, api.BadRequest("namespace is required for namespace-restricted credentials", "pass namespace in the STS request body or X-Kubeport-Namespace"))
 		return
 	}
 
-	var ttl time.Duration
-	if body.TTLSeconds > 0 {
-		ttl = time.Duration(body.TTLSeconds) * time.Second
-	}
+	ttl := sts.ClampTTLSeconds(body.TTLSeconds)
 	resp, err := s.sts.Issue(&sts.TokenRequest{
 		Subject:   p.QualifiedUser(),
-		Audience:  body.Audience,
+		Audience:  aud,
 		Namespace: ns,
 		Workspace: ns,
-		Cluster:   body.Cluster,
-		Scope:     body.Scope,
-		Resource:  body.Resource,
+		Cluster:   s.cfg.ClusterName,
+		Scope:     strings.TrimSpace(body.Scope),
+		Resource:  strings.TrimSpace(body.Resource),
 		TTL:       ttl,
 	})
 	if err != nil {
@@ -124,6 +149,21 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func validateSTSScopes(scope string) bool {
+	fields := strings.FieldsFunc(strings.TrimSpace(scope), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	if len(fields) == 0 {
+		return false
+	}
+	for _, f := range fields {
+		if !allowedSTSScopes[strings.TrimSpace(f)] {
+			return false
+		}
+	}
+	return true
 }
 
 func isReadOnlySTSScope(scope string) bool {
@@ -140,4 +180,13 @@ func isReadOnlySTSScope(scope string) bool {
 		}
 	}
 	return true
+}
+
+func hasControlChars(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }

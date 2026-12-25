@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,6 +35,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const (
@@ -54,8 +57,9 @@ const (
 	// DefaultRobotMaxDurationDays caps the lifetime of minted external push/pull tokens.
 	DefaultRobotMaxDurationDays = 365
 
-	maxRobotListPages   = 10
-	maxResponseBodySize = 4 << 20
+	maxRobotListPages        = 10
+	maxResponseBodySize      = 4 << 20
+	publicImagesFetchWorkers = 8
 )
 
 // RobotAccess controls the repository actions granted to a minted project robot.
@@ -152,6 +156,8 @@ type Client struct {
 	pubMu       sync.Mutex
 	pubCached   []PublicImage
 	pubCachedAt time.Time
+	pubLoading  chan struct{}
+	pubLoadErr  error
 }
 
 // Repository summarizes one Harbor repository inside a project.
@@ -277,6 +283,11 @@ func NewClient(cfg *Config) (*Client, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, fmt.Errorf("invalid harbor URL %q", base)
 	}
+	if u.Scheme == "http" {
+		slog.Warn("harbor: configured with plaintext http:// URL; BasicAuth credentials will be sent unencrypted", "url", base)
+	} else if c.Insecure {
+		slog.Warn("harbor: TLS certificate verification is disabled (--harbor-insecure)", "url", base)
+	}
 	if c.PublicProject == "" {
 		c.PublicProject = DefaultPublicProject
 	}
@@ -385,6 +396,9 @@ func (c *Client) ListRepositories(ctx context.Context, project string, page, pag
 		"page_size": {strconv.Itoa(pageSize)},
 	}
 	if q := strings.TrimSpace(query); q != "" {
+		if strings.ContainsRune(q, ',') {
+			return nil, 0, fmt.Errorf("%w: query filter must not contain commas", ErrInvalidInput)
+		}
 		params.Set("q", "name=~"+q)
 	}
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories?%s", url.PathEscape(project), params.Encode())
@@ -523,6 +537,9 @@ func (c *Client) ListArtifacts(ctx context.Context, project, repo string, page, 
 		"with_scan_overview": {"true"},
 	}
 	if q := strings.TrimSpace(query); q != "" {
+		if strings.ContainsRune(q, ',') {
+			return nil, 0, fmt.Errorf("%w: query filter must not contain commas", ErrInvalidInput)
+		}
 		params.Set("q", "tags=~"+q)
 	}
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts?%s",
@@ -716,36 +733,106 @@ func (c *Client) ListPublicImages(ctx context.Context, filter PublicImageFilter)
 }
 
 func (c *Client) loadPublicImages(ctx context.Context) ([]PublicImage, error) {
-	c.pubMu.Lock()
-	if c.pubCached != nil && time.Since(c.pubCachedAt) < c.cfg.PublicCacheTTL {
-		cached := c.pubCached
+	for {
+		c.pubMu.Lock()
+		if c.pubCached != nil && time.Since(c.pubCachedAt) < c.cfg.PublicCacheTTL {
+			cached := c.pubCached
+			c.pubMu.Unlock()
+			return cached, nil
+		}
+		if waitCh := c.pubLoading; waitCh != nil {
+			c.pubMu.Unlock()
+			select {
+			case <-waitCh:
+				c.pubMu.Lock()
+				cached, err := c.pubCached, c.pubLoadErr
+				c.pubMu.Unlock()
+				if cached != nil || err != nil {
+					return cached, err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		loadCh := make(chan struct{})
+		c.pubLoading = loadCh
+		c.pubLoadErr = nil
 		c.pubMu.Unlock()
-		return cached, nil
-	}
-	c.pubMu.Unlock()
 
+		items, err := c.fetchPublicImages(ctx)
+
+		c.pubMu.Lock()
+		if err == nil {
+			c.pubCached = items
+			c.pubCachedAt = time.Now()
+		}
+		c.pubLoadErr = err
+		c.pubLoading = nil
+		close(loadCh)
+		c.pubMu.Unlock()
+		return items, err
+	}
+}
+
+func (c *Client) fetchPublicImages(ctx context.Context) ([]PublicImage, error) {
 	repos, _, err := c.ListRepositories(ctx, c.cfg.PublicProject, 1, 100, "")
 	if err != nil {
 		return nil, err
 	}
-	var items []PublicImage
-	for _, repo := range repos {
-		arts, _, aErr := c.ListArtifacts(ctx, c.cfg.PublicProject, repo.Name, 1, 50, "")
-		if aErr != nil {
-			if errors.Is(aErr, ErrNotFound) {
-				continue
-			}
-			return nil, aErr
-		}
-		for i := range arts {
-			items = append(items, artifactToPublicImage(&arts[i]))
-		}
+	if len(repos) == 0 {
+		return []PublicImage{}, nil
 	}
 
-	c.pubMu.Lock()
-	c.pubCached = items
-	c.pubCachedAt = time.Now()
-	c.pubMu.Unlock()
+	perRepo := make([][]PublicImage, len(repos))
+	var firstErr error
+	var errOnce sync.Once
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, publicImagesFetchWorkers)
+	var wg sync.WaitGroup
+	for idx, repo := range repos {
+		wg.Add(1)
+		go func(i int, repoName string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-fetchCtx.Done():
+				return
+			}
+			arts, _, aErr := c.ListArtifacts(fetchCtx, c.cfg.PublicProject, repoName, 1, 50, "")
+			if aErr != nil {
+				if errors.Is(aErr, ErrNotFound) {
+					return
+				}
+				errOnce.Do(func() {
+					firstErr = aErr
+					cancel()
+				})
+				return
+			}
+			imgs := make([]PublicImage, 0, len(arts))
+			for j := range arts {
+				imgs = append(imgs, artifactToPublicImage(&arts[j]))
+			}
+			perRepo[i] = imgs
+		}(idx, repo.Name)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	total := 0
+	for _, imgs := range perRepo {
+		total += len(imgs)
+	}
+	items := make([]PublicImage, 0, total)
+	for _, imgs := range perRepo {
+		items = append(items, imgs...)
+	}
 	return items, nil
 }
 
@@ -793,12 +880,11 @@ func (c *Client) ListProjectRobots(ctx context.Context, project string) ([]Proje
 		return nil, err
 	}
 	out := make([]ProjectRobot, 0)
-	prefix := managedProjectRobotPrefix(project)
 	for page := 1; page <= maxRobotListPages; page++ {
 		params := url.Values{
 			"page":      {strconv.Itoa(page)},
 			"page_size": {strconv.Itoa(MaxPageSize)},
-			"q":         {"name=~" + prefix},
+			"q":         {"name=~" + ManagedRobotPrefix},
 		}
 		status, _, body, err := c.do(ctx, http.MethodGet, "/api/v2.0/robots?"+params.Encode(), nil)
 		if err != nil {
@@ -971,7 +1057,15 @@ func (c *Client) DeleteProjectRobot(ctx context.Context, project string, robotID
 	return nil
 }
 
+// managedProjectRobotPrefix returns a length-prefixed project robot prefix
+// ("kp-<len>-<project>-") that is injective across arbitrary hyphenated project
+// names (preventing collisions such as project="team"+name="prod-ci" vs
+// project="team-prod"+name="ci").
 func managedProjectRobotPrefix(project string) string {
+	return fmt.Sprintf("%s%d-%s-", ManagedRobotPrefix, len(project), project)
+}
+
+func legacyManagedProjectRobotPrefix(project string) string {
 	return ManagedRobotPrefix + project + "-"
 }
 
@@ -993,7 +1087,8 @@ func isManagedProjectRobot(r *rawRobot, project string) bool {
 	short := extractRobotShortName(r.Name)
 	switch r.Level {
 	case "system":
-		return strings.HasPrefix(short, managedProjectRobotPrefix(project))
+		return strings.HasPrefix(short, managedProjectRobotPrefix(project)) ||
+			strings.HasPrefix(short, legacyManagedProjectRobotPrefix(project))
 	case "project":
 		return strings.HasPrefix(short, ManagedRobotPrefix)
 	default:
@@ -1039,7 +1134,12 @@ func toProjectRobot(r *rawRobot, project string) ProjectRobot {
 }
 
 func formatRobotDescription(creator, desc string) string {
-	creator = strings.TrimSpace(creator)
+	creator = strings.Map(func(r rune) rune {
+		if r == '[' || r == ']' || r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(creator))
 	desc = strings.TrimSpace(desc)
 	if len(desc) > 200 {
 		desc = desc[:200]
@@ -1098,18 +1198,15 @@ func artifactToPublicImage(a *Artifact) PublicImage {
 	for k, v := range a.Annotations {
 		lk := strings.ToLower(strings.TrimSpace(k))
 		attrs[lk] = strings.TrimSpace(v)
-		if short, ok := strings.CutPrefix(lk, "image.scclabs.dev/"); ok {
-			attrs[short] = strings.TrimSpace(v)
-		}
 	}
-	pi.Category = attrs["category"]
-	pi.Framework = attrs["framework"]
-	pi.FrameworkVersion = attrs["frameworkversion"]
-	pi.CUDA = attrs["cuda"]
-	pi.Python = attrs["python"]
-	pi.MinDriverVersion = attrs["mindriverversion"]
-	pi.DisplayName = firstNonEmpty(attrs["displayname"], attrs["org.opencontainers.image.title"])
-	pi.Description = firstNonEmpty(attrs["description"], attrs["org.opencontainers.image.description"])
+	pi.Category = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageCategory)], attrs["category"])
+	pi.Framework = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageFramework)], attrs["framework"])
+	pi.FrameworkVersion = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageFrameworkVersion)], attrs["frameworkversion"])
+	pi.CUDA = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageCUDA)], attrs["cuda"])
+	pi.Python = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImagePython)], attrs["python"])
+	pi.MinDriverVersion = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageMinDriverVersion)], attrs["mindriverversion"])
+	pi.DisplayName = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageDisplayName)], attrs["displayname"], attrs["org.opencontainers.image.title"])
+	pi.Description = firstNonEmpty(attrs[strings.ToLower(wellknown.AnnotationImageDescription)], attrs["description"], attrs["org.opencontainers.image.description"])
 	return pi
 }
 

@@ -17,36 +17,38 @@ package apiserver
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/pkg/domain/compiler"
+	"github.com/scclabs/kubeport/contracts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// domainCountGVRs lists every composed domain collection surfaced by the
-// overview endpoints. Counting reads the shared informer cache only.
-var domainCountGVRs = []struct {
-	key           string
-	gvr           schema.GroupVersionResource
-	clusterScoped bool
-}{
-	{"devboxes", cache.GVRDevBoxes, false},
-	{"imagebuilds", cache.GVRImageBuilds, false},
-	{"models", cache.GVRClusterModels, true},
-	{"traintasks", cache.GVRTrainTasks, false},
-	{"inferencedeployments", cache.GVRInferenceDeployments, false},
+type overviewCountTarget struct {
+	key string
+	gvr schema.GroupVersionResource
 }
 
-func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
-	counts := make(map[string]int, len(domainCountGVRs))
-	for _, entry := range domainCountGVRs {
-		scopeNS := ns
-		if entry.clusterScoped {
-			scopeNS = ""
+var overviewCountTargets = func() []overviewCountTarget {
+	var out []overviewCountTarget
+	policies := contracts.Resources()
+	for i := range policies {
+		p := &policies[i]
+		if !p.CountInOverview || p.OverviewKey == "" {
+			continue
 		}
-		n, err := s.cache.Count(ctx, entry.gvr, scopeNS)
+		out = append(out, overviewCountTarget{
+			key: p.OverviewKey,
+			gvr: schema.GroupVersionResource{Group: p.Group, Version: p.Version, Resource: p.Resource},
+		})
+	}
+	return out
+}()
+
+func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
+	counts := make(map[string]int, len(overviewCountTargets))
+	for _, entry := range overviewCountTargets {
+		gvr := s.cache.ResolveGVR(entry.gvr.Group, entry.gvr.Resource, entry.gvr)
+		n, err := s.cache.Count(ctx, gvr, ns)
 		if err != nil {
 			continue
 		}
@@ -56,9 +58,7 @@ func (s *Server) domainCounts(ctx context.Context, ns string) map[string]int {
 }
 
 func (s *Server) volumeCount(ctx context.Context, ns string) int {
-	n, err := s.cache.CountMatching(ctx, cache.GVRPVCs, ns, func(u *unstructured.Unstructured) bool {
-		return !compiler.IsTrashedPVC(u) && !compiler.IsInternalOrSystemPVC(u)
-	})
+	n, err := s.cache.ActiveVolumeCount(ctx, ns)
 	if err != nil {
 		return 0
 	}
@@ -66,88 +66,34 @@ func (s *Server) volumeCount(ctx context.Context, ns string) int {
 }
 
 func (s *Server) countNamespaces(ctx context.Context) int {
-	n, err := s.cache.Count(ctx, cache.GVRNamespaces, "")
+	n, err := s.cache.Count(ctx, s.cache.ResolveGVR("", "namespaces", schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}), "")
 	if err != nil {
 		return 0
 	}
 	return n
 }
 
-// workspaceSummary returns the read-only spec/status of the Workspace that
-// owns ns, so a namespace-scoped caller can see its own quota, pools, and
-// queues without being granted the cluster-scoped workspaces resource.
-// It returns nil when the workspace operator is absent or nothing owns ns.
 func (s *Server) workspaceSummary(ctx context.Context, ns string) map[string]any {
-	if ns == "" || s.cache == nil || !s.cache.HasKind("workspace.scclabs.dev", "workspaces") {
+	if s.cache == nil {
 		return nil
 	}
-	gvr := s.cache.ResolveGVR("workspace.scclabs.dev", "workspaces", cache.GVRWorkspaces)
-	var explicit, byName *unstructured.Unstructured
-	_ = s.cache.ForEach(ctx, gvr, "", func(u *unstructured.Unstructured) bool {
-		statusNS := unstructuredNestedString(u.Object, "status", "namespace")
-		specNS := unstructuredNestedString(u.Object, "spec", "namespace")
-		switch {
-		case statusNS == ns || specNS == ns:
-			explicit = u.DeepCopy()
-			return false
-		case statusNS == "" && specNS == "" && u.GetName() == ns && byName == nil:
-			byName = u.DeepCopy()
-		}
-		return true
-	})
-	matched := explicit
-	if matched == nil {
-		matched = byName
-	}
-	if matched == nil {
+	return s.cache.WorkspaceSummary(ctx, ns, true)
+}
+
+func (s *Server) workspaceSummaryForCaller(ctx context.Context, ns string, p *identity.Principal) map[string]any {
+	if s.cache == nil {
 		return nil
 	}
-	out := map[string]any{"name": matched.GetName()}
-	if spec, ok := matched.Object["spec"]; ok {
-		out["spec"] = spec
-	}
-	if status, ok := matched.Object["status"]; ok {
-		out["status"] = status
-	}
-	return out
+	return s.cache.WorkspaceSummary(ctx, ns, p != nil && p.IsClusterAdmin())
 }
 
 func (s *Server) podCounts(ctx context.Context, p *identity.Principal, ns string) map[string]int {
-	if ns == "" && !p.IsClusterAdmin() {
+	if ns == "" && (p == nil || !p.IsClusterAdmin()) {
 		return nil
 	}
-	total, running := 0, 0
-	err := s.cache.ForEach(ctx, cache.GVRPods, ns, func(u *unstructured.Unstructured) bool {
-		total++
-		if u.GetDeletionTimestamp() != nil {
-			return true
-		}
-		phase := unstructuredNestedString(u.Object, "status", "phase")
-		if phase == "Running" {
-			running++
-		}
-		return true
-	})
+	running, total, err := s.cache.PodCounts(ctx, ns)
 	if err != nil {
 		return nil
 	}
 	return map[string]int{"running": running, "total": total}
-}
-
-// unstructuredNestedString is a tiny local reader so the overview helpers keep
-// zero dependency on client-go typed structs.
-func unstructuredNestedString(obj map[string]any, fields ...string) string {
-	cur := any(obj)
-	for _, field := range fields {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return ""
-		}
-		cur, ok = m[field]
-		if !ok {
-			return ""
-		}
-	}
-	s, _ := cur.(string)
-	return s
 }

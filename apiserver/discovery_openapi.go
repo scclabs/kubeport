@@ -29,15 +29,17 @@ import (
 
 const openAPIJSONContentType = "application/json"
 
+type openAPISnapshot struct {
+	schemaHash string
+	schemas    map[string]map[string]any
+	rawJSON    []byte
+	etag       string
+}
+
 // syncLiveCRDSchemas fetches live OpenAPI v3 schemas from kube-apiserver ONLY
 // for the explicitly whitelisted *.scclabs.dev API group/versions in
-// contracts.Resources(). It never touches core/v1, RBAC, admission, or any
-// non-whitelisted API group.
-//
-// Fetched schemas override the compile-time contracts/crds/ snapshots in
-// GET /v1/openapi.json so cluster CRD upgrades take effect within the 30s
-// discovery TTL without rebuilding kp-apiserver. Any unavailable or offline
-// CRD falls back seamlessly to its pinned compile-time snapshot.
+// contracts.Resources(), publishing immutable snapshots via atomic.Pointer so
+// concurrent readers are completely lock-free.
 func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 	if disc == nil {
 		return
@@ -51,9 +53,10 @@ func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 		return
 	}
 
-	// Build the exact allowlist of "apis/<group>/<version>" -> expected kinds.
 	allowedGVs := map[string]map[string]bool{}
-	for _, p := range contracts.Resources() {
+	policies := contracts.Resources()
+	for i := range policies {
+		p := &policies[i]
 		if p.Group == "" || p.Version == "" || p.Kind == "" {
 			continue
 		}
@@ -64,7 +67,6 @@ func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 		allowedGVs[gvPath][p.Kind] = true
 	}
 
-	// Deterministic traversal order for reproducible hashing.
 	sortedPaths := make([]string, 0, len(allowedGVs))
 	for gvPath := range allowedGVs {
 		if _, ok := gvPaths[gvPath]; ok {
@@ -78,13 +80,14 @@ func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 
 	fetched := make(map[string]map[string]any)
 	hasher := sha256.New()
+	_, _ = hasher.Write([]byte(s.cfg.ConsoleURL))
 	for _, gvPath := range sortedPaths {
 		gv := gvPaths[gvPath]
 		raw, sErr := gv.Schema(openAPIJSONContentType)
 		if sErr != nil || len(raw) == 0 {
 			continue
 		}
-		parts := strings.Split(gvPath, "/") // ["apis", group, version]
+		parts := strings.Split(gvPath, "/")
 		if len(parts) != 3 {
 			continue
 		}
@@ -102,39 +105,32 @@ func (s *Server) syncLiveCRDSchemas(disc discovery.DiscoveryInterface) {
 	}
 
 	nextHash := hex.EncodeToString(hasher.Sum(nil))
-	s.liveOpenAPIMu.RLock()
-	unchanged := s.liveSchemaHash == nextHash && len(s.liveOpenAPIJSON) > 0
-	s.liveOpenAPIMu.RUnlock()
-	if unchanged {
+	if cur := s.liveOpenAPISnap.Load(); cur != nil && cur.schemaHash == nextHash && len(cur.rawJSON) > 0 {
 		return
 	}
 
-	rawDoc, mErr := json.Marshal(api.BuildWithOverrides(nil, fetched))
+	rawDoc, mErr := json.Marshal(api.BuildWithServerURL(nil, fetched, s.cfg.ConsoleURL))
 	if mErr != nil {
 		return
 	}
 	sum := sha256.Sum256(rawDoc)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 
-	s.liveOpenAPIMu.Lock()
-	s.liveSchemas = fetched
-	s.liveSchemaHash = nextHash
-	s.liveOpenAPIJSON = rawDoc
-	s.liveOpenAPIETag = etag
-	s.liveOpenAPIMu.Unlock()
+	s.liveOpenAPISnap.Store(&openAPISnapshot{
+		schemaHash: nextHash,
+		schemas:    fetched,
+		rawJSON:    rawDoc,
+		etag:       etag,
+	})
 }
 
 func (s *Server) cachedLiveOpenAPI() (raw []byte, etag string) {
-	s.liveOpenAPIMu.RLock()
-	defer s.liveOpenAPIMu.RUnlock()
-	return s.liveOpenAPIJSON, s.liveOpenAPIETag
+	if snap := s.liveOpenAPISnap.Load(); snap != nil {
+		return snap.rawJSON, snap.etag
+	}
+	return nil, ""
 }
 
-// extractWhitelistedGroupSchemas parses one Kubernetes /openapi/v3/apis/{g}/{v}
-// JSON document and extracts sanitized OpenAPI 3.1 schemas for the requested
-// kinds only. Local #/components/schemas/... $refs (other than root metadata)
-// are inlined so the resulting schema is self-contained under our clean <Kind>
-// component name without leaking raw reverse-DNS Kubernetes schema names.
 func extractWhitelistedGroupSchemas(raw []byte, group, version string, allowedKinds map[string]bool) map[string]map[string]any {
 	var doc struct {
 		Components struct {
@@ -213,7 +209,6 @@ func inlineLocalRefs(node map[string]any, allSchemas map[string]map[string]any, 
 				nextProps := make(map[string]any, len(pm))
 				for pk, pv := range pm {
 					if isRoot && pk == "metadata" {
-						// Root metadata is mapped to #/components/schemas/ObjectMeta by SanitizeOpenAPI31Schema.
 						continue
 					}
 					if child, ok := pv.(map[string]any); ok {

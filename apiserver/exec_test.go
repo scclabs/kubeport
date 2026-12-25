@@ -22,8 +22,10 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func TestResolveWorkloadPodGenericOwnersAndRank(t *testing.T) {
@@ -90,7 +92,7 @@ func TestExecRejectionsBeforeCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	podKind, _ := kinds.LookupCoreKind("pod")
+	dbKind, _ := s.kinds.Lookup("DevBox")
 
 	for _, tc := range []struct {
 		name string
@@ -99,20 +101,24 @@ func TestExecRejectionsBeforeCluster(t *testing.T) {
 	}{
 		{"bad name", "team-a", `{"command":["true"]}`},
 		{"no command", "team-a", `{"rank":1}`},
+		{"negative timeout", "team-a", `{"command":["true"],"timeoutSeconds":-5}`},
+		{"unknown field", "team-a", `{"command":["true"],"bogus":1}`},
 		{"broken body", "team-a", `{"command":`},
 	} {
 		rec := httptest.NewRecorder()
-		name := "pod-1"
+		name := "box-1"
 		if tc.name == "bad name" {
 			name = "../bad"
 		}
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-			"/v1/namespaces/team-a/pods/"+name+":exec", strings.NewReader(tc.body))
-		s.execWorkload(rec, req, sc, &podKind, name, tc.ns)
+			"/v1/namespaces/team-a/devboxes/"+name+":exec", strings.NewReader(tc.body))
+		s.execWorkload(rec, req, sc, &dbKind, schema.GroupVersionResource{}, name, tc.ns)
 		if !isJSONError(t, rec, http.StatusBadRequest, api.CodeBadRequest) {
 			t.Fatalf("%s: got %d %s, want 400", tc.name, rec.Code, rec.Body.String())
 		}
 	}
+
+	_ = domain.CoreKinds
 
 	if len(calls) != 0 {
 		t.Fatalf("rejected requests reached cluster: %v", calls)

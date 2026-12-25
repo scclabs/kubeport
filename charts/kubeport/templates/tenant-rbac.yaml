@@ -101,7 +101,7 @@ rules:
     resources: ["metricstenants/status", "metricsviews/status", "tenantalertrules/status"]
     verbs: ["get"]
   - apiGroups: ["sshgw.scclabs.dev"]
-    resources: ["sshaccesspolicies/status", "sshgateways/status", "sshreferencegrants/status", "sshroutes/status"]
+    resources: ["sshaccesspolicies/status", "sshgateways/status", "sshroutes/status"]
     verbs: ["get"]
   - apiGroups: ["training.scclabs.dev"]
     resources: ["traintasks/status"]

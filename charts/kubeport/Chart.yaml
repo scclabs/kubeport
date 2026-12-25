@@ -18,7 +18,7 @@ description: |
   KubePort 云原生 AI 算力 Kubernetes Operator 伞状 Helm Chart：聚合全套 12 个可独立开关的
   自治 Operator Subchart（workspace、devbox、training、inference、sshgw、voltrash、
   fileserver、imgbuild、modeldock、metering、datadock、observability），并提供可选开启的
-  无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台 / OpenAPI 3.1 Inspector。
+  无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台（含 /docs OpenAPI 3.1 Schema Explorer）。
 type: application
 version: 0.9.0
 appVersion: "0.9.0"
@@ -27,7 +27,6 @@ keywords:
   - apiserver
   - openapi
   - ai
-  - mcp
 home: https://github.com/scclabs/kubeport
 sources:
   - https://github.com/scclabs/kubeport

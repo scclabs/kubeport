@@ -19,11 +19,16 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/cache"
 )
 
 const modulePath = "github.com/scclabs/kubeport"
@@ -46,7 +51,12 @@ func TestStatelessDecoupledBoundaries(t *testing.T) {
 		filepath.Join("apiserver", "ssa"),
 		filepath.Join("apiserver", "deprecation"),
 		filepath.Join("apiserver", "raw"),
+		filepath.Join("apiserver", "server"),
+		filepath.Join("apiserver", "handlers"),
 		filepath.Join("pkg", "schema"),
+		filepath.Join("pkg", "kinds"),
+		filepath.Join("pkg", "domain", "v1"),
+		filepath.Join("pkg", "domain", "compiler"),
 	} {
 		if _, err := os.Stat(filepath.Join(root, forbiddenDir)); !os.IsNotExist(err) {
 			t.Errorf("%s directory must not exist in pure stateless management gateway", forbiddenDir)
@@ -123,18 +133,23 @@ func TestManagementOnlySurface(t *testing.T) {
 		if strings.HasPrefix(p, "/v1/raw") || p == "/v1/apply" || strings.HasPrefix(p, "/v1/apply/") ||
 			p == "/v1/kinds" || p == "/v1/schema" ||
 			p == "/v1/auth/login" || strings.HasPrefix(p, "/v1/admin/users") ||
-			p == "/v1/namespaces/{namespace}/volumes" {
+			p == "/v1/namespaces/{namespace}/volumes" ||
+			p == "/v1/namespaces/{namespace}/volumes/{name}:diagnose" ||
+			p == "/v1/namespaces/{namespace}/usage" {
 			t.Errorf("retired route %q must not be documented", p)
 		}
 	}
 	for _, want := range []string{
+		"/.well-known/jwks.json",
+		"/v1/.well-known/jwks.json",
 		"/v1/capabilities",
 		"/v1/namespaces/{namespace}/instancetypes",
 		"/v1/namespaces/{namespace}/storageclasses",
-		"/v1/namespaces/{namespace}/usage",
+		"/v1/namespaces/{namespace}/resourceusagesummaries",
 		"/v1/namespaces/{namespace}/devboxes",
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/persistentvolumeclaims",
+		"/v1/namespaces/{namespace}/persistentvolumeclaims/{name}:diagnose",
 		"/v1/workspaces",
 		"/v1/k8s/{path}",
 	} {
@@ -144,8 +159,10 @@ func TestManagementOnlySurface(t *testing.T) {
 	}
 }
 
-// TestChartLeastPrivilegeClusterRole ensures charts/kubeport never grants
-// Secrets, RBAC privilege-escalation, or reconciler Lease permissions to kp-apiserver.
+// TestChartLeastPrivilegeClusterRole renders charts/kubeport via `helm template`
+// and proves kp-apiserver's ClusterRole never grants Secrets, Nodes, Services,
+// cluster-wide ConfigMaps/ServiceAccounts, RBAC privilege escalation, Leases,
+// or wildcard resources/verbs.
 func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "charts", "kubeport", "templates", "apiserver.yaml"))
@@ -158,24 +175,160 @@ func TestChartLeastPrivilegeClusterRole(t *testing.T) {
 			t.Errorf("apiserver.yaml must not contain retired reconciler/secret artifact %q", removed)
 		}
 	}
-	if strings.Contains(content, "rules:") {
-		parts := strings.SplitN(content, "rules:", 2)
-		if len(parts) == 2 {
-			docEnd := strings.Index(parts[1], "\n---")
-			rulesBody := parts[1]
-			if docEnd >= 0 {
-				rulesBody = rulesBody[:docEnd]
-			}
-			for _, forbidden := range []string{"secrets", "rbac.authorization.k8s.io", "clusterroles", "clusterrolebindings"} {
-				if strings.Contains(rulesBody, forbidden) {
-					t.Errorf("apiserver ClusterRole rules must not reference %q", forbidden)
+
+	rendered := renderRootChartOffline(t, root, "--set", "api.enabled=true", "--set", "api.impersonation.enabled=true")
+	if rendered == "" {
+		return
+	}
+
+	type policyRule struct {
+		APIGroups       []string `json:"apiGroups"`
+		Resources       []string `json:"resources"`
+		Verbs           []string `json:"verbs"`
+		NonResourceURLs []string `json:"nonResourceURLs"`
+	}
+	type rbacDoc struct {
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Rules []policyRule `json:"rules"`
+	}
+
+	foundClusterRole := false
+	foundSysConfigRole := false
+	foundIdentityRoles := 0
+	grantedWatchable := map[string]bool{}
+
+	for rawDoc := range strings.SplitSeq(rendered, "\n---") {
+		if strings.TrimSpace(rawDoc) == "" {
+			continue
+		}
+		var doc rbacDoc
+		if err := yaml.Unmarshal([]byte(rawDoc), &doc); err != nil {
+			t.Fatalf("parse rendered manifest: %v\n%s", err, rawDoc)
+		}
+		switch doc.Kind {
+		case "ClusterRole":
+			if doc.Metadata.Name == "kp-kp-apiserver" {
+				foundClusterRole = true
+				for _, rule := range doc.Rules {
+					if slices.Contains(rule.Verbs, "get") && slices.Contains(rule.Verbs, "list") && slices.Contains(rule.Verbs, "watch") {
+						for _, g := range rule.APIGroups {
+							for _, res := range rule.Resources {
+								grantedWatchable[g+"/"+res] = true
+							}
+						}
+					}
 				}
 			}
-			if strings.Contains(rulesBody, "verbs: [\"*\"]") {
-				t.Error("apiserver ClusterRole must not grant wildcard verbs")
+			for _, rule := range doc.Rules {
+				if slices.Contains(rule.APIGroups, "*") || slices.Contains(rule.APIGroups, "rbac.authorization.k8s.io") || slices.Contains(rule.APIGroups, "coordination.k8s.io") {
+					t.Errorf("ClusterRole %s has forbidden apiGroups: %v", doc.Metadata.Name, rule.APIGroups)
+				}
+				if slices.Contains(rule.Resources, "*") {
+					t.Errorf("ClusterRole %s must not use wildcard resources: %+v", doc.Metadata.Name, rule)
+				}
+				if slices.Contains(rule.Verbs, "*") {
+					t.Errorf("ClusterRole %s must not use wildcard verbs: %+v", doc.Metadata.Name, rule)
+				}
+				for _, forbiddenRes := range []string{"secrets", "nodes", "services", "leases", "clusterroles", "clusterrolebindings", "roles", "rolebindings", "configmaps", "serviceaccounts"} {
+					if slices.Contains(rule.Resources, forbiddenRes) {
+						t.Errorf("ClusterRole %s must not grant cluster-wide %q", doc.Metadata.Name, forbiddenRes)
+					}
+				}
+			}
+		case "Role":
+			switch {
+			case strings.HasSuffix(doc.Metadata.Name, "-system-config"):
+				foundSysConfigRole = true
+				if doc.Metadata.Namespace != "kubeport-system" {
+					t.Errorf("system-config Role namespace = %q, want kubeport-system", doc.Metadata.Namespace)
+				}
+			case strings.HasSuffix(doc.Metadata.Name, "-identity-reader"):
+				foundIdentityRoles++
 			}
 		}
 	}
+
+	if !foundClusterRole {
+		t.Fatal("rendered chart missing kp-kp-apiserver ClusterRole")
+	}
+	for _, target := range cache.CacheableResources() {
+		if !grantedWatchable[target] {
+			t.Errorf("informer target %q is missing get/list/watch in kp-kp-apiserver ClusterRole", target)
+		}
+	}
+	if !foundSysConfigRole || foundIdentityRoles < 2 {
+		t.Fatalf("expected namespace-scoped system-config Role and 2 identity-reader Roles, got sys=%v identity=%d",
+			foundSysConfigRole, foundIdentityRoles)
+	}
+}
+
+func renderRootChartOffline(t *testing.T, root string, extraArgs ...string) string {
+	t.Helper()
+	helmBin, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm binary not in PATH")
+		return ""
+	}
+	srcChart := filepath.Join(root, "charts", "kubeport")
+	tmpChart := filepath.Join(t.TempDir(), "kubeport")
+	if err := os.MkdirAll(filepath.Join(tmpChart, "templates"), 0o755); err != nil {
+		t.Fatalf("mkdir temp chart: %v", err)
+	}
+	// Strip OCI subchart dependencies block for fast offline root-chart verification.
+	rawChartYAML, err := os.ReadFile(filepath.Join(srcChart, "Chart.yaml"))
+	if err != nil {
+		t.Fatalf("read Chart.yaml: %v", err)
+	}
+	chartMeta := string(rawChartYAML)
+	if idx := strings.Index(chartMeta, "\ndependencies:"); idx >= 0 {
+		chartMeta = chartMeta[:idx+1]
+	}
+	if err := os.WriteFile(filepath.Join(tmpChart, "Chart.yaml"), []byte(chartMeta), 0o600); err != nil {
+		t.Fatalf("write temp Chart.yaml: %v", err)
+	}
+	for _, fname := range []string{"values.yaml", "values.schema.json"} {
+		data, readErr := os.ReadFile(filepath.Join(srcChart, fname))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", fname, readErr)
+		}
+		if writeErr := os.WriteFile(filepath.Join(tmpChart, fname), data, 0o600); writeErr != nil {
+			t.Fatalf("write temp %s: %v", fname, writeErr)
+		}
+	}
+	tmplEntries, err := os.ReadDir(filepath.Join(srcChart, "templates"))
+	if err != nil {
+		t.Fatalf("read templates dir: %v", err)
+	}
+	for _, e := range tmplEntries {
+		if e.IsDir() {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(srcChart, "templates", e.Name()))
+		if readErr != nil {
+			t.Fatalf("read template %s: %v", e.Name(), readErr)
+		}
+		if writeErr := os.WriteFile(filepath.Join(tmpChart, "templates", e.Name()), data, 0o600); writeErr != nil {
+			t.Fatalf("write temp template %s: %v", e.Name(), writeErr)
+		}
+	}
+
+	// Validate values.yaml + values.schema.json + templates via helm lint first.
+	lintCmd := exec.CommandContext(t.Context(), helmBin, append([]string{"lint", tmpChart}, extraArgs...)...)
+	if lintOut, lintErr := lintCmd.CombinedOutput(); lintErr != nil {
+		t.Fatalf("helm lint failed: %v\n%s", lintErr, lintOut)
+	}
+
+	args := append([]string{"template", "kp", tmpChart, "-n", "kubeport-system"}, extraArgs...)
+	cmd := exec.CommandContext(t.Context(), helmBin, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template failed: %v\n%s", err, out)
+	}
+	return string(out)
 }
 
 func repoRoot(t *testing.T) string {

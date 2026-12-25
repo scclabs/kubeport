@@ -28,17 +28,15 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/scclabs/kubeport/apiserver/cache"
-	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/domain"
 )
 
 func TestWorkspaceSummaryPrefersExplicitNamespaceDeterministically(t *testing.T) {
 	listMapping := map[schema.GroupVersionResource]string{
 		cache.GVRNamespaces:   "NamespaceList",
 		cache.GVRPods:         "PodList",
-		cache.GVRServices:     "ServiceList",
 		cache.GVRPVCs:         "PersistentVolumeClaimList",
 		cache.GVREvents:       "EventList",
-		cache.GVRNodes:        "NodeList",
 		cache.GVRConfigMaps:   "ConfigMapList",
 		cache.GVRStorageClass: "StorageClassList",
 		cache.GVRReplicaSets:  "ReplicaSetList",
@@ -86,7 +84,7 @@ func TestWorkspaceSummaryPrefersExplicitNamespaceDeterministically(t *testing.T)
 		}})
 	}
 
-	cat := kinds.NewCatalog(kinds.Kind{
+	cat := domain.NewCatalog(domain.Kind{
 		Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces",
 	})
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listMapping, objs...)

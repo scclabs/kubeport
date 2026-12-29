@@ -19,7 +19,7 @@
 | 网关角色 | `workspace` 身份来源 | `keys.yaml` 映射 | 边界 |
 | --- | --- | --- | --- |
 | 集群管理员 `cluster-admin` | Tier-1 `workspace-managers`（`kubectl ws platform`） | `namespaces: ["*"]` | 管理 `Workspace`、`WorkspaceTemplate`、`ResourcePool`、`InstanceType` 等集群级治理资源及跨命名空间列表/Watch |
-| 空间管理员 `workspace-admin` | Tier-2 `kubectl ws access` `role: admin` | `role: workspace-admin` + `namespaces: ["acme"]` | 所属空间内全部读写，含本空间治理与自助对象（`fileservers`、`modelsyncjobs`、`metricstenants`、`metricsviews`、`sshaccesspolicies`、`sshgateways`、`sshreferencegrants`） |
+| 空间管理员 `workspace-admin` | Tier-2 `kubectl ws access` `role: admin` | `role: workspace-admin` + `namespaces: ["acme"]` | 所属空间内全部读写，含本空间治理与自助对象（`egressproxies`、`fileservers`、`httpaccesspolicies`、`modelsyncjobs`、`metricstenants`、`metricsviews`、`sshaccesspolicies`、`sshgateways`、`sshreferencegrants`） |
 | 空间成员 `workspace-member` | Tier-2 `kubectl ws access` `role: runner` \| `edit` | `namespaces: ["acme"]` | 所属空间内普通工作负载、存储、回收站（`trashedvolumes`）与 `:logs`/`:exec`/`:diagnose`；空间治理对象只读 |
 | 空间只读 `workspace-viewer` | Tier-2 `kubectl ws access` `role: view` | `role: workspace-viewer` + `namespaces: ["acme"]` | 所属空间内严格只读查询、`:logs`、`:diagnose` 与 `files:ro` 文件浏览；禁止一切写请求与 `:exec` |
 
@@ -38,7 +38,7 @@
 **可访问**：
 - 本空间工作负载、数据卷与回收站读写：`/v1/namespaces/acme/{devboxes,devboxcommits,devboxoperations,imagebuilds,traintasks,inferencedeployments,inferenceroutes,models,datasets,tenantalertrules,sshroutes,persistentvolumeclaims,trashedvolumes}`（及 `/v1/k8s/...` 别名）。
 - 本空间排障、WebDAV 会话与 STS：`:diagnose`（含 `/v1/namespaces/acme/persistentvolumeclaims/{name}:diagnose`）、`:logs`、`:exec`、`POST /v1/namespaces/acme/volumes:file-session`、`POST /v1/sts/token`。
-- 本空间只读：`GET /v1/namespaces/acme/overview`、`instancetypes`、`storageclasses`、`resourceusages`、`resourceusagesummaries`，以及 `fileservers`、`modelsyncjobs`、`sshgateways`、`sshaccesspolicies`、`sshreferencegrants`、`metricstenants`、`metricsviews`。
+- 本空间只读：`GET /v1/namespaces/acme/overview`、`instancetypes`、`storageclasses`、`resourceusages`、`resourceusagesummaries`，以及 `egressproxies`、`fileservers`、`httpaccesspolicies`、`modelsyncjobs`、`sshgateways`、`sshaccesspolicies`、`sshreferencegrants`、`metricstenants`、`metricsviews`。
 - 公共元数据：`GET /v1/whoami`、`/v1/capabilities`、`/v1/openapi.json`、`/v1/version`。
 
 **禁止（`403`）**：一切系统命名空间、集群级资源读写、跨命名空间列表/Watch、本空间治理对象的写操作（普通成员）。

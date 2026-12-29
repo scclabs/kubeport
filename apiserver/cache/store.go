@@ -1398,6 +1398,8 @@ var featureRules = []featureRule{
 	{name: "volumeTrash", config: true},
 	{name: "fileSession", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
 	{name: "devboxes", probes: []kindRef{{"devbox.scclabs.dev", "devboxes"}}},
+	{name: "egressProxies", probes: []kindRef{{"egress-proxy.scclabs.dev", "egressproxies"}}},
+	{name: "gatewayAuthz", probes: []kindRef{{"auth.scclabs.dev", "httpaccesspolicies"}}},
 	{name: "sshRoutes", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
 	{name: "imageBuilds", probes: []kindRef{{"imgbuild.scclabs.dev", "imagebuilds"}}},
 	{name: "models", probes: []kindRef{
@@ -1438,6 +1440,8 @@ var moduleRules = []moduleRule{
 		{"workspace.scclabs.dev", "workspaces"},
 	}},
 	{name: "devbox", probes: []kindRef{{"devbox.scclabs.dev", "devboxes"}}},
+	{name: "egress-proxy", probes: []kindRef{{"egress-proxy.scclabs.dev", "egressproxies"}}},
+	{name: "gateway-authz", probes: []kindRef{{"auth.scclabs.dev", "httpaccesspolicies"}}},
 	{name: "sshgw", probes: []kindRef{{"sshgw.scclabs.dev", "sshroutes"}}},
 	{name: "fileserver", probes: []kindRef{{"fileserver.scclabs.dev", "fileservers"}}},
 	{name: "voltrash", config: true},

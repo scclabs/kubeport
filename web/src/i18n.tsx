@@ -167,6 +167,7 @@ const MESSAGES = {
   "nav.group.builds": { zh: "镜像构建与预热", en: "Builds & Prewarms" },
   "nav.group.resources": { zh: "资源池与规格", en: "Pools & Specs" },
   "nav.group.network": { zh: "SSH 接入", en: "SSH Access" },
+  "nav.group.gateway_egress": { zh: "网关与出口", en: "Gateway & Egress" },
   "nav.group.routing": { zh: "模型路由与治理", en: "Model Routing & Limits" },
   "nav.group.management": { zh: "空间与治理", en: "Workspaces & Governance" },
 
@@ -943,6 +944,8 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   sshroutes: { zh: "SSH 路由", en: "SSH routes" },
   sshaccesspolicies: { zh: "SSH 访问策略", en: "SSH access policies" },
   sshreferencegrants: { zh: "SSH 跨空间授权", en: "SSH reference grants" },
+  httpaccesspolicies: { zh: "HTTP 访问策略", en: "HTTP access policies" },
+  egressproxies: { zh: "出口代理", en: "Egress proxies" },
   inferenceroutes: { zh: "推理路由", en: "Inference routes" },
   resourceusages: { zh: "资源用量记录", en: "Resource usages" },
   resourceusagesummaries: { zh: "用量汇总记录", en: "Usage summaries" },

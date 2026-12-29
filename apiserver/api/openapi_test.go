@@ -69,6 +69,9 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/devboxes/{name}:diagnose",
 		"/v1/namespaces/{namespace}/devboxes/{name}:logs",
 		"/v1/namespaces/{namespace}/devboxes/{name}:exec",
+		"/v1/namespaces/{namespace}/egressproxies",
+		"/v1/namespaces/{namespace}/egressproxies/{name}/status",
+		"/v1/namespaces/{namespace}/httpaccesspolicies",
 		"/v1/namespaces/{namespace}/traintasks/{name}:diagnose",
 		"/v1/namespaces/{namespace}/traintasks/{name}:logs",
 		"/v1/namespaces/{namespace}/inferencedeployments/{name}:exec",
@@ -90,6 +93,7 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"/v1/namespaces/{namespace}/usage",
 		"/v1/instancetypes/{name}/status",
 		"/v1/devboxtemplates/{name}/status",
+		"/v1/namespaces/{namespace}/httpaccesspolicies/{name}/status",
 		"/v1/namespaces/{namespace}/sshreferencegrants/{name}/status",
 	} {
 		if _, ok := paths[removed]; ok {
@@ -210,6 +214,10 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"PersistentVolumeClaimList",
 		"DevBox",
 		"DevBoxList",
+		"EgressProxy",
+		"EgressProxyList",
+		"HTTPAccessPolicy",
+		"HTTPAccessPolicyList",
 		"InferenceDeployment",
 		"InferenceRoute",
 		"ClusterInferenceFlavor",

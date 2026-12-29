@@ -29,6 +29,16 @@ type curatedCRDExample struct {
 // ExampleObject prunes any field absent from the active CRD schema (including
 // live cluster schema overrides) and auto-fills any new required fields.
 var curatedExamples = map[string]curatedCRDExample{
+	"httpaccesspolicies": {
+		name: "office-allowlist",
+		spec: map[string]any{
+			"mode": "AllowList",
+			"allowedCIDRs": []any{
+				map[string]any{"cidr": "10.0.0.0/8", "comment": "Corporate VPN"},
+			},
+		},
+		patchSpec: map[string]any{"disabled": true},
+	},
 	"clusterdatasetpools": {
 		name: "shared-datasets",
 		spec: map[string]any{
@@ -117,6 +127,22 @@ var curatedExamples = map[string]curatedCRDExample{
 			"maxConcurrency": 4,
 		},
 		patchSpec: map[string]any{"maxConcurrency": 8},
+	},
+	"egressproxies": {
+		name: "corp-proxy",
+		spec: map[string]any{
+			"default":    true,
+			"autoInject": false,
+			"extraNoProxy": []any{
+				".corp.internal",
+			},
+			"workload": map[string]any{
+				"image":     "ubuntu/squid:7.2-26.04_stable",
+				"proxyPort": 3128,
+				"replicas":  2,
+			},
+		},
+		patchSpec: map[string]any{"autoInject": true},
 	},
 	"fileservers": {
 		name: "default",

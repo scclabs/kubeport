@@ -33,6 +33,9 @@ metadata:
     app.kubernetes.io/component: apiserver
 rules:
   # Exact per-group CRD permissions aligned 1:1 with contracts/policy.go (zero wildcards).
+  - apiGroups: ["auth.scclabs.dev"]
+    resources: ["httpaccesspolicies"]
+    verbs: {{ toJson $crdVerbs }}
   - apiGroups: ["datadock.scclabs.dev"]
     resources: ["clusterdatasetpools", "clusterdatasets", "datasets"]
     verbs: {{ toJson $crdVerbs }}
@@ -44,6 +47,12 @@ rules:
     verbs: {{ toJson $crdVerbs }}
   - apiGroups: ["devbox.scclabs.dev"]
     resources: ["devboxcommits/status", "devboxes/status", "devboxoperations/status", "imageprewarms/status"]
+    verbs: ["get"]
+  - apiGroups: ["egress-proxy.scclabs.dev"]
+    resources: ["egressproxies"]
+    verbs: {{ toJson $crdVerbs }}
+  - apiGroups: ["egress-proxy.scclabs.dev"]
+    resources: ["egressproxies/status"]
     verbs: ["get"]
   - apiGroups: ["fileserver.scclabs.dev"]
     resources: ["fileservers"]

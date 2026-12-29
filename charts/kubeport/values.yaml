@@ -178,7 +178,7 @@ nodeSelector: {}
 tolerations: []
 
 # ---------------------------------------------------------------------------
-# 生态独立算子 Subcharts（全部 12 个默认开启，可通过 <name>.enabled=false 按需裁减）
+# 生态独立算子 Subcharts（全部 14 个默认开启，可通过 <name>.enabled=false 按需裁减）
 # ---------------------------------------------------------------------------
 
 # --- L1 · 多租户治理与运营底座（3 个） ---
@@ -223,30 +223,40 @@ training:
 inference:
   enabled: true
 
-# --- L3 · 租户接入与存储配套（3 个） ---
+# --- L3 · 租户接入、网络与存储配套（5 个） ---
 
 # 7. [L3 · v1alpha1] 基于 sshpiper 的多租户 SSH 网关算子
 sshgw:
   enabled: true
 
-# 8. [L3 · v1alpha1] 基于 dufs 的按需 HTTPS/WebDAV 文件服务算子
+# 8. [L3 · v1alpha1] Gateway API 路由鉴权（Basic/Bearer + API Key）与 HTTPAccessPolicy IP CIDR 访问控制算子
+gateway-authz:
+  enabled: true
+
+# 9. [L3 · v1alpha1] 多租户双层出口代理（可选公共 Squid 代理 + EgressProxy BYOP）与正交 Pod 代理注入算子
+# 默认适配直连公网集群（publicProxy.enabled=false, injector.defaultEnabled=false）；
+# 无公网集群可按需设置 egress-proxy.publicProxy.enabled=true 与 egress-proxy.injector.defaultEnabled=true。
+egress-proxy:
+  enabled: true
+
+# 10. [L3 · v1alpha1] 基于 dufs 的按需 HTTPS/WebDAV 文件服务算子
 fileserver:
   enabled: true
 
-# 9. [L3 · v1alpha1] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
+# 11. [L3 · v1alpha1] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
 voltrash:
   enabled: true
 
 # --- L4 · 研发工程与数据资产（3 个） ---
 
-# 10. [L4 · v1alpha1] 基于零特权用户态执行器的集群内镜像构建算子（ImageBuild）
+# 12. [L4 · v1alpha1] 基于零特权用户态执行器的集群内镜像构建算子（ImageBuild）
 imgbuild:
   enabled: true
 
-# 11. [L4 · v1alpha1] 公共与租户模型只读 Shadow PV/PVC 投影、Pod 注解挂载注入、声明式同步与节点缓存预热算子
+# 13. [L4 · v1alpha1] 公共与租户模型只读 Shadow PV/PVC 投影、Pod 注解挂载注入、声明式同步与节点缓存预热算子
 modeldock:
   enabled: true
 
-# 12. [L4 · v1alpha1] 公共与租户数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset / Dataset）
+# 14. [L4 · v1alpha1] 公共与租户数据集只读投影与 Pod 挂载注入算子（ClusterDatasetPool / ClusterDataset / Dataset）
 datadock:
   enabled: true

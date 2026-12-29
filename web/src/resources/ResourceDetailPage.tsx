@@ -607,7 +607,7 @@ export function ResourceDetailPage({
               </Button>
             ) : null}
 
-            {!readOnly && (def.id === "sshaccesspolicies" || def.id === "sshroutes") ? (
+            {!readOnly && (def.id === "sshaccesspolicies" || def.id === "httpaccesspolicies" || def.id === "sshroutes") ? (
               <Button
                 variant="outline"
                 size="sm"

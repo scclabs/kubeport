@@ -8,8 +8,8 @@
  *     InstanceTypes, cluster catalogs, and can view all namespaces.
  *   - `workspace_admin` (`workspace-admin` / workspace access role `admin`):
  *     within its permitted namespace(s), manages both workloads and admin-writable
- *     namespaced kinds (FileServer, SSHGateway, ModelSyncJob, MetricsTenant,
- *     MetricsView).
+ *     namespaced kinds (FileServer, SSHGateway, HTTPAccessPolicy, EgressProxy,
+ *     ModelSyncJob, MetricsTenant, MetricsView).
  *   - `user` (`workspace-member` / workspace access role `runner` or `edit`):
  *     within its permitted namespace(s), manages workloads, storage, SSH routes,
  *     and model routing.
@@ -62,6 +62,8 @@ const PLATFORM_ADMIN_ONLY_NAV = new Set([
 /** Admin-writable namespaced kinds: editable by workspace admins, read-only for members/viewers. */
 const WORKSPACE_ADMIN_NAV = new Set([
   "fileservers",
+  "egressproxies",
+  "httpaccesspolicies",
   "sshgateways",
   "sshaccesspolicies",
   "sshreferencegrants",
@@ -169,6 +171,7 @@ const RESOURCE_CAPABILITY_REQUIREMENT: Record<
   { module?: string; feature?: string; orFeature?: string }
 > = {
   persistentvolumeclaims: { feature: "volumes" },
+  httpaccesspolicies: { module: "gateway-authz", feature: "gatewayAuthz" },
   clusterdatasetpools: { module: "datadock", feature: "datasets" },
   clusterdatasets: { module: "datadock", feature: "datasets" },
   datasets: { module: "datadock", feature: "datasets" },
@@ -177,6 +180,7 @@ const RESOURCE_CAPABILITY_REQUIREMENT: Record<
   devboxoperations: { module: "devbox", feature: "devboxes" },
   devboxtemplates: { module: "devbox", feature: "devboxes" },
   imageprewarms: { module: "devbox", feature: "devboxes" },
+  egressproxies: { module: "egress-proxy", feature: "egressProxies" },
   fileservers: { module: "fileserver", feature: "fileSession" },
   // Keep Image Center reachable when Harbor is configured even if imgbuild operator is absent.
   imagebuilds: { module: "imgbuild", feature: "imageBuilds", orFeature: "images" },

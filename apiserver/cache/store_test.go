@@ -219,6 +219,8 @@ func TestShouldCacheResourceAllowlist(t *testing.T) {
 		{"workspace.scclabs.dev", "resourcepools"},
 		{"datadock.scclabs.dev", "datasets"},
 		{"devbox.scclabs.dev", "devboxes"},
+		{"egress-proxy.scclabs.dev", "egressproxies"},
+		{"auth.scclabs.dev", "httpaccesspolicies"},
 		{"sshgw.scclabs.dev", "sshroutes"},
 		{"fileserver.scclabs.dev", "fileservers"},
 		{"imgbuild.scclabs.dev", "imagebuilds"},
@@ -257,7 +259,6 @@ func TestShouldCacheResourceAllowlist(t *testing.T) {
 		{"trainer.kubeflow.org", "trainingruntimes"},
 		{"trainer.kubeflow.org", "clustertrainingruntimes"},
 		{"nodehealth.scclabs.dev", "nodereports"},
-		{"egress-proxy.scclabs.dev", "egressproxies"},
 		{"rbac.authorization.k8s.io", "clusterroles"},
 		{"cert-manager.io", "certificates"},
 	}

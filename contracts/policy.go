@@ -52,6 +52,9 @@ var resourcePolicies = []ResourcePolicy{
 	// Core — namespace-scoped PVCs for volume lifecycle.
 	{Group: "", Version: "v1", Resource: "persistentvolumeclaims", Kind: "PersistentVolumeClaim", Namespaced: true, Writes: true, Actions: []string{"diagnose"}},
 
+	// auth.scclabs.dev — Gateway API HTTP/gRPC IP CIDR access policies (workspace/cluster-admin writable).
+	{Subchart: "gateway-authz", Feature: "gatewayAuthz", Group: "auth.scclabs.dev", Version: "v1alpha1", Resource: "httpaccesspolicies", Kind: "HTTPAccessPolicy", Namespaced: true, Writes: true, AdminWriteOnly: true},
+
 	// datadock.scclabs.dev — cluster-scoped dataset catalog (admin-only) and tenant datasets.
 	{Subchart: "datadock", Feature: "datasets", Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasetpools", Kind: "ClusterDatasetPool", Writes: true, AdminWriteOnly: true},
 	{Subchart: "datadock", Feature: "datasets", Group: "datadock.scclabs.dev", Version: "v1alpha1", Resource: "clusterdatasets", Kind: "ClusterDataset", Writes: true, AdminWriteOnly: true},
@@ -63,6 +66,9 @@ var resourcePolicies = []ResourcePolicy{
 	{Subchart: "devbox", Feature: "devboxes", Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxoperations", Kind: "DevBoxOperation", Namespaced: true, Writes: true},
 	{Subchart: "devbox", Feature: "devboxes", Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "devboxtemplates", Kind: "DevBoxTemplate", Writes: true, AdminWriteOnly: true},
 	{Subchart: "devbox", Feature: "devboxes", Group: "devbox.scclabs.dev", Version: "v1alpha1", Resource: "imageprewarms", Kind: "ImagePrewarm", Writes: true, AdminWriteOnly: true},
+
+	// egress-proxy.scclabs.dev — namespace egress proxy configuration (workspace/cluster-admin writable).
+	{Subchart: "egress-proxy", Feature: "egressProxies", Group: "egress-proxy.scclabs.dev", Version: "v1alpha1", Resource: "egressproxies", Kind: "EgressProxy", Namespaced: true, Writes: true, AdminWriteOnly: true},
 
 	// fileserver.scclabs.dev
 	{Subchart: "fileserver", Feature: "fileSession", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Resource: "fileservers", Kind: "FileServer", Namespaced: true, Writes: true, AdminWriteOnly: true},

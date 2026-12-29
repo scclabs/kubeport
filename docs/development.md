@@ -48,7 +48,7 @@ pkg/
   identity/            Principal 四档角色模型、系统保留命名空间护栏、API Key 哈希与作用域校验
   version/             编译期 -ldflags 注入版本信息
   domain/              零 IO 纯函数领域模型、Kind 目录、InstanceType 槽位投影、StorageClass 脱敏、诊断与 OpenAPI Schema
-contracts/             embed.go、policy.go、examples.go、crds/：35 个锁定 CRD 快照与统一读写/动作/特性策略表
+contracts/             embed.go、policy.go、examples.go、crds/：37 个锁定 CRD 快照与统一读写/动作/特性策略表
 apiserver/
   api/                 统一 JSON 信封、错误码、请求读取守卫与 OpenAPI 3.1 构建器
   auth/                Workspace SA TokenReview（Informer 零 RPC 校验 + 负缓存）、静态 Key（singleflight 热加载）、JWKS JWT 与 Impersonation

@@ -1,6 +1,6 @@
 # 生态子项目
 
-KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12 个多租户与工作负载 Kubernetes Operator** 作为 OCI Subchart 聚合于 `charts/kubeport`（**均默认开启**，锁定 35 个声明式 CRD），另外 **5 个节点运行时、块存储与物理节点健康底座组件**因涉及宿主机 NRI/CSI 或集群级 `Node` 隔离权限，以独立 OCI Chart 形态按需部署（均发布于 `oci://ghcr.io/scclabs/charts`）。
+KubePort 生态共包含 **19 个云原生与 AI 算力子项目**：其中 **14 个多租户与工作负载 Kubernetes Operator** 作为 OCI Subchart 聚合于 `charts/kubeport`（**均默认开启**，锁定 37 个声明式 CRD），另外 **5 个节点运行时、块存储与物理节点健康底座组件**因涉及宿主机 NRI/CSI 或集群级 `Node` 隔离权限，以独立 OCI Chart 形态按需部署（均发布于 `oci://ghcr.io/scclabs/charts`）。
 
 各子项目均遵循 Kubernetes 原生声明式控制循环设计，编译期与运行期彼此解耦，支持伞状 Chart 一键全量交付，也可通过 `<subchart>.enabled=false` 按需裁减或独立安装。若启用可选的 `kp-apiserver` 管理网关，网关会在运行时通过 Kubernetes Discovery 自动探测集群已安装的算子模块。
 
@@ -13,7 +13,7 @@ KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12
 | **L0 · 节点运行时与硬件底座**（5 个） | 宿主机运行时、存储与节点自愈 | 面向宿主机 containerd NRI、内核 loop 块设备 CSI 与物理 GPU/RDMA 节点隔离；权限边界独立于租户控制面，以独立 OCI Chart 部署 |
 | **L1 · 多租户治理与运营底座**（3 个） | 租户隔离、指标隔离与计费基石 | 定义 `Workspace` / `WorkspaceTemplate` / `ResourcePool` / `InstanceType`、原生两级 SA 准入模型、多租户 VictoriaMetrics/Grafana 隔离网关与小时级确定性资源计量（伞状 Chart 默认开启） |
 | **L2 · 核心 AI 算力工作负载**（3 个） | 主力 AI 计算引擎 | 覆盖交互式 GPU 开发、分布式 GPU 训练与分布式大模型推理/MaaS 三大核心算力负载（伞状 Chart 默认开启） |
-| **L3 · 租户接入与存储配套**（3 个） | 远程直连、文件访问与卷保护 | 提供多租户 SSH 反向代理网关、按需 HTTPS/WebDAV 文件传输与 PVC 防误删回收站（伞状 Chart 默认开启） |
+| **L3 · 租户接入、网络与存储配套**（5 个） | 远程直连、网关鉴权、出口代理、文件访问与卷保护 | 提供多租户 SSH 反向代理网关、Gateway API 路由鉴权与 IP 访问控制、异构集群双层出口代理与正交 Pod 注入、按需 HTTPS/WebDAV 文件传输与 PVC 防误删回收站（伞状 Chart 默认开启） |
 | **L4 · 研发工程与数据资产**（3 个） | 镜像、模型与数据集供给流水线 | 提供零特权集群内镜像构建、共享/私有模型资产注册与预热、公共/私有数据集只读投影（伞状 Chart 默认开启） |
 
 ### CRD API 版本说明
@@ -43,11 +43,13 @@ KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12
 | [`training`](https://github.com/scclabs/training) | `v1alpha1` | `0.8.1` | `training.scclabs.dev/v1alpha1`（`TrainTask`） | 基于 Kubeflow Trainer v2 / JobSet 与 Kueue 的单 CRD 分布式 GPU 训练执行内核，支持多角色异构编排、容错预算、故障节点自动排除（联动 `nodehealth`）与失败现场保留排障 |
 | [`inference`](https://github.com/scclabs/inference) | `v1alpha1` | `0.7.0` | `inference.scclabs.dev/v1alpha1`（`ClusterInferenceFlavor`、`InferenceDeployment`、`InferenceRoute`） | 分布式大模型推理编排算子，支持单机/LWS 多机/异构 PD 分离、`llm-d` EPP 智能路由、Volcano/scheduler-plugins Gang 调度、KEDA 弹性、灰度/镜像/故障转移路由与硬件故障自愈 |
 
-## 4. L3 租户接入与存储配套（默认开启，3 个）
+## 4. L3 租户接入、网络与存储配套（默认开启，5 个）
 
 | 子项目 | CRD API 版本 | Chart 版本 | API Group / CRD | 用途 |
 | --- | --- | --- | --- | --- |
 | [`sshgw`](https://github.com/scclabs/sshgw) | `v1alpha1` | `0.7.1` | `sshgw.scclabs.dev/v1alpha1`（`SSHGatewayClass`、`SSHGateway`、`SSHRoute`、`SSHAccessPolicy`、`SSHReferenceGrant`） | 基于 `sshpiper` 的多租户 SSH 反向代理网关，公钥鉴权、CIDR ACL 与源 IP 保留 |
+| [`gateway-authz`](https://github.com/scclabs/gateway-authz) | `v1alpha1` | `0.3.0` | `auth.scclabs.dev/v1alpha1`（`HTTPAccessPolicy`） | 网关无关 Envoy gRPC v3（`:9001`）与 HTTP（`:8080`）`ext_authz` 服务（适配 agentgateway / Istio / Envoy Gateway），提供 Gateway API `HTTPRoute`/`GRPCRoute` 路由级 Basic/Bearer/API Key 鉴权与命名空间/路由/服务级 IP CIDR 访问控制 |
+| [`egress-proxy`](https://github.com/scclabs/egress-proxy) | `v1alpha1` | `0.2.0` | `egress-proxy.scclabs.dev/v1alpha1`（`EgressProxy`） | 面向无公网（H/B 系列）与直连公网（RTX 系列）异构 GPU 集群的双层出口代理与协议中立注入算子：支持可选高可用 Squid 公共代理、`EgressProxy` 租户托管非特权 CPU 代理或外部代理端点、双重防 SSRF 与双标签正交 Pod 代理注入 |
 | [`fileserver`](https://github.com/scclabs/fileserver) | `v1alpha1` | `0.6.3` | `fileserver.scclabs.dev/v1alpha1`（`FileServer`） | 基于 `dufs` 的按需 HTTPS/WebDAV 文件服务，STS 前向鉴权与闲置自动缩容 |
 | [`voltrash`](https://github.com/scclabs/voltrash) | `v1alpha1` | `0.6.2` | `voltrash.scclabs.dev/v1alpha1`（`TrashedVolume`） | 基于 PV `Retain` 托管与 `TrashedVolume` 的原生 PVC 回收站、租户自助恢复与到期自动清理 |
 
@@ -71,4 +73,4 @@ KubePort 生态共包含 **17 个云原生与 AI 算力子项目**：其中 **12
 
 ## 7. 上游依赖生态
 
-Kueue、LeaderWorkerSet、Gateway API / Inference Extension / `llm-d`、Envoy AI Gateway、Kubeflow Trainer v2、JobSet、Cilium、KEDA、vLLM/SGLang/Triton、containerd NRI / Docker Engine / BuildKit、Harbor / ModelPack、`sshpiper`、`dufs`。
+Kueue、LeaderWorkerSet、Gateway API / Inference Extension / `llm-d`、Envoy AI Gateway / `ext_authz`、Kubeflow Trainer v2、JobSet、Cilium、KEDA、vLLM/SGLang/Triton、containerd NRI / Docker Engine / BuildKit、Harbor / ModelPack、Squid、`sshpiper`、`dufs`。

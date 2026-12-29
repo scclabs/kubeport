@@ -1091,7 +1091,7 @@ function Sidebar({
     : [];
   const resourceLinks = soleCluster ? [groupLink("resources")].filter(Boolean) : [];
   const networkLinks = soleCluster
-    ? [groupLink("network"), groupLink("routing")].filter(Boolean)
+    ? [groupLink("network"), groupLink("gateway_egress"), groupLink("routing")].filter(Boolean)
     : [];
   const managementGroupLink = groupLink("management");
   const showMeteringNav = isClusterFeatureEnabled("usage", fleet.clusterCapabilities);

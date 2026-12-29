@@ -4,7 +4,7 @@
 
 ## 定位
 
-`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的 Operator 伞状发行包、CRD 契约锁、官方 Agent Skill（`skills/kubeport/`）与可选管理/鉴权/聚合网关（`kp-apiserver`）。业务逻辑属于 12 个 `*.scclabs.dev` Operator 子项目，命令行操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件。
+`kubeport`（Go module `github.com/scclabs/kubeport`，Go 1.26）是单集群**纯无状态、零外部数据库、零业务逻辑**的 Operator 伞状发行包、CRD 契约锁、官方 Agent Skill（`skills/kubeport/`）与可选管理/鉴权/聚合网关（`kp-apiserver`）。业务逻辑属于 14 个 `*.scclabs.dev` Operator 子项目，命令行操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件。
 
 ## 分层边界
 

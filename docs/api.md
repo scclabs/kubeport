@@ -1,8 +1,8 @@
 # REST API 参考
 
-> `kp-apiserver` 是**默认关闭（`api.enabled=false`）的可选参考管理面**，用于产品设计参考、可视化浏览与单集群排障；内部平台与外部客户通常直接对接 `kube-apiserver`（结合 `kubectl`、各子项目 `kubectl-*` 插件与官方 Agent Skill）操作 35 个原生 CRD。
+> `kp-apiserver` 是**默认关闭（`api.enabled=false`）的可选参考管理面**，用于产品设计参考、可视化浏览与单集群排障；内部平台与外部客户通常直接对接 `kube-apiserver`（结合 `kubectl`、各子项目 `kubectl-*` 插件与官方 Agent Skill）操作 37 个原生 CRD。
 
-所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **35 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪；内嵌交互式文档位于 `/docs` 与 `#/docs`）。
+所有错误响应使用统一信封 `{"code","message","hint","retryable"}`，并回写 `X-Request-Id`。`kp-apiserver` 基于 `contracts/crds/` 中全部 **37 个锁定 CRD** 与核心 `PersistentVolumeClaim` 自动生成强类型 OpenAPI 3.1 契约（`GET /v1/openapi.json`，支持 `?installed=true` 按已装算子裁剪；内嵌交互式文档位于 `/docs` 与 `#/docs`）。
 
 ## 1. 探针、指标、认证与数据面 STS
 
@@ -22,7 +22,7 @@
 
 | 方法与路径 | 作用域 | 说明 |
 | --- | --- | --- |
-| `GET /v1/capabilities` | 认证调用方 | 已安装的 12 个算子模块与 5 个生态调度/网关模块、特性开关与平台默认值 |
+| `GET /v1/capabilities` | 认证调用方 | 已安装的 14 个算子模块与 5 个生态调度/网关模块、特性开关与平台默认值 |
 | `GET /v1/overview` | 带 `?namespace=`（管理员可不带） | 集群/命名空间资源与工作负载计数（基于 Informer O(1) 二级索引） |
 | `GET /v1/namespaces/{ns}/overview` | 命名空间 | 工作负载、活跃数据卷、Pod 计数与所属 `Workspace` 只读摘要 |
 | `GET /v1/instancetypes[/{name}]` | 管理员 / 命名空间 | 基于 `ResourcePool.status.nodeSlots` 投影的 `schedulableCount` 规格目录（零 `Node` Informer）；`?raw=true` 或写请求透传原生 `InstanceType` |
@@ -64,7 +64,7 @@
 | 分类 | 资源 |
 | --- | --- |
 | 命名空间可读写（成员与管理员） | `persistentvolumeclaims`、`trashedvolumes`、`datasets`、`devboxes`、`devboxcommits`、`devboxoperations`、`imagebuilds`、`inferencedeployments`、`inferenceroutes`、`models`、`tenantalertrules`、`sshroutes`、`traintasks` |
-| 管理员可写（命名空间级：`workspace-admin` / `cluster-admin` 可写，`workspace-member` 只读） | `fileservers`、`modelsyncjobs`、`metricstenants`、`metricsviews`、`sshaccesspolicies`、`sshgateways`、`sshreferencegrants` |
+| 管理员可写（命名空间级：`workspace-admin` / `cluster-admin` 可写，`workspace-member` 只读） | `egressproxies`、`fileservers`、`httpaccesspolicies`、`modelsyncjobs`、`metricstenants`、`metricsviews`、`sshaccesspolicies`、`sshgateways`、`sshreferencegrants` |
 | 管理员可写（集群级：仅 `cluster-admin`） | `workspaces`、`workspacetemplates`、`instancetypes`、`resourcepools`、`clusterinferenceflavors`、`devboxtemplates`、`imageprewarms`、`clustermodels`、`clustermodelpools`、`modelwarmups`、`clusterdatasets`、`clusterdatasetpools`、`sshgatewayclasses` |
 | 严格只读 | `resourcemeters`（集群级：仅 `cluster-admin` 可读）、`resourceusages`、`resourceusagesummaries`（命名空间级） |
 | 永久禁止 | `secrets`、`pods`、`nodes`、`namespaces`、`serviceaccounts` 及系统命名空间（`kube-system`、`kubeport-system`、`workspace-accounts`、`workspace-managers` 等）与全部 RBAC/准入/证书 API |

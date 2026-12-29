@@ -189,6 +189,31 @@ describe("buildManifest", () => {
     expect(result.error).toBe("Backends (JSON) must be valid JSON.");
   });
 
+  it("enforces EgressProxy reserved names and workload/external mutual exclusion", () => {
+    const ep = def("egressproxies");
+    const base = valuesFor(ep);
+    expect(buildManifest(ep, "platform", WORKSPACE, base).error).toContain("reserved");
+    expect(buildManifest(ep, "none", WORKSPACE, base).error).toContain("reserved");
+    expect(
+      buildManifest(ep, "corp", WORKSPACE, {
+        ...base,
+        external: '{"httpProxy":"http://proxy.corp.internal:3128"}',
+      }).error,
+    ).toContain("exactly one");
+    expect(buildManifest(ep, "corp", WORKSPACE, { ...base, workload: "" }).error).toContain(
+      "exactly one",
+    );
+    const extOnly = buildManifest(ep, "corp", WORKSPACE, {
+      ...base,
+      workload: "",
+      external: '{"httpProxy":"http://proxy.corp.internal:3128"}',
+    });
+    expect(extOnly.error).toBeUndefined();
+    expect((extOnly.manifest as { spec: Record<string, unknown> }).spec.external).toEqual({
+      httpProxy: "http://proxy.corp.internal:3128",
+    });
+  });
+
   it("reports a missing required field by its label", () => {
     const values = valuesFor(def("traintasks"));
     values.image = "";
@@ -347,6 +372,10 @@ describe("categories, tab groups and RBAC", () => {
       "sshreferencegrants",
     ]);
 
+    const gatewayEgressGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "gateway_egress");
+    expect(gatewayEgressGroup?.category).toBe("network");
+    expect(gatewayEgressGroup?.tabs).toEqual(["httpaccesspolicies", "egressproxies"]);
+
     const routingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "routing");
     expect(routingGroup?.category).toBe("network");
     expect(routingGroup?.tabs).toEqual(["inferenceroutes"]);
@@ -355,14 +384,16 @@ describe("categories, tab groups and RBAC", () => {
       "sshgateways",
       "sshgatewayclasses",
       "sshroutes",
+      "httpaccesspolicies",
+      "egressproxies",
       "inferenceroutes",
     ]) {
       expect(def(id).category).toBe("network");
     }
   });
 
-  it("ships all 36 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(36);
+  it("ships all 38 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(38);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();
@@ -404,6 +435,10 @@ describe("categories, tab groups and RBAC", () => {
     expect(canMutateResource(def("fileservers"), userCaps, "team-a")).toBe(false);
     expect(canMutateResource(def("sshgateways"), wsAdminCaps, "team-a")).toBe(true);
     expect(canMutateResource(def("sshgateways"), userCaps, "team-a")).toBe(false);
+    expect(canMutateResource(def("httpaccesspolicies"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("httpaccesspolicies"), userCaps, "team-a")).toBe(false);
+    expect(canMutateResource(def("egressproxies"), wsAdminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(def("egressproxies"), userCaps, "team-a")).toBe(false);
 
     // Cluster-scoped kinds are cluster-admin only (even for workspace-admin).
     expect(canMutateResource(def("resourcepools"), adminCaps)).toBe(true);
@@ -422,6 +457,10 @@ describe("categories, tab groups and RBAC", () => {
     expect(isResourceTabVisible("resourcepools", userCaps)).toBe(false);
     expect(isResourceTabVisible("sshgateways", userCaps)).toBe(false);
     expect(isResourceTabVisible("sshgateways", wsAdminCaps)).toBe(true);
+    expect(isResourceTabVisible("httpaccesspolicies", userCaps)).toBe(false);
+    expect(isResourceTabVisible("httpaccesspolicies", wsAdminCaps)).toBe(true);
+    expect(isResourceTabVisible("egressproxies", userCaps)).toBe(false);
+    expect(isResourceTabVisible("egressproxies", wsAdminCaps)).toBe(true);
     expect(isResourceTabVisible("resourcepools", adminCaps)).toBe(true);
   });
 

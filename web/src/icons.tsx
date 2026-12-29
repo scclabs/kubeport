@@ -104,6 +104,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "namespaceaccesses":
       return { color: "blue", glyph: <UsersGlyph /> };
     case "namespacenetworks":
+    case "httpaccesspolicies":
     case "sshaccesspolicies":
     case "sshreferencegrants":
       return { color: "blue", glyph: <ShieldCheckGlyph /> };
@@ -158,6 +159,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "billingrules":
       return { color: "amber", glyph: <MonitorWaveGlyph /> };
     case "gateway":
+    case "egressproxies":
     case "sshgateways":
     case "sshroutes":
     case "routes":

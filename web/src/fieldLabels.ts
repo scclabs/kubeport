@@ -364,6 +364,13 @@ const BASE_ZH: Record<string, string> = {
   "From rules (JSON)": "来源规则（JSON）",
   "To rules (JSON)": "目标规则（JSON）",
   "Allowed CIDRs (JSON)": "允许来源网段（JSON）",
+  "Target routes": "目标路由",
+  "Target services": "目标服务",
+  "Default proxy": "设为命名空间默认代理",
+  "Auto inject": "默认自动注入",
+  "Extra NO_PROXY": "附加免代理网段 / 域名 (NO_PROXY)",
+  "Managed workload (JSON)": "托管代理工作负载（JSON）",
+  "External endpoint (JSON)": "外部代理端点（JSON）",
   "Namespaces": "命名空间",
 };
 
@@ -423,6 +430,8 @@ const DESC_ZH: Record<string, string> = {
   modelwarmups: "将集群模型版本预热到节点页缓存或 CSI 客户端缓存的任务。",
   sshaccesspolicies: "命名空间级 SSH 客户端源 IP 白名单 / 黑名单访问控制策略。",
   sshreferencegrants: "允许其他命名空间的 SSHRoute 引用本命名空间后端服务的跨空间授权。",
+  httpaccesspolicies: "命名空间、路由或后端服务级 Gateway API（HTTPRoute / GRPCRoute）源 IP 白名单 / 黑名单访问控制策略。",
+  egressproxies: "租户自建 HTTP/HTTPS 出口代理（托管非特权 CPU Deployment 或外部代理端点）与正交 Pod 代理注入配置。",
   workspacetemplates: "集群级可复用工作空间分档模板（网络、配额、计算队列默认值）。",
 };
 
@@ -606,6 +615,9 @@ const COLUMN_ZH: Record<string, string> = {
   "Secret": "凭据 Secret",
   "Subjects": "授权主体",
   "Warmed": "已预热节点",
+  "Target routes": "目标路由",
+  "Default proxy": "默认代理",
+  "Auto inject": "自动注入",
 };
 
 export function translateColumnLabel(locale: "zh" | "en", label: string): string {

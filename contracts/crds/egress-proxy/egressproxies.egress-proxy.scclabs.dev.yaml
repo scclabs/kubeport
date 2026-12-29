@@ -1,0 +1,611 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: egressproxies.egress-proxy.scclabs.dev
+spec:
+  group: egress-proxy.scclabs.dev
+  names:
+    kind: EgressProxy
+    listKind: EgressProxyList
+    plural: egressproxies
+    shortNames:
+    - eproxy
+    singular: egressproxy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.default
+      name: Default
+      type: boolean
+    - jsonPath: .spec.autoInject
+      name: AutoInject
+      type: boolean
+    - jsonPath: .status.ready
+      name: Ready
+      type: boolean
+    - jsonPath: .status.httpProxyURL
+      name: Endpoint
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          EgressProxy declares a tenant-owned HTTP/HTTPS egress proxy (either managed
+          as an unprivileged CPU Deployment or pointing to an external endpoint).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EgressProxySpec defines the desired state of EgressProxy.
+            properties:
+              autoInject:
+                description: |-
+                  autoInject optionally controls whether workloads in this namespace receive
+                  proxy injection by default when no Namespace-level inject label is set.
+                  May only be set when default=true.
+                type: boolean
+              default:
+                description: |-
+                  default marks this EgressProxy as the namespace's default proxy target.
+                  At most one EgressProxy per namespace may have default=true.
+                type: boolean
+              external:
+                description: |-
+                  external declares an already-running self-managed or corporate proxy endpoint.
+                  Mutually exclusive with workload.
+                properties:
+                  authSecretRef:
+                    description: |-
+                      authSecretRef references a same-namespace Secret containing proxy URL(s) with credentials.
+                      Mutually exclusive with httpProxy/httpsProxy.
+                    properties:
+                      httpProxyKey:
+                        description: httpProxyKey is the Secret key storing the HTTP
+                          proxy URL (defaults to "HTTP_PROXY").
+                        maxLength: 253
+                        type: string
+                      httpsProxyKey:
+                        description: |-
+                          httpsProxyKey optionally selects a separate Secret key for HTTPS_PROXY.
+                          When omitted, HTTPS_PROXY reuses HTTP_PROXY via Kubernetes $(HTTP_PROXY) expansion.
+                        maxLength: 253
+                        type: string
+                      name:
+                        description: name is the same-namespace Secret name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  httpProxy:
+                    description: httpProxy is the unauthenticated HTTP proxy URL (must
+                      use http:// or https://).
+                    maxLength: 512
+                    type: string
+                  httpsProxy:
+                    description: httpsProxy is the unauthenticated HTTPS CONNECT proxy
+                      URL; defaults to httpProxy when omitted.
+                    maxLength: 512
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: external must specify either httpProxy or authSecretRef,
+                    not both
+                  rule: (has(self.httpProxy) && size(self.httpProxy) > 0) != (has(self.authSecretRef)
+                    && size(self.authSecretRef.name) > 0)
+                - message: external.httpsProxy cannot be combined with authSecretRef
+                  rule: '!has(self.authSecretRef) || !has(self.httpsProxy) || size(self.httpsProxy)
+                    == 0'
+                - message: external.httpProxy must not embed credentials; use authSecretRef
+                    instead
+                  rule: '!has(self.httpProxy) || !self.httpProxy.contains(''@'')'
+                - message: external.httpsProxy must not embed credentials; use authSecretRef
+                    instead
+                  rule: '!has(self.httpsProxy) || !self.httpsProxy.contains(''@'')'
+              extraNoProxy:
+                description: |-
+                  extraNoProxy appends additional hostnames, domain suffixes, or CIDRs to
+                  the cluster's mandatory NO_PROXY list. Mandatory entries can never be removed.
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9.*:/-]+$
+                  type: string
+                maxItems: 64
+                type: array
+              workload:
+                description: |-
+                  workload deploys and manages an unprivileged proxy Deployment, Service,
+                  and anti-SSRF NetworkPolicy on internet-capable CPU nodes.
+                  Mutually exclusive with external.
+                properties:
+                  args:
+                    description: args overrides the container CMD.
+                    items:
+                      type: string
+                    maxItems: 128
+                    type: array
+                  command:
+                    description: command overrides the container ENTRYPOINT.
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                  env:
+                    description: |-
+                      env passes additional environment variables to the proxy container.
+                      Dynamic loader override variables (LD_PRELOAD, LD_AUDIT, etc.) are forbidden.
+                    items:
+                      description: ProxyEnvVar defines an environment variable passed
+                        to the managed proxy container.
+                      properties:
+                        name:
+                          description: name is the environment variable name.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                          type: string
+                        value:
+                          description: value is the literal environment variable value.
+                          maxLength: 4096
+                          type: string
+                        valueFrom:
+                          description: valueFrom sources the value from a same-namespace
+                            Secret or ConfigMap.
+                          properties:
+                            configMapKeyRef:
+                              description: configMapKeyRef selects a key of a ConfigMap
+                                in the same namespace.
+                              properties:
+                                key:
+                                  description: key is the key to select from the referenced
+                                    object.
+                                  maxLength: 253
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: name is the referent Secret or ConfigMap
+                                    name in the same namespace.
+                                  maxLength: 253
+                                  minLength: 1
+                                  type: string
+                                optional:
+                                  description: optional specifies whether the referenced
+                                    object or key must exist.
+                                  type: boolean
+                              required:
+                              - key
+                              - name
+                              type: object
+                            secretKeyRef:
+                              description: secretKeyRef selects a key of a Secret
+                                in the same namespace.
+                              properties:
+                                key:
+                                  description: key is the key to select from the referenced
+                                    object.
+                                  maxLength: 253
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: name is the referent Secret or ConfigMap
+                                    name in the same namespace.
+                                  maxLength: 253
+                                  minLength: 1
+                                  type: string
+                                optional:
+                                  description: optional specifies whether the referenced
+                                    object or key must exist.
+                                  type: boolean
+                              required:
+                              - key
+                              - name
+                              type: object
+                          type: object
+                          x-kubernetes-validations:
+                          - message: valueFrom must specify exactly one of secretKeyRef
+                              or configMapKeyRef
+                            rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.configMapKeyRef)
+                              ? 1 : 0) == 1'
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: env entry cannot specify both value and valueFrom
+                        rule: '!(has(self.value) && size(self.value) > 0 && has(self.valueFrom))'
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: workload.env must not set forbidden dynamic loader
+                        variables
+                      rule: self.all(e, !(e.name in ['LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH',
+                        'LD_ORIGIN_PATH', 'LD_DEBUG_OUTPUT', 'LD_PROFILE', 'LD_PROFILE_OUTPUT',
+                        'GLIBC_TUNABLES', 'GCONV_PATH', 'HOSTALIASES', 'NLSPATH']))
+                  extraPorts:
+                    description: extraPorts exposes optional extra TCP ports (such
+                      as a separate SOCKS5 port).
+                    items:
+                      description: ProxyPort exposes an additional non-privileged
+                        TCP port on the managed proxy Service.
+                      properties:
+                        name:
+                          description: name is the unique DNS_LABEL name of the port
+                            (e.g. "socks5").
+                          maxLength: 15
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        port:
+                          description: port is the unprivileged TCP port number (1024-65535).
+                          format: int32
+                          maximum: 65535
+                          minimum: 1024
+                          type: integer
+                      required:
+                      - name
+                      - port
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  image:
+                    description: image is the tenant-supplied proxy container image
+                      reference.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  imagePullSecrets:
+                    description: imagePullSecrets references pull secrets in the same
+                      namespace.
+                    items:
+                      description: |-
+                        LocalObjectReference contains enough information to let you locate the
+                        referenced object inside the same namespace.
+                      properties:
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  proxyPort:
+                    description: proxyPort is the unprivileged HTTP/HTTPS CONNECT
+                      proxy port (1024-65535).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1024
+                    type: integer
+                  readOnlyRootFilesystem:
+                    description: |-
+                      readOnlyRootFilesystem mounts the container root filesystem read-only (defaults to true).
+                      Mount an emptyDir volume (e.g. /tmp) for writable runtime files.
+                    type: boolean
+                  replicas:
+                    description: |-
+                      replicas is the desired replica count of the managed proxy Deployment (0-10).
+                      Defaults to 1 when omitted.
+                    format: int32
+                    maximum: 10
+                    minimum: 0
+                    type: integer
+                  resources:
+                    description: resources configures CPU, memory, and ephemeral-storage
+                      requests/limits for the proxy container.
+                    properties:
+                      limits:
+                        description: limits describes the maximum compute resources
+                          allowed.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: cpu quantity (e.g. "200m", "1").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          ephemeral-storage:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: ephemeral-storage quantity (e.g. "256Mi",
+                              "1Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: memory quantity (e.g. "256Mi", "1Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                      requests:
+                        description: requests describes the minimum compute resources
+                          required.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: cpu quantity (e.g. "200m", "1").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          ephemeral-storage:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: ephemeral-storage quantity (e.g. "256Mi",
+                              "1Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: memory quantity (e.g. "256Mi", "1Gi").
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
+                    type: object
+                  runAsGroup:
+                    description: runAsGroup sets the non-root GID of the proxy container
+                      (defaults to 65532).
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  runAsUser:
+                    description: runAsUser sets the non-root UID of the proxy container
+                      (defaults to 65532).
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  startupTimeoutSeconds:
+                    description: startupTimeoutSeconds bounds the TCP startupProbe
+                      window before liveness checks begin (10-300, defaults to 60).
+                    format: int32
+                    maximum: 300
+                    minimum: 10
+                    type: integer
+                  volumes:
+                    description: volumes mounts Secret, ConfigMap, or bounded EmptyDir
+                      volumes into the proxy container.
+                    items:
+                      description: |-
+                        ProxyVolume mounts a Secret, ConfigMap, or bounded EmptyDir into the managed proxy container.
+                        hostPath and PersistentVolumeClaim mounts are intentionally forbidden.
+                      properties:
+                        configMapName:
+                          description: configMapName mounts an existing ConfigMap
+                            in the same namespace.
+                          maxLength: 253
+                          type: string
+                        emptyDir:
+                          description: emptyDir mounts a Pod-scoped bounded EmptyDir
+                            volume (e.g. /tmp).
+                          properties:
+                            medium:
+                              description: medium selects the backing storage medium
+                                ("" for node default, or "Memory").
+                              enum:
+                              - ""
+                              - Memory
+                              type: string
+                            sizeLimit:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: sizeLimit caps storage usage for this EmptyDir
+                                volume (defaults to 128Mi, max 512Mi).
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                          type: object
+                        mountPath:
+                          description: mountPath is the clean absolute path inside
+                            the proxy container.
+                          maxLength: 512
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: mountPath must be a clean non-root absolute path
+                            rule: self.startsWith('/') && self != '/' && !self.endsWith('/')
+                              && !self.contains('//') && !self.split('/').exists(seg,
+                              seg == '.' || seg == '..')
+                        name:
+                          description: name is the unique volume name.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        readOnly:
+                          description: readOnly mounts the volume read-only when true.
+                          type: boolean
+                        secretName:
+                          description: secretName mounts an existing Secret in the
+                            same namespace.
+                          maxLength: 253
+                          type: string
+                      required:
+                      - mountPath
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: each volume must specify exactly one of secretName,
+                          configMapName, or emptyDir
+                        rule: '(has(self.secretName) && size(self.secretName) > 0
+                          ? 1 : 0) + (has(self.configMapName) && size(self.configMapName)
+                          > 0 ? 1 : 0) + (has(self.emptyDir) ? 1 : 0) == 1'
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - image
+                - proxyPort
+                type: object
+                x-kubernetes-validations:
+                - message: extraPorts must have unique ports and must not collide
+                    with proxyPort or reserved name 'http-proxy'
+                  rule: '!has(self.extraPorts) || (self.extraPorts.all(p, p.port !=
+                    self.proxyPort && p.name != ''http-proxy'') && self.extraPorts.all(p,
+                    self.extraPorts.filter(q, q.port == p.port).size() == 1))'
+                - message: volumes[].mountPath must be unique
+                  rule: '!has(self.volumes) || self.volumes.all(v, self.volumes.filter(w,
+                    w.mountPath == v.mountPath).size() == 1)'
+            type: object
+            x-kubernetes-validations:
+            - message: spec must specify exactly one of workload or external
+              rule: '(has(self.workload) ? 1 : 0) + (has(self.external) ? 1 : 0) ==
+                1'
+            - message: spec.autoInject may only be set when spec.default is true
+              rule: '!has(self.autoInject) || (has(self.default) && self.default ==
+                true)'
+          status:
+            description: EgressProxyStatus defines the observed state of EgressProxy.
+            properties:
+              conditions:
+                description: conditions report detailed readiness and reconciliation
+                  status.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              httpProxyURL:
+                description: httpProxyURL is the effective HTTP_PROXY URL (or secret://<name>/<key>
+                  when backed by authSecretRef).
+                type: string
+              httpsProxyURL:
+                description: httpsProxyURL is the effective HTTPS_PROXY URL (or secret://<name>/<key>
+                  when backed by authSecretRef).
+                type: string
+              mode:
+                description: mode is either "Workload" or "External".
+                type: string
+              observedGeneration:
+                description: observedGeneration reflects the generation most recently
+                  reconciled.
+                format: int64
+                type: integer
+              ready:
+                description: ready reports whether the EgressProxy endpoint is ready
+                  to serve traffic.
+                type: boolean
+              readyReplicas:
+                description: readyReplicas is the number of ready proxy replicas in
+                  Workload mode.
+                format: int32
+                type: integer
+              replicas:
+                description: replicas is the desired replica count in Workload mode.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - metadata
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name cannot be reserved name 'platform' or 'none'
+          rule: '!(self.metadata.name in [''platform'', ''none''])'
+        - message: metadata.name must be at most 49 characters so managed NetworkPolicy
+            names stay within 63 characters
+          rule: size(self.metadata.name) <= 49
+    served: true
+    storage: true
+    subresources:
+      status: {}
+
+# Installed once by Helm from crds/; not templated and never deleted by "helm uninstall".

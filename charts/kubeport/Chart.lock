@@ -35,5 +35,11 @@ dependencies:
 - name: observability
   repository: oci://ghcr.io/scclabs/charts
   version: 0.2.0
-digest: sha256:c94ced4e2fb8bac53ab2be297caaded224ca479e9138ac1f004339361cd37a26
-generated: "2026-12-23T11:23:35.082159+08:00"
+- name: egress-proxy
+  repository: oci://ghcr.io/scclabs/charts
+  version: 0.2.0
+- name: gateway-authz
+  repository: oci://ghcr.io/scclabs/charts
+  version: 0.3.0
+digest: sha256:54caadd631309e2786bc63d801a5a7f05977285ff960edbe6efdc15db8e9d6ac
+generated: "2026-12-29T09:50:02.209066+08:00"

@@ -24,6 +24,12 @@ metadata:
 rules:
   # AdminWriteOnly namespaced kinds: writable by a workspace admin, read-only
   # for members (kubeport:namespace-member already grants get/list/watch).
+  - apiGroups: ["auth.scclabs.dev"]
+    resources: ["httpaccesspolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["egress-proxy.scclabs.dev"]
+    resources: ["egressproxies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["fileserver.scclabs.dev"]
     resources: ["fileservers"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

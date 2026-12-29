@@ -89,4 +89,26 @@ func TestCuratedExamplesMatchPinnedCRDSchemas(t *testing.T) {
 	if !byPlural["devboxes"].HasStatus {
 		t.Fatal("devboxes has subresources.status so HasStatus must be true")
 	}
+	if !byPlural["egressproxies"].HasStatus {
+		t.Fatal("egressproxies has subresources.status so HasStatus must be true")
+	}
+	if byPlural["httpaccesspolicies"].HasStatus {
+		t.Fatal("httpaccesspolicies has no status subresource so HasStatus must be false")
+	}
+
+	epObj := ExampleObject(byPlural["egressproxies"])
+	if epObj["apiVersion"] != "egress-proxy.scclabs.dev/v1alpha1" {
+		t.Fatalf("egressproxies apiVersion = %v, want egress-proxy.scclabs.dev/v1alpha1", epObj["apiVersion"])
+	}
+	if epSpec, ok := epObj["spec"].(map[string]any); !ok || epSpec["workload"] == nil {
+		t.Fatalf("egressproxies spec missing workload: %#v", epObj["spec"])
+	}
+
+	hapObj := ExampleObject(byPlural["httpaccesspolicies"])
+	if hapObj["apiVersion"] != "auth.scclabs.dev/v1alpha1" {
+		t.Fatalf("httpaccesspolicies apiVersion = %v, want auth.scclabs.dev/v1alpha1", hapObj["apiVersion"])
+	}
+	if hapSpec, ok := hapObj["spec"].(map[string]any); !ok || hapSpec["mode"] != "AllowList" {
+		t.Fatalf("httpaccesspolicies spec mode = %#v, want AllowList", hapObj["spec"])
+	}
 }

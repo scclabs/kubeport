@@ -5,7 +5,7 @@ description: Operate KubePort AI training, devbox, inference, model/dataset, and
 
 # KubePort Agent Skill
 
-You operate a Kubernetes AI compute workspace governed by KubePort's 12 `*.scclabs.dev` operators. Prefer native `kubectl` for declarative CRUD and the 4 tenant `kubectl-*` plugins for workflow-specific operations.
+You operate a Kubernetes AI compute workspace governed by KubePort's 14 `*.scclabs.dev` operators. Prefer native `kubectl` for declarative CRUD and the 4 tenant `kubectl-*` plugins for workflow-specific operations.
 
 ## 1. Tool Decision Tree
 

@@ -1,6 +1,6 @@
 # 部署指南（Helm 与启动参数）
 
-伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)（附带 `values.schema.json` 强校验），核心聚合 12 个来自 `oci://ghcr.io/scclabs/charts` 的独立 Kubernetes Operator Subchart（内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD），并提供默认关闭（`api.enabled=false`）、作为产品设计参考与按需排障使用的无状态管理面 `kp-apiserver`、内嵌 Web 控制台与可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）。
+伞状 Chart 位于 [`charts/kubeport`](../charts/kubeport)（附带 `values.schema.json` 强校验），核心聚合 14 个来自 `oci://ghcr.io/scclabs/charts` 的独立 Kubernetes Operator Subchart（内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD），并提供默认关闭（`api.enabled=false`）、作为产品设计参考与按需排障使用的无状态管理面 `kp-apiserver`、内嵌 Web 控制台与可选 `tenant-rbac`（`kubeport:namespace-member` / `kubeport:namespace-admin` / `kubeport:namespace-viewer`）。
 
 ## 1. 前置节点底座（L0）按需独立安装
 
@@ -33,9 +33,9 @@ helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth \
   --namespace nodehealth-system --create-namespace
 ```
 
-## 2. 默认部署（L1–L4 全套 12 个 Operator 套件）
+## 2. 默认部署（L1–L4 全套 14 个 Operator 套件）
 
-伞状 Chart 默认启用全部 12 个 Operator（L1 治理与运营：`workspace`、`observability`、`metering`；L2 核心算力：`devbox`、`training`、`inference`；L3 接入与存储：`sshgw`、`fileserver`、`voltrash`；L4 工程与资产：`imgbuild`、`modeldock`、`datadock`），不启动管理网关与控制台：
+伞状 Chart 默认启用全部 14 个 Operator（L1 治理与运营：`workspace`、`observability`、`metering`；L2 核心算力：`devbox`、`training`、`inference`；L3 接入、网络与存储：`sshgw`、`gateway-authz`、`egress-proxy`、`fileserver`、`voltrash`；L4 工程与资产：`imgbuild`、`modeldock`、`datadock`），不启动管理网关与控制台：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -80,7 +80,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 ## 4. 仅网关/控制台模式
 
-集群已独立维护各 Operator 时，可仅开启网关/控制台并关闭 12 个子项目：
+集群已独立维护各 Operator 时，可仅开启网关/控制台并关闭 14 个子项目：
 
 ```bash
 helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
@@ -91,7 +91,8 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --set api.keysSecret=kp-api-keys \
   --set workspace.enabled=false --set observability.enabled=false --set metering.enabled=false \
   --set devbox.enabled=false --set training.enabled=false --set inference.enabled=false \
-  --set sshgw.enabled=false --set fileserver.enabled=false --set voltrash.enabled=false \
+  --set sshgw.enabled=false --set gateway-authz.enabled=false --set egress-proxy.enabled=false \
+  --set fileserver.enabled=false --set voltrash.enabled=false \
   --set imgbuild.enabled=false --set modeldock.enabled=false --set datadock.enabled=false
 ```
 
@@ -107,8 +108,10 @@ helm dependency build charts/kubeport && helm lint charts/kubeport \
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `<subchart>.enabled` | 全部 12 个均为 `true` | 12 个 Operator 子项目独立总开关，可按需设为 `false` 裁减（分级与版本见 [`ecosystem.md`](./ecosystem.md)） |
+| `<subchart>.enabled` | 全部 14 个均为 `true` | 14 个 Operator 子项目独立总开关，可按需设为 `false` 裁减（分级与版本见 [`ecosystem.md`](./ecosystem.md)） |
 | `observability.*` | 见 [`observability.md`](./observability.md) | 多租户可观测性算子与指标网关 Subchart（默认 `observability.enabled=true`，配置 `gateway.upstreamURL` 后渲染查询网关） |
+| `egress-proxy.*` | `enabled=true`（直连默认模式） | 双层出口代理与 Pod 注入算子 Subchart（无公网集群可设 `egress-proxy.publicProxy.enabled=true` 与 `egress-proxy.injector.defaultEnabled=true`） |
+| `gateway-authz.*` | `enabled=true` | Gateway API `ext_authz` 鉴权与 `HTTPAccessPolicy` IP CIDR 访问控制 Subchart（可透传 `gateway-authz.config.*`） |
 | `api.enabled` | `false` | 是否启用可选的 `kp-apiserver` 管理网关与内嵌 Web 控制台 |
 | `api.enableConsole` | `true` | `api.enabled=true` 时是否启用 `/` Web 控制台与 `/docs` OpenAPI 浏览器（`false` 为纯 API 模式） |
 | `image.repository` / `image.tag` | `ghcr.io/scclabs/kubeport` / `""` | 网关镜像仓库与标签（空则跟随 `.Chart.AppVersion`） |

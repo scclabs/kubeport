@@ -195,6 +195,8 @@
     "training": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
     "inference": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
     "sshgw": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "gateway-authz": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "egress-proxy": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
     "fileserver": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
     "voltrash": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
     "imgbuild": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },

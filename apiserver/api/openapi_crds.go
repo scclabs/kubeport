@@ -51,7 +51,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
-		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "InferenceRoute"},
+		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "HTTPAccessPolicy", "EgressProxy", "InferenceRoute"},
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",

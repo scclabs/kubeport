@@ -2,7 +2,9 @@
 charts:
   datadock: "0.2.0"
   devbox: "0.14.3"
+  egress-proxy: "0.2.0"
   fileserver: "0.6.3"
+  gateway-authz: "0.3.0"
   imgbuild: "0.6.2"
   inference: "0.7.0"
   metering: "0.8.0"
@@ -23,8 +25,12 @@ crds:
     - devboxoperations.devbox.scclabs.dev
     - devboxtemplates.devbox.scclabs.dev
     - imageprewarms.devbox.scclabs.dev
+  egress-proxy:
+    - egressproxies.egress-proxy.scclabs.dev
   fileserver:
     - fileservers.fileserver.scclabs.dev
+  gateway-authz:
+    - httpaccesspolicies.auth.scclabs.dev
   imgbuild:
     - imagebuilds.imgbuild.scclabs.dev
   inference:

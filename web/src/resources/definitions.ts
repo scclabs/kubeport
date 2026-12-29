@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 36 whitelisted resources in
- * `contracts/policy.go` (35 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 38 whitelisted resources in
+ * `contracts/policy.go` (37 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -22,7 +22,7 @@ export const CATEGORIES: Array<{
 }> = [
   { id: "compute", label: "Workloads", subtitle: "devboxes, training jobs, online serving" },
   { id: "assets", label: "Assets", subtitle: "images, models, datasets, volumes, recycle bin" },
-  { id: "network", label: "Network", subtitle: "ssh gateways, ssh routes, model routing" },
+  { id: "network", label: "Network", subtitle: "ssh gateways, http access policies, egress proxies, model routing" },
   { id: "resources", label: "Resources", subtitle: "resource pools and instance types" },
   { id: "management", label: "Management", subtitle: "workspaces, namespace policies, metering" },
 ];
@@ -100,6 +100,13 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     visualId: "sshgateways",
     defaultTab: "sshgateways",
     tabs: ["sshgateways", "sshgatewayclasses", "sshroutes", "sshaccesspolicies", "sshreferencegrants"],
+  },
+  {
+    id: "gateway_egress",
+    category: "network",
+    visualId: "httpaccesspolicies",
+    defaultTab: "httpaccesspolicies",
+    tabs: ["httpaccesspolicies", "egressproxies"],
   },
   {
     id: "routing",
@@ -1624,6 +1631,99 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
   {
+    id: "httpaccesspolicies",
+    kind: "HTTPAccessPolicy",
+    singular: "httpaccesspolicy",
+    apiVersion: "auth.scclabs.dev/v1alpha1",
+    label: "HTTP access policies",
+    category: "network",
+    namespaced: true,
+    adminOnly: true,
+    description: "Namespace, route, or service IP CIDR allow/deny access control policies for Gateway API HTTPRoute and GRPCRoute.",
+    columns: [
+      { label: "Mode", value: (o) => str(o, "spec.mode") },
+      { label: "Target routes", mono: true, value: (o) => str(o, "spec.targetRouteNames") },
+      { label: "Allow CIDRs", mono: true, value: (o) => countArr(o, "spec.allowedCIDRs") },
+      { label: "Disabled", mono: true, value: (o) => (boolVal(o, "spec.disabled") ? "yes" : "no") },
+    ],
+    fields: [
+      { path: "mode", label: "Mode", type: "select", options: ["AllowList", "DenyOnly"], defaultValue: "AllowList" },
+      { path: "targetRouteNames", label: "Target routes (CSV)", type: "csv", placeholder: "api-route, web-route" },
+      { path: "targetServiceNames", label: "Target services (CSV)", type: "csv", placeholder: "inference-svc" },
+      {
+        path: "allowedCIDRs",
+        label: "Allowed CIDRs (JSON)",
+        type: "json",
+        defaultValue: '[{"cidr":"10.0.0.0/8","comment":"Corporate VPN"}]',
+        showWhen: (v) => v.mode !== "DenyOnly",
+      },
+      {
+        path: "deniedCIDRs",
+        label: "Denied CIDRs (JSON)",
+        type: "json",
+        placeholder: '[{"cidr":"203.0.113.0/24","comment":"Blocked scanner"}]',
+      },
+      { path: "disabled", label: "Disable policy", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "egressproxies",
+    kind: "EgressProxy",
+    singular: "egressproxy",
+    apiVersion: "egress-proxy.scclabs.dev/v1alpha1",
+    label: "Egress proxies",
+    category: "network",
+    namespaced: true,
+    adminOnly: true,
+    maxNameLength: 49,
+    description: "Tenant-owned HTTP/HTTPS egress proxy (managed unprivileged CPU Deployment or external endpoint) with orthogonal Pod injection.",
+    columns: [
+      {
+        label: "Mode",
+        value: (o) => {
+          const m = str(o, "status.mode");
+          if (m !== "—") return m;
+          return getPath(o, "spec.external") ? "External" : "Workload";
+        },
+      },
+      { label: "Default proxy", mono: true, value: (o) => (boolVal(o, "spec.default") ? "yes" : "no") },
+      { label: "Auto inject", mono: true, value: (o) => (boolVal(o, "spec.autoInject") ? "yes" : "no") },
+      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.httpProxyURL", "spec.external.httpProxy") },
+      {
+        label: "Replicas",
+        mono: true,
+        value: (o) =>
+          getPath(o, "status.readyReplicas") != null
+            ? `${firstStr(o, "status.readyReplicas")}/${firstStr(o, "status.replicas", "spec.workload.replicas")}`
+            : firstStr(o, "spec.workload.replicas"),
+      },
+    ],
+    fields: [
+      { path: "default", label: "Default proxy", type: "boolean", defaultValue: false },
+      {
+        path: "autoInject",
+        label: "Auto inject",
+        type: "boolean",
+        defaultValue: false,
+        showWhen: (v) => v.default === true,
+      },
+      { path: "extraNoProxy", label: "Extra NO_PROXY (CSV)", type: "csv", placeholder: ".corp.internal, mirror.local" },
+      {
+        path: "workload",
+        label: "Managed workload (JSON)",
+        type: "json",
+        defaultValue: '{"image":"ubuntu/squid:7.2-26.04_stable","proxyPort":3128,"replicas":1}',
+        placeholder: '{"image":"ubuntu/squid:7.2-26.04_stable","proxyPort":3128,"replicas":2}',
+      },
+      {
+        path: "external",
+        label: "External endpoint (JSON)",
+        type: "json",
+        placeholder: '{"httpProxy":"http://proxy.corp.internal:3128"}',
+      },
+    ],
+  },
+  {
     id: "workspacetemplates",
     kind: "WorkspaceTemplate",
     singular: "workspacetemplate",
@@ -1896,6 +1996,31 @@ export function buildApiPayload(
         ? "恢复 (restore) 与彻底清理 (purge) 不能同时开启。"
         : "restore and purge cannot both be true.",
     };
+  }
+  if (def.id === "egressproxies") {
+    if (trimmedName === "platform" || trimmedName === "none") {
+      return {
+        error: zh
+          ? `名称不能使用保留字 "${trimmedName}"。`
+          : `Name cannot be reserved name "${trimmedName}".`,
+      };
+    }
+    const hasWorkload = payload.workload !== undefined;
+    const hasExternal = payload.external !== undefined;
+    if (hasWorkload === hasExternal) {
+      return {
+        error: zh
+          ? "托管代理工作负载 (workload) 与外部代理端点 (external) 必须二选一。"
+          : "Specify exactly one of Managed workload (workload) or External endpoint (external).",
+      };
+    }
+    if (payload.autoInject === true && payload.default !== true) {
+      return {
+        error: zh
+          ? "仅当设为默认代理 (default=true) 时才可开启自动注入 (autoInject)。"
+          : "autoInject may only be enabled when default is true.",
+      };
+    }
   }
   if (def.id === "instancetypes") {
     const gpuCount = typeof payload.gpu === "number" ? payload.gpu : 0;

@@ -365,6 +365,12 @@ func newFullDiscovery() discovery.DiscoveryInterface {
 		{GroupVersion: "devbox.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "devboxes", Kind: "DevBox", Namespaced: true, Verbs: verbs},
 		}},
+		{GroupVersion: "egress-proxy.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
+			{Name: "egressproxies", Kind: "EgressProxy", Namespaced: true, Verbs: verbs},
+		}},
+		{GroupVersion: "auth.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
+			{Name: "httpaccesspolicies", Kind: "HTTPAccessPolicy", Namespaced: true, Verbs: verbs},
+		}},
 		{GroupVersion: "fileserver.scclabs.dev/v1alpha1", APIResources: []metav1.APIResource{
 			{Name: "fileservers", Kind: "FileServer", Namespaced: true, Verbs: verbs},
 		}},
@@ -457,7 +463,9 @@ func TestThinManagementGatewayEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(body, &caps); err != nil {
 		t.Fatal(err)
 	}
-	if !caps.Modules["datadock"] || !caps.Features["datasets"] || !caps.Modules["devbox"] {
+	if !caps.Modules["datadock"] || !caps.Features["datasets"] || !caps.Modules["devbox"] ||
+		!caps.Modules["egress-proxy"] || !caps.Features["egressProxies"] ||
+		!caps.Modules["gateway-authz"] || !caps.Features["gatewayAuthz"] {
 		t.Fatalf("unexpected capabilities: modules=%+v features=%+v", caps.Modules, caps.Features)
 	}
 

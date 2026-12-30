@@ -472,11 +472,11 @@ export function CompositeSearch({
   const { t } = useI18n();
   const prefix = fieldLabel ?? t("common.name");
   return (
-    <InputGroup className="inline-flex h-8 items-center rounded-md border border-input bg-card shadow-xs transition-colors focus-within:ring-2 focus-within:ring-ring/30 focus-within:border-ring">
+    <InputGroup className="inline-flex h-8 items-center rounded-md border border-input bg-background shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
       <span className="inline-flex h-full items-center border-r border-border px-2.5 text-xs font-medium text-muted-foreground select-none whitespace-nowrap">
         {prefix}
       </span>
-      <SearchIcon className="ml-2.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <SearchIcon className="ml-2.5 size-3.5 shrink-0 text-muted-foreground opacity-60" aria-hidden="true" />
       <Input
         type="text"
         value={value}
@@ -485,13 +485,13 @@ export function CompositeSearch({
         spellCheck={false}
         autoComplete="off"
         onValueChange={onChange}
-        className="h-7 w-[200px] border-0 bg-transparent px-2 text-[13px] shadow-none focus-visible:ring-0 focus-visible:border-transparent max-sm:w-[144px]"
+        className="h-7 w-[200px] border-0 bg-transparent px-2 text-[13px] shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent max-sm:w-[144px]"
       />
       <InputClear
         aria-label={t("common.clear")}
-        className="mr-1.5 inline-flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer"
+        className="mr-1.5 inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer"
       >
-        <XIcon className="h-3 w-3" aria-hidden="true" />
+        <XIcon className="size-3" aria-hidden="true" />
       </InputClear>
     </InputGroup>
   );

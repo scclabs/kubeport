@@ -39,7 +39,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Compute", labelZh: "计算", shortEn: "Compute", shortZh: "计算",
-		tags: []string{"InstanceTypes", "ResourcePool", "ClusterInferenceFlavor", "DevBox", "DevBoxCommit", "DevBoxOperation", "DevBoxTemplate", "TrainTask", "InferenceDeployment"},
+		tags: []string{"InstanceTypes", "ResourcePool", "DevBox", "DevBoxCommit", "DevBoxOperation", "DevBoxTemplate", "TrainTask", "InferenceDeployment"},
 	},
 	{
 		name: "Storage & Data", labelZh: "存储与数据", shortEn: "Storage", shortZh: "存储",
@@ -51,7 +51,7 @@ var gatewayTagGroups = []tagGroupSpec{
 	},
 	{
 		name: "Networking", labelZh: "网络与路由", shortEn: "Network", shortZh: "网络",
-		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "HTTPAccessPolicy", "EgressProxy", "InferenceRoute"},
+		tags: []string{"SSHGatewayClass", "SSHGateway", "SSHRoute", "SSHAccessPolicy", "SSHReferenceGrant", "HTTPAccessPolicy", "EgressProxy"},
 	},
 	{
 		name: "Metering", labelZh: "计量", shortEn: "Metering", shortZh: "计量",

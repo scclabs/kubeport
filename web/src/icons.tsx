@@ -139,10 +139,6 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "devboxcommits":
     case "devboxoperations":
       return { color: "blue", glyph: <CodeBoxGlyph /> };
-    case "inferenceroutes":
-      return { color: "purple", glyph: <RouteSplitGlyph /> };
-    case "clusterinferenceflavors":
-      return { color: "green", glyph: <SlidersGlyph /> };
     case "sshgatewayclasses":
       return { color: "teal", glyph: <GlobeGlyph /> };
     case "resourcegroups":

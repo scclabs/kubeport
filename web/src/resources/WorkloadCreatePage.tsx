@@ -15,10 +15,14 @@ import {
   type StorageClassView,
 } from "../api";
 import { isClusterFeatureEnabled } from "../rbac";
-import { Page, PageFooterBar, PageHeader } from "@/components/console/page";
+import { Page, PageBody, PageFooterBar, PageHeader } from "@/components/console/page";
+import { FormRow, FormSection } from "@/components/console/form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "../i18n";
 import {
   addSshKey,
@@ -55,7 +59,14 @@ import {
   type VolumeRow,
   type WorkloadKindId,
 } from "./WorkloadFormParts";
-import { buildDevBoxPayload, QUEUE_LABEL } from "./devboxPayload";
+import { buildDevBoxPayload } from "./devboxPayload";
+import {
+  buildInferenceDeploymentPayload,
+  buildTrainTaskPayload,
+  type InferenceModelSourceKind,
+  type InferenceTopologyMode,
+  type TrainPresetMode,
+} from "./workloadPayloads";
 
 export type { WorkloadKindId };
 
@@ -121,7 +132,6 @@ export function WorkloadCreatePage({
   const workspaces = fleet.workspaces;
 
   const [formError, setFormError] = useState("");
-  const [activeAnchor, setActiveAnchor] = useState("sec-env");
 
   const [name, setName] = useState(() => cloneFrom?.name ?? "");
   const [nameTouched, setNameTouched] = useState(() => Boolean(cloneFrom?.name));
@@ -138,10 +148,23 @@ export function WorkloadCreatePage({
   const [volumes, setVolumes] = useState<VolumeRow[]>(() => cloneFrom?.volumes ?? []);
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => cloneFrom?.envRows ?? []);
   const [showAdvanced, setShowAdvanced] = useState(() =>
-    Boolean(cloneFrom?.dockerEnabled || cloneFrom?.autoWake || cloneFrom?.suspend || cloneFrom?.queue),
+    Boolean(
+      cloneFrom?.dockerEnabled ||
+        cloneFrom?.autoWake ||
+        cloneFrom?.suspend ||
+        cloneFrom?.queue ||
+        cloneFrom?.kubernetesAccessSA ||
+        cloneFrom?.sshAllowAgentForwarding ||
+        cloneFrom?.sshAllowReversePortForwarding ||
+        cloneFrom?.sshAllowLocalPortForwarding === false ||
+        cloneFrom?.retainOnFailureSeconds ||
+        cloneFrom?.autoscalingEnabled ||
+        cloneFrom?.headlessService ||
+        (cloneFrom?.rdmaMode && cloneFrom.rdmaMode !== "auto"),
+    ),
   );
 
-  // DevBox specific
+  // DevBox specific (`devbox.scclabs.dev/v1alpha1` v0.17+)
   const [devboxTemplate, setDevboxTemplate] = useState(() => cloneFrom?.devboxTemplate ?? "");
   const [systemDiskGiB, setSystemDiskGiB] = useState(() => cloneFrom?.systemDiskGiB ?? "100");
   const [rootDiskStorageClass, setRootDiskStorageClass] = useState(() => cloneFrom?.rootDiskStorageClass ?? "");
@@ -153,60 +176,80 @@ export function WorkloadCreatePage({
   const [sshPublicKeysText, setSshPublicKeysText] = useState(
     () => cloneFrom?.sshPublicKeysText ?? savedVaultKeys.join("\n"),
   );
+  const [sshAllowLocalPortForwarding, setSshAllowLocalPortForwarding] = useState(
+    () => cloneFrom?.sshAllowLocalPortForwarding ?? true,
+  );
+  const [sshAllowAgentForwarding, setSshAllowAgentForwarding] = useState(
+    () => cloneFrom?.sshAllowAgentForwarding ?? false,
+  );
+  const [sshAllowReversePortForwarding, setSshAllowReversePortForwarding] = useState(
+    () => cloneFrom?.sshAllowReversePortForwarding ?? false,
+  );
+  const [kubernetesAccessSA, setKubernetesAccessSA] = useState(
+    () => cloneFrom?.kubernetesAccessSA ?? "",
+  );
   const [extraPortsText, setExtraPortsText] = useState(() => cloneFrom?.extraPortsText ?? "8888");
   const [suspend, setSuspend] = useState(() => cloneFrom?.suspend ?? false);
   const [devboxCommandText, setDevboxCommandText] = useState(() => cloneFrom?.devboxCommandText ?? "");
 
-  // TrainTask specific (`training.scclabs.dev/v1alpha1`)
+  // TrainTask specific (`training.scclabs.dev/v1alpha1` v0.13+)
   const [workers, setWorkers] = useState(() => cloneFrom?.workers ?? "1");
-  const [trainFramework, setTrainFramework] = useState<"PyTorch" | "Ray" | "MPI" | "Plain">(
+  const [trainFramework, setTrainFramework] = useState<TrainPresetMode>(
     () => cloneFrom?.trainFramework ?? "PyTorch",
-  );
-  const [capacityType, setCapacityType] = useState<"Guaranteed" | "Spot">(
-    () => cloneFrom?.capacityType ?? "Guaranteed",
   );
   const [commandText, setCommandText] = useState(
     () =>
       cloneFrom?.commandText ??
-      "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
+      'torchrun --nnodes="${PET_NNODES}" --nproc_per_node="${PET_NPROC_PER_NODE}" --node_rank="${PET_NODE_RANK}" --master_addr="${PET_MASTER_ADDR}" --master_port="${PET_MASTER_PORT}" train.py',
   );
   const [workingDir, setWorkingDir] = useState(() => cloneFrom?.workingDir ?? "");
   const [rdmaMode, setRdmaMode] = useState<"auto" | "true" | "false">(() => cloneFrom?.rdmaMode ?? "auto");
   const [autoRestart, setAutoRestart] = useState(() => cloneFrom?.autoRestart ?? true);
   const [maxRestarts, setMaxRestarts] = useState(() => cloneFrom?.maxRestarts ?? "10");
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState(() => cloneFrom?.maxRuntimeSeconds ?? "");
+  const [retainOnFailureSeconds, setRetainOnFailureSeconds] = useState(
+    () => cloneFrom?.retainOnFailureSeconds ?? "",
+  );
   const [checkpointDir, setCheckpointDir] = useState(() => cloneFrom?.checkpointDir ?? "");
   const [checkpointPreStopCommand, setCheckpointPreStopCommand] = useState(
     () => cloneFrom?.checkpointPreStopCommand ?? "",
   );
 
-  // InferenceDeployment specific (`inference.scclabs.dev/v1alpha1`)
-  const [engineType, setEngineType] = useState<"vllm" | "sglang" | "triton">(
-    () => cloneFrom?.engineType ?? "vllm",
-  );
-  const [capacityPolicy, setCapacityPolicy] = useState<"Guaranteed" | "Preemptible">(
-    () => cloneFrom?.capacityPolicy ?? "Guaranteed",
-  );
-  const [modelSource, setModelSource] = useState<"none" | "modeldock" | "pvc" | "uri">(
+  // InferenceDeployment specific (`inference.scclabs.dev/v1alpha1` v0.10+)
+  const [modelSource, setModelSource] = useState<InferenceModelSourceKind>(
     () => cloneFrom?.modelSource ?? "none",
   );
   const [modelRefName, setModelRefName] = useState(() => cloneFrom?.modelRefName ?? "");
   const [modelSubPath, setModelSubPath] = useState(() => cloneFrom?.modelSubPath ?? "");
   const [modelMountPath, setModelMountPath] = useState(() => cloneFrom?.modelMountPath ?? "/models");
   const [replicas, setReplicas] = useState(() => cloneFrom?.replicas ?? "1");
+  const [groupSize, setGroupSize] = useState(() => cloneFrom?.groupSize ?? "2");
   const [prefillReplicas, setPrefillReplicas] = useState(() => cloneFrom?.prefillReplicas ?? "1");
   const [decodeReplicas, setDecodeReplicas] = useState(() => cloneFrom?.decodeReplicas ?? "1");
-  const [inferArgsText, setInferArgsText] = useState(() => cloneFrom?.inferArgsText ?? "");
-  const [maxModelLen, setMaxModelLen] = useState(() => cloneFrom?.maxModelLen ?? "");
-  const [topologyMode, setTopologyMode] = useState<"SingleNode" | "MultiNode" | "Disaggregated">(
+  const [servingPortsText, setServingPortsText] = useState(() => cloneFrom?.servingPortsText ?? "8000");
+  const [inferArgsText, setInferArgsText] = useState(
+    () => cloneFrom?.inferArgsText ?? "--model=/models",
+  );
+  const [workerScript, setWorkerScript] = useState(() => cloneFrom?.workerScript ?? "");
+  const [topologyMode, setTopologyMode] = useState<InferenceTopologyMode>(
     () => cloneFrom?.topologyMode ?? "SingleNode",
   );
-  const [tpSize, setTpSize] = useState(() => cloneFrom?.tpSize ?? "1");
-  const [ppSize, setPpSize] = useState(() => cloneFrom?.ppSize ?? "1");
+  const [exposeEnabled, setExposeEnabled] = useState(() => cloneFrom?.exposeEnabled ?? false);
+  const [exposeModelNamesText, setExposeModelNamesText] = useState(
+    () => cloneFrom?.exposeModelNamesText ?? "",
+  );
+  const [exposeHostnamesText, setExposeHostnamesText] = useState(
+    () => cloneFrom?.exposeHostnamesText ?? "",
+  );
+  const [eppEnabled, setEppEnabled] = useState(() => cloneFrom?.eppEnabled ?? false);
+  const [eppReplicas, setEppReplicas] = useState(() => cloneFrom?.eppReplicas ?? "1");
+  const [headlessService, setHeadlessService] = useState(() => cloneFrom?.headlessService ?? false);
   const [autoscaleEnabled, setAutoscaleEnabled] = useState(() => cloneFrom?.autoscalingEnabled ?? false);
   const [minReplicas, setMinReplicas] = useState(() => cloneFrom?.minReplicas ?? "1");
   const [maxReplicas, setMaxReplicas] = useState(() => cloneFrom?.maxReplicas ?? "4");
-  const [queueDepthThreshold, setQueueDepthThreshold] = useState("10");
+  const [queueDepthThreshold, setQueueDepthThreshold] = useState(
+    () => cloneFrom?.queueDepthThreshold ?? "10",
+  );
 
   const scope = targetWs.trim() || workspace || undefined;
   const defaultCluster = fleet.clusters?.[0]?.name || fleet.cluster?.name || "";
@@ -221,7 +264,6 @@ export function WorkloadCreatePage({
   >([]);
   const [wsAllowedPools, setWsAllowedPools] = useState<string[]>([]);
   const [flavors, setFlavors] = useState<FlavorItem[]>([]);
-  const [inferenceFlavorNames, setInferenceFlavorNames] = useState<Set<string>>(() => new Set());
   const [inventory, setInventory] = useState<FlavorAvailability[]>([]);
   const [instanceInventory, setInstanceInventory] = useState<InstanceTypeAvailability[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
@@ -238,6 +280,7 @@ export function WorkloadCreatePage({
   const imagesEnabled = isClusterFeatureEnabled("images", clusterCaps);
   const imageBuildsEnabled = isClusterFeatureEnabled("imageBuilds", clusterCaps);
   const modelsEnabled = isClusterFeatureEnabled("models", clusterCaps);
+  const datasetsEnabled = isClusterFeatureEnabled("datasets", clusterCaps);
 
   useEffect(() => {
     if (!imagesEnabled) {
@@ -398,10 +441,13 @@ export function WorkloadCreatePage({
         ? safe(listFull("devboxtemplates", undefined, undefined, cl), [])
         : Promise.resolve([]),
       kindId === "devboxes" ? safe(listStorageClasses(scope), []) : Promise.resolve([]),
-      kindId === "inferencedeployments" && isAdmin
-        ? safe(listFull("clusterinferenceflavors", undefined, undefined, cl), [])
+      kindId !== "devboxes" && datasetsEnabled && isAdmin
+        ? safe(listFull("clusterdatasets", undefined, undefined, cl), [])
         : Promise.resolve([]),
-    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels, rawNsModels, rawTemplates, scs, rawInferFlavors]) => {
+      kindId !== "devboxes" && datasetsEnabled && scope
+        ? safe(listFull("datasets", scope, undefined, cl), [])
+        : Promise.resolve([]),
+    ]).then(([wsObj, rawFlavors, rawPVCs, rawBuilds, rawClusterModels, rawNsModels, rawTemplates, scs, rawClusterDatasets, rawNsDatasets]) => {
       if (!live) return;
 
       setWsAllowedPools(wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : []);
@@ -428,26 +474,6 @@ export function WorkloadCreatePage({
           pools: [],
         };
       });
-      const instanceFlavorNames = new Set(parsedFlavors.map((f) => f.name));
-      const cifNames = new Set<string>();
-      for (const cif of rawInferFlavors) {
-        const cm = metaOf(cif);
-        if (!cm.name) continue;
-        if (!instanceFlavorNames.has(cm.name)) {
-          cifNames.add(cm.name);
-          parsedFlavors.push({
-            name: cm.name,
-            displayName: `${cm.name} (ClusterInferenceFlavor)`,
-            gpuCount: asNumber(getPath(cif, "spec.accelerator.count"), 0),
-            gpuType: asString(getPath(cif, "spec.accelerator.productLabelValue")),
-            cpu: asString(getPath(cif, "spec.cpu")),
-            memoryGiB: asString(getPath(cif, "spec.memory")),
-            rdma: Boolean(getPath(cif, "spec.rdma")),
-            pools: [],
-          });
-        }
-      }
-      setInferenceFlavorNames(cifNames);
 
       const builtImages: CustomImageItem[] = [];
       for (const b of rawBuilds) {
@@ -464,10 +490,20 @@ export function WorkloadCreatePage({
 
       const pvcNames = rawPVCs.map((x) => metaOf(x).name).filter(Boolean);
       const modelNames = Array.from(
-        new Set([
-          ...rawClusterModels.map((x) => metaOf(x).name),
-          ...rawNsModels.map((x) => metaOf(x).name),
-        ].filter(Boolean)),
+        new Set(
+          [
+            ...rawClusterModels.map((x) => metaOf(x).name),
+            ...rawNsModels.map((x) => metaOf(x).name),
+          ].filter(Boolean),
+        ),
+      );
+      const datasetNames = Array.from(
+        new Set(
+          [
+            ...rawClusterDatasets.map((x) => metaOf(x).name),
+            ...rawNsDatasets.map((x) => metaOf(x).name),
+          ].filter(Boolean),
+        ),
       );
       const templateNames = rawTemplates.map((x) => metaOf(x).name).filter(Boolean);
 
@@ -482,6 +518,7 @@ export function WorkloadCreatePage({
       setStorageCatalog({
         persistentvolumeclaims: pvcNames,
         clustermodels: modelNames,
+        clusterdatasets: datasetNames,
       });
       setLoadingLookups(false);
     });
@@ -489,7 +526,7 @@ export function WorkloadCreatePage({
     return () => {
       live = false;
     };
-  }, [kindId, scope, targetCluster, isAdmin, imageBuildsEnabled, modelsEnabled, fleet.workspaceSummary]);
+  }, [kindId, scope, targetCluster, isAdmin, imageBuildsEnabled, modelsEnabled, datasetsEnabled, fleet.workspaceSummary]);
 
   useEffect(() => {
     let live = true;
@@ -634,6 +671,10 @@ export function WorkloadCreatePage({
         dockerDataDiskGiB: dockerEnabled ? dockerDataDiskGiB : undefined,
         autoWake,
         sshPublicKeys: sshPublicKeysText,
+        sshAllowLocalPortForwarding,
+        sshAllowAgentForwarding,
+        sshAllowReversePortForwarding,
+        kubernetesAccessSA,
         extraPorts,
         suspend,
         env: envRows.map((row) => ({ name: row.key, value: row.value })),
@@ -653,273 +694,71 @@ export function WorkloadCreatePage({
       return { payload: { name: trimmedName, workspace: ws, ...devbox.payload } };
     }
 
-    const envList = envRows
-      .filter((row) => row.key.trim())
-      .map((row) => ({ name: row.key.trim(), value: row.value }));
-    const labels: Record<string, string> = {};
-    if (queue.trim()) {
-      labels[QUEUE_LABEL] = queue.trim();
-    }
-
     if (kindId === "traintasks") {
-      const w = Number(workers);
-      if (!Number.isInteger(w) || w < 1 || w > 256) {
-        return {
-          error: zh ? "Worker 节点数必须为 1–256 的整数。" : "Workers must be an integer between 1 and 256.",
-        };
-      }
-      const cmdLines = commandText
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-      if (cmdLines.length === 0) {
-        return { error: zh ? "请填写启动命令。" : "Startup command is required." };
-      }
-
-      const mountPathRe = /^\/[^ ]*$/;
-      const pvcMounts = volumes.filter((v) => v.kind === "pvc" && v.name.trim());
-      for (const m of pvcMounts) {
-        if (!mountPathRe.test(m.mountPath.trim())) {
-          return {
-            error: zh
-              ? `PVC ${m.name} 的挂载路径必须以 / 开头且不能包含空格。`
-              : `Mount path for PVC ${m.name} must start with '/' and contain no spaces.`,
-          };
-        }
-      }
-      const rawModelMounts = volumes.filter((v) => v.kind === "modelCache" && v.name.trim());
-      for (const m of rawModelMounts) {
-        if (m.mountPath.trim() && !mountPathRe.test(m.mountPath.trim())) {
-          return {
-            error: zh
-              ? `模型 ${m.name} 的挂载路径必须以 / 开头且不能包含空格。`
-              : `Mount path for model ${m.name} must start with '/' and contain no spaces.`,
-          };
-        }
-      }
-      const modelMounts = rawModelMounts.map((v) => ({
-        modelCache: v.name.trim(),
-        ...(v.mountPath.trim() ? { mountPath: v.mountPath.trim() } : {}),
-      }));
-      const sharedStorage = pvcMounts.map((v) => ({
-        claimName: v.name.trim(),
-        mountPath: v.mountPath.trim(),
-        ...(v.subPath.trim() ? { subPath: v.subPath.trim() } : {}),
-        ...(v.readOnly ? { readOnly: true } : {}),
-      }));
-
-      const retriesRaw = maxRestarts.trim();
-      const retries = retriesRaw ? Number(retriesRaw) : NaN;
-      if (retriesRaw && (!Number.isInteger(retries) || retries < 0 || retries > 100)) {
-        return {
-          error: zh ? "最大重启次数必须为 0–100 的整数。" : "maxRestarts must be an integer between 0 and 100.",
-        };
-      }
-      const maxRunRaw = maxRuntimeSeconds.trim();
-      const maxRun = maxRunRaw ? Number(maxRunRaw) : NaN;
-      if (maxRunRaw && (!Number.isInteger(maxRun) || maxRun < 60 || maxRun > 2592000)) {
-        return {
-          error: zh
-            ? "最大运行时长必须为 60–2592000 秒的整数。"
-            : "maxRuntimeSeconds must be an integer between 60 and 2592000.",
-        };
-      }
-      const faultTolerance: Record<string, unknown> = {
-        autoRestart,
-        ...(retriesRaw ? { maxRestarts: retries } : {}),
-        ...(maxRunRaw ? { maxRuntimeSeconds: maxRun } : {}),
-      };
-
-      const ckpt = checkpointDir.trim();
-      if (ckpt) {
-        if (!mountPathRe.test(ckpt) || ckpt === "/" || ckpt.startsWith("/dev/shm") || ckpt.includes("..")) {
-          return {
-            error: zh
-              ? "Checkpoint 目录必须为合法绝对路径（不能为 /、/dev/shm 或包含 ..）。"
-              : "Checkpoint dir must be a valid absolute path (non-root, non-/dev/shm, no '..').",
-          };
-        }
-        const underWritable = sharedStorage.some(
-          (s) => !s.readOnly && (ckpt === s.mountPath || ckpt.startsWith(`${s.mountPath.replace(/\/+$/, "")}/`)),
-        );
-        if (!underWritable) {
-          return {
-            error: zh
-              ? "Checkpoint 目录必须位于某个可写共享存储 PVC (sharedStorage) 的挂载路径之下。"
-              : "Checkpoint dir must reside under a writable sharedStorage PVC mountPath.",
-          };
-        }
-      }
-
-      const payload: Record<string, unknown> = {
+      return buildTrainTaskPayload({
+        zh,
         name: trimmedName,
         workspace: ws,
-        ...(Object.keys(labels).length > 0 ? { labels } : {}),
-        framework: trainFramework,
-        capacityType,
-        image: image.trim(),
-        command: cmdLines,
-        workers: w,
-        instanceTypeRef: instanceType.trim(),
-        ...(workingDir.trim() ? { workingDir: workingDir.trim() } : {}),
-        ...(displayName.trim() ? { description: displayName.trim().slice(0, 200) } : {}),
-        ...(rdmaMode === "true" ? { rdma: true } : rdmaMode === "false" ? { rdma: false } : {}),
-        ...(suspend ? { suspend: true } : {}),
-        ...(envList.length > 0 ? { env: envList } : {}),
-        ...(sharedStorage.length > 0 ? { sharedStorage } : {}),
-        ...(modelMounts.length > 0 ? { modelMounts } : {}),
-        ...(ckpt
-          ? {
-              checkpoint: {
-                dir: ckpt,
-                ...(checkpointPreStopCommand.trim()
-                  ? { preStopCommand: checkpointPreStopCommand.trim() }
-                  : {}),
-              },
-            }
-          : {}),
-        faultTolerance,
-      };
-      return { payload };
+        description: displayName,
+        image,
+        instanceType,
+        queue,
+        workers,
+        presetMode: trainFramework,
+        script: commandText,
+        workingDir,
+        rdmaMode,
+        suspend,
+        autoRestart,
+        maxRestarts,
+        maxRuntimeSeconds,
+        retainOnFailureSeconds,
+        checkpointDir,
+        preStopCommand: checkpointPreStopCommand,
+        envRows,
+        volumes,
+      });
     }
 
-    // `inferencedeployments` (`inference.scclabs.dev/v1alpha1`)
-    const rep = Number(replicas);
-    const preRep = Number(prefillReplicas);
-    const decRep = Number(decodeReplicas);
-    if (topologyMode === "Disaggregated") {
-      if (!Number.isInteger(preRep) || preRep < 1 || !Number.isInteger(decRep) || decRep < 1) {
-        return {
-          error: zh
-            ? "PD 分离模式的 Prefill / Decode 副本数均需为 >= 1 的整数。"
-            : "Prefill and Decode replicas must be integers >= 1.",
-        };
-      }
-    } else if (!Number.isInteger(rep) || rep < 1) {
-      return {
-        error: zh ? "副本数必须为 >= 1 的整数（如需停机请勾选暂停启动）。" : "Replicas must be an integer >= 1.",
-      };
-    }
-
-    const pvcVolumes = volumes.filter((v) => v.name.trim());
-    for (const v of pvcVolumes) {
-      if (!v.mountPath.trim()) {
-        return {
-          error: zh
-            ? `请填写存储卷 ${v.name} 的挂载路径。`
-            : `Mount path is required for volume ${v.name}.`,
-        };
-      }
-    }
-
-    const extraArgs = parseArgv(inferArgsText.trim());
-    const maxLenNum = Number(maxModelLen);
-    const engine: Record<string, unknown> = {
-      type: engineType,
-      image: image.trim(),
-      ...(extraArgs.length > 0 ? { extraArgs } : {}),
-      ...(Number.isInteger(maxLenNum) && maxLenNum > 0 ? { maxModelLen: maxLenNum } : {}),
-      ...(envList.length > 0 ? { env: envList } : {}),
-    };
-
-    const tp = Math.max(1, Number(tpSize) || 1);
-    const pp = Math.max(1, Number(ppSize) || 1);
-    const topology: Record<string, unknown> =
-      topologyMode === "Disaggregated"
-        ? {
-            mode: "Disaggregated",
-            prefillPool: { replicas: preRep },
-            decodePool: { replicas: decRep },
-            ...(tp > 1 ? { tensorParallelSize: tp } : {}),
-          }
-        : {
-            mode: topologyMode,
-            replicas: rep,
-            ...(tp > 1 ? { tensorParallelSize: tp } : {}),
-            ...(pp > 1 ? { pipelineParallelSize: pp } : {}),
-          };
-
-    const trimmedFlavor = instanceType.trim();
-    const flavorRef = trimmedFlavor
-      ? inferenceFlavorNames.has(trimmedFlavor)
-        ? {
-            apiGroup: "inference.scclabs.dev",
-            kind: "ClusterInferenceFlavor",
-            name: trimmedFlavor,
-          }
-        : {
-            apiGroup: "workspace.scclabs.dev",
-            kind: "InstanceType",
-            name: trimmedFlavor,
-          }
-      : undefined;
-
-    const payload: Record<string, unknown> = {
+    return buildInferenceDeploymentPayload({
+      zh,
       name: trimmedName,
       workspace: ws,
-      ...(Object.keys(labels).length > 0 ? { labels } : {}),
-      ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
-      desiredState: suspend ? "Stopped" : "Running",
-      ...(flavorRef ? { flavorRef } : {}),
-      ...(queue.trim() ? { queueName: queue.trim() } : {}),
-      scheduling: { capacityPolicy },
-      engine,
-      topology,
-    };
-
-    if (modelSource !== "none" && modelRefName.trim()) {
-      payload.modelSource = {
-        ...(modelSource === "pvc"
-          ? {
-              pvc: {
-                claimName: modelRefName.trim(),
-                ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
-              },
-            }
-          : modelSource === "uri"
-            ? { storageUri: modelRefName.trim() }
-            : {
-                externalRef: { name: modelRefName.trim() },
-                ...(modelSubPath.trim() ? { subPath: modelSubPath.trim() } : {}),
-              }),
-        ...(modelMountPath.trim() ? { mountPath: modelMountPath.trim() } : {}),
-      };
-    }
-
-    if (autoscaleEnabled) {
-      const qDepth = Number(queueDepthThreshold);
-      const parsedMin = minReplicas.trim() === "" ? 1 : Number(minReplicas);
-      const parsedMax = maxReplicas.trim() === "" ? 4 : Number(maxReplicas);
-      if (!Number.isInteger(parsedMin) || parsedMin < 0 || !Number.isInteger(parsedMax) || parsedMax < 1) {
-        return {
-          error: zh ? "弹性扩缩容的最小/最大副本数必须为合法整数。" : "Autoscaling min/max replicas must be valid integers.",
-        };
-      }
-      if (parsedMax < parsedMin) {
-        return {
-          error: zh ? "最大副本数不能小于最小副本数。" : "maxReplicas cannot be less than minReplicas.",
-        };
-      }
-      payload.autoscaling = {
-        minReplicas: parsedMin,
-        maxReplicas: parsedMax,
-        ...(Number.isInteger(qDepth) && qDepth > 0
-          ? { scaleUpQueueDepthThreshold: qDepth }
-          : {}),
-      };
-    }
-
-    if (pvcVolumes.length > 0) {
-      payload.volumes = pvcVolumes.map((v, idx) => ({
-        name: `vol-${idx + 1}`,
-        claimName: v.name.trim(),
-        mountPath: v.mountPath.trim(),
-        ...(v.subPath.trim() ? { subPath: v.subPath.trim() } : {}),
-        ...(v.readOnly ? { readOnly: true } : {}),
-      }));
-    }
-
-    return { payload };
+      image,
+      instanceType,
+      queue,
+      topologyMode,
+      replicas,
+      groupSize,
+      prefillReplicas,
+      decodeReplicas,
+      servingPortsText,
+      args: parseArgv(inferArgsText.trim()),
+      workerScript,
+      modelSource,
+      modelRefName,
+      modelSubPath,
+      modelMountPath,
+      exposeEnabled,
+      exposeModelNames: exposeModelNamesText
+        .split(/[,\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      exposeHostnames: exposeHostnamesText
+        .split(/[,\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      eppEnabled,
+      eppReplicas,
+      headlessService,
+      autoscaleEnabled,
+      minReplicas,
+      maxReplicas,
+      queueDepthThreshold,
+      suspend,
+      envRows,
+      volumes,
+    });
   };
 
   const titleLabel =
@@ -984,16 +823,9 @@ export function WorkloadCreatePage({
 
   const applyInferPreset = (presetKey: keyof typeof INFER_PRESETS) => {
     const preset = INFER_PRESETS[presetKey];
-    setEngineType(preset.engineType);
     setInferArgsText(preset.args);
     setImageMode("url");
     setImage(preset.imageHint);
-  };
-
-  const scrollToSection = (id: string) => {
-    setActiveAnchor(id);
-    const el = document.getElementById(id);
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const selectedFlavorObj = effectiveFlavors.find((f) => f.name === instanceType);
@@ -1022,8 +854,16 @@ export function WorkloadCreatePage({
         });
       }
     } else {
-      items.push({ label: zh ? "引擎" : "Engine", value: engineType });
-      items.push({ label: zh ? "副本" : "Replicas", value: replicas || "1" });
+      items.push({ label: zh ? "拓扑" : "Topology", value: topologyMode });
+      items.push({
+        label: zh ? "副本" : "Replicas",
+        value:
+          topologyMode === "Disaggregated"
+            ? `P:${prefillReplicas || "1"} / D:${decodeReplicas || "1"}`
+            : topologyMode === "MultiNode"
+              ? `${replicas || "1"}×${groupSize || "2"}n`
+              : replicas || "1",
+      });
     }
     return items;
   }, [
@@ -1035,8 +875,11 @@ export function WorkloadCreatePage({
     idleShutdownMinutes,
     workers,
     rdmaMode,
-    engineType,
+    topologyMode,
     replicas,
+    groupSize,
+    prefillReplicas,
+    decodeReplicas,
     zh,
   ]);
 
@@ -1106,81 +949,70 @@ export function WorkloadCreatePage({
 
   const basicInfoFields = (
     <>
-      <div className="ve-form-row">
-        <div className="ve-form-label">
-          {zh ? "名称" : "Name"}
-          <span className="req-star">*</span>
-        </div>
-        <div className="ve-form-control">
-          <input
-            type="text"
-            className="ve-input-wide mono"
-            value={name}
+      <FormRow
+        label={zh ? "名称" : "Name"}
+        required
+        error={nameError}
+        hint={
+          zh
+            ? "1–63 位小写字母、数字或短横线，需以字母或数字开头和结尾"
+            : "1–63 lowercase alphanumeric characters or '-', starting/ending with alphanumeric"
+        }
+      >
+        <Input
+          type="text"
+          className="max-w-[560px] font-mono"
+          value={name}
+          disabled={busy}
+          spellCheck={false}
+          placeholder={`my-${def.singular}`}
+          aria-invalid={nameError ? true : undefined}
+          onChange={(e) => {
+            setName(e.target.value);
+            setNameTouched(true);
+          }}
+        />
+      </FormRow>
+
+      <FormRow label={zh ? "工作空间" : "Workspace"} required>
+        {workspaces.length > 0 ? (
+          <NativeSelect
+            className="w-full max-w-[340px]"
+            value={targetWs}
             disabled={busy}
-            spellCheck={false}
-            placeholder={`my-${def.singular}`}
-            aria-invalid={nameError ? true : undefined}
-            onChange={(e) => {
-              setName(e.target.value);
-              setNameTouched(true);
-            }}
-          />
-          {nameError ? (
-            <div className="field-hint error">{nameError}</div>
-          ) : (
-            <div className="field-hint">
-              {zh
-                ? "1–63 位小写字母、数字或短横线，需以字母或数字开头和结尾"
-                : "1–63 lowercase alphanumeric characters or '-', starting/ending with alphanumeric"}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="ve-form-row">
-        <div className="ve-form-label">
-          {zh ? "工作空间" : "Workspace"}
-          <span className="req-star">*</span>
-        </div>
-        <div className="ve-form-control">
-          {workspaces.length > 0 ? (
-            <NativeSelect
-              className="ve-input-md"
-              value={targetWs}
-              disabled={busy}
-              onChange={(e) => setTargetWs(e.target.value)}
-            >
-              <option value="">{zh ? "请选择工作空间" : "Select workspace"}</option>
-              {workspaces.map((w) => (
-                <option key={w} value={w}>
-                  {w}
-                </option>
-              ))}
-              {targetWs && !workspaces.includes(targetWs) ? (
-                <option value={targetWs}>{targetWs}</option>
-              ) : null}
-            </NativeSelect>
-          ) : (
-            <input
-              type="text"
-              className="ve-input-md"
-              value={targetWs}
-              disabled={busy}
-              placeholder="workspace-name"
-              onChange={(e) => setTargetWs(e.target.value)}
-            />
-          )}
-        </div>
-      </div>
-
-      <div className="ve-form-row">
-        <div className="ve-form-label">
-          {kindId === "traintasks" ? (zh ? "任务描述" : "Description") : zh ? "显示名称" : "Display Name"}
-        </div>
-        <div className="ve-form-control">
-          <input
+            onChange={(e) => setTargetWs(e.target.value)}
+          >
+            <option value="">{zh ? "请选择工作空间" : "Select workspace"}</option>
+            {workspaces.map((w) => (
+              <option key={w} value={w}>
+                {w}
+              </option>
+            ))}
+            {targetWs && !workspaces.includes(targetWs) ? (
+              <option value={targetWs}>{targetWs}</option>
+            ) : null}
+          </NativeSelect>
+        ) : (
+          <Input
             type="text"
-            className="ve-input-wide"
+            className="max-w-[340px]"
+            value={targetWs}
+            disabled={busy}
+            placeholder="workspace-name"
+            onChange={(e) => setTargetWs(e.target.value)}
+          />
+        )}
+      </FormRow>
+
+      {kindId !== "inferencedeployments" ? (
+        <FormRow
+          label={
+            kindId === "traintasks" ? (zh ? "任务描述" : "Description") : zh ? "显示名称" : "Display Name"
+          }
+        >
+          <Input
+            type="text"
+            className="max-w-[560px]"
             value={displayName}
             disabled={busy}
             placeholder={
@@ -1188,18 +1020,14 @@ export function WorkloadCreatePage({
                 ? zh
                   ? "选填，例如：Qwen3 在线调试环境"
                   : "Optional, e.g. Qwen3 Debug DevBox"
-                : kindId === "traintasks"
-                  ? zh
-                    ? "选填（最多 200 字），例如：Qwen3-32B SFT 分布式训练"
-                    : "Optional note (<= 200 chars), e.g. Qwen3-32B SFT Run"
-                  : zh
-                    ? "选填，例如：Qwen3-32B vLLM 在线推理"
-                    : "Optional, e.g. Qwen3-32B vLLM Serving"
+                : zh
+                  ? "选填（最多 200 字），例如：Qwen3-32B SFT 分布式训练"
+                  : "Optional note (<= 200 chars), e.g. Qwen3-32B SFT Run"
             }
             onChange={(e) => setDisplayName(e.target.value)}
           />
-        </div>
-      </div>
+        </FormRow>
+      ) : null}
     </>
   );
 
@@ -1231,874 +1059,911 @@ export function WorkloadCreatePage({
         }
       />
 
-      <div className="ve-create-scroll">
-        <div className="ve-create-shell">
-          {cloneFrom ? (
-            <div className="mb-3">
-              <Notice
-                kind="info"
-                message={
-                  zh
-                    ? `正在基于「${cloneFrom.sourceName}」克隆新建 — 已自动带入镜像、规格、环境变量与挂载配置，微调后即可提交。`
-                    : `Cloning from "${cloneFrom.sourceName}" — image, flavor, env vars, and mounts are pre-filled; tweak any field and launch.`
-                }
-              />
-            </div>
-          ) : null}
-          {kindId === "devboxes" ? (
-            <>
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">{zh ? "基础信息" : "Basic Information"}</h3>
-                {basicInfoFields}
-              </section>
+      <PageBody className="mx-auto w-full max-w-6xl">
+        {cloneFrom ? (
+          <Notice
+            kind="info"
+            message={
+              zh
+                ? `正在基于「${cloneFrom.sourceName}」克隆新建 — 已自动带入镜像、规格、环境变量与挂载配置，微调后即可提交。`
+                : `Cloning from "${cloneFrom.sourceName}" — image, flavor, env vars, and mounts are pre-filled; tweak any field and launch.`
+            }
+          />
+        ) : null}
+        {kindId === "devboxes" ? (
+          <>
+            <FormSection title={zh ? "基础信息" : "Basic Information"}>
+              {basicInfoFields}
+            </FormSection>
 
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">{zh ? "算力与系统盘配置" : "Compute & Root Disk"}</h3>
-                {instanceTypeSelector}
-                <div className="ve-form-row">
-                  <div className="ve-form-label">
-                    {zh ? "系统盘容量" : "Root Disk Size"}
-                    <span className="req-star">*</span>
-                  </div>
-                  <div className="ve-form-control">
-                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                      <input
-                        type="number"
-                        min={20}
-                        max={4096}
-                        style={{ width: 120 }}
-                        value={systemDiskGiB}
-                        disabled={busy}
-                        onChange={(e) => setSystemDiskGiB(e.target.value)}
-                      />
-                      <span className="faint">GiB</span>
-                      {["50", "100", "200", "500"].map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          className={`ve-chip-btn ${systemDiskGiB === sz ? "active" : ""}`.trim()}
-                          onClick={() => setSystemDiskGiB(sz)}
-                        >
-                          {sz} GiB
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                {storageClasses.length > 0 ? (
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "系统盘存储类（可选）" : "Root Disk StorageClass"}</div>
-                    <div className="ve-form-control">
-                      <NativeSelect
-                        className="ve-input-md"
-                        value={rootDiskStorageClass}
-                        disabled={busy}
-                        onChange={(e) => setRootDiskStorageClass(e.target.value)}
-                      >
-                        <option value="">{zh ? "跟随集群默认存储类" : "Cluster default StorageClass"}</option>
-                        {storageClasses.map((sc) => (
-                          <option key={sc.name} value={sc.name}>
-                            {sc.name}
-                            {sc.displayName ? ` · ${sc.displayName}` : ""}
-                            {sc.isDefault ? (zh ? "（默认）" : " (default)") : ""}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    </div>
-                  </div>
-                ) : null}
-              </section>
-
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">{zh ? "镜像与启动环境" : "Image & Environment"}</h3>
-                {devboxTemplates.length > 0 ? (
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "DevBox 模板（可选）" : "DevBoxTemplate (optional)"}</div>
-                    <div className="ve-form-control">
-                      <NativeSelect
-                        className="ve-input-md"
-                        value={devboxTemplate}
-                        disabled={busy}
-                        onChange={(e) => setDevboxTemplate(e.target.value)}
-                      >
-                        <option value="">{zh ? "不使用模板" : "No template"}</option>
-                        {devboxTemplates.map((tpl) => (
-                          <option key={tpl} value={tpl}>
-                            {tpl}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    </div>
-                  </div>
-                ) : null}
-                {imagePicker}
-                {envEditor}
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "入口命令（可选）" : "Entry command (optional)"}</div>
-                  <div className="ve-form-control">
-                    <textarea
-                      className="mono"
-                      rows={2}
-                      value={devboxCommandText}
-                      placeholder="jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
-                      onChange={(e) => setDevboxCommandText(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </section>
-
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">
-                  {zh ? "SSH 接入、开放端口与闲置策略" : "SSH, Ports & Idle Policy"}
-                </h3>
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "SSH 公钥" : "SSH Public Keys"}</div>
-                  <div className="ve-form-control">
-                    <textarea
-                      className="mono"
-                      rows={2}
-                      value={sshPublicKeysText}
-                      placeholder="ssh-ed25519 AAAA... user@host"
-                      onChange={(e) => setSshPublicKeysText(e.target.value)}
-                    />
-                    <div className="row" style={{ gap: 10, flexWrap: "wrap", marginTop: 6 }}>
-                      {savedVaultKeys.length > 0 && !cloneFrom ? (
-                        <span className="faint" style={{ fontSize: 12 }}>
-                          {zh
-                            ? `已自动填充您在「全局配置」保存的 ${savedVaultKeys.length} 条个人公钥`
-                            : `Auto-filled ${savedVaultKeys.length} saved key(s) from Global Config`}
-                        </span>
-                      ) : null}
-                      {sshPublicKeysText.trim() ? (
-                        <button
-                          type="button"
-                          className="ve-link-action"
-                          onClick={() => {
-                            const res = addSshKey(sshPublicKeysText, zh);
-                            if (res.error) {
-                              notify(res.error, "error");
-                            } else {
-                              notify(
-                                zh
-                                  ? "已保存为个人默认 SSH 公钥，后续新建开发机将自动填充"
-                                  : "Saved as your default SSH public key for future DevBoxes",
-                                "success",
-                              );
-                            }
-                          }}
-                        >
-                          {zh ? "保存为个人默认公钥" : "Save as default SSH key"}
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "开放端口" : "Exposed Ports"}</div>
-                  <div className="ve-form-control">
-                    <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                      {[
-                        { p: 8888, label: "Jupyter (8888)" },
-                        { p: 6006, label: "TensorBoard (6006)" },
-                        { p: 10000, label: "WebIDE (10000)" },
-                      ].map((item) => {
-                        const active = extraPortsText
-                          .split(",")
-                          .map((s) => Number(s.trim()))
-                          .includes(item.p);
-                        return (
-                          <button
-                            key={item.p}
-                            type="button"
-                            className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
-                            onClick={() => toggleExtraPort(item.p)}
-                          >
-                            {item.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <input
-                      type="text"
-                      className="ve-input-md mono"
-                      value={extraPortsText}
-                      placeholder="8888, 6006"
-                      onChange={(e) => setExtraPortsText(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "闲置自动关机" : "Idle Auto-Shutdown"}</div>
-                  <div className="ve-form-control">
-                    <NativeSelect
-                      className="ve-input-md"
-                      value={idleShutdownMinutes}
-                      onChange={(e) => setIdleShutdownMinutes(e.target.value)}
+            <FormSection title={zh ? "算力与系统盘配置" : "Compute & Root Disk"}>
+              {instanceTypeSelector}
+              <FormRow label={zh ? "系统盘容量" : "Root Disk Size"} required>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="number"
+                    min={20}
+                    max={4096}
+                    className="w-[120px] font-mono"
+                    value={systemDiskGiB}
+                    disabled={busy}
+                    onChange={(e) => setSystemDiskGiB(e.target.value)}
+                  />
+                  <span className="text-xs text-muted-foreground">GiB</span>
+                  {["50", "100", "200", "500"].map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      className={`ve-chip-btn ${systemDiskGiB === sz ? "active" : ""}`.trim()}
+                      onClick={() => setSystemDiskGiB(sz)}
                     >
-                      <option value="30">{zh ? "30 分钟无活跃自动关机" : "30 minutes idle"}</option>
-                      <option value="60">{zh ? "60 分钟无活跃自动关机" : "60 minutes idle"}</option>
-                      <option value="120">{zh ? "120 分钟无活跃自动关机" : "120 minutes idle"}</option>
-                      <option value="240">{zh ? "240 分钟无活跃自动关机" : "240 minutes idle"}</option>
-                      <option value="0">{zh ? "不自动关机" : "Never auto-shutdown"}</option>
-                    </NativeSelect>
-                  </div>
+                      {sz} GiB
+                    </button>
+                  ))}
                 </div>
-              </section>
-
-              {volumesSection}
-
-              <section className="ve-create-section">
-                <div className="ve-create-section-head">
-                  <h3 className="ve-create-section-title">{zh ? "高级选项" : "Advanced Options"}</h3>
-                  <button
-                    type="button"
-                    className="ve-link-action"
-                    onClick={() => setShowAdvanced((v) => !v)}
+              </FormRow>
+              {storageClasses.length > 0 ? (
+                <FormRow label={zh ? "系统盘存储类（可选）" : "Root Disk StorageClass"}>
+                  <NativeSelect
+                    className="w-full max-w-[340px]"
+                    value={rootDiskStorageClass}
+                    disabled={busy}
+                    onChange={(e) => setRootDiskStorageClass(e.target.value)}
                   >
-                    {showAdvanced ? (zh ? "收起" : "Hide") : zh ? "展开" : "Expand"}
-                  </button>
-                </div>
-                {showAdvanced ? (
-                  <>
-                    {poolAndQueueSelector}
-                    <div className="ve-form-row">
-                      <div className="ve-form-label">{zh ? "容器内 Docker (docker-nri)" : "In-Container Docker"}</div>
-                      <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
-                        <label className="ve-check-label">
-                          <input
-                            type="checkbox"
-                            checked={dockerEnabled}
-                            onChange={(e) => setDockerEnabled(e.target.checked)}
-                          />
-                          <span>{zh ? "启用沙箱化专属 Docker Engine" : "Enable sandboxed Docker Engine"}</span>
-                        </label>
-                        {dockerEnabled ? (
-                          <>
-                            <input
-                              type="number"
-                              min={20}
-                              max={4096}
-                              style={{ width: 100 }}
-                              value={dockerDataDiskGiB}
-                              onChange={(e) => setDockerDataDiskGiB(e.target.value)}
-                            />
-                            <span className="faint">GiB (dataDisk)</span>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="ve-form-row">
-                      <div className="ve-form-label">{zh ? "访问自动唤醒 (autoWake)" : "Access Auto-Wake"}</div>
-                      <div className="ve-form-control">
-                        <label className="ve-check-label">
-                          <input
-                            type="checkbox"
-                            checked={autoWake}
-                            onChange={(e) => setAutoWake(e.target.checked)}
-                          />
-                          <span>{zh ? "关机状态下收到 SSH/Web 访问时自动唤醒" : "Automatically wake when accessed while stopped"}</span>
-                        </label>
-                      </div>
-                    </div>
-                    <div className="ve-form-row">
-                      <div className="ve-form-label">{zh ? "创建后暂不启动" : "Start Stopped"}</div>
-                      <div className="ve-form-control">
-                        <label className="ve-check-label">
-                          <input
-                            type="checkbox"
-                            checked={suspend}
-                            onChange={(e) => setSuspend(e.target.checked)}
-                          />
-                          <span>
-                            {zh ? "创建为 Stopped 状态，稍后手动开机" : "Create with desiredState=Stopped"}
-                          </span>
-                        </label>
-                      </div>
-                    </div>
-                  </>
-                ) : null}
-              </section>
-            </>
-          ) : kindId === "traintasks" ? (
-            <div className="ve-anchor-layout">
-              <nav className="ve-create-anchor-rail" aria-label="Sections">
-                {[
-                  ["sec-basic", zh ? "基础信息" : "Basic Info"],
-                  ["sec-env", zh ? "镜像与启动命令" : "Image & Command"],
-                  ["sec-res", zh ? "分布式算力配置" : "Compute & Gang"],
-                  ["sec-storage", zh ? "存储与模型挂载" : "Storage & Models"],
-                  ["sec-fault", zh ? "容错与生命周期" : "Fault Tolerance"],
-                ].map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`ve-anchor-item ${activeAnchor === id ? "active" : ""}`.trim()}
-                    onClick={() => scrollToSection(id)}
+                    <option value="">{zh ? "跟随集群默认存储类" : "Cluster default StorageClass"}</option>
+                    {storageClasses.map((sc) => (
+                      <option key={sc.name} value={sc.name}>
+                        {sc.name}
+                        {sc.displayName ? ` · ${sc.displayName}` : ""}
+                        {sc.isDefault ? (zh ? "（默认）" : " (default)") : ""}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </FormRow>
+              ) : null}
+            </FormSection>
+
+            <FormSection title={zh ? "镜像与启动环境" : "Image & Environment"}>
+              {devboxTemplates.length > 0 ? (
+                <FormRow label={zh ? "DevBox 模板（可选）" : "DevBoxTemplate (optional)"}>
+                  <NativeSelect
+                    className="w-full max-w-[340px]"
+                    value={devboxTemplate}
+                    disabled={busy}
+                    onChange={(e) => setDevboxTemplate(e.target.value)}
                   >
-                    {label}
-                  </button>
-                ))}
-              </nav>
+                    <option value="">{zh ? "不使用模板" : "No template"}</option>
+                    {devboxTemplates.map((tpl) => (
+                      <option key={tpl} value={tpl}>
+                        {tpl}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </FormRow>
+              ) : null}
+              {imagePicker}
+              {envEditor}
+              <FormRow label={zh ? "入口命令（可选）" : "Entry command (optional)"}>
+                <Textarea
+                  className="max-w-[560px] font-mono text-xs"
+                  rows={2}
+                  value={devboxCommandText}
+                  placeholder="jupyter lab --ip=0.0.0.0 --port=8888 --no-browser"
+                  onChange={(e) => setDevboxCommandText(e.target.value)}
+                />
+              </FormRow>
+            </FormSection>
 
-              <div className="ve-anchor-content">
-                <section className="ve-create-section" id="sec-basic">
-                  <h3 className="ve-create-section-title">{zh ? "基础信息" : "Basic Information"}</h3>
-                  {basicInfoFields}
-                </section>
-
-                <section className="ve-create-section" id="sec-env">
-                  <h3 className="ve-create-section-title">{zh ? "镜像与启动命令" : "Image & Startup Command"}</h3>
-                  {imagePicker}
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">
-                      {zh ? "启动脚本 (command)" : "Startup Command"}
-                      <span className="req-star">*</span>
-                    </div>
-                    <div className="ve-form-control">
-                      <div className="ve-code-box">
-                        <div className="ve-code-box-bar">
-                          <span>POSIX Shell / {trainFramework}</span>
-                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                            {TRAIN_SCRIPT_PRESETS.map((preset) => (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                className="ve-link-action"
-                                onClick={() => {
-                                  setTrainFramework(preset.framework);
-                                  setCommandText(preset.command);
-                                }}
-                              >
-                                {zh ? preset.labelZh : preset.labelEn}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <textarea
-                          className="mono"
-                          rows={3}
-                          value={commandText}
-                          onChange={(e) => setCommandText(e.target.value)}
-                        />
-                      </div>
-                      <div className="field-hint">
+            <FormSection title={zh ? "SSH 接入、开放端口与闲置策略" : "SSH, Ports & Idle Policy"}>
+              <FormRow label={zh ? "SSH 公钥" : "SSH Public Keys"}>
+                <Textarea
+                  className="max-w-[560px] font-mono text-xs"
+                  rows={2}
+                  value={sshPublicKeysText}
+                  placeholder="ssh-ed25519 AAAA... user@host"
+                  onChange={(e) => setSshPublicKeysText(e.target.value)}
+                />
+                {savedVaultKeys.length > 0 || sshPublicKeysText.trim() ? (
+                  <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                    {savedVaultKeys.length > 0 && !cloneFrom ? (
+                      <span className="text-xs text-muted-foreground">
                         {zh
-                          ? "多行命令将由容器内 Shell 按序执行；平台自动注入 NNODES、NODE_RANK、MASTER_ADDR、MASTER_PORT、RUN_ID。"
-                          : "Lines are executed under /bin/sh -c; NNODES, NODE_RANK, MASTER_ADDR, MASTER_PORT, and RUN_ID are injected automatically."}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "工作目录（可选）" : "Working Dir"}</div>
-                    <div className="ve-form-control">
-                      <input
-                        type="text"
-                        className="ve-input-md mono"
-                        value={workingDir}
-                        placeholder="/workspace"
-                        onChange={(e) => setWorkingDir(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  {envEditor}
-                </section>
-
-                <section className="ve-create-section" id="sec-res">
-                  <h3 className="ve-create-section-title">{zh ? "分布式算力配置" : "Compute & Gang Scheduling"}</h3>
-                  {poolAndQueueSelector}
-                  {instanceTypeSelector}
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">
-                      {zh ? "Worker 节点数" : "Workers"}
-                      <span className="req-star">*</span>
-                    </div>
-                    <div className="ve-form-control">
-                      <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
-                        <input
-                          type="number"
-                          min={1}
-                          max={256}
-                          style={{ width: 110 }}
-                          value={workers}
-                          onChange={(e) => setWorkers(e.target.value)}
-                        />
-                        <NativeSelect
-                          style={{ width: 150 }}
-                          value={trainFramework}
-                          onChange={(e) =>
-                            setTrainFramework(e.target.value as "PyTorch" | "Ray" | "MPI" | "Plain")
+                          ? `已自动填充您在「全局配置」保存的 ${savedVaultKeys.length} 条个人公钥`
+                          : `Auto-filled ${savedVaultKeys.length} saved key(s) from Global Config`}
+                      </span>
+                    ) : null}
+                    {sshPublicKeysText.trim() ? (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        onClick={() => {
+                          const res = addSshKey(sshPublicKeysText, zh);
+                          if (res.error) {
+                            notify(res.error, "error");
+                          } else {
+                            notify(
+                              zh
+                                ? "已保存为个人默认 SSH 公钥，后续新建开发机将自动填充"
+                                : "Saved as your default SSH public key for future DevBoxes",
+                              "success",
+                            );
                           }
-                        >
-                          <option value="PyTorch">PyTorch</option>
-                          <option value="Ray">Ray</option>
-                          <option value="MPI">MPI</option>
-                          <option value="Plain">Plain</option>
-                        </NativeSelect>
-                        <NativeSelect
-                          style={{ width: 170 }}
-                          value={capacityType}
-                          onChange={(e) => setCapacityType(e.target.value as "Guaranteed" | "Spot")}
-                        >
-                          <option value="Guaranteed">{zh ? "算力：保障 (Guaranteed)" : "Guaranteed"}</option>
-                          <option value="Spot">{zh ? "算力：竞价 (Spot)" : "Spot"}</option>
-                        </NativeSelect>
-                        <NativeSelect
-                          style={{ width: 220 }}
-                          value={rdmaMode}
-                          onChange={(e) => setRdmaMode(e.target.value as "auto" | "true" | "false")}
-                        >
-                          <option value="auto">{zh ? "RDMA：自动（多机满卡自动开启）" : "RDMA: Auto"}</option>
-                          <option value="true">{zh ? "RDMA：强制启用 (rdma=true)" : "RDMA: Force On"}</option>
-                          <option value="false">{zh ? "RDMA：显式关闭 (rdma=false)" : "RDMA: Force Off"}</option>
-                        </NativeSelect>
-                      </div>
-                    </div>
+                        }}
+                      >
+                        {zh ? "保存为个人默认公钥" : "Save as default SSH key"}
+                      </Button>
+                    ) : null}
                   </div>
-                </section>
+                ) : null}
+              </FormRow>
 
-                {volumesSection}
+              <FormRow label={zh ? "开放端口" : "Exposed Ports"}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { p: 8888, label: "Jupyter (8888)" },
+                    { p: 6006, label: "TensorBoard (6006)" },
+                    { p: 10000, label: "WebIDE (10000)" },
+                  ].map((item) => {
+                    const active = extraPortsText
+                      .split(",")
+                      .map((s) => Number(s.trim()))
+                      .includes(item.p);
+                    return (
+                      <button
+                        key={item.p}
+                        type="button"
+                        className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
+                        onClick={() => toggleExtraPort(item.p)}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <Input
+                  type="text"
+                  className="max-w-[340px] font-mono"
+                  value={extraPortsText}
+                  placeholder="8888, 6006"
+                  onChange={(e) => setExtraPortsText(e.target.value)}
+                />
+              </FormRow>
 
-                <section className="ve-create-section" id="sec-fault">
-                  <h3 className="ve-create-section-title">{zh ? "容错与生命周期" : "Fault Tolerance & Lifecycle"}</h3>
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "自动故障重启" : "Auto Restart"}</div>
-                    <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
-                      <label className="ve-check-label">
-                        <input
-                          type="checkbox"
-                          checked={autoRestart}
-                          onChange={(e) => setAutoRestart(e.target.checked)}
+              <FormRow label={zh ? "闲置自动关机" : "Idle Auto-Shutdown"}>
+                <NativeSelect
+                  className="w-full max-w-[340px]"
+                  value={idleShutdownMinutes}
+                  onChange={(e) => setIdleShutdownMinutes(e.target.value)}
+                >
+                  <option value="30">{zh ? "30 分钟无活跃自动关机" : "30 minutes idle"}</option>
+                  <option value="60">{zh ? "60 分钟无活跃自动关机" : "60 minutes idle"}</option>
+                  <option value="120">{zh ? "120 分钟无活跃自动关机" : "120 minutes idle"}</option>
+                  <option value="240">{zh ? "240 分钟无活跃自动关机" : "240 minutes idle"}</option>
+                  <option value="0">{zh ? "不自动关机" : "Never auto-shutdown"}</option>
+                </NativeSelect>
+              </FormRow>
+            </FormSection>
+
+            {volumesSection}
+
+            <FormSection
+              title={zh ? "高级选项" : "Advanced Options"}
+              actions={
+                <Button variant="ghost" size="sm" onClick={() => setShowAdvanced((v) => !v)}>
+                  {showAdvanced ? (zh ? "收起" : "Hide") : zh ? "展开" : "Expand"}
+                </Button>
+              }
+            >
+              {showAdvanced ? (
+                <>
+                  {poolAndQueueSelector}
+                  <FormRow label={zh ? "容器内 Docker (docker-nri)" : "In-Container Docker"}>
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                        <Checkbox
+                          checked={dockerEnabled}
+                          onCheckedChange={(checked) => setDockerEnabled(Boolean(checked))}
                         />
-                        <span>{zh ? "开启异常自动续训" : "Restart automatically on failure"}</span>
+                        <span>{zh ? "启用沙箱化专属 Docker Engine" : "Enable sandboxed Docker Engine"}</span>
                       </label>
-                      <input
+                      {dockerEnabled ? (
+                        <div className="inline-flex items-center gap-2">
+                          <Input
+                            type="number"
+                            min={20}
+                            max={4096}
+                            className="w-[100px] font-mono"
+                            value={dockerDataDiskGiB}
+                            onChange={(e) => setDockerDataDiskGiB(e.target.value)}
+                          />
+                          <span className="text-xs text-muted-foreground">GiB (dataDisk)</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  </FormRow>
+                  <FormRow label={zh ? "访问自动唤醒 (autoWake)" : "Access Auto-Wake"}>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
+                        checked={autoWake}
+                        onCheckedChange={(checked) => setAutoWake(Boolean(checked))}
+                      />
+                      <span>{zh ? "关机状态下收到 SSH/Web 访问时自动唤醒" : "Automatically wake when accessed while stopped"}</span>
+                    </label>
+                  </FormRow>
+                  <FormRow label={zh ? "SSH 转发策略 (v0.17)" : "SSH Forwarding"}>
+                    <div className="flex flex-wrap items-center gap-4 pt-1">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                        <Checkbox
+                          checked={sshAllowLocalPortForwarding}
+                          onCheckedChange={(checked) => setSshAllowLocalPortForwarding(Boolean(checked))}
+                        />
+                        <span>{zh ? "本地端口转发 (-L)" : "Local port forwarding (-L)"}</span>
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                        <Checkbox
+                          checked={sshAllowAgentForwarding}
+                          onCheckedChange={(checked) => setSshAllowAgentForwarding(Boolean(checked))}
+                        />
+                        <span>{zh ? "Agent 转发 (-A)" : "Agent forwarding (-A)"}</span>
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                        <Checkbox
+                          checked={sshAllowReversePortForwarding}
+                          onCheckedChange={(checked) => setSshAllowReversePortForwarding(Boolean(checked))}
+                        />
+                        <span>{zh ? "反向转发 (-R)" : "Reverse forwarding (-R)"}</span>
+                      </label>
+                    </div>
+                  </FormRow>
+                  <FormRow
+                    label={zh ? "命名空间 K8s API 访问 (kubernetesAccess)" : "Kubernetes API Access"}
+                    hint={
+                      zh
+                        ? "可选：填写命名空间内非 default 的 ServiceAccount（如 ws-agent-view / ws-agent-runner），以短效 Projected Token 挂载只读 kubeconfig。"
+                        : "Optional non-default ServiceAccount (e.g. ws-agent-view / ws-agent-runner) mounted via short-lived projected token."
+                    }
+                  >
+                    <Input
+                      type="text"
+                      className="max-w-[340px] font-mono"
+                      value={kubernetesAccessSA}
+                      placeholder="ws-agent-view"
+                      onChange={(e) => setKubernetesAccessSA(e.target.value)}
+                    />
+                  </FormRow>
+                  <FormRow label={zh ? "创建后暂不启动" : "Start Stopped"}>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
+                        checked={suspend}
+                        onCheckedChange={(checked) => setSuspend(Boolean(checked))}
+                      />
+                      <span>
+                        {zh ? "创建为 Stopped 状态，稍后手动开机" : "Create with desiredState=Stopped"}
+                      </span>
+                    </label>
+                  </FormRow>
+                </>
+              ) : null}
+            </FormSection>
+          </>
+        ) : kindId === "traintasks" ? (
+          <>
+            <FormSection title={zh ? "基础信息" : "Basic Information"}>
+              {basicInfoFields}
+            </FormSection>
+
+            <FormSection title={zh ? "分布式算力配置" : "Compute & Distribution"}>
+              {instanceTypeSelector}
+              <FormRow label={zh ? "Worker 节点数" : "Workers"} required>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={256}
+                    className="w-[120px] font-mono"
+                    value={workers}
+                    disabled={busy}
+                    onChange={(e) => setWorkers(e.target.value)}
+                  />
+                  <span className="text-xs text-muted-foreground">{zh ? "节点" : "nodes"}</span>
+                  {["1", "2", "4", "8"].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      className={`ve-chip-btn ${workers === cnt ? "active" : ""}`.trim()}
+                      onClick={() => setWorkers(cnt)}
+                    >
+                      {cnt} {zh ? "节点" : cnt === "1" ? "node" : "nodes"}
+                    </button>
+                  ))}
+                </div>
+              </FormRow>
+              <FormRow label={zh ? "拓扑与通信预设" : "Topology Preset"}>
+                <div className="ve-pill-group">
+                  {(["PyTorch", "Ray", "MPI", "Plain"] as const).map((fw) => (
+                    <button
+                      key={fw}
+                      type="button"
+                      className={`ve-pill-btn ${trainFramework === fw ? "active" : ""}`.trim()}
+                      onClick={() => setTrainFramework(fw)}
+                    >
+                      <span>{fw}</span>
+                    </button>
+                  ))}
+                </div>
+              </FormRow>
+            </FormSection>
+
+            <FormSection title={zh ? "镜像与启动环境" : "Image & Environment"}>
+              {imagePicker}
+              {envEditor}
+              <FormRow
+                label={zh ? "启动脚本 (roles[].script)" : "Startup Script (roles[].script)"}
+                required
+                hint={
+                  zh
+                    ? "以 POSIX Shell 执行；默认 rendezvousScope=Task 自动注入 PET_*、NNODES、NODE_RANK、MASTER_ADDR、MASTER_PORT、RUN_ID。MPI 模式自动生成 hostfile 与内置纯 Go sshd。"
+                    : "Runs in POSIX sh; auto-injects PET_*, NNODES, NODE_RANK, MASTER_ADDR, MASTER_PORT, RUN_ID. MPI mode auto-generates hostfile and built-in Go sshd."
+                }
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {TRAIN_SCRIPT_PRESETS.map((preset) => {
+                    const active =
+                      trainFramework === preset.framework &&
+                      commandText.trim() === preset.command.trim();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
+                        onClick={() => {
+                          setTrainFramework(preset.framework);
+                          setCommandText(preset.command);
+                        }}
+                      >
+                        {zh ? preset.labelZh : preset.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+                <Textarea
+                  className="max-w-[560px] font-mono text-xs"
+                  rows={3}
+                  value={commandText}
+                  disabled={busy}
+                  onChange={(e) => setCommandText(e.target.value)}
+                />
+              </FormRow>
+              <FormRow label={zh ? "工作目录（可选）" : "Working Dir"}>
+                <Input
+                  type="text"
+                  className="max-w-[340px] font-mono"
+                  value={workingDir}
+                  disabled={busy}
+                  placeholder="/workspace"
+                  onChange={(e) => setWorkingDir(e.target.value)}
+                />
+              </FormRow>
+            </FormSection>
+
+            <FormSection title={zh ? "容错与 Checkpoint" : "Fault Tolerance & Checkpoints"}>
+              <FormRow label={zh ? "自动故障重启" : "Auto Restart"}>
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                    <Checkbox
+                      checked={autoRestart}
+                      onCheckedChange={(checked) => setAutoRestart(Boolean(checked))}
+                    />
+                    <span>{zh ? "开启异常自动续训" : "Restart automatically on failure"}</span>
+                  </label>
+                  {autoRestart ? (
+                    <div className="inline-flex items-center gap-2">
+                      <Input
                         type="number"
                         min={0}
                         max={100}
-                        style={{ width: 90 }}
+                        className="w-[90px] font-mono"
                         value={maxRestarts}
-                        disabled={!autoRestart}
                         onChange={(e) => setMaxRestarts(e.target.value)}
                       />
-                      <span className="faint">{zh ? "最大重启预算 (0–100)" : "maxRestarts"}</span>
-                    </div>
-                  </div>
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "Checkpoint 目录（可选）" : "Checkpoint Dir"}</div>
-                    <div className="ve-form-control">
-                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                        <input
-                          type="text"
-                          className="ve-input-md mono"
-                          value={checkpointDir}
-                          placeholder="/mnt/data/checkpoints"
-                          onChange={(e) => setCheckpointDir(e.target.value)}
-                        />
-                        {volumes
-                          .filter((v) => v.kind === "pvc" && !v.readOnly && v.mountPath.trim())
-                          .slice(0, 2)
-                          .map((v, idx) => {
-                            const suggested = `${v.mountPath.trim().replace(/\/+$/, "")}/checkpoints`;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                className="ve-chip-btn"
-                                onClick={() => setCheckpointDir(suggested)}
-                              >
-                                {suggested}
-                              </button>
-                            );
-                          })}
-                      </div>
-                      <div className="field-hint">
-                        {zh
-                          ? "平台自动注入 CHECKPOINT_DIR 环境变量，需位于上方可写共享 PVC 挂载路径下。"
-                          : "Injected as CHECKPOINT_DIR; must reside under a writable sharedStorage PVC mountPath above."}
-                      </div>
-                      {checkpointDir.trim() ? (
-                        <div style={{ marginTop: 8 }}>
-                          <input
-                            type="text"
-                            className="ve-input-wide mono"
-                            value={checkpointPreStopCommand}
-                            placeholder={
-                              zh
-                                ? "可选：抢占/停机前 preStop 刷盘脚本（preStopCommand）"
-                                : "Optional: kubelet preStop flush command (preStopCommand)"
-                            }
-                            onChange={(e) => setCheckpointPreStopCommand(e.target.value)}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "最大运行时长 (秒)" : "Max Runtime (s)"}</div>
-                    <div className="ve-form-control">
-                      <input
-                        type="number"
-                        min={60}
-                        max={2592000}
-                        style={{ width: 160 }}
-                        value={maxRuntimeSeconds}
-                        placeholder={zh ? "默认 604800 (7天)" : "Default 604800 (7d)"}
-                        onChange={(e) => setMaxRuntimeSeconds(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{zh ? "创建为挂起状态" : "Suspend"}</div>
-                    <div className="ve-form-control">
-                      <label className="ve-check-label">
-                        <input
-                          type="checkbox"
-                          checked={suspend}
-                          onChange={(e) => setSuspend(e.target.checked)}
-                        />
-                        <span>{zh ? "暂不调度，稍后手动恢复运行" : "Create with spec.suspend=true"}</span>
-                      </label>
-                    </div>
-                  </div>
-                </section>
-              </div>
-            </div>
-          ) : (
-            <>
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">{zh ? "服务基本信息与模型来源" : "Service & Model Source"}</h3>
-                {basicInfoFields}
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "算力保障层级 (capacityPolicy)" : "Capacity Policy"}</div>
-                  <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
-                    <NativeSelect
-                      style={{ width: 180 }}
-                      value={capacityPolicy}
-                      onChange={(e) => setCapacityPolicy(e.target.value as "Guaranteed" | "Preemptible")}
-                    >
-                      <option value="Guaranteed">Guaranteed</option>
-                      <option value="Preemptible">{zh ? "Preemptible (可抢占)" : "Preemptible"}</option>
-                    </NativeSelect>
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "模型权重挂载 (modelSource)" : "Model Weights (modelSource)"}</div>
-                  <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
-                    <NativeSelect
-                      style={{ width: 170 }}
-                      value={modelSource}
-                      onChange={(e) => {
-                        const next = e.target.value as "none" | "modeldock" | "pvc" | "uri";
-                        setModelSource(next);
-                        if (next === "modeldock" && clusterModels[0]) setModelRefName(clusterModels[0]);
-                        if (next === "pvc" && storageCatalog.persistentvolumeclaims?.[0]) {
-                          setModelRefName(storageCatalog.persistentvolumeclaims[0]);
-                        }
-                        if (next === "uri") setModelRefName("");
-                      }}
-                    >
-                      <option value="none">{zh ? "不单独挂载模型" : "None"}</option>
-                      <option value="modeldock">{zh ? "ModelDock 模型" : "ModelDock Artifact"}</option>
-                      <option value="pvc">{zh ? "直接挂载 PVC" : "Direct PVC"}</option>
-                      <option value="uri">{zh ? "远程 Storage URI" : "Storage URI"}</option>
-                    </NativeSelect>
-
-                    {modelSource !== "none" ? (
-                      <>
-                        {modelSource === "modeldock" && clusterModels.length > 0 ? (
-                          <NativeSelect
-                            className="ve-input-md"
-                            value={modelRefName}
-                            onChange={(e) => setModelRefName(e.target.value)}
-                          >
-                            <option value="">{zh ? "选择模型" : "Select model"}</option>
-                            {clusterModels.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </NativeSelect>
-                        ) : modelSource === "pvc" &&
-                          (storageCatalog.persistentvolumeclaims?.length ?? 0) > 0 ? (
-                          <NativeSelect
-                            className="ve-input-md"
-                            value={modelRefName}
-                            onChange={(e) => setModelRefName(e.target.value)}
-                          >
-                            <option value="">{zh ? "选择 PVC" : "Select PVC"}</option>
-                            {(storageCatalog.persistentvolumeclaims ?? []).map((p) => (
-                              <option key={p} value={p}>
-                                {p}
-                              </option>
-                            ))}
-                          </NativeSelect>
-                        ) : (
-                          <input
-                            type="text"
-                            className="ve-input-md mono"
-                            value={modelRefName}
-                            placeholder={
-                              modelSource === "pvc"
-                                ? "model-weights-pvc"
-                                : modelSource === "uri"
-                                  ? "hf://Qwen/Qwen3-32B"
-                                  : "qwen3-32b"
-                            }
-                            onChange={(e) => setModelRefName(e.target.value)}
-                          />
-                        )}
-                        {modelSource === "pvc" ? (
-                          <input
-                            type="text"
-                            className="mono"
-                            style={{ width: 130 }}
-                            value={modelSubPath}
-                            placeholder="subPath"
-                            onChange={(e) => setModelSubPath(e.target.value)}
-                          />
-                        ) : null}
-                        <input
-                          type="text"
-                          className="mono"
-                          style={{ width: 160 }}
-                          value={modelMountPath}
-                          placeholder="/models"
-                          onChange={(e) => setModelMountPath(e.target.value)}
-                        />
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              </section>
-
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">{zh ? "推理引擎配置 (engine)" : "Serving Engine"}</h3>
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "引擎类型" : "Engine Type"}</div>
-                  <div className="ve-form-control">
-                    <div className="ve-pill-group">
-                      {(["vllm", "sglang", "triton"] as const).map((et) => (
-                        <button
-                          key={et}
-                          type="button"
-                          className={`ve-pill-btn ${engineType === et ? "active" : ""}`.trim()}
-                          onClick={() => setEngineType(et)}
-                        >
-                          <span>{et}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                {imagePicker}
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "引擎附加参数 (extraArgs)" : "Engine extraArgs"}</div>
-                  <div className="ve-form-control">
-                    <input
-                      type="text"
-                      className="ve-input-wide mono"
-                      value={inferArgsText}
-                      placeholder="--enable-prefix-caching --trust-remote-code"
-                      onChange={(e) => setInferArgsText(e.target.value)}
-                    />
-                    <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                      <span className="field-hint" style={{ margin: 0 }}>
-                        {zh ? "快捷模板：" : "Quick presets:"}
+                      <span className="text-xs text-muted-foreground">
+                        {zh ? "最大重启预算 (0–100)" : "maxRestarts"}
                       </span>
-                      {(Object.keys(INFER_PRESETS) as Array<keyof typeof INFER_PRESETS>).map((k) => (
-                        <button
-                          key={k}
-                          type="button"
-                          className="ve-chip-btn"
-                          onClick={() => applyInferPreset(k)}
-                        >
-                          {INFER_PRESETS[k].label}
-                        </button>
-                      ))}
                     </div>
-                  </div>
+                  ) : null}
                 </div>
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "最大上下文长度 (maxModelLen)" : "Max Model Len"}</div>
-                  <div className="ve-form-control">
-                    <input
-                      type="number"
-                      min={128}
-                      style={{ width: 150 }}
-                      value={maxModelLen}
-                      placeholder="32768"
-                      onChange={(e) => setMaxModelLen(e.target.value)}
-                    />
-                  </div>
+              </FormRow>
+              <FormRow
+                label={zh ? "Checkpoint 目录（可选）" : "Checkpoint Dir"}
+                hint={
+                  zh
+                    ? "平台自动注入 CHECKPOINT_DIR 环境变量；本地路径需位于下方可写 PVC (spec.volumes) 下，亦支持 s3:///oss:///gs:// URI。"
+                    : "Injected as CHECKPOINT_DIR; local paths must reside under a writable PVC in spec.volumes (or use s3:///oss:///gs:// URI)."
+                }
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="text"
+                    className="max-w-[340px] font-mono"
+                    value={checkpointDir}
+                    placeholder="/mnt/data/checkpoints"
+                    onChange={(e) => setCheckpointDir(e.target.value)}
+                  />
+                  {volumes
+                    .filter((v) => v.kind === "pvc" && !v.readOnly && v.mountPath.trim())
+                    .slice(0, 2)
+                    .map((v, idx) => {
+                      const suggested = `${v.mountPath.trim().replace(/\/+$/, "")}/checkpoints`;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          className={`ve-chip-btn ${checkpointDir.trim() === suggested ? "active" : ""}`.trim()}
+                          onClick={() => setCheckpointDir(suggested)}
+                        >
+                          {suggested}
+                        </button>
+                      );
+                    })}
                 </div>
-                {envEditor}
-              </section>
+              </FormRow>
+              <FormRow
+                label={zh ? "停机前刷盘脚本 (preStopCommand)" : "Pre-Stop Command"}
+                hint={
+                  zh
+                    ? "可选：kubelet preStop 钩子命令（spec.preStopCommand），抢占/停机前自动提升宽限期至 120s。"
+                    : "Optional top-level spec.preStopCommand executed by kubelet preStop hook (extends grace period to 120s)."
+                }
+              >
+                <Input
+                  type="text"
+                  className="max-w-[560px] font-mono"
+                  value={checkpointPreStopCommand}
+                  placeholder="kill -USR1 1 && sleep 10"
+                  onChange={(e) => setCheckpointPreStopCommand(e.target.value)}
+                />
+              </FormRow>
+            </FormSection>
 
-              <section className="ve-create-section">
-                <h3 className="ve-create-section-title">
-                  {zh ? "算力拓扑与弹性扩缩容" : "Topology & Autoscaling"}
-                </h3>
-                {poolAndQueueSelector}
-                {instanceTypeSelector}
-                <div className="ve-form-row">
-                  <div className="ve-form-label">
-                    {zh ? "拓扑模式与副本数" : "Topology & Replicas"}
-                    <span className="req-star">*</span>
-                  </div>
-                  <div className="ve-form-control row" style={{ gap: 10, flexWrap: "wrap" }}>
+            {volumesSection}
+
+            <FormSection
+              title={zh ? "高级选项" : "Advanced Options"}
+              actions={
+                <Button variant="ghost" size="sm" onClick={() => setShowAdvanced((v) => !v)}>
+                  {showAdvanced ? (zh ? "收起" : "Hide") : zh ? "展开" : "Expand"}
+                </Button>
+              }
+            >
+              {showAdvanced ? (
+                <>
+                  {poolAndQueueSelector}
+                  <FormRow label={zh ? "RDMA 网络" : "RDMA Network"}>
                     <NativeSelect
-                      style={{ width: 185 }}
-                      value={topologyMode}
-                      onChange={(e) =>
-                        setTopologyMode(
-                          e.target.value as "SingleNode" | "MultiNode" | "Disaggregated",
-                        )
-                      }
+                      className="w-full max-w-[340px]"
+                      value={rdmaMode}
+                      onChange={(e) => setRdmaMode(e.target.value as "auto" | "true" | "false")}
                     >
-                      <option value="SingleNode">SingleNode</option>
-                      <option value="MultiNode">MultiNode (LWS)</option>
-                      <option value="Disaggregated">Disaggregated (PD)</option>
+                      <option value="auto">{zh ? "自动（按集群配置）" : "Auto (cluster default)"}</option>
+                      <option value="true">{zh ? "强制启用 (rdma=true)" : "Force On (rdma=true)"}</option>
+                      <option value="false">{zh ? "显式关闭 (rdma=false)" : "Force Off (rdma=false)"}</option>
                     </NativeSelect>
-                    {topologyMode === "Disaggregated" ? (
-                      <>
-                        <span className="faint">Prefill:</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={64}
-                          style={{ width: 80 }}
-                          value={prefillReplicas}
-                          onChange={(e) => setPrefillReplicas(e.target.value)}
-                        />
-                        <span className="faint">Decode:</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={64}
-                          style={{ width: 80 }}
-                          value={decodeReplicas}
-                          onChange={(e) => setDecodeReplicas(e.target.value)}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <span className="faint">{zh ? "副本:" : "Replicas:"}</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={64}
-                          style={{ width: 90 }}
-                          value={replicas}
-                          onChange={(e) => setReplicas(e.target.value)}
-                        />
-                      </>
-                    )}
-                    <span className="faint">TP:</span>
-                    <input
+                  </FormRow>
+                  <FormRow label={zh ? "最大运行时长 (秒)" : "Max Runtime (s)"}>
+                    <Input
                       type="number"
-                      min={1}
-                      max={64}
-                      style={{ width: 80 }}
-                      value={tpSize}
-                      onChange={(e) => setTpSize(e.target.value)}
+                      min={60}
+                      max={2592000}
+                      className="w-[180px] font-mono"
+                      value={maxRuntimeSeconds}
+                      placeholder={zh ? "默认 604800 (7天)" : "Default 604800 (7d)"}
+                      onChange={(e) => setMaxRuntimeSeconds(e.target.value)}
                     />
-                    {topologyMode === "MultiNode" ? (
-                      <>
-                        <span className="faint">PP:</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={64}
-                          style={{ width: 80 }}
-                          value={ppSize}
-                          onChange={(e) => setPpSize(e.target.value)}
-                        />
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "创建后暂不启动" : "Start Stopped"}</div>
-                  <div className="ve-form-control">
-                    <label className="ve-check-label">
-                      <input
-                        type="checkbox"
+                  </FormRow>
+                  <FormRow
+                    label={zh ? "失败保留现场 (秒)" : "Debug Hold on Failure (s)"}
+                    hint={
+                      zh
+                        ? "可选：spec.debug.retainOnFailureSeconds，失败后保留 Pod 以便 :exec 排查。"
+                        : "Optional spec.debug.retainOnFailureSeconds to hold failed Pods for :exec inspection."
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={86400}
+                      className="w-[180px] font-mono"
+                      value={retainOnFailureSeconds}
+                      placeholder="1800"
+                      onChange={(e) => setRetainOnFailureSeconds(e.target.value)}
+                    />
+                  </FormRow>
+                  <FormRow label={zh ? "创建为挂起状态" : "Suspend"}>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
                         checked={suspend}
-                        onChange={(e) => setSuspend(e.target.checked)}
+                        onCheckedChange={(checked) => setSuspend(Boolean(checked))}
                       />
-                      <span>
-                        {zh ? "创建为 Stopped 状态，稍后手动启动" : "Create with desiredState=Stopped"}
-                      </span>
+                      <span>{zh ? "暂不调度，稍后手动恢复运行" : "Create with spec.suspend=true"}</span>
                     </label>
-                  </div>
-                </div>
+                  </FormRow>
+                </>
+              ) : null}
+            </FormSection>
+          </>
+        ) : (
+          <>
+            <FormSection title={zh ? "基础信息" : "Basic Information"}>
+              {basicInfoFields}
+              <FormRow
+                label={zh ? "主服务端口 (servingPorts)" : "Serving Ports"}
+                required
+                hint={
+                  zh
+                    ? "逗号分隔端口列表，自动同步至主 Service 与 InferencePool targetPorts（默认 8000）。"
+                    : "Comma-separated ports wired to primary Service and InferencePool targetPorts (default 8000)."
+                }
+              >
+                <Input
+                  type="text"
+                  className="max-w-[240px] font-mono"
+                  value={servingPortsText}
+                  disabled={busy}
+                  placeholder="8000"
+                  onChange={(e) => setServingPortsText(e.target.value)}
+                />
+              </FormRow>
+            </FormSection>
 
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "弹性扩缩容 (autoscaling)" : "Autoscaling"}</div>
-                  <div className="ve-form-control stack" style={{ gap: 8 }}>
-                    <label className="ve-check-label">
-                      <input
-                        type="checkbox"
-                        checked={autoscaleEnabled}
-                        onChange={(e) => setAutoscaleEnabled(e.target.checked)}
+            <FormSection title={zh ? "角色拓扑与算力规格 (spec.roles[])" : "Roles Topology & Compute"}>
+              {instanceTypeSelector}
+              <FormRow label={zh ? "拓扑模式与副本数" : "Topology & Replicas"} required>
+                <div className="flex flex-wrap items-center gap-2">
+                  <NativeSelect
+                    className="w-[195px]"
+                    value={topologyMode}
+                    onChange={(e) => setTopologyMode(e.target.value as InferenceTopologyMode)}
+                  >
+                    <option value="SingleNode">SingleNode (Deployment)</option>
+                    <option value="MultiNode">MultiNode (LWS)</option>
+                    <option value="Disaggregated">Disaggregated (PD)</option>
+                  </NativeSelect>
+                  {topologyMode === "Disaggregated" ? (
+                    <>
+                      <span className="text-xs text-muted-foreground">Prefill:</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={64}
+                        className="w-[80px] font-mono"
+                        value={prefillReplicas}
+                        onChange={(e) => setPrefillReplicas(e.target.value)}
                       />
-                      <span>{zh ? "启用基于队列深度的自动扩缩容" : "Enable queue-depth autoscaling"}</span>
+                      <span className="text-xs text-muted-foreground">Decode:</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={64}
+                        className="w-[80px] font-mono"
+                        value={decodeReplicas}
+                        onChange={(e) => setDecodeReplicas(e.target.value)}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-xs text-muted-foreground">{zh ? "副本:" : "Replicas:"}</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={64}
+                        className="w-[90px] font-mono"
+                        value={replicas}
+                        onChange={(e) => setReplicas(e.target.value)}
+                      />
+                    </>
+                  )}
+                  {topologyMode === "MultiNode" ? (
+                    <>
+                      <span className="text-xs text-muted-foreground">
+                        {zh ? "每组节点 (groupSize):" : "groupSize:"}
+                      </span>
+                      <Input
+                        type="number"
+                        min={2}
+                        max={64}
+                        className="w-[80px] font-mono"
+                        value={groupSize}
+                        onChange={(e) => setGroupSize(e.target.value)}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              </FormRow>
+              {topologyMode === "MultiNode" ? (
+                <FormRow
+                  label={zh ? "Worker 节点启动脚本（可选）" : "Worker Script (optional)"}
+                  hint={
+                    zh
+                      ? "LeaderWorkerSet 从节点（roles[].worker.script），可使用 ${LWS_LEADER_ADDRESS} 连接 Leader。"
+                      : "Optional LWS worker pod script (roles[].worker.script); use ${LWS_LEADER_ADDRESS} to join leader."
+                  }
+                >
+                  <Textarea
+                    className="max-w-[560px] font-mono text-xs"
+                    rows={2}
+                    value={workerScript}
+                    placeholder="ray start --address=${LWS_LEADER_ADDRESS}:6379 --block"
+                    onChange={(e) => setWorkerScript(e.target.value)}
+                  />
+                </FormRow>
+              ) : null}
+            </FormSection>
+
+            <FormSection title={zh ? "引擎镜像、模型权重与启动参数" : "Image, Model Weights & Args"}>
+              {imagePicker}
+              <FormRow label={zh ? "模型权重来源" : "Model Weights"}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <NativeSelect
+                    className="w-[185px]"
+                    value={modelSource}
+                    onChange={(e) => {
+                      const next = e.target.value as InferenceModelSourceKind;
+                      setModelSource(next);
+                      if (next === "modeldock" && clusterModels[0]) setModelRefName(clusterModels[0]);
+                      if (next === "pvc" && storageCatalog.persistentvolumeclaims?.[0]) {
+                        setModelRefName(storageCatalog.persistentvolumeclaims[0]);
+                      }
+                      if (next === "oci") setModelRefName("");
+                    }}
+                  >
+                    <option value="none">{zh ? "不单独挂载模型" : "None"}</option>
+                    <option value="modeldock">{zh ? "ModelDock 模型 (注解注入)" : "ModelDock (podAnnotation)"}</option>
+                    <option value="pvc">{zh ? "持久卷 PVC (spec.volumes)" : "Direct PVC (spec.volumes)"}</option>
+                    <option value="oci">{zh ? "OCI ImageVolume 镜像卷" : "OCI ImageVolume"}</option>
+                  </NativeSelect>
+
+                  {modelSource !== "none" ? (
+                    <>
+                      {modelSource === "modeldock" && clusterModels.length > 0 ? (
+                        <NativeSelect
+                          className="w-full max-w-[280px]"
+                          value={modelRefName}
+                          onChange={(e) => setModelRefName(e.target.value)}
+                        >
+                          <option value="">{zh ? "选择模型" : "Select model"}</option>
+                          {clusterModels.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      ) : modelSource === "pvc" &&
+                        (storageCatalog.persistentvolumeclaims?.length ?? 0) > 0 ? (
+                        <NativeSelect
+                          className="w-full max-w-[280px]"
+                          value={modelRefName}
+                          onChange={(e) => setModelRefName(e.target.value)}
+                        >
+                          <option value="">{zh ? "选择 PVC" : "Select PVC"}</option>
+                          {(storageCatalog.persistentvolumeclaims ?? []).map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      ) : (
+                        <Input
+                          type="text"
+                          className="w-[260px] font-mono"
+                          value={modelRefName}
+                          placeholder={
+                            modelSource === "pvc"
+                              ? "model-weights-pvc"
+                              : modelSource === "oci"
+                                ? "ghcr.io/models/qwen3-32b:fp8"
+                                : "qwen3-32b"
+                          }
+                          onChange={(e) => setModelRefName(e.target.value)}
+                        />
+                      )}
+                      {modelSource === "pvc" ? (
+                        <Input
+                          type="text"
+                          className="w-[130px] font-mono"
+                          value={modelSubPath}
+                          placeholder="subPath"
+                          onChange={(e) => setModelSubPath(e.target.value)}
+                        />
+                      ) : null}
+                      <Input
+                        type="text"
+                        className="w-[150px] font-mono"
+                        value={modelMountPath}
+                        placeholder="/models"
+                        onChange={(e) => setModelMountPath(e.target.value)}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              </FormRow>
+              <FormRow label={zh ? "启动参数 (roles[].args)" : "Serving Args (roles[].args)"}>
+                <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+                  <span className="text-xs text-muted-foreground">
+                    {zh ? "快捷模板：" : "Quick presets:"}
+                  </span>
+                  {(Object.keys(INFER_PRESETS) as Array<keyof typeof INFER_PRESETS>).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className="ve-chip-btn"
+                      onClick={() => applyInferPreset(k)}
+                    >
+                      {INFER_PRESETS[k].label}
+                    </button>
+                  ))}
+                </div>
+                <Input
+                  type="text"
+                  className="max-w-[560px] font-mono"
+                  value={inferArgsText}
+                  placeholder="--model=/models --served-model-name=qwen3-8b --max-model-len=8192"
+                  onChange={(e) => setInferArgsText(e.target.value)}
+                />
+              </FormRow>
+              {envEditor}
+            </FormSection>
+
+            <FormSection title={zh ? "网关路由暴露 (spec.expose) 与智能路由 (spec.epp)" : "Gateway Exposure & EPP"}>
+              <FormRow label={zh ? "声明式 HTTPRoute 暴露" : "Declarative HTTPRoute"}>
+                <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                  <Checkbox
+                    checked={exposeEnabled}
+                    onCheckedChange={(checked) => setExposeEnabled(Boolean(checked))}
+                  />
+                  <span>
+                    {zh
+                      ? "自动生成同命名空间 1:1 HTTPRoute 对外暴露推理服务"
+                      : "Generate 1:1 namespace HTTPRoute (spec.expose)"}
+                  </span>
+                </label>
+                {exposeEnabled ? (
+                  <div className="mt-2 grid max-w-[560px] grid-cols-1 gap-2 sm:grid-cols-2">
+                    <Input
+                      type="text"
+                      className="font-mono"
+                      value={exposeModelNamesText}
+                      placeholder={zh ? "模型名（逗号分隔，默认同部署名）" : "Model names (CSV)"}
+                      onChange={(e) => setExposeModelNamesText(e.target.value)}
+                    />
+                    <Input
+                      type="text"
+                      className="font-mono"
+                      value={exposeHostnamesText}
+                      placeholder={zh ? "自定义域名（可选，逗号分隔）" : "Hostnames (optional CSV)"}
+                      onChange={(e) => setExposeHostnamesText(e.target.value)}
+                    />
+                  </div>
+                ) : null}
+              </FormRow>
+
+              <FormRow label={zh ? "GAIE / llm-d 智能路由 (EPP)" : "GAIE / llm-d EPP"}>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
+                    <Checkbox
+                      checked={eppEnabled}
+                      onCheckedChange={(checked) => setEppEnabled(Boolean(checked))}
+                    />
+                    <span>{zh ? "启用专属 InferencePool + EPP 智能调度" : "Enable InferencePool + Dedicated EPP"}</span>
+                  </label>
+                  {eppEnabled ? (
+                    <div className="inline-flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">{zh ? "EPP 副本:" : "EPP Replicas:"}</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={8}
+                        className="w-[75px] font-mono"
+                        value={eppReplicas}
+                        onChange={(e) => setEppReplicas(e.target.value)}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </FormRow>
+            </FormSection>
+
+            {volumesSection}
+
+            <FormSection
+              title={zh ? "高级选项" : "Advanced Options"}
+              actions={
+                <Button variant="ghost" size="sm" onClick={() => setShowAdvanced((v) => !v)}>
+                  {showAdvanced ? (zh ? "收起" : "Hide") : zh ? "展开" : "Expand"}
+                </Button>
+              }
+            >
+              {showAdvanced ? (
+                <>
+                  {poolAndQueueSelector}
+                  <FormRow label={zh ? "KEDA 弹性扩缩容 (roles[].autoscaling)" : "KEDA Autoscaling"}>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
+                        checked={autoscaleEnabled}
+                        onCheckedChange={(checked) => setAutoscaleEnabled(Boolean(checked))}
+                      />
+                      <span>{zh ? "基于 Prometheus 队列深度自动扩缩容" : "Enable Prometheus queue-depth scaling"}</span>
                     </label>
                     {autoscaleEnabled ? (
-                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                        <input
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Input
                           type="number"
                           min={0}
-                          style={{ width: 80 }}
+                          className="w-[80px] font-mono"
                           value={minReplicas}
                           title="minReplicas"
                           onChange={(e) => setMinReplicas(e.target.value)}
                         />
-                        <span className="faint">~</span>
-                        <input
+                        <span className="text-xs text-muted-foreground">~</span>
+                        <Input
                           type="number"
                           min={1}
-                          style={{ width: 80 }}
+                          className="w-[80px] font-mono"
                           value={maxReplicas}
                           title="maxReplicas"
                           onChange={(e) => setMaxReplicas(e.target.value)}
                         />
-                        <span className="faint">{zh ? "队列深度阈值:" : "Queue depth:"}</span>
-                        <input
+                        <span className="text-xs text-muted-foreground">
+                          {zh ? "队列深度阈值:" : "Queue depth:"}
+                        </span>
+                        <Input
                           type="number"
                           min={1}
-                          style={{ width: 90 }}
+                          className="w-[90px] font-mono"
                           value={queueDepthThreshold}
                           onChange={(e) => setQueueDepthThreshold(e.target.value)}
                         />
                       </div>
                     ) : null}
-                  </div>
-                </div>
-              </section>
+                  </FormRow>
+                  <FormRow label="Headless Service">
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
+                        checked={headlessService}
+                        onCheckedChange={(checked) => setHeadlessService(Boolean(checked))}
+                      />
+                      <span>
+                        {zh
+                          ? "生成 <name>-workers Headless Service（RL / 多角色直连）"
+                          : "Create <name>-workers headless Service for direct pod discovery"}
+                      </span>
+                    </label>
+                  </FormRow>
+                  <FormRow label={zh ? "创建为暂停状态 (spec.suspend)" : "Start Suspended"}>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-foreground">
+                      <Checkbox
+                        checked={suspend}
+                        onCheckedChange={(checked) => setSuspend(Boolean(checked))}
+                      />
+                      <span>
+                        {zh ? "创建为 Stopped 状态（spec.suspend=true），稍后手动启动" : "Create with spec.suspend=true"}
+                      </span>
+                    </label>
+                  </FormRow>
+                </>
+              ) : null}
+            </FormSection>
+          </>
+        )}
 
-              {volumesSection}
-            </>
-          )}
-
-          {formError ? (
-            <div className="field-hint error" role="alert" style={{ marginTop: 8 }}>
-              {formError}
-            </div>
-          ) : null}
-          {submitMutation.error ? (
-            <Notice
-              kind="error"
-              message={zh ? `创建 ${def.kind} 失败` : `Could not create ${def.kind}.`}
-              hint={errorLine(submitMutation.error)}
-            />
-          ) : null}
-        </div>
-      </div>
+        {formError ? <Notice kind="error" message={formError} /> : null}
+        {submitMutation.error ? (
+          <Notice
+            kind="error"
+            message={zh ? `创建 ${def.kind} 失败` : `Could not create ${def.kind}.`}
+            hint={errorLine(submitMutation.error)}
+          />
+        ) : null}
+      </PageBody>
 
       <PageFooterBar>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

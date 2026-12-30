@@ -45,7 +45,6 @@ export interface RoleCapabilities {
 const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageprewarms",
   "devboxtemplates",
-  "clusterinferenceflavors",
   "sshgatewayclasses",
   "workspaces",
   "workspacetemplates",
@@ -184,9 +183,7 @@ const RESOURCE_CAPABILITY_REQUIREMENT: Record<
   fileservers: { module: "fileserver", feature: "fileSession" },
   // Keep Image Center reachable when Harbor is configured even if imgbuild operator is absent.
   imagebuilds: { module: "imgbuild", feature: "imageBuilds", orFeature: "images" },
-  clusterinferenceflavors: { module: "inference", feature: "inferences" },
   inferencedeployments: { module: "inference", feature: "inferences" },
-  inferenceroutes: { module: "inference", feature: "inferences" },
   resourcemeters: { module: "metering", feature: "usage" },
   resourceusages: { module: "metering", feature: "usage" },
   resourceusagesummaries: { module: "metering", feature: "usage" },

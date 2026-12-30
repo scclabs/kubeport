@@ -60,9 +60,12 @@ import { translateColumnLabel } from "../fieldLabels";
 import {
   buildInferenceSnippets,
   formatBytesCompact,
-  formatGpuHours,
   parseSshEndpoint,
 } from "../mlPrefs";
+import {
+  DATADOCK_MOUNTS_ANNOTATION,
+  MODELDOCK_MOUNTS_ANNOTATION,
+} from "./workloadPayloads";
 import {
   getPath,
   metaOf,
@@ -146,13 +149,12 @@ export function ResourceDetailPage({
   const [commitTags, setCommitTags] = useState("latest");
   const [commitConsistency, setCommitConsistency] = useState<"Sync" | "Freeze" | "OfflineOnly">("Sync");
   const [commitCompression, setCommitCompression] = useState<"auto" | "zstd" | "gzip" | "zstd:chunked">("auto");
+  const [commitOptimizeBaseLayers, setCommitOptimizeBaseLayers] = useState(false);
   const [commitRebase, setCommitRebase] = useState(false);
   const [inferSnippetTab, setInferSnippetTab] = useState<"curl" | "python" | "models">("curl");
   const [podTarget, setPodTarget] = useState<WorkloadPodTarget | undefined>(undefined);
   const [showScaleForm, setShowScaleForm] = useState(false);
-  const [scaleReplicas, setScaleReplicas] = useState("1");
-  const [scalePrefillReplicas, setScalePrefillReplicas] = useState("1");
-  const [scaleDecodeReplicas, setScaleDecodeReplicas] = useState("1");
+  const [scaleByRole, setScaleByRole] = useState<Record<string, string>>({});
   const [showRestoreRenameForm, setShowRestoreRenameForm] = useState(false);
   const [restoreClaimName, setRestoreClaimName] = useState("");
   const [fileSession, setFileSession] = useState<FileSessionResult | null>(null);
@@ -188,12 +190,16 @@ export function ResourceDetailPage({
 
   useEffect(() => {
     if (def.id === "inferencedeployments") {
-      const curRep = getPath(obj, "spec.topology.replicas") ?? getPath(obj, "status.desiredReplicas") ?? 1;
-      setScaleReplicas(String(curRep));
-      const curPre = getPath(obj, "spec.topology.prefillPool.replicas") ?? 1;
-      const curDec = getPath(obj, "spec.topology.decodePool.replicas") ?? 1;
-      setScalePrefillReplicas(String(curPre));
-      setScaleDecodeReplicas(String(curDec));
+      const roles = Array.isArray(getPath(obj, "spec.roles"))
+        ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+        : [];
+      const next: Record<string, string> = {};
+      for (const r of roles) {
+        const rName = typeof r?.name === "string" ? r.name : "";
+        if (!rName) continue;
+        next[rName] = String(r.replicas ?? 1);
+      }
+      setScaleByRole(next);
     }
   }, [def.id, obj]);
 
@@ -253,6 +259,10 @@ export function ResourceDetailPage({
           devBoxName: name,
           consistency: commitConsistency,
           compression: commitCompression,
+          ...(commitOptimizeBaseLayers &&
+          (commitCompression === "auto" || commitCompression === "zstd:chunked")
+            ? { optimizeBaseLayers: true }
+            : {}),
           ...(commitRebase && commitConsistency !== "Freeze" ? { rebaseDevBox: true } : {}),
           destination: {
             repository: commitRepo.trim(),
@@ -410,9 +420,12 @@ export function ResourceDetailPage({
   const isPaused = getPath(obj, "spec.paused") === true;
   const isRestoreRequested = getPath(obj, "spec.restore") === true;
   const isPurgeRequested = getPath(obj, "spec.purge") === true;
-  const isDisaggregatedInfer =
-    def.id === "inferencedeployments" &&
-    String(getPath(obj, "spec.topology.mode") ?? "") === "Disaggregated";
+  const inferSpecRoles =
+    def.id === "inferencedeployments" && Array.isArray(getPath(obj, "spec.roles"))
+      ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+      : [];
+  const trainDebugHoldUntil =
+    def.id === "traintasks" ? String(getPath(obj, "status.debugHoldUntil") ?? "").trim() : "";
   const currentTrainRunID = Number(getPath(obj, "spec.runID") ?? getPath(obj, "status.runID") ?? 1) || 1;
 
   const poolNodeSelector =
@@ -458,7 +471,7 @@ export function ResourceDetailPage({
         }
         actions={
           <>
-            {!readOnly && (def.id === "devboxes" || def.id === "inferencedeployments") ? (
+            {!readOnly && def.id === "devboxes" ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -485,6 +498,38 @@ export function ResourceDetailPage({
                   <>
                     <SquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{zh ? "关机" : "Stop"}</span>
+                  </>
+                )}
+              </Button>
+            ) : null}
+
+            {!readOnly && def.id === "inferencedeployments" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() =>
+                  mergePatch.run(`${name} suspend`, {
+                    patch: { spec: { suspend: !isSuspended } },
+                    toastMsg: isSuspended
+                      ? zh
+                        ? `已启动推理服务 ${name}`
+                        : `Started ${name}`
+                      : zh
+                        ? `已停止推理服务 ${name}`
+                        : `Stopped ${name}`,
+                  })
+                }
+              >
+                {isSuspended ? (
+                  <>
+                    <PlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "启动" : "Start"}</span>
+                  </>
+                ) : (
+                  <>
+                    <SquareIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "停止" : "Stop"}</span>
                   </>
                 )}
               </Button>
@@ -562,8 +607,28 @@ export function ResourceDetailPage({
               </Button>
             ) : null}
 
+            {!readOnly && def.id === "traintasks" && trainDebugHoldUntil ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending}
+                onClick={() => {
+                  const token = new Date().toISOString();
+                  mergePatch.run(`${name} releaseDebug`, {
+                    patch: { spec: { debug: { releaseToken: token } } },
+                    toastMsg: zh
+                      ? `已释放调试保留现场 (${name})`
+                      : `Released debug hold for ${name}`,
+                  });
+                }}
+              >
+                <span>{zh ? "释放调试现场" : "Release Debug Hold"}</span>
+              </Button>
+            ) : null}
+
             {!readOnly &&
             (def.id === "traintasks" ||
+              def.id === "fileservers" ||
               def.id === "workspaces" ||
               def.id === "metricstenants" ||
               def.id === "metricsviews") ? (
@@ -847,9 +912,13 @@ export function ResourceDetailPage({
                           id="dbc-compression"
                           className="h-8 w-[140px]"
                           value={commitCompression}
-                          onChange={(ev) =>
-                            setCommitCompression(ev.target.value as "auto" | "zstd" | "gzip" | "zstd:chunked")
-                          }
+                          onChange={(ev) => {
+                            const next = ev.target.value as "auto" | "zstd" | "gzip" | "zstd:chunked";
+                            setCommitCompression(next);
+                            if (next !== "auto" && next !== "zstd:chunked") {
+                              setCommitOptimizeBaseLayers(false);
+                            }
+                          }}
                         >
                           <option value="auto">auto</option>
                           <option value="zstd">zstd</option>
@@ -857,6 +926,18 @@ export function ResourceDetailPage({
                           <option value="zstd:chunked">zstd:chunked</option>
                         </NativeSelect>
                       </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <Checkbox
+                          checked={commitOptimizeBaseLayers}
+                          disabled={commitCompression !== "auto" && commitCompression !== "zstd:chunked"}
+                          onCheckedChange={(c) => setCommitOptimizeBaseLayers(Boolean(c))}
+                        />
+                        <span>
+                          {zh
+                            ? "优化基础层为 zstd:chunked (optimizeBaseLayers)"
+                            : "Optimize base layers (zstd:chunked)"}
+                        </span>
+                      </label>
                       <label className="inline-flex cursor-pointer items-center gap-1.5">
                         <Checkbox
                           checked={commitRebase}
@@ -939,100 +1020,52 @@ export function ResourceDetailPage({
               </PageSection>
             ) : null}
 
-            {showScaleForm && !readOnly && def.id === "inferencedeployments" ? (
+            {showScaleForm && !readOnly && def.id === "inferencedeployments" && inferSpecRoles.length > 0 ? (
               <PageSection
-                title={
-                  isDisaggregatedInfer
-                    ? zh
-                      ? "调整 PD 分离副本数 (prefillPool / decodePool)"
-                      : "Scale Disaggregated Pools (prefillPool / decodePool)"
-                    : zh
-                      ? "调整推理服务副本数 (spec.topology.replicas)"
-                      : "Scale Replicas (spec.topology.replicas)"
-                }
+                title={zh ? "调整推理角色副本数 (spec.roles[].replicas)" : "Scale Role Replicas (spec.roles[].replicas)"}
               >
                 <div className="flex flex-wrap items-end gap-3">
-                  {isDisaggregatedInfer ? (
-                    <>
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="infer-scale-prefill">{zh ? "Prefill 副本数" : "Prefill Replicas"}</Label>
+                  {inferSpecRoles.map((role) => {
+                    const rName = String(role.name ?? "role");
+                    return (
+                      <div key={rName} className="flex flex-col gap-1.5">
+                        <Label htmlFor={`infer-scale-${rName}`} className="font-mono">
+                          {rName} {zh ? "副本数" : "replicas"}
+                        </Label>
                         <Input
-                          id="infer-scale-prefill"
+                          id={`infer-scale-${rName}`}
                           type="number"
-                          min={1}
+                          min={0}
                           max={64}
-                          className="w-[140px]"
-                          value={scalePrefillReplicas}
-                          onChange={(ev) => setScalePrefillReplicas(ev.target.value)}
+                          className="w-[140px] font-mono"
+                          value={scaleByRole[rName] ?? String(role.replicas ?? 1)}
+                          onChange={(ev) =>
+                            setScaleByRole((prev) => ({ ...prev, [rName]: ev.target.value }))
+                          }
                         />
                       </div>
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="infer-scale-decode">{zh ? "Decode 副本数" : "Decode Replicas"}</Label>
-                        <Input
-                          id="infer-scale-decode"
-                          type="number"
-                          min={1}
-                          max={64}
-                          className="w-[140px]"
-                          value={scaleDecodeReplicas}
-                          onChange={(ev) => setScaleDecodeReplicas(ev.target.value)}
-                        />
-                      </div>
-                      <Button
-                        disabled={
-                          mergePatch.pending ||
-                          Number(scalePrefillReplicas) < 1 ||
-                          Number(scaleDecodeReplicas) < 1
-                        }
-                        onClick={() => {
-                          const pre = Math.max(1, Math.floor(Number(scalePrefillReplicas) || 1));
-                          const dec = Math.max(1, Math.floor(Number(scaleDecodeReplicas) || 1));
-                          mergePatch.run(`scale ${name}`, {
-                            patch: {
-                              spec: {
-                                topology: {
-                                  prefillPool: { replicas: pre },
-                                  decodePool: { replicas: dec },
-                                },
-                              },
-                            },
-                            toastMsg: zh
-                              ? `已调整副本数：Prefill=${pre}, Decode=${dec}`
-                              : `Scaled pools: Prefill=${pre}, Decode=${dec}`,
-                          });
-                        }}
-                      >
-                        {t("common.confirm")}
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="infer-scale-rep">{zh ? "目标副本数 (>= 1)" : "Replicas (>= 1)"}</Label>
-                        <Input
-                          id="infer-scale-rep"
-                          type="number"
-                          min={1}
-                          max={64}
-                          className="w-[140px]"
-                          value={scaleReplicas}
-                          onChange={(ev) => setScaleReplicas(ev.target.value)}
-                        />
-                      </div>
-                      <Button
-                        disabled={mergePatch.pending || Number(scaleReplicas) < 1}
-                        onClick={() => {
-                          const n = Math.max(1, Math.floor(Number(scaleReplicas) || 1));
-                          mergePatch.run(`scale ${name}`, {
-                            patch: { spec: { topology: { replicas: n } } },
-                            toastMsg: zh ? `已将副本数调整为 ${n}` : `Scaled replicas to ${n}`,
-                          });
-                        }}
-                      >
-                        {t("common.confirm")}
-                      </Button>
-                    </>
-                  )}
+                    );
+                  })}
+                  <Button
+                    disabled={mergePatch.pending}
+                    onClick={() => {
+                      const nextRoles: Array<Record<string, unknown>> = inferSpecRoles.map((role) => {
+                        const rName = String(role.name ?? "");
+                        const raw = scaleByRole[rName] ?? String(role.replicas ?? 1);
+                        const n = Math.max(0, Math.floor(Number(raw) || 0));
+                        return { ...role, replicas: n };
+                      });
+                      const summary = nextRoles
+                        .map((r) => `${String(r.name ?? "role")}=${String(r.replicas ?? 0)}`)
+                        .join(", ");
+                      mergePatch.run(`scale ${name}`, {
+                        patch: { spec: { roles: nextRoles } },
+                        toastMsg: zh ? `已调整副本数：${summary}` : `Scaled roles: ${summary}`,
+                      });
+                    }}
+                  >
+                    {t("common.confirm")}
+                  </Button>
                   <Button variant="outline" onClick={() => setShowScaleForm(false)}>
                     {t("common.cancel")}
                   </Button>
@@ -1041,7 +1074,7 @@ export function ResourceDetailPage({
             ) : null}
 
             {fileSession ? (
-              <PageSection title={zh ? "WebDAV / HTTP 文件浏览会话 (:file-session)" : "WebDAV / HTTP File Session"}>
+              <PageSection title={zh ? "HTTP 文件浏览会话 (:file-session / kubectl ffs)" : "HTTP File Session (:file-session)"}>
                 <DetailGrid columns={3}>
                   <DetailItem
                     label="Endpoint URL"
@@ -1114,8 +1147,10 @@ export function ResourceDetailPage({
                     rootDiskPercent?: number;
                     rootDiskUsedBytes?: number;
                     rootDiskTotalBytes?: number;
+                    rootDiskReadOnly?: boolean;
                   }
                 | undefined;
+              const k8sAccessSA = String(getPath(obj, "spec.kubernetesAccess.serviceAccountName") ?? "");
               const startingStep = String(getPath(obj, "status.startingStep") ?? "");
               const stopReason = String(getPath(obj, "status.stopReason") ?? "");
               const activeImage = String(getPath(obj, "status.activeImage") ?? getPath(obj, "spec.image") ?? "");
@@ -1133,6 +1168,11 @@ export function ResourceDetailPage({
                   actions={
                     <div className="flex flex-wrap items-center gap-1.5">
                       {flavor ? <Badge variant="secondary" className="font-mono text-[11px]">{flavor}</Badge> : null}
+                      {k8sAccessSA ? (
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          SA: {k8sAccessSA}
+                        </Badge>
+                      ) : null}
                       {typeof diag?.gpuActive === "boolean" ? (
                         <Pill
                           label={
@@ -1157,6 +1197,21 @@ export function ResourceDetailPage({
                   }
                 >
                   <div className="flex flex-col gap-3">
+                    {diag?.rootDiskReadOnly ? (
+                      <Notice
+                        kind="error"
+                        message={
+                          zh
+                            ? "检测到根盘文件系统处于只读状态 (rootDiskReadOnly=true)"
+                            : "Root disk filesystem remounted read-only (rootDiskReadOnly=true)"
+                        }
+                        hint={
+                          zh
+                            ? "底层块存储可能发生 I/O 错误或配额耗尽，建议先导出重要数据并执行重启或重置根盘。"
+                            : "Underlying block storage may have hit I/O errors or disk exhaustion; back up data and restart or reset the root disk."
+                        }
+                      />
+                    ) : null}
                     {diag?.oomKills && diag.oomKills > 0 ? (
                       <Notice
                         kind="warning"
@@ -1350,33 +1405,61 @@ export function ResourceDetailPage({
             })() : null}
 
             {def.id === "traintasks" ? (() => {
-              const fw = String(getPath(obj, "spec.framework") ?? "PyTorch");
-              const cap = String(getPath(obj, "spec.capacityType") ?? "Guaranteed");
-              const desiredWorkers = Number(getPath(obj, "spec.workers") ?? 1);
-              const curWorkers = Number(getPath(obj, "status.currentWorkers") ?? 0);
+              const specRoles = Array.isArray(getPath(obj, "spec.roles"))
+                ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+                : [];
+              const statusRoles = Array.isArray(getPath(obj, "status.roles"))
+                ? (getPath(obj, "status.roles") as Array<{
+                    name?: string;
+                    replicas?: number;
+                    ready?: number;
+                    running?: number;
+                    pending?: number;
+                    failed?: number;
+                    succeeded?: number;
+                    gpus?: number;
+                    gpuType?: string;
+                  }>)
+                : [];
+              const workerSummary = getPath(obj, "status.workerSummary") as
+                | {
+                    total?: number;
+                    ready?: number;
+                    running?: number;
+                    pending?: number;
+                    failed?: number;
+                    succeeded?: number;
+                  }
+                | undefined;
+              const desiredWorkers =
+                specRoles.reduce((acc, r) => acc + (Number(r?.replicas ?? 0) || 0), 0) || 1;
+              const curWorkers = Number(
+                getPath(obj, "status.currentWorkers") ?? workerSummary?.running ?? 0,
+              );
               const totalGPUs = Number(getPath(obj, "status.resolvedTotalGPUs") ?? 0);
-              const gpuType = String(getPath(obj, "status.gpuType") ?? "");
+              const gpuType = statusRoles.find((r) => r.gpuType)?.gpuType ?? "";
               const restarts = Number(getPath(obj, "status.restartCount") ?? 0);
-              const maxRestarts = getPath(obj, "status.maxRestarts") ?? getPath(obj, "spec.faultTolerance.maxRestarts");
+              const maxRestarts =
+                getPath(obj, "status.maxRestarts") ?? getPath(obj, "spec.faultTolerance.maxRestarts");
               const preemptions = Number(getPath(obj, "status.preemptionCount") ?? 0);
               const nodeFailures = Number(getPath(obj, "status.nodeFailureCount") ?? 0);
-              const meteredGPUSec = Number(getPath(obj, "status.meteredGPUSeconds") ?? 0);
+              const meteredSec = Number(getPath(obj, "status.meteredSeconds") ?? 0);
               const round = getPath(obj, "status.round");
               const lastFailure = String(getPath(obj, "status.lastFailureSummary") ?? "");
               const startingStep = String(getPath(obj, "status.startingStep") ?? "");
-              const cmdArr = Array.isArray(getPath(obj, "spec.command"))
-                ? (getPath(obj, "spec.command") as unknown[]).map(String)
-                : [];
-              const workerList = Array.isArray(getPath(obj, "status.workers"))
-                ? (getPath(obj, "status.workers") as Array<{
-                    name?: string;
-                    node?: string;
-                    phase?: string;
-                    ready?: boolean;
-                    role?: string;
-                    workerIndex?: number;
-                  }>)
-                : [];
+              const queueName = meta.labels?.["kueue.x-k8s.io/queue-name"] ?? "";
+              const hasHostfile = Boolean(getPath(obj, "spec.hostfile"));
+              const hasSsh = Boolean(getPath(obj, "spec.ssh"));
+              const primarySpecRole = specRoles[0];
+              const scriptPreview = String(
+                primarySpecRole?.script ??
+                  getPath(obj, "spec.script") ??
+                  (Array.isArray(primarySpecRole?.command)
+                    ? (primarySpecRole.command as unknown[]).map(String).join(" ")
+                    : Array.isArray(getPath(obj, "spec.command"))
+                      ? (getPath(obj, "spec.command") as unknown[]).map(String).join(" ")
+                      : ""),
+              ).trim();
               const endpoints = Array.isArray(getPath(obj, "status.endpoints"))
                 ? (getPath(obj, "status.endpoints") as Array<{
                     name?: string;
@@ -1385,24 +1468,69 @@ export function ResourceDetailPage({
                     role?: string;
                   }>)
                 : [];
-              const sharedStorage = Array.isArray(getPath(obj, "spec.sharedStorage"))
-                ? (getPath(obj, "spec.sharedStorage") as Array<Record<string, unknown>>)
+              const specVolumes = Array.isArray(getPath(obj, "spec.volumes"))
+                ? (getPath(obj, "spec.volumes") as Array<Record<string, unknown>>)
                 : [];
-              const modelMounts = Array.isArray(getPath(obj, "spec.modelMounts"))
-                ? (getPath(obj, "spec.modelMounts") as Array<Record<string, unknown>>)
-                : [];
+              const podAnns =
+                (getPath(obj, "spec.podAnnotations") && typeof getPath(obj, "spec.podAnnotations") === "object"
+                  ? (getPath(obj, "spec.podAnnotations") as Record<string, unknown>)
+                  : {}) as Record<string, unknown>;
+              const parseAnnMounts = (key: string): Array<{ name: string; mountPath?: string }> => {
+                const sources: unknown[] = [
+                  podAnns[key],
+                  ...specRoles.map((r) =>
+                    r?.podAnnotations && typeof r.podAnnotations === "object"
+                      ? (r.podAnnotations as Record<string, unknown>)[key]
+                      : undefined,
+                  ),
+                ];
+                const seen = new Set<string>();
+                const out: Array<{ name: string; mountPath?: string }> = [];
+                for (const raw of sources) {
+                  if (typeof raw !== "string" || !raw.trim()) continue;
+                  try {
+                    const arr = JSON.parse(raw) as unknown;
+                    if (!Array.isArray(arr)) continue;
+                    for (const x of arr) {
+                      if (!x || typeof x !== "object" || typeof (x as Record<string, unknown>).name !== "string") {
+                        continue;
+                      }
+                      const item = x as { name: string; mountPath?: string };
+                      const dedup = `${item.name}:${item.mountPath ?? ""}`;
+                      if (seen.has(dedup)) continue;
+                      seen.add(dedup);
+                      out.push(item);
+                    }
+                  } catch {
+                    /* ignore malformed annotation */
+                  }
+                }
+                return out;
+              };
+              const modelDockMounts = parseAnnMounts(MODELDOCK_MOUNTS_ANNOTATION);
+              const dataDockMounts = parseAnnMounts(DATADOCK_MOUNTS_ANNOTATION);
+              const meteredLabel =
+                meteredSec <= 0
+                  ? "0m"
+                  : meteredSec < 3600
+                    ? `${Math.round(meteredSec / 60)}m`
+                    : `${(meteredSec / 3600).toFixed(1)}h`;
 
               return (
                 <PageSection
                   title={zh ? "训练实验看板 (Training Run Dashboard)" : "Training Run Dashboard"}
                   actions={
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="secondary" className="font-mono text-[11px]">
-                        {fw}
-                      </Badge>
-                      <Badge variant={cap === "Spot" ? "outline" : "info"} className="font-mono text-[11px]">
-                        {cap}
-                      </Badge>
+                      {queueName ? (
+                        <Badge variant="info" className="font-mono text-[11px]">
+                          queue: {queueName}
+                        </Badge>
+                      ) : null}
+                      {hasHostfile || hasSsh ? (
+                        <Badge variant="secondary" className="font-mono text-[11px]">
+                          MPI / SSH
+                        </Badge>
+                      ) : null}
                       <Badge variant="outline" className="font-mono text-[11px]">
                         Run #{currentTrainRunID}
                         {round !== undefined ? ` · Round ${String(round)}` : ""}
@@ -1419,6 +1547,17 @@ export function ResourceDetailPage({
                       />
                     ) : null}
 
+                    {trainDebugHoldUntil ? (
+                      <Notice
+                        kind="warning"
+                        message={
+                          zh
+                            ? `调试现场保留至 ${trainDebugHoldUntil}（可通过 :exec 排查，或点击右上角「释放调试现场」）`
+                            : `Debug hold active until ${trainDebugHoldUntil} (inspect with :exec or click Release Debug Hold)`
+                        }
+                      />
+                    ) : null}
+
                     {startingStep && phase !== "Running" && phase !== "Succeeded" ? (
                       <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">
                         {zh ? "当前启动步骤：" : "Starting step: "}
@@ -1428,8 +1567,12 @@ export function ResourceDetailPage({
 
                     <DetailGrid columns={4}>
                       <DetailItem
-                        label={zh ? "并发节点 (Workers)" : "Workers"}
-                        value={`${curWorkers} / ${desiredWorkers}`}
+                        label={zh ? "工作节点 (Running / Total)" : "Workers"}
+                        value={
+                          workerSummary
+                            ? `${workerSummary.ready ?? workerSummary.running ?? curWorkers} / ${workerSummary.total ?? desiredWorkers}`
+                            : `${curWorkers} / ${desiredWorkers}`
+                        }
                         mono
                       />
                       <DetailItem
@@ -1438,8 +1581,8 @@ export function ResourceDetailPage({
                         mono
                       />
                       <DetailItem
-                        label={zh ? "已消耗 GPU 卡·时" : "Metered GPU-Hours"}
-                        value={formatGpuHours(meteredGPUSec)}
+                        label={zh ? "已计量运行时长" : "Metered Wall Time"}
+                        value={meteredLabel}
                         mono
                       />
                       <DetailItem
@@ -1478,19 +1621,19 @@ export function ResourceDetailPage({
                       </div>
                     ) : null}
 
-                    {cmdArr.length > 0 ? (
+                    {scriptPreview ? (
                       <div className="flex flex-col gap-1">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-medium text-muted-foreground">
-                            {zh ? "启动脚本 (spec.command)" : "Startup Command"}
+                            {zh ? "主角色启动入口 (script / command)" : "Primary Entrypoint"}
                           </span>
                           <Button
                             variant="ghost"
                             size="sm"
                             onClick={() =>
                               void copyText(
-                                cmdArr.join("\n"),
-                                zh ? "已复制启动命令" : "Copied startup command",
+                                scriptPreview,
+                                zh ? "已复制启动脚本" : "Copied startup script",
                               )
                             }
                           >
@@ -1499,102 +1642,108 @@ export function ResourceDetailPage({
                           </Button>
                         </div>
                         <pre className="m-0 overflow-x-auto rounded border border-border/70 bg-muted/35 p-2.5 font-mono text-xs leading-relaxed">
-                          {cmdArr.join("\n")}
+                          {scriptPreview}
                         </pre>
                       </div>
                     ) : null}
 
-                    {sharedStorage.length > 0 || modelMounts.length > 0 ? (
+                    {specVolumes.length > 0 || modelDockMounts.length > 0 || dataDockMounts.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {sharedStorage.map((s, idx) => (
-                          <Pill
-                            key={`ss-${idx}`}
-                            label={`PVC ${String(s.claimName ?? "")} → ${String(s.mountPath ?? "")}${s.readOnly ? " (RO)" : ""}`}
-                          />
-                        ))}
-                        {modelMounts.map((mm, idx) => (
+                        {specVolumes.map((v, idx) => {
+                          const claim = String(getPath(v, "persistentVolumeClaim.claimName") ?? v.name ?? "");
+                          return (
+                            <Pill
+                              key={`vol-${idx}`}
+                              label={`Vol ${claim} → ${String(v.mountPath ?? "")}${v.readOnly ? " (RO)" : ""}`}
+                            />
+                          );
+                        })}
+                        {modelDockMounts.map((mm, idx) => (
                           <Pill
                             key={`mm-${idx}`}
-                            label={`Model ${String(mm.modelCache ?? "")} → ${String(mm.mountPath ?? `/models/${String(mm.modelCache ?? "")}`)}`}
+                            label={`Model ${mm.name} → ${mm.mountPath || `/models/${mm.name}`}`}
                             tone="live"
+                          />
+                        ))}
+                        {dataDockMounts.map((dm, idx) => (
+                          <Pill
+                            key={`dm-${idx}`}
+                            label={`Dataset ${dm.name} → ${dm.mountPath || `/datasets/${dm.name}`}`}
+                            tone="ready"
                           />
                         ))}
                       </div>
                     ) : null}
 
-                    {workerList.length > 0 ? (
+                    {statusRoles.length > 0 ? (
                       <div className="flex flex-col gap-1.5">
                         <div className="text-xs font-medium text-muted-foreground">
                           {zh
-                            ? `分布式 Worker 列表（${workerList.length} 个 — 点击直达该 Rank 日志或终端）`
-                            : `Distributed Workers (${workerList.length} — jump straight to rank logs or exec)`}
+                            ? `角色状态列表（${statusRoles.length} 个角色 — 点击直达该角色 Rank 0 日志或终端）`
+                            : `Role Status (${statusRoles.length} role(s) — jump straight to role logs or exec)`}
                         </div>
                         <DataTable>
                           <Table>
                             <TableHeader>
                               <TableRow className="hover:bg-transparent">
-                                <TableHead>Rank / Pod</TableHead>
                                 <TableHead>{zh ? "角色" : "Role"}</TableHead>
-                                <TableHead>{zh ? "节点" : "Node"}</TableHead>
-                                <TableHead>{t("common.status")}</TableHead>
+                                <TableHead>{zh ? "就绪 / 运行 / 总数" : "Ready / Run / Total"}</TableHead>
+                                <TableHead>{zh ? "成功 / 失败" : "Succeeded / Failed"}</TableHead>
+                                <TableHead>{zh ? "单副本 GPU" : "GPUs"}</TableHead>
                                 <TableHead className="text-right">{t("common.actions")}</TableHead>
                               </TableRow>
                             </TableHeader>
                             <TableBody>
-                              {workerList.map((wk, idx) => {
-                                const rank = typeof wk.workerIndex === "number" ? wk.workerIndex : idx;
-                                return (
-                                  <TableRow key={wk.name || `${wk.role ?? "worker"}-${rank}`}>
-                                    <TableCell className="font-mono text-xs">
-                                      <span className="font-semibold">#{rank}</span>{" "}
-                                      <span className="text-muted-foreground">{wk.name || "—"}</span>
-                                    </TableCell>
-                                    <TableCell className="font-mono text-xs">{wk.role || "worker"}</TableCell>
-                                    <TableCell className="font-mono text-xs text-muted-foreground">
-                                      {wk.node || "—"}
-                                    </TableCell>
-                                    <TableCell>
-                                      <StatusBadge phase={wk.phase || (wk.ready ? "Running" : "Pending")} />
-                                    </TableCell>
-                                    <TableCell className="text-right">
-                                      <div className="inline-flex items-center gap-2">
-                                        {ns ? (
-                                          <button
-                                            type="button"
-                                            className="ve-link-action"
-                                            onClick={() => {
-                                              setPodTarget({
-                                                pod: wk.name || undefined,
-                                                role: wk.role || undefined,
-                                                rank,
-                                              });
-                                              setTab("logs");
-                                            }}
-                                          >
-                                            {t("common.logs")}
-                                          </button>
-                                        ) : null}
-                                        {ns && !readOnly ? (
-                                          <button
-                                            type="button"
-                                            className="ve-link-action"
-                                            onClick={() => {
-                                              setPodTarget({
-                                                pod: wk.name || undefined,
-                                                role: wk.role || undefined,
-                                                rank,
-                                              });
-                                              setTab("exec");
-                                            }}
-                                          >
-                                            Exec
-                                          </button>
-                                        ) : null}
-                                      </div>
-                                    </TableCell>
-                                  </TableRow>
-                                );
-                              })}
+                              {statusRoles.map((role, idx) => (
+                                <TableRow key={role.name || `role-${idx}`}>
+                                  <TableCell className="font-mono text-xs font-semibold">
+                                    {role.name || "worker"}
+                                  </TableCell>
+                                  <TableCell className="font-mono text-xs">
+                                    {role.ready ?? 0} / {role.running ?? 0} / {role.replicas ?? 0}
+                                  </TableCell>
+                                  <TableCell className="font-mono text-xs text-muted-foreground">
+                                    {role.succeeded ?? 0} / {role.failed ?? 0}
+                                  </TableCell>
+                                  <TableCell className="font-mono text-xs text-muted-foreground">
+                                    {role.gpus ? `${role.gpus}× ${role.gpuType || "GPU"}` : "—"}
+                                  </TableCell>
+                                  <TableCell className="text-right">
+                                    <div className="inline-flex items-center gap-2">
+                                      {ns ? (
+                                        <button
+                                          type="button"
+                                          className="ve-link-action"
+                                          onClick={() => {
+                                            setPodTarget({
+                                              role: role.name || undefined,
+                                              rank: 0,
+                                            });
+                                            setTab("logs");
+                                          }}
+                                        >
+                                          {t("common.logs")}
+                                        </button>
+                                      ) : null}
+                                      {ns && !readOnly ? (
+                                        <button
+                                          type="button"
+                                          className="ve-link-action"
+                                          onClick={() => {
+                                            setPodTarget({
+                                              role: role.name || undefined,
+                                              rank: 0,
+                                            });
+                                            setTab("exec");
+                                          }}
+                                        >
+                                          Exec
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
                             </TableBody>
                           </Table>
                         </DataTable>
@@ -1607,14 +1756,40 @@ export function ResourceDetailPage({
 
             {def.id === "inferencedeployments" ? (() => {
               const snippets = buildInferenceSnippets(obj);
-              const engineType = String(getPath(obj, "spec.engine.type") ?? "vllm");
-              const topoMode = String(getPath(obj, "spec.topology.mode") ?? "SingleNode");
-              const tp = getPath(obj, "spec.topology.tensorParallelSize");
-              const pp = getPath(obj, "spec.topology.pipelineParallelSize");
+              const statusRoles = Array.isArray(getPath(obj, "status.roles"))
+                ? (getPath(obj, "status.roles") as Array<{
+                    name?: string;
+                    ingress?: boolean;
+                    groupSize?: number;
+                    workloadKind?: string;
+                    workloadName?: string;
+                    desiredReplicas?: number;
+                    readyReplicas?: number;
+                    updatedReplicas?: number;
+                    gpus?: number;
+                    gpuType?: string;
+                  }>)
+                : [];
+              const endpoints = Array.isArray(getPath(obj, "status.endpoints"))
+                ? (getPath(obj, "status.endpoints") as Array<{
+                    name?: string;
+                    url?: string;
+                    port?: number;
+                    role?: string;
+                  }>)
+                : [];
               const readyRep = Number(getPath(obj, "status.readyReplicas") ?? 0);
               const desiredRep = Number(
-                getPath(obj, "status.desiredReplicas") ?? getPath(obj, "spec.topology.replicas") ?? 1,
+                getPath(obj, "status.desiredReplicas") ??
+                  inferSpecRoles.reduce((acc, r) => acc + (Number(r?.replicas ?? 1) || 0), 0),
               );
+              const totalGPUs = Number(getPath(obj, "status.resolvedTotalGPUs") ?? 0);
+              const httpRouteName = String(getPath(obj, "status.httpRouteName") ?? "");
+              const failureDiag = String(getPath(obj, "status.failureDiagnosis") ?? "");
+              const isolatedPods = Array.isArray(getPath(obj, "status.isolatedPods"))
+                ? (getPath(obj, "status.isolatedPods") as unknown[]).map(String).filter(Boolean)
+                : [];
+              const eppOn = getPath(obj, "spec.epp.enabled") === true;
               const snippetCode =
                 inferSnippetTab === "curl"
                   ? snippets.curlChat
@@ -1624,22 +1799,46 @@ export function ResourceDetailPage({
 
               return (
                 <PageSection
-                  title={zh ? "推理端点与 OpenAI 兼容调用示例" : "Serving Endpoint & Quick API Test"}
+                  title={zh ? "推理端点、角色拓扑与 OpenAI 调用示例" : "Serving Endpoint, Roles & Quick API Test"}
                   actions={
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="secondary" className="font-mono text-[11px]">
-                        {engineType}
+                        {inferSpecRoles.length} {zh ? "角色" : inferSpecRoles.length === 1 ? "role" : "roles"}
                       </Badge>
-                      <Badge variant="outline" className="font-mono text-[11px]">
-                        {topoMode}
-                        {tp ? ` · TP=${String(tp)}` : ""}
-                        {pp && Number(pp) > 1 ? ` · PP=${String(pp)}` : ""}
-                      </Badge>
+                      {eppOn ? (
+                        <Badge variant="info" className="font-mono text-[11px]">
+                          EPP
+                        </Badge>
+                      ) : null}
+                      {httpRouteName ? (
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          HTTPRoute: {httpRouteName}
+                        </Badge>
+                      ) : null}
                     </div>
                   }
                 >
                   <div className="flex flex-col gap-3">
-                    <DetailGrid columns={3}>
+                    {failureDiag ? (
+                      <Notice
+                        kind="error"
+                        message={zh ? "硬件/推理异常诊断 (failureDiagnosis)" : "Failure Diagnosis"}
+                        hint={failureDiag}
+                      />
+                    ) : null}
+
+                    {isolatedPods.length > 0 ? (
+                      <Notice
+                        kind="warning"
+                        message={
+                          zh
+                            ? `故障自愈已摘流隔离 Pod：${isolatedPods.join(", ")}`
+                            : `Fault healing isolated pod(s): ${isolatedPods.join(", ")}`
+                        }
+                      />
+                    ) : null}
+
+                    <DetailGrid columns={4}>
                       <DetailItem
                         label={zh ? "推理服务端点 (Base URL)" : "Base URL"}
                         value={snippets.baseUrl}
@@ -1655,7 +1854,95 @@ export function ResourceDetailPage({
                         value={`${readyRep} / ${desiredRep}`}
                         mono
                       />
+                      <DetailItem
+                        label={zh ? "总 GPU 算力" : "Total GPUs"}
+                        value={totalGPUs > 0 ? `${totalGPUs} GPU` : "—"}
+                        mono
+                      />
                     </DetailGrid>
+
+                    {endpoints.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {zh ? "内部/暴露端点：" : "Endpoints:"}
+                        </span>
+                        {endpoints.map((ep, idx) => (
+                          <Pill
+                            key={`${ep.name ?? idx}`}
+                            label={`${ep.name || ep.role || "svc"}: ${ep.url || `:${ep.port ?? ""}`}`}
+                            tone="live"
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {statusRoles.length > 0 ? (
+                      <DataTable>
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="hover:bg-transparent">
+                              <TableHead>{zh ? "角色" : "Role"}</TableHead>
+                              <TableHead>{zh ? "底层工作负载" : "Workload"}</TableHead>
+                              <TableHead>{zh ? "就绪 / 期望" : "Ready / Desired"}</TableHead>
+                              <TableHead>GPUs</TableHead>
+                              <TableHead className="text-right">{t("common.actions")}</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {statusRoles.map((r, idx) => (
+                              <TableRow key={r.name || `ir-${idx}`}>
+                                <TableCell className="font-mono text-xs font-semibold">
+                                  <span>{r.name || "serving"}</span>
+                                  {r.ingress ? (
+                                    <Badge variant="info" className="ml-1.5 h-4 px-1 text-[10px]">
+                                      ingress
+                                    </Badge>
+                                  ) : null}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs text-muted-foreground">
+                                  {r.workloadKind || "Deployment"}
+                                  {r.groupSize && r.groupSize > 1 ? ` (group=${r.groupSize})` : ""}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {r.readyReplicas ?? 0} / {r.desiredReplicas ?? 0}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs text-muted-foreground">
+                                  {r.gpus ? `${r.gpus}× ${r.gpuType || "GPU"}` : "—"}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <div className="inline-flex items-center gap-2">
+                                    {ns ? (
+                                      <button
+                                        type="button"
+                                        className="ve-link-action"
+                                        onClick={() => {
+                                          setPodTarget({ role: r.name || undefined });
+                                          setTab("logs");
+                                        }}
+                                      >
+                                        {t("common.logs")}
+                                      </button>
+                                    ) : null}
+                                    {ns && !readOnly ? (
+                                      <button
+                                        type="button"
+                                        className="ve-link-action"
+                                        onClick={() => {
+                                          setPodTarget({ role: r.name || undefined });
+                                          setTab("exec");
+                                        }}
+                                      >
+                                        Exec
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </DataTable>
+                    ) : null}
 
                     <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/25 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1694,11 +1981,55 @@ export function ResourceDetailPage({
                       {snippets.isClusterInternal ? (
                         <span className="text-[11px] text-muted-foreground">
                           {zh
-                            ? "提示：该地址为集群内 EPP / Service 端点，可在集群内 DevBox 或通过关联的 InferenceRoute 外部网关访问。"
-                            : "Note: this is a cluster-internal EPP/Service endpoint; invoke from a DevBox or through an attached InferenceRoute."}
+                            ? "提示：该地址为集群内 EPP / Service 端点，可在集群内 DevBox 访问，或配置 spec.expose 通过 Gateway API HTTPRoute 对外暴露。"
+                            : "Note: this is a cluster-internal EPP/Service endpoint; invoke from a DevBox or configure spec.expose for Gateway API HTTPRoute access."}
                         </span>
                       ) : null}
                     </div>
+                  </div>
+                </PageSection>
+              );
+            })() : null}
+
+            {def.id === "fileservers" ? (() => {
+              const execMode = String(
+                getPath(obj, "status.executionMode") ?? getPath(obj, "spec.executionMode") ?? "Auto",
+              );
+              const authMode = String(getPath(obj, "spec.authMode") ?? "Basic");
+              const url = String(getPath(obj, "status.url") ?? "");
+              const servedVols = Array.isArray(getPath(obj, "status.volumes"))
+                ? (getPath(obj, "status.volumes") as unknown[]).map(String).filter(Boolean)
+                : [];
+              const skipped = Array.isArray(getPath(obj, "status.skippedVolumes"))
+                ? (getPath(obj, "status.skippedVolumes") as Array<{ name?: string; reason?: string }>)
+                : [];
+              return (
+                <PageSection title={zh ? "文件服务运行面与挂载状态 (FileServer)" : "FileServer Runtime & Mounts"}>
+                  <div className="flex flex-col gap-3">
+                    {skipped.length > 0 ? (
+                      <Notice
+                        kind="warning"
+                        message={
+                          zh
+                            ? `部分声明的卷被跳过：${skipped.map((s) => `${s.name ?? "?"} (${s.reason ?? "?"})`).join(", ")}`
+                            : `Skipped volume(s): ${skipped.map((s) => `${s.name ?? "?"} (${s.reason ?? "?"})`).join(", ")}`
+                        }
+                      />
+                    ) : null}
+                    <DetailGrid columns={3}>
+                      <DetailItem label={zh ? "数据面执行模式" : "Execution Mode"} value={execMode} mono />
+                      <DetailItem label={zh ? "认证方式" : "Auth Mode"} value={authMode} mono />
+                      <DetailItem label={zh ? "服务地址" : "URL"} value={url || "—"} mono />
+                    </DetailGrid>
+                    {servedVols.length > 0 ? (
+                      <DetailBlock label={zh ? "当前提供服务的卷路径 (status.volumes)" : "Served Volumes"}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {servedVols.map((v) => (
+                            <Pill key={v} label={`/${v}/`} tone="ready" />
+                          ))}
+                        </div>
+                      </DetailBlock>
+                    ) : null}
                   </div>
                 </PageSection>
               );

@@ -180,6 +180,14 @@ spec:
                               allowAgentForwarding permits SSH agent forwarding (auth-agent-req@openssh.com)
                               on the built-in SSH server. Disabled by default.
                             type: boolean
+                          allowLocalPortForwarding:
+                            description: |-
+                              allowLocalPortForwarding permits loopback-only SSH local port forwarding
+                              (-L / direct-tcpip) on the built-in SSH server and propagates LoopbackOnly
+                              local forwarding onto the managed SSHRoute. Defaults to true when omitted
+                              so IDE Remote-SSH and localhost tunnels work out of the box; set explicitly
+                              to false to disable local port forwarding.
+                            type: boolean
                           allowReversePortForwarding:
                             description: |-
                               allowReversePortForwarding permits SSH reverse port forwarding (-R, bound
@@ -548,6 +556,40 @@ spec:
                         DevBox hostkey, registry, or auth Secrets
                       rule: self.all(s, !has(s.name) || (!s.name.endsWith('-hostkey')
                         && !s.name.endsWith('-registry') && !s.name.endsWith('-auth')))
+                  kubernetesAccess:
+                    description: kubernetesAccess configures default opt-in in-cluster
+                      Kubernetes API access.
+                    properties:
+                      audience:
+                        description: |-
+                          audience optionally binds the projected token to a specific non-default
+                          audience (for example a Kubernetes guard proxy). Empty uses the cluster
+                          API server's default audience.
+                        maxLength: 253
+                        type: string
+                      expirationSeconds:
+                        description: |-
+                          expirationSeconds controls the lifetime of the kubelet-rotated Pod-bound
+                          projected token (600-3600 seconds). Defaults to 1800 (30m) when omitted.
+                        format: int64
+                        maximum: 3600
+                        minimum: 600
+                        type: integer
+                      serviceAccountName:
+                        description: |-
+                          serviceAccountName names an existing ServiceAccount in the same namespace
+                          permitted by operator policy (--allowed-kubernetes-service-accounts and/or
+                          --kubernetes-sa-required-label). Must not be "default".
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - serviceAccountName
+                    type: object
+                    x-kubernetes-validations:
+                    - message: kubernetesAccess.serviceAccountName must not be 'default'
+                      rule: self.serviceAccountName != 'default'
                   lifecycle:
                     description: lifecycle configures default lifecycle automation
                       and FinOps guardrails.
@@ -2273,8 +2315,8 @@ spec:
                       x-kubernetes-validations:
                       - message: volumes[].name uses a reserved operator volume name
                         rule: '![''devbox-init'', ''devbox-state'', ''rootdisk'',
-                          ''docker-data'', ''shm'', ''ssh-hostkey''].exists(r, r ==
-                          self.name)'
+                          ''docker-data'', ''shm'', ''ssh-hostkey'', ''kube-api-access''].exists(r,
+                          r == self.name)'
                       - message: volumes[] must specify exactly one of persistentVolumeClaim,
                           secret, configMap, or emptyDir
                         rule: '(has(self.persistentVolumeClaim) ? 1 : 0) + (has(self.secret)
@@ -2302,10 +2344,19 @@ spec:
                         rule: '!has(self.emptyDir) || !has(self.emptyDir.medium) ||
                           size(self.emptyDir.medium) == 0 || self.emptyDir.medium
                           == ''Memory'''
-                      - message: volumes[].emptyDir.sizeLimit is required when medium
-                          is Memory
+                      - message: volumes[].emptyDir.sizeLimit must be positive when
+                          medium is Memory
                         rule: '!has(self.emptyDir) || !has(self.emptyDir.medium) ||
-                          self.emptyDir.medium != ''Memory'' || has(self.emptyDir.sizeLimit)'
+                          self.emptyDir.medium != ''Memory'' || (has(self.emptyDir.sizeLimit)
+                          && (type(self.emptyDir.sizeLimit) == int ? self.emptyDir.sizeLimit
+                          > 0 : (!self.emptyDir.sizeLimit.startsWith(''-'') && ![''0'',
+                          ''+0'', ''0B'', ''0k'', ''0M'', ''0G'', ''0T'', ''0P'',
+                          ''0E'', ''0Ki'', ''0Mi'', ''0Gi'', ''0Ti'', ''0Pi'', ''0Ei'',
+                          ''0m''].exists(z, self.emptyDir.sizeLimit == z))))'
+                      - message: volumes[].emptyDir.sizeLimit must be non-negative
+                        rule: '!has(self.emptyDir) || !has(self.emptyDir.sizeLimit)
+                          || (type(self.emptyDir.sizeLimit) == int ? self.emptyDir.sizeLimit
+                          >= 0 : !self.emptyDir.sizeLimit.startsWith(''-''))'
                       - message: volumes[].subPath must be a clean relative path without
                           leading/trailing '/', '//', '.' or '..'
                         rule: '!has(self.subPath) || size(self.subPath) == 0 || (!self.subPath.startsWith(''/'')
@@ -2324,12 +2375,13 @@ spec:
                           operator-owned or kernel pseudo-filesystem paths (/mnt/.devbox-rootdisk,
                           /mnt/.devbox-docker, /run/devbox, /run/devbox-ssh, /run/devbox-docker,
                           /run/devbox-state, /dev/shm, /var/lib/devbox, /etc/profile.d,
-                          /proc, /sys, /dev)
+                          /var/run/secrets/kubernetes.io, /proc, /sys, /dev)
                         rule: '![''/mnt/.devbox-rootdisk'', ''/mnt/.devbox-docker'',
                           ''/run/devbox'', ''/run/devbox-ssh'', ''/run/devbox-docker'',
                           ''/run/devbox-state'', ''/dev/shm'', ''/var/lib/devbox'',
-                          ''/etc/profile.d''].exists(p, self.mountPath == p || self.mountPath.startsWith(p
-                          + ''/'') || p.startsWith(self.mountPath + ''/'')) && ![''/proc'',
+                          ''/etc/profile.d'', ''/var/run/secrets/kubernetes.io''].exists(p,
+                          self.mountPath == p || self.mountPath.startsWith(p + ''/'')
+                          || p.startsWith(self.mountPath + ''/'')) && ![''/proc'',
                           ''/sys'', ''/dev''].exists(s, self.mountPath == s || self.mountPath.startsWith(s
                           + ''/''))'
                     maxItems: 32

@@ -16,7 +16,7 @@ function Checkbox({
   return (
     <UiCheckbox
       className={cn(
-        "peer inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-input bg-background shadow-2xs transition-colors outline-none hover:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-indeterminate:border-primary data-indeterminate:bg-primary data-indeterminate:text-primary-foreground data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "peer inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-input bg-background shadow-xs transition-shadow outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:ring-destructive/40 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-indeterminate:border-primary data-indeterminate:bg-primary data-indeterminate:text-primary-foreground data-disabled:cursor-not-allowed data-disabled:opacity-50",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -24,9 +24,9 @@ function Checkbox({
       <UiCheckboxIndicator className="flex items-center justify-center text-current transition-transform duration-100 data-starting-style:scale-75 data-ending-style:scale-75">
         {(state) =>
           state.indeterminate ? (
-            <MinusIcon className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+            <MinusIcon className="size-3 stroke-[2.5]" aria-hidden="true" />
           ) : (
-            <CheckIcon className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+            <CheckIcon className="size-3 stroke-[2.5]" aria-hidden="true" />
           )
         }
       </UiCheckboxIndicator>

@@ -73,6 +73,8 @@ import { Avatar, AvatarFallback } from "./components/ui/avatar";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
+import { Kbd } from "./components/ui/kbd";
+import { Separator } from "./components/ui/separator";
 import {
   Dialog,
   DialogBackdrop,
@@ -759,13 +761,15 @@ export function App({ route }: { route: Route }) {
       <div className="console-app">
         <div className="login-page">
           <div className="login-top-tools">
-            <a
-              href="#/docs"
-              className="sidebar-tool-btn px-2 text-[11.5px] font-medium"
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
               title={t("nav.apiDocs")}
+              render={<a href="#/docs" />}
             >
               API
-            </a>
+            </Button>
             <ThemeToggleButton theme={theme} onClick={cycleTheme} />
             <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
           </div>
@@ -914,14 +918,15 @@ function ThemeToggleButton({
         : t("theme.tip.system");
   return (
     <SimpleTooltip content={title} side={tooltipSide}>
-      <button
-        type="button"
-        className="sidebar-tool-btn"
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground hover:text-foreground"
         onClick={onClick}
         aria-label={title}
       >
         {theme === "dark" ? <MoonIcon /> : theme === "light" ? <SunIcon /> : <MonitorIcon />}
-      </button>
+      </Button>
     </SimpleTooltip>
   );
 }
@@ -947,14 +952,21 @@ function LangToggleButton({
   const shortLabel = locale === "zh" ? "中" : "EN";
   return (
     <SimpleTooltip content={title} side={tooltipSide}>
-      <button
-        type="button"
-        className={`sidebar-tool-btn sidebar-lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="relative text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary"
         onClick={onClick}
         aria-label={title}
       >
         <span>{shortLabel}</span>
-      </button>
+        {langMode === "auto" ? (
+          <span
+            className="absolute top-1 right-1 size-1 rounded-full bg-primary"
+            aria-hidden="true"
+          />
+        ) : null}
+      </Button>
     </SimpleTooltip>
   );
 }
@@ -1073,12 +1085,16 @@ function Sidebar({
 
   const renderGroupTitle = (catId: ResourceCategory, experimentalTag?: boolean) => {
     if (collapsed) {
-      return <div className="nav-rail-divider" aria-hidden="true" />;
+      return <Separator className="my-1 w-6" />;
     }
     return (
       <div className="nav-group-label">
         <span className="font-medium tracking-tight text-muted-foreground">{tCat(catId)}</span>
-        {experimentalTag ? <span className="nav-experimental-tag">{t("nav.experimental")}</span> : null}
+        {experimentalTag ? (
+          <Badge variant="warning" className="mr-auto h-4 px-1.5 text-[10px]">
+            {t("nav.experimental")}
+          </Badge>
+        ) : null}
       </div>
     );
   };
@@ -1091,7 +1107,7 @@ function Sidebar({
     : [];
   const resourceLinks = soleCluster ? [groupLink("resources")].filter(Boolean) : [];
   const networkLinks = soleCluster
-    ? [groupLink("network"), groupLink("gateway_egress"), groupLink("routing")].filter(Boolean)
+    ? [groupLink("network"), groupLink("gateway_egress")].filter(Boolean)
     : [];
   const managementGroupLink = groupLink("management");
   const showMeteringNav = isClusterFeatureEnabled("usage", fleet.clusterCapabilities);
@@ -1132,14 +1148,15 @@ function Sidebar({
           </Button>
         ) : !collapsed ? (
           <SimpleTooltip content={t("shell.hideSidebar")} side="right">
-            <button
-              type="button"
-              className="sidebar-collapse-btn"
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
               onClick={fleet.shell.toggleSidebar}
               aria-label={t("shell.hideSidebar")}
             >
               <SidebarCollapseIcon collapsed={false} />
-            </button>
+            </Button>
           </SimpleTooltip>
         ) : null}
       </div>
@@ -1151,24 +1168,26 @@ function Sidebar({
               content={`${t("shell.workspaceFull")}: ${workspace || t("shell.allWorkspacesPlaceholder")}`}
               side="right"
             >
-              <button
-                type="button"
-                className="sidebar-rail-btn"
+              <Button
+                variant="outline"
+                size="icon"
+                className="text-muted-foreground hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
                 onClick={fleet.shell.toggleSidebar}
                 aria-label={t("shell.workspaceFull")}
               >
                 <ScopeDiamondIcon />
-              </button>
+              </Button>
             </SimpleTooltip>
             <SimpleTooltip content={t("shell.quickJumpTitle")} side="right">
-              <button
-                type="button"
-                className="sidebar-rail-btn"
+              <Button
+                variant="outline"
+                size="icon"
+                className="text-muted-foreground hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
                 onClick={fleet.shell.openCommandPalette}
                 aria-label={t("shell.quickJumpTitle")}
               >
-                <LucideSearchIcon className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+                <LucideSearchIcon className="size-3.5" aria-hidden="true" />
+              </Button>
             </SimpleTooltip>
           </>
         ) : (
@@ -1240,11 +1259,11 @@ function Sidebar({
               type="button"
               onClick={fleet.shell.openCommandPalette}
               aria-label={t("shell.quickJumpTitle")}
-              className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent/60 hover:text-foreground"
+              className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs text-muted-foreground shadow-xs transition-[color,box-shadow,background-color] outline-none hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50"
             >
-              <LucideSearchIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <LucideSearchIcon className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
               <span className="flex-1 truncate text-left">{t("shell.quickJump")}</span>
-              <kbd className="kbd">⌘K</kbd>
+              <Kbd>⌘K</Kbd>
             </button>
           </>
         )}
@@ -1333,20 +1352,25 @@ function Sidebar({
             content={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
             side={tipSide}
           >
-            <button
-              type="button"
-              className={`sidebar-tool-btn ${fleet.telemetry.paused ? "is-paused" : ""}`.trim()}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                fleet.telemetry.paused
+                  ? "bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 hover:text-amber-700 dark:text-amber-400"
+                  : "text-muted-foreground hover:text-foreground"
+              }
               onClick={fleet.telemetry.togglePause}
               aria-label={
                 fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")
               }
             >
               {fleet.telemetry.paused ? (
-                <LucidePlayIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <LucidePlayIcon className="size-3.5" aria-hidden="true" />
               ) : (
-                <LucidePauseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <LucidePauseIcon className="size-3.5" aria-hidden="true" />
               )}
-            </button>
+            </Button>
           </SimpleTooltip>
 
           <ThemeToggleButton theme={theme} onClick={onCycleTheme} tooltipSide={tipSide} />
@@ -1359,14 +1383,15 @@ function Sidebar({
 
           {collapsed && !isMobileDrawer ? (
             <SimpleTooltip content={t("shell.showSidebar")} side="right">
-              <button
-                type="button"
-                className="sidebar-tool-btn"
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
                 onClick={fleet.shell.toggleSidebar}
                 aria-label={t("shell.showSidebar")}
               >
                 <SidebarCollapseIcon collapsed />
-              </button>
+              </Button>
             </SimpleTooltip>
           ) : null}
         </div>
@@ -1502,17 +1527,31 @@ function AccountSwitcherMenu({
                           <span className="account-item-name">{acc.principal}</span>
                           <span className="account-item-meta">
                             {acc.role ? (
-                              <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
+                              <Badge
+                                variant={
+                                  acc.role === "platform_admin"
+                                    ? "info"
+                                    : acc.role === "workspace_admin"
+                                      ? "success"
+                                      : "secondary"
+                                }
+                                className="h-4 px-1.5 text-[10px]"
+                              >
+                                {tRole(acc.role)}
+                              </Badge>
                             ) : null}
                             {needsRelogin ? (
-                              <span className="account-expired-tag">{t("auth.expiredShort")}</span>
+                              <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
+                                {t("auth.expiredShort")}
+                              </Badge>
                             ) : null}
                           </span>
                         </span>
                       </DropdownMenuItem>
-                      <button
-                        type="button"
-                        className="account-remove-btn"
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
                         title={t("auth.removeSaved")}
                         aria-label={t("auth.removeSaved")}
                         onClick={(ev) => {
@@ -1522,7 +1561,7 @@ function AccountSwitcherMenu({
                         }}
                       >
                         <CloseIcon />
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
@@ -1624,7 +1663,11 @@ function SidebarLink({
           </span>
         ) : null}
       </span>
-      {!collapsed && tag ? <span className="nav-item-exp-tag">{tag}</span> : null}
+      {!collapsed && tag ? (
+        <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
+          {tag}
+        </Badge>
+      ) : null}
       {!collapsed && !tag && badge ? <span className="nav-badge">{badge}</span> : null}
     </a>
   );

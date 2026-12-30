@@ -439,7 +439,7 @@ func TestE2E_Positive_Probes_OpenAPI31_Metrics_And_MultiKeySTS(t *testing.T) {
 	}
 }
 
-func TestE2E_Positive_All38WhitelistedResources_CRUD_Watch_And_RBAC(t *testing.T) {
+func TestE2E_Positive_All36WhitelistedResources_CRUD_Watch_And_RBAC(t *testing.T) {
 	simK8s := newSimK8sServer(t)
 	dir := t.TempDir()
 	kubeconfig := writeKubeconfigFile(t, dir, simK8s.Server.URL)
@@ -482,8 +482,8 @@ func TestE2E_Positive_All38WhitelistedResources_CRUD_Watch_And_RBAC(t *testing.T
 	}
 
 	policies := contracts.Resources()
-	if len(policies) != 38 {
-		t.Fatalf("contracts.Resources() count = %d, want 38", len(policies))
+	if len(policies) != 36 {
+		t.Fatalf("contracts.Resources() count = %d, want 36", len(policies))
 	}
 
 	for i := range policies {

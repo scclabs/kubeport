@@ -240,3 +240,54 @@ func TestVolumeFileSessionScopeAllowlist(t *testing.T) {
 		t.Fatal("read-only viewer files:ro session must not send mutating PATCH to FileServer/default")
 	}
 }
+
+func TestVolumeFileSessionMountsV08AndAutoDiscover(t *testing.T) {
+	var fsDoc string
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if serveNamespaceGet(w, r, nil) {
+			return
+		}
+		if r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default" {
+			_, _ = w.Write([]byte(fsDoc))
+			return
+		}
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+	}))
+	defer k8sSrv.Close()
+
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "runner", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	s.RegisterKind(domain.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
+	srv := newTestHTTPServer(t, s)
+
+	// fileserver 0.8.0 explicit spec.mounts[] (name omitted -> defaults to claimName).
+	fsDoc = `{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"authMode":"External","mounts":[{"claimName":"shared"},{"name":"inputs","claimName":"datasets","readOnly":true}]},"status":{"url":"https://files.example/","phase":"Ready"}}`
+	st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", westSecret, map[string]any{"scope": "files:ro"})
+	if st != http.StatusOK {
+		t.Fatalf("v0.8 mounts = %d (%s), want 200", st, body)
+	}
+	var resp domain.FileSessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Mounts) != 2 || resp.Mounts[0].Name != "shared" || resp.Mounts[0].Path != "/shared" || resp.Mounts[1].Name != "inputs" || !resp.Mounts[1].ReadOnly {
+		t.Fatalf("unexpected v0.8 mounts: %+v", resp.Mounts)
+	}
+
+	// fileserver 0.8.0 auto-discovery (empty spec.mounts -> falls back to status.volumes).
+	fsDoc = `{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"authMode":"External"},"status":{"url":"https://files.example/","phase":"Ready","volumes":["workspace-data"]}}`
+	st, body = postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", westSecret, map[string]any{"scope": "files:ro"})
+	if st != http.StatusOK {
+		t.Fatalf("auto-discover = %d (%s), want 200", st, body)
+	}
+	resp = domain.FileSessionResponse{}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode auto-discover response: %v", err)
+	}
+	if len(resp.Mounts) != 1 || resp.Mounts[0].Name != "workspace-data" || resp.Mounts[0].Path != "/workspace-data" {
+		t.Fatalf("unexpected auto-discover mounts: %+v", resp.Mounts)
+	}
+}

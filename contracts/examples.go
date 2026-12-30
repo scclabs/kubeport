@@ -165,57 +165,40 @@ var curatedExamples = map[string]curatedCRDExample{
 			},
 		},
 	},
-	"clusterinferenceflavors": {
-		name: "gpu-5090-1x",
-		spec: map[string]any{
-			"cpu":      "16",
-			"memory":   "64Gi",
-			"shmRatio": "0.25",
-			"accelerator": map[string]any{
-				"count":             1,
-				"resourceName":      "nvidia.com/gpu",
-				"productLabelKey":   "gpu.scclabs.dev/model",
-				"productLabelValue": "5090",
-			},
-		},
-		patchSpec: map[string]any{"shmRatio": "0.5"},
-	},
 	"inferencedeployments": {
 		name: "qwen3-8b",
+		labels: map[string]any{
+			"kueue.x-k8s.io/queue-name": "ondemand",
+		},
 		spec: map[string]any{
-			"displayName":  "Qwen3 8B",
-			"flavorRef":    map[string]any{"name": "gpu-5090-1x"},
-			"desiredState": "Running",
-			"engine": map[string]any{
-				"type":        "vllm",
-				"image":       "vllm/vllm-openai:v0.8.5",
-				"maxModelLen": 8192,
+			"servingPorts": []any{8000},
+			"volumes": []any{
+				map[string]any{
+					"name":      "model",
+					"mountPath": "/models",
+					"readOnly":  true,
+					"persistentVolumeClaim": map[string]any{
+						"claimName": "qwen3-8b-weights",
+					},
+				},
 			},
-			"modelSource": map[string]any{
-				"pvc": map[string]any{"claimName": "qwen3-8b-weights"},
+			"roles": []any{
+				map[string]any{
+					"name":     "serving",
+					"replicas": 1,
+					"image":    "vllm/vllm-openai:v0.9.2",
+					"args":     []any{"--model=/models", "--served-model-name=qwen3-8b"},
+					"podLabels": map[string]any{
+						"workspace.scclabs.dev/instance-type": "gpu-5090-1x",
+					},
+				},
 			},
 			"expose": map[string]any{
-				"enabled":    true,
 				"modelNames": []any{"qwen3-8b"},
 			},
 		},
-		patchSpec: map[string]any{"desiredState": "Stopped"},
-		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/desiredState", "value": "Stopped"}},
-	},
-	"inferenceroutes": {
-		name: "qwen3-route",
-		spec: map[string]any{
-			"modelNames": []any{"qwen3-8b"},
-			"backends": []any{
-				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b"}, "weight": 100},
-			},
-		},
-		patchSpec: map[string]any{
-			"backends": []any{
-				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b"}, "weight": 80},
-				map[string]any{"deploymentRef": map[string]any{"name": "qwen3-8b-canary"}, "weight": 20},
-			},
-		},
+		patchSpec: map[string]any{"suspend": true},
+		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/suspend", "value": true}},
 	},
 	"resourcemeters": {
 		name: "cluster-default",
@@ -375,13 +358,25 @@ var curatedExamples = map[string]curatedCRDExample{
 	},
 	"traintasks": {
 		name: "sft-qwen3-8b",
+		labels: map[string]any{
+			"kueue.x-k8s.io/queue-name": "ondemand",
+		},
 		spec: map[string]any{
-			"description":     "LoRA SFT on Qwen3-8B",
-			"image":           "nvcr.io/nvidia/pytorch:25.08-py3",
-			"instanceTypeRef": "gpu-5090-1x",
-			"command":         []any{"torchrun", "--nproc_per_node=1", "train.py"},
+			"description": "LoRA SFT on Qwen3-8B",
+			"image":       "nvcr.io/nvidia/pytorch:25.08-py3",
+			"roles": []any{
+				map[string]any{
+					"name":     "worker",
+					"replicas": 1,
+					"script":   `torchrun --nnodes="${PET_NNODES}" --nproc_per_node="${PET_NPROC_PER_NODE}" --node_rank="${PET_NODE_RANK}" --master_addr="${PET_MASTER_ADDR}" --master_port="${PET_MASTER_PORT}" train.py`,
+					"podLabels": map[string]any{
+						"workspace.scclabs.dev/instance-type": "gpu-5090-1x",
+					},
+				},
+			},
 		},
 		patchSpec: map[string]any{"suspend": true},
+		jsonPatch: []map[string]any{{"op": "replace", "path": "/spec/suspend", "value": true}},
 	},
 	"trashedvolumes": {
 		name: "pvc-12345678",

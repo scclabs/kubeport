@@ -147,14 +147,15 @@ describe("buildManifest", () => {
     const boxValues = valuesFor(def("devboxes"));
     boxValues.image = "pytorch:24.10";
     boxValues.shmSizePercent = "50";
-    expect(specOf(buildManifest(def("devboxes"), "my-box", WORKSPACE, boxValues)).shmSizePercent).toBe(50);
+    boxValues.command = "python serve.py --port 8888";
+    const boxSpec = specOf(buildManifest(def("devboxes"), "my-box", WORKSPACE, boxValues));
+    expect(boxSpec.shmSizePercent).toBe(50);
+    expect(boxSpec.command).toEqual(["python", "serve.py", "--port", "8888"]);
 
-    const taskValues = valuesFor(def("traintasks"));
-    taskValues.image = "pytorch:24.10";
-    taskValues.command = "python train.py --epochs 10";
-    const taskSpec = specOf(buildManifest(def("traintasks"), "my-job", WORKSPACE, taskValues));
-    expect(taskSpec.command).toEqual(["python", "train.py", "--epochs", "10"]);
-    expect(taskSpec.workers).toBe(1);
+    const inferValues = valuesFor(def("inferencedeployments"));
+    inferValues.servingPorts = "8000, 8001";
+    const inferSpec = specOf(buildManifest(def("inferencedeployments"), "my-svc", WORKSPACE, inferValues));
+    expect(inferSpec.servingPorts).toEqual([8000, 8001]);
 
     const wsValues = valuesFor(def("workspaces"));
     wsValues.displayName = "AI Research";
@@ -167,8 +168,7 @@ describe("buildManifest", () => {
 
   it("writes a true boolean and omits a false one that defaults to false", () => {
     const values = valuesFor(def("traintasks"));
-    values.image = "pytorch:24.10";
-    values.command = "python train.py";
+    values.image = "pytorch:25.08";
     values.rdma = true;
     values.suspend = false;
     const spec = specOf(buildManifest(def("traintasks"), "my-job", WORKSPACE, values));
@@ -178,15 +178,15 @@ describe("buildManifest", () => {
   });
 
   it("parses JSON fields and reports invalid JSON by its label", () => {
-    const values = valuesFor(def("inferenceroutes"));
-    values.backends = '[{"deploymentRef":{"name":"svc-a"},"weight":100}]';
-    const spec = specOf(buildManifest(def("inferenceroutes"), "route-1", WORKSPACE, values));
-    expect(spec.backends).toEqual([{ deploymentRef: { name: "svc-a" }, weight: 100 }]);
+    const values = valuesFor(def("inferencedeployments"));
+    values.roles = '[{"name":"serving","replicas":2,"image":"vllm/vllm-openai:v0.9.2"}]';
+    const spec = specOf(buildManifest(def("inferencedeployments"), "svc-1", WORKSPACE, values));
+    expect(spec.roles).toEqual([{ name: "serving", replicas: 2, image: "vllm/vllm-openai:v0.9.2" }]);
 
-    const broken = { ...values, backends: "{not json" };
-    const result = buildManifest(def("inferenceroutes"), "route-2", WORKSPACE, broken);
+    const broken = { ...values, roles: "{not json" };
+    const result = buildManifest(def("inferencedeployments"), "svc-2", WORKSPACE, broken);
     expect(result.manifest).toBeUndefined();
-    expect(result.error).toBe("Backends (JSON) must be valid JSON.");
+    expect(result.error).toBe("Roles (JSON) must be valid JSON.");
   });
 
   it("enforces EgressProxy reserved names and workload/external mutual exclusion", () => {
@@ -224,8 +224,7 @@ describe("buildManifest", () => {
 
   it("uses the chosen workspace, never a hardcoded default", () => {
     const values = valuesFor(def("traintasks"));
-    values.image = "pytorch:24.10";
-    values.command = "python train.py";
+    values.image = "pytorch:25.08";
     const { manifest } = buildManifest(def("traintasks"), "job-1", "team-b", values);
     const doc = manifest as { metadata: { namespace: string }; spec: Record<string, unknown> };
     expect(doc.metadata.namespace).toBe("team-b");
@@ -376,24 +375,19 @@ describe("categories, tab groups and RBAC", () => {
     expect(gatewayEgressGroup?.category).toBe("network");
     expect(gatewayEgressGroup?.tabs).toEqual(["httpaccesspolicies", "egressproxies"]);
 
-    const routingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "routing");
-    expect(routingGroup?.category).toBe("network");
-    expect(routingGroup?.tabs).toEqual(["inferenceroutes"]);
-
     for (const id of [
       "sshgateways",
       "sshgatewayclasses",
       "sshroutes",
       "httpaccesspolicies",
       "egressproxies",
-      "inferenceroutes",
     ]) {
       expect(def(id).category).toBe("network");
     }
   });
 
-  it("ships all 38 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
-    expect(RESOURCES.length).toBe(38);
+  it("ships all 36 whitelisted kubeport kinds in 1:1 parity with contracts/policy.go", () => {
+    expect(RESOURCES.length).toBe(36);
     const policyGo = readFileSync(join(import.meta.dir, "..", "..", "contracts", "policy.go"), "utf8");
     const policyResources = [...policyGo.matchAll(/Resource:\s*"([^"]+)"/g)].map((m) => m[1]).sort();
     const consoleResources = RESOURCES.map((r) => r.id).sort();

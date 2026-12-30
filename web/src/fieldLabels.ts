@@ -372,6 +372,18 @@ const BASE_ZH: Record<string, string> = {
   "Managed workload (JSON)": "托管代理工作负载（JSON）",
   "External endpoint (JSON)": "外部代理端点（JSON）",
   "Namespaces": "命名空间",
+  "Agent access mode": "Agent 命名空间访问模式",
+  "Kubernetes ServiceAccount": "Kubernetes 服务账号 (ServiceAccount)",
+  "Optimize base layers": "优化基础层 (zstd:chunked)",
+  "Roles (JSON)": "角色拓扑列表（JSON）",
+  "Pre-stop command": "停机前刷盘命令 (preStopCommand)",
+  "Serving ports": "主服务端口列表",
+  "Expose (JSON)": "网关路由暴露配置（JSON）",
+  "EPP (JSON)": "智能路由 EPP 配置（JSON）",
+  "Headless service": "启用 Headless Service",
+  "Mounts (JSON)": "显式卷挂载（JSON）",
+  "Mount at root": "单卷挂载至根目录 (/)",
+  "Always on": "后端 Pod 常驻 (alwaysOn)",
 };
 
 export function translateFieldLabel(locale: "zh" | "en", label: string): string {
@@ -405,16 +417,14 @@ const DESC_ZH: Record<string, string> = {
   devboxcommits: "将开发机文件系统快照为可复用镜像。",
   devboxoperations: "开发机异步操作记录（重启、重置系统盘、切换基础镜像、创建/恢复根盘快照）。",
   imageprewarms: "在调度前将容器镜像拉取并固定在选定节点上。",
-  traintasks: "分布式训练任务：镜像、启动命令、Worker 数量与 GPU 规格。",
-  inferencedeployments: "分布式推理部署，支持单机、LWS 多机、PD 分离、KEDA 弹性扩缩容与硬件故障自愈。",
-  clusterinferenceflavors: "集群级推理硬件规格目录，定义 CPU、内存、GPU 加速卡与 RDMA 网卡配置供 InferenceDeployment 只读引用。",
-  inferenceroutes: "多模型网关路由，支持按权重灰度分流、流量镜像与主备自动故障转移。",
+  traintasks: "框架无关的分布式训练任务，统一以 spec.roles[] 声明单/多角色拓扑、JobSet 执行与 Kueue 队列调度。",
+  inferencedeployments: "基于角色的分布式大模型推理部署，支持单机/LWS 多机/PD 分离、GAIE EPP、KEDA 弹性扩缩容与声明式 HTTPRoute 暴露。",
   clustermodels: "由模型池支撑的集群共享模型目录条目。",
   clustermodelpools: "为集群模型目录保存模型产物的存储池。",
   clusterdatasets: "由数据集池支撑的集群共享数据集目录条目。",
   clusterdatasetpools: "为集群数据集目录保存数据集产物的存储池。",
-  persistentvolumeclaims: "命名空间存储卷；支持智能诊断与按需 WebDAV 文件浏览会话。",
-  fileservers: "为存储卷提供浏览能力的命名空间级 WebDAV 文件网关。",
+  persistentvolumeclaims: "命名空间存储卷；支持智能诊断与按需 HTTP 文件浏览会话。",
+  fileservers: "按需 HTTP+JSON 文件服务网关（Shared / IsolatedPod），支持自动发现或显式挂载命名空间 PVC 与闲置自动休眠。",
   sshgatewayclasses: "SSH 网关的控制器绑定（集群级）。",
   resourceusages: "由 ResourceMeter 生成的不可变计量窗口。",
   resourcemeters: "计量规则：测量哪些资源、间隔多久、保留多久。",
@@ -618,6 +628,8 @@ const COLUMN_ZH: Record<string, string> = {
   "Target routes": "目标路由",
   "Default proxy": "默认代理",
   "Auto inject": "自动注入",
+  "Roles": "角色拓扑",
+  "Exposed": "对外暴露",
 };
 
 export function translateColumnLabel(locale: "zh" | "en", label: string): string {

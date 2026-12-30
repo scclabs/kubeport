@@ -162,6 +162,29 @@ describe("buildDevBoxPayload", () => {
       },
     ]);
   });
+
+  it("supports devbox 0.17 SSH forwarding options and kubernetesAccess while rejecting default SA", () => {
+    expect(buildDevBoxPayload({ ...BASE, kubernetesAccessSA: "default" }).error).toContain("default");
+
+    const { payload, error } = buildDevBoxPayload({
+      ...BASE,
+      sshPublicKeys: "ssh-ed25519 AAAA user@mac",
+      sshAllowLocalPortForwarding: false,
+      sshAllowAgentForwarding: true,
+      sshAllowReversePortForwarding: true,
+      kubernetesAccessSA: "ws-agent-view",
+    });
+    expect(error).toBeUndefined();
+    expect(payload?.access).toEqual({
+      ssh: {
+        authorizedKeys: ["ssh-ed25519 AAAA user@mac"],
+        allowLocalPortForwarding: false,
+        allowAgentForwarding: true,
+        allowReversePortForwarding: true,
+      },
+    });
+    expect(payload?.kubernetesAccess).toEqual({ serviceAccountName: "ws-agent-view" });
+  });
 });
 
 describe("parseSshPublicKeys", () => {

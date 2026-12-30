@@ -46,7 +46,7 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 
 视觉与组件设计规范见 [`web/DESIGN.md`](../web/DESIGN.md)。
 
-- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **38 个白名单资源**（37 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 14 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
+- **能力与契约 1:1 对齐**：前端资源注册表与 `contracts/policy.go` 中的全部 **36 个白名单资源**（35 个 `*.scclabs.dev` CRD + `PersistentVolumeClaim`）逐一锁定（由 `web/test/definitions.test.ts` 单测强制校验），覆盖全部 14 个 Operator 子项目与核心 PVC，并按 `/v1/capabilities` 动态感知集群已启用模块。
 - **内嵌 OpenAPI 3.1 浏览器（`/docs`、`#/docs`）**：零第三方重型运行时依赖，直接解析 `/v1/openapi.json`（支持 `?installed=true` 过滤已装 CRD），提供标签分组、端点检索、`$ref` Schema 展开、`curl` 代码生成与携带当前登录凭证的在线请求调试器，淘汰独立的双栈 `inspector.html`。
 - **原生 CRD 计量视图（`#/metering`）**：前端直接读取并聚合命名空间下的 `ResourceUsageSummary`（自动回退 `ResourceUsage`）无损单位秒记录，零后端自定义 OLAP 接口。
 - **四档角色感知与严格会话隔离**：

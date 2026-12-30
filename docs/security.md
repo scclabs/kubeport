@@ -36,7 +36,7 @@
 ### 租户（`acme`）权限边界
 
 **可访问**：
-- 本空间工作负载、数据卷与回收站读写：`/v1/namespaces/acme/{devboxes,devboxcommits,devboxoperations,imagebuilds,traintasks,inferencedeployments,inferenceroutes,models,datasets,tenantalertrules,sshroutes,persistentvolumeclaims,trashedvolumes}`（及 `/v1/k8s/...` 别名）。
+- 本空间工作负载、数据卷与回收站读写：`/v1/namespaces/acme/{devboxes,devboxcommits,devboxoperations,imagebuilds,traintasks,inferencedeployments,models,datasets,tenantalertrules,sshroutes,persistentvolumeclaims,trashedvolumes}`（及 `/v1/k8s/...` 别名）。
 - 本空间排障、WebDAV 会话与 STS：`:diagnose`（含 `/v1/namespaces/acme/persistentvolumeclaims/{name}:diagnose`）、`:logs`、`:exec`、`POST /v1/namespaces/acme/volumes:file-session`、`POST /v1/sts/token`。
 - 本空间只读：`GET /v1/namespaces/acme/overview`、`instancetypes`、`storageclasses`、`resourceusages`、`resourceusagesummaries`，以及 `egressproxies`、`fileservers`、`httpaccesspolicies`、`modelsyncjobs`、`sshgateways`、`sshaccesspolicies`、`sshreferencegrants`、`metricstenants`、`metricsviews`。
 - 公共元数据：`GET /v1/whoami`、`/v1/capabilities`、`/v1/openapi.json`、`/v1/version`。
@@ -70,7 +70,7 @@ keys:
 
 Secret 以目录方式挂载，网关每 `keysReloadInterval` 通过 panic-safe `singleflight` 原子替换；吊销只需删除条目，到期返回 `401`。带 `scopes` 的数据面 Key 调用控制面 API 一律 `403`，只能访问 `/v1/whoami`、`/v1/version` 与 JWKS 端点。
 
-### 开户模板与 RBAC 绑定（`workspace.scclabs.dev/v1alpha1` `0.27.0`）
+### 开户模板与 RBAC 绑定（`workspace.scclabs.dev/v1alpha1` `0.29.0`）
 
 管理员执行 `POST /v1/workspaces` 或 `kubectl apply`：
 

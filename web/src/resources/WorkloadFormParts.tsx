@@ -4,9 +4,23 @@ import type {
   InstanceTypeAvailability,
   ManagedCluster,
 } from "../api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
+import { FormRow, FormSection } from "@/components/console/form";
+import {
+  DataTable,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/console/table";
 import { ML_ENV_PRESETS } from "../mlPrefs";
-import { Pill } from "../ui";
+import { Notice, Pill } from "../ui";
 import { formatFlavorAvailability } from "./definitions";
 
 export type WorkloadKindId = "devboxes" | "traintasks" | "inferencedeployments";
@@ -130,47 +144,62 @@ export const VOLUME_KINDS_BY_WORKLOAD: Record<
   traintasks: [
     {
       kind: "pvc",
-      zh: "共享存储卷 (PVC → sharedStorage)",
-      en: "PVC (sharedStorage)",
+      zh: "持久卷声明 (PVC → spec.volumes)",
+      en: "PVC (spec.volumes)",
       lookupKey: "persistentvolumeclaims",
     },
     {
       kind: "modelCache",
-      zh: "模型缓存 (ModelDock → modelMounts)",
-      en: "ModelCache (modelMounts)",
+      zh: "ModelDock 模型 (podAnnotations)",
+      en: "ModelDock Model (podAnnotations)",
       lookupKey: "clustermodels",
+    },
+    {
+      kind: "dataset",
+      zh: "DataDock 数据集 (podAnnotations)",
+      en: "DataDock Dataset (podAnnotations)",
+      lookupKey: "clusterdatasets",
     },
   ],
   inferencedeployments: [
     {
       kind: "pvc",
-      zh: "持久卷声明 (PVC → volumes)",
-      en: "PVC (volumes)",
+      zh: "持久卷声明 (PVC → spec.volumes)",
+      en: "PVC (spec.volumes)",
       lookupKey: "persistentvolumeclaims",
+    },
+    {
+      kind: "modelCache",
+      zh: "ModelDock 模型 / LoRA (podAnnotations)",
+      en: "ModelDock Model / LoRA",
+      lookupKey: "clustermodels",
+    },
+    {
+      kind: "dataset",
+      zh: "DataDock 数据集 (podAnnotations)",
+      en: "DataDock Dataset",
+      lookupKey: "clusterdatasets",
     },
   ],
 };
 
 export const INFER_PRESETS: Record<
   "vllm" | "sglang" | "triton",
-  { label: string; engineType: "vllm" | "sglang" | "triton"; args: string; imageHint: string }
+  { label: string; args: string; imageHint: string }
 > = {
   vllm: {
     label: "+ vLLM",
-    engineType: "vllm",
-    args: "--max-model-len 8192",
-    imageHint: "vllm/vllm-openai:latest",
+    args: "--model=/models --max-model-len=8192",
+    imageHint: "vllm/vllm-openai:v0.9.2",
   },
   sglang: {
     label: "+ SGLang",
-    engineType: "sglang",
-    args: "--context-length 8192",
+    args: "--model-path=/models --context-length=8192 --port=8000",
     imageHint: "lmsysorg/sglang:latest",
   },
   triton: {
     label: "+ Triton / TRT-LLM",
-    engineType: "triton",
-    args: "--model-repository /models",
+    args: "--model-repository=/models",
     imageHint: "nvcr.io/nvidia/tritonserver:24.10-trtllm-python-py3",
   },
 };
@@ -197,107 +226,53 @@ export function WorkloadImagePicker({
   onImageChange: (next: string) => void;
 }) {
   return (
-    <div className="ve-form-row">
-      <div className="ve-form-label">
-        {zh ? "容器镜像" : "Container Image"}
-        <span className="req-star">*</span>
+    <FormRow label={zh ? "容器镜像" : "Container Image"} required>
+      <div className="ve-pill-group">
+        {(
+          [
+            ["preset", zh ? "常用预置镜像" : "Preset Images"],
+            ["custom", zh ? "空间构建镜像" : "Workspace Builds"],
+            ["url", zh ? "自定义镜像 URL" : "Image URL"],
+          ] as const
+        ).map(([m, label]) => (
+          <button
+            key={m}
+            type="button"
+            className={`ve-pill-btn ${imageMode === m ? "active" : ""}`.trim()}
+            onClick={() => {
+              onImageModeChange(m);
+              if (m === "preset" && presetImages[0]) onImageChange(presetImages[0].image);
+              if (m === "custom" && customImages[0]) onImageChange(customImages[0].ref);
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      <div className="ve-form-control">
-        <div className="ve-pill-group">
-          {(
-            [
-              ["preset", zh ? "常用预置镜像" : "Preset Images"],
-              ["custom", zh ? "空间构建镜像" : "Workspace Builds"],
-              ["url", zh ? "自定义镜像 URL" : "Image URL"],
-            ] as const
-          ).map(([m, label]) => (
-            <button
-              key={m}
-              type="button"
-              className={`ve-pill-btn ${imageMode === m ? "active" : ""}`.trim()}
-              onClick={() => {
-                onImageModeChange(m);
-                if (m === "preset" && presetImages[0]) onImageChange(presetImages[0].image);
-                if (m === "custom" && customImages[0]) onImageChange(customImages[0].ref);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
 
-        {imageMode === "preset" ? (
-          presetImages.length > 0 ? (
-            <NativeSelect
-              className="ve-input-wide"
-              value={image}
-              disabled={busy}
-              onChange={(e) => onImageChange(e.target.value)}
-            >
-              <option value="">{zh ? "请选择预置镜像" : "Select a preset image"}</option>
-              {presetImages.map((ci) => (
-                <option key={ci.name} value={ci.image}>
-                  {ci.recommended ? "★ " : ""}
-                  {ci.displayName} ({ci.image})
-                </option>
-              ))}
-              {image && !presetImages.some((ci) => ci.image === image) ? (
-                <option value={image}>{image}</option>
-              ) : null}
-            </NativeSelect>
-          ) : (
-            <input
-              type="text"
-              className="ve-input-wide mono"
-              value={image}
-              disabled={busy}
-              placeholder={
-                kindId === "inferencedeployments"
-                  ? "vllm/vllm-openai:latest"
-                  : "nvcr.io/nvidia/pytorch:24.10-py3"
-              }
-              onChange={(e) => onImageChange(e.target.value)}
-            />
-          )
-        ) : imageMode === "custom" ? (
-          customImages.length > 0 ? (
-            <NativeSelect
-              className="ve-input-wide"
-              value={image}
-              disabled={busy}
-              onChange={(e) => onImageChange(e.target.value)}
-            >
-              <option value="">{zh ? "请选择 ImageBuild 构建产物" : "Select built image"}</option>
-              {customImages.map((ci) => (
-                <option key={ci.name} value={ci.ref}>
-                  {ci.label}
-                </option>
-              ))}
-              {image && !customImages.some((ci) => ci.ref === image) ? (
-                <option value={image}>{image}</option>
-              ) : null}
-            </NativeSelect>
-          ) : (
-            <div className="stack" style={{ gap: 6 }}>
-              <input
-                type="text"
-                className="ve-input-wide mono"
-                value={image}
-                disabled={busy}
-                placeholder="registry.internal/workspace/my-image:v1"
-                onChange={(e) => onImageChange(e.target.value)}
-              />
-              <span className="field-hint">
-                {zh
-                  ? "当前工作空间暂无已完成的 ImageBuild 产物，可直接输入镜像地址。"
-                  : "No completed ImageBuild artifacts in this workspace; type an image ref directly."}
-              </span>
-            </div>
-          )
+      {imageMode === "preset" ? (
+        presetImages.length > 0 ? (
+          <NativeSelect
+            className="w-full max-w-[560px]"
+            value={image}
+            disabled={busy}
+            onChange={(e) => onImageChange(e.target.value)}
+          >
+            <option value="">{zh ? "请选择预置镜像" : "Select a preset image"}</option>
+            {presetImages.map((ci) => (
+              <option key={ci.name} value={ci.image}>
+                {ci.recommended ? "★ " : ""}
+                {ci.displayName} ({ci.image})
+              </option>
+            ))}
+            {image && !presetImages.some((ci) => ci.image === image) ? (
+              <option value={image}>{image}</option>
+            ) : null}
+          </NativeSelect>
         ) : (
-          <input
+          <Input
             type="text"
-            className="ve-input-wide mono"
+            className="max-w-[560px] font-mono"
             value={image}
             disabled={busy}
             placeholder={
@@ -307,17 +282,70 @@ export function WorkloadImagePicker({
             }
             onChange={(e) => onImageChange(e.target.value)}
           />
-        )}
-
-        {kindId === "devboxes" ? (
-          <div className="ve-inline-alert">
-            {zh
-              ? "镜像归档提示：创建后可通过 DevBoxCommit 将开发机系统盘 overlay 导出为可复用的 OCI 镜像。"
-              : "Tip: After creation, snapshot the DevBox overlay disk into a reusable OCI image via DevBoxCommit."}
+        )
+      ) : imageMode === "custom" ? (
+        customImages.length > 0 ? (
+          <NativeSelect
+            className="w-full max-w-[560px]"
+            value={image}
+            disabled={busy}
+            onChange={(e) => onImageChange(e.target.value)}
+          >
+            <option value="">{zh ? "请选择 ImageBuild 构建产物" : "Select built image"}</option>
+            {customImages.map((ci) => (
+              <option key={ci.name} value={ci.ref}>
+                {ci.label}
+              </option>
+            ))}
+            {image && !customImages.some((ci) => ci.ref === image) ? (
+              <option value={image}>{image}</option>
+            ) : null}
+          </NativeSelect>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <Input
+              type="text"
+              className="max-w-[560px] font-mono"
+              value={image}
+              disabled={busy}
+              placeholder="registry.internal/workspace/my-image:v1"
+              onChange={(e) => onImageChange(e.target.value)}
+            />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {zh
+                ? "当前工作空间暂无已完成的 ImageBuild 产物，可直接输入镜像地址。"
+                : "No completed ImageBuild artifacts in this workspace; type an image ref directly."}
+            </p>
           </div>
-        ) : null}
-      </div>
-    </div>
+        )
+      ) : (
+        <Input
+          type="text"
+          className="max-w-[560px] font-mono"
+          value={image}
+          disabled={busy}
+          placeholder={
+            kindId === "inferencedeployments"
+              ? "vllm/vllm-openai:latest"
+              : "nvcr.io/nvidia/pytorch:24.10-py3"
+          }
+          onChange={(e) => onImageChange(e.target.value)}
+        />
+      )}
+
+      {kindId === "devboxes" ? (
+        <div className="mt-1 max-w-[660px]">
+          <Notice
+            kind="warning"
+            message={
+              zh
+                ? "镜像归档提示：创建后可通过 DevBoxCommit 将开发机系统盘 overlay 导出为可复用的 OCI 镜像。"
+                : "Tip: After creation, snapshot the DevBox overlay disk into a reusable OCI image via DevBoxCommit."
+            }
+          />
+        </div>
+      ) : null}
+    </FormRow>
   );
 }
 
@@ -350,109 +378,105 @@ export function WorkloadPoolAndQueueSelector({
 }) {
   return (
     <>
-      <div className="ve-form-row">
-        <div className="ve-form-label">{zh ? "资源池筛选" : "Resource Pool"}</div>
-        <div className="ve-form-control">
-          {pools.length > 0 ? (
-            <div className="ve-pill-group">
-              <button
-                type="button"
-                className={`ve-pill-btn ${resourcePool === "" ? "active" : ""}`.trim()}
-                onClick={() => onSelectPool("")}
-              >
-                <span>{zh ? "自动路由（Kueue 逻辑池）" : "Auto (Kueue Logical Pool)"}</span>
-                <span className="ve-pill-meta">
-                  {zh ? "推荐 · 按规格匹配物理资源" : "Recommended · routed by flavor"}
-                </span>
-              </button>
-              {pools.map((p) => {
-                const isSelected =
-                  resourcePool === p.name &&
-                  (!p.cluster || !targetCluster || p.cluster === targetCluster);
-                const clPrefix =
-                  p.cluster && (distinctPoolClusters > 1 || p.region)
-                    ? `${p.region ? `${p.region} · ` : ""}${p.cluster} · `
-                    : "";
-                return (
-                  <button
-                    key={`${p.cluster ?? ""}:${p.name}`}
-                    type="button"
-                    className={`ve-pill-btn ${isSelected ? "active" : ""}`.trim()}
-                    onClick={() => {
-                      onSelectPool(p.name);
-                      if (p.cluster && p.cluster !== targetCluster) {
-                        onSelectCluster(p.cluster);
-                      }
-                    }}
-                  >
-                    <span>{p.displayName}</span>
-                    <span className="ve-pill-meta">
-                      {clPrefix}
-                      {p.poolType}
-                      {p.totalGPU > 0 ? ` · ${zh ? "空闲" : "free"} ${p.freeGPU}/${p.totalGPU} GPU` : ""}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <input
-              type="text"
-              className="ve-input-wide"
-              value={resourcePool}
-              disabled={busy}
-              placeholder={
-                zh
-                  ? "留空由 Kueue 逻辑池按 InstanceType 自动调度"
-                  : "Leave empty for Kueue logical pool routing"
-              }
-              onChange={(e) => onSelectPool(e.target.value)}
-            />
-          )}
-          {targetCluster ? (
-            <div className="row" style={{ gap: 6, marginTop: 6 }}>
-              <Pill label={`${zh ? "目标集群" : "Target Cluster"}: ${targetCluster}`} tone="live" />
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="ve-form-row">
-        <div className="ve-form-label">{zh ? "Kueue 队列" : "Kueue Queue"}</div>
-        <div className="ve-form-control">
-          {queues.length > 0 ? (
-            <NativeSelect
-              className="ve-input-md"
-              value={queue}
-              disabled={busy}
-              onChange={(e) => onQueueChange(e.target.value)}
+      <FormRow label={zh ? "资源池筛选" : "Resource Pool"}>
+        {pools.length > 0 ? (
+          <div className="ve-pill-group">
+            <button
+              type="button"
+              className={`ve-pill-btn ${resourcePool === "" ? "active" : ""}`.trim()}
+              onClick={() => onSelectPool("")}
             >
-              <option value="">{zh ? "默认队列（集群默认）" : "Default queue"}</option>
-              {queues.map((q) => (
-                <option key={q} value={q}>
-                  {q}
-                </option>
-              ))}
-            </NativeSelect>
-          ) : (
-            <input
-              type="text"
-              className="ve-input-md"
-              value={queue}
-              disabled={busy}
-              placeholder={zh ? "可选，Kueue LocalQueue 名称" : "Optional Kueue LocalQueue"}
-              onChange={(e) => onQueueChange(e.target.value)}
-            />
-          )}
-          {kindId === "devboxes" ? (
-            <div className="field-hint">
-              {zh
-                ? "交互式开发机默认注入 kueue.x-k8s.io/queue-name 标签。"
-                : "Sets the kueue.x-k8s.io/queue-name label on the DevBox."}
-            </div>
-          ) : null}
-        </div>
-      </div>
+              <span>{zh ? "自动路由（Kueue 逻辑池）" : "Auto (Kueue Logical Pool)"}</span>
+              <span className="ve-pill-meta">
+                {zh ? "推荐 · 按规格匹配物理资源" : "Recommended · routed by flavor"}
+              </span>
+            </button>
+            {pools.map((p) => {
+              const isSelected =
+                resourcePool === p.name &&
+                (!p.cluster || !targetCluster || p.cluster === targetCluster);
+              const clPrefix =
+                p.cluster && (distinctPoolClusters > 1 || p.region)
+                  ? `${p.region ? `${p.region} · ` : ""}${p.cluster} · `
+                  : "";
+              return (
+                <button
+                  key={`${p.cluster ?? ""}:${p.name}`}
+                  type="button"
+                  className={`ve-pill-btn ${isSelected ? "active" : ""}`.trim()}
+                  onClick={() => {
+                    onSelectPool(p.name);
+                    if (p.cluster && p.cluster !== targetCluster) {
+                      onSelectCluster(p.cluster);
+                    }
+                  }}
+                >
+                  <span>{p.displayName}</span>
+                  <span className="ve-pill-meta">
+                    {clPrefix}
+                    {p.poolType}
+                    {p.totalGPU > 0 ? ` · ${zh ? "空闲" : "free"} ${p.freeGPU}/${p.totalGPU} GPU` : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <Input
+            type="text"
+            className="max-w-[560px]"
+            value={resourcePool}
+            disabled={busy}
+            placeholder={
+              zh
+                ? "留空由 Kueue 逻辑池按 InstanceType 自动调度"
+                : "Leave empty for Kueue logical pool routing"
+            }
+            onChange={(e) => onSelectPool(e.target.value)}
+          />
+        )}
+        {targetCluster ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <Pill label={`${zh ? "目标集群" : "Target Cluster"}: ${targetCluster}`} tone="live" />
+          </div>
+        ) : null}
+      </FormRow>
+
+      <FormRow
+        label={zh ? "Kueue 队列" : "Kueue Queue"}
+        hint={
+          kindId === "devboxes"
+            ? zh
+              ? "交互式开发机默认注入 kueue.x-k8s.io/queue-name 标签。"
+              : "Sets the kueue.x-k8s.io/queue-name label on the DevBox."
+            : undefined
+        }
+      >
+        {queues.length > 0 ? (
+          <NativeSelect
+            className="w-full max-w-[340px]"
+            value={queue}
+            disabled={busy}
+            onChange={(e) => onQueueChange(e.target.value)}
+          >
+            <option value="">{zh ? "默认队列（集群默认）" : "Default queue"}</option>
+            {queues.map((q) => (
+              <option key={q} value={q}>
+                {q}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : (
+          <Input
+            type="text"
+            className="max-w-[340px]"
+            value={queue}
+            disabled={busy}
+            placeholder={zh ? "可选，Kueue LocalQueue 名称" : "Optional Kueue LocalQueue"}
+            onChange={(e) => onQueueChange(e.target.value)}
+          />
+        )}
+      </FormRow>
     </>
   );
 }
@@ -541,125 +565,128 @@ export function WorkloadInstanceTypeSelector({
   return (
     <>
       {kindId === "devboxes" && enabledClusters.length > 1 ? (
-        <div className="ve-form-row">
-          <div className="ve-form-label">{zh ? "目标集群" : "Target Cluster"}</div>
-          <div className="ve-form-control">
-            <div className="ve-pill-group">
-              {enabledClusters.map((cl) => (
-                <button
-                  key={cl.name}
-                  type="button"
-                  className={`ve-pill-btn ${targetCluster === cl.name ? "active" : ""}`.trim()}
-                  onClick={() => onSelectCluster(cl.name)}
-                >
-                  <span>{cl.displayName || cl.name}</span>
-                  {cl.region ? <span className="ve-pill-meta">{cl.region}</span> : null}
-                </button>
-              ))}
-            </div>
+        <FormRow label={zh ? "目标集群" : "Target Cluster"}>
+          <div className="ve-pill-group">
+            {enabledClusters.map((cl) => (
+              <button
+                key={cl.name}
+                type="button"
+                className={`ve-pill-btn ${targetCluster === cl.name ? "active" : ""}`.trim()}
+                onClick={() => onSelectCluster(cl.name)}
+              >
+                <span>{cl.displayName || cl.name}</span>
+                {cl.region ? <span className="ve-pill-meta">{cl.region}</span> : null}
+              </button>
+            ))}
           </div>
-        </div>
+        </FormRow>
       ) : null}
 
-      <div className="ve-form-row">
-        <div className="ve-form-label">
-          {zh ? "计算规格 (InstanceType)" : "Instance Type"}
-          <span className="req-star">*</span>
-        </div>
-        <div className="ve-form-control">
-          {visibleFlavors.length > 0 ? (
-            <>
-              {visibleFlavors.length > 2 ? (
-                <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-                  {filterChips.map((chip) => (
+      <FormRow
+        label={zh ? "计算规格 (InstanceType)" : "Instance Type"}
+        required
+        hint={selectedFlavorFmt?.hint}
+      >
+        {visibleFlavors.length > 0 ? (
+          <>
+            {visibleFlavors.length > 2 ? (
+              <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                {filterChips.map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    className={`ve-chip-btn ${gpuFilter === chip.id ? "active" : ""}`.trim()}
+                    onClick={() => setGpuFilter(chip.id)}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`ve-chip-btn ${onlyAvailable ? "active" : ""}`.trim()}
+                  onClick={() => setOnlyAvailable((v) => !v)}
+                >
+                  {zh ? "仅看当前可启动" : "Available now"}
+                </button>
+              </div>
+            ) : null}
+            {filteredFlavors.length === 0 ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+                <span>{zh ? "当前筛选条件下无匹配规格。" : "No instance types match this filter."}</span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={() => {
+                    setGpuFilter("all");
+                    setOnlyAvailable(false);
+                  }}
+                >
+                  {zh ? "重置筛选" : "Reset"}
+                </Button>
+              </div>
+            ) : (
+              <div className="ve-flavor-grid">
+                {filteredFlavors.map((f) => {
+                  const instAvail = instanceAvailabilityMap.get(f.name);
+                  const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
+                  const fmt = formatFlavorAvailability(instAvail, poolAvail, f.gpuCount, zh);
+                  const selected = instanceType === f.name;
+                  return (
                     <button
-                      key={chip.id}
+                      key={f.name}
                       type="button"
-                      className={`ve-chip-btn ${gpuFilter === chip.id ? "active" : ""}`.trim()}
-                      onClick={() => setGpuFilter(chip.id)}
+                      disabled={fmt?.disabled}
+                      className={`ve-flavor-card ${selected ? "active" : ""} ${fmt?.disabled ? "disabled" : ""}`.trim()}
+                      onClick={() => {
+                        if (!fmt?.disabled) onSelectInstanceType(f.name);
+                      }}
                     >
-                      {chip.label}
+                      <div className="ve-flavor-head">
+                        <span className="ve-flavor-name mono">{f.name}</span>
+                        {fmt ? (
+                          <Badge
+                            variant={
+                              fmt.tone === "ok"
+                                ? "success"
+                                : fmt.tone === "zero"
+                                  ? "warning"
+                                  : "secondary"
+                            }
+                            className="h-5 px-1.5 text-[11px]"
+                          >
+                            {fmt.badge}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="ve-flavor-spec">
+                        {f.gpuCount > 0
+                          ? `${f.gpuCount} × ${f.gpuType || "GPU"}`
+                          : zh
+                            ? "纯 CPU 规格"
+                            : "CPU Only"}
+                        {f.cpu ? ` · ${f.cpu}C` : ""}
+                        {f.memoryGiB
+                          ? ` · ${/^[0-9.]+$/.test(f.memoryGiB) ? `${f.memoryGiB}GiB` : f.memoryGiB}`
+                          : ""}
+                        {f.rdma ? " · RDMA" : ""}
+                      </div>
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={`ve-chip-btn ${onlyAvailable ? "active" : ""}`.trim()}
-                    onClick={() => setOnlyAvailable((v) => !v)}
-                  >
-                    {zh ? "仅看当前可启动" : "Available now"}
-                  </button>
-                </div>
-              ) : null}
-              {filteredFlavors.length === 0 ? (
-                <div className="ve-empty-inline">
-                  {zh ? "当前筛选条件下无匹配规格。" : "No instance types match this filter."}{" "}
-                  <button
-                    type="button"
-                    className="ve-link-action"
-                    onClick={() => {
-                      setGpuFilter("all");
-                      setOnlyAvailable(false);
-                    }}
-                  >
-                    {zh ? "重置筛选" : "Reset"}
-                  </button>
-                </div>
-              ) : (
-                <div className="ve-flavor-grid">
-                  {filteredFlavors.map((f) => {
-                    const instAvail = instanceAvailabilityMap.get(f.name);
-                    const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
-                    const fmt = formatFlavorAvailability(instAvail, poolAvail, f.gpuCount, zh);
-                    const selected = instanceType === f.name;
-                    return (
-                      <button
-                        key={f.name}
-                        type="button"
-                        disabled={fmt?.disabled}
-                        className={`ve-flavor-card ${selected ? "active" : ""} ${fmt?.disabled ? "disabled" : ""}`.trim()}
-                        onClick={() => {
-                          if (!fmt?.disabled) onSelectInstanceType(f.name);
-                        }}
-                      >
-                        <div className="ve-flavor-head">
-                          <span className="ve-flavor-name mono">{f.name}</span>
-                          {fmt ? (
-                            <span className={`ve-avail-badge ${fmt.tone}`.trim()}>{fmt.badge}</span>
-                          ) : null}
-                        </div>
-                        <div className="ve-flavor-spec">
-                          {f.gpuCount > 0
-                            ? `${f.gpuCount} × ${f.gpuType || "GPU"}`
-                            : zh
-                              ? "纯 CPU 规格"
-                              : "CPU Only"}
-                          {f.cpu ? ` · ${f.cpu}C` : ""}
-                          {f.memoryGiB
-                            ? ` · ${/^[0-9.]+$/.test(f.memoryGiB) ? `${f.memoryGiB}GiB` : f.memoryGiB}`
-                            : ""}
-                          {f.rdma ? " · RDMA" : ""}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : (
-            <input
-              type="text"
-              className="ve-input-wide"
-              value={instanceType}
-              disabled={busy}
-              placeholder="h20-8"
-              onChange={(e) => onSelectInstanceType(e.target.value)}
-            />
-          )}
-          {selectedFlavorFmt?.hint ? (
-            <div className="field-hint">{selectedFlavorFmt.hint}</div>
-          ) : null}
-        </div>
-      </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : (
+          <Input
+            type="text"
+            className="max-w-[560px]"
+            value={instanceType}
+            disabled={busy}
+            placeholder="h20-8"
+            onChange={(e) => onSelectInstanceType(e.target.value)}
+          />
+        )}
+      </FormRow>
     </>
   );
 }
@@ -689,69 +716,76 @@ export function WorkloadVolumesSection({
       {
         kind: first?.kind ?? "pvc",
         name: (first?.lookupKey ? storageCatalog[first.lookupKey]?.[0] : "") ?? "",
-        mountPath: first?.kind === "modelCache" ? "/models" : "/mnt/data",
+        mountPath:
+          first?.kind === "modelCache"
+            ? "/models"
+            : first?.kind === "dataset"
+              ? "/datasets"
+              : "/mnt/data",
         subPath: "",
-        readOnly: first?.kind === "modelCache",
+        readOnly: first?.kind === "modelCache" || first?.kind === "dataset",
       },
     ]);
   };
 
   return (
-    <section className="ve-create-section" id="sec-storage">
-      <div className="ve-create-section-head">
-        <div>
-          <h3 className="ve-create-section-title">{zh ? "存储与模型挂载" : "Storage & Model Mounts"}</h3>
-          <p className="ve-create-section-sub">
-            {kindId === "devboxes"
+    <FormSection
+      id="sec-storage"
+      title={zh ? "存储与模型挂载" : "Storage & Model Mounts"}
+      description={
+        <>
+          {kindId === "devboxes"
+            ? zh
+              ? "将同命名空间的 PersistentVolumeClaim 挂载到开发机目录（spec.volumes[]）"
+              : "Mount PersistentVolumeClaims from this namespace into the DevBox (spec.volumes[])"
+            : kindId === "traintasks"
               ? zh
-                ? "将同命名空间的 PersistentVolumeClaim 挂载到开发机目录（spec.volumes[]）"
-                : "Mount PersistentVolumeClaims from this namespace into the DevBox (spec.volumes[])"
-              : kindId === "traintasks"
-                ? zh
-                  ? "挂载同命名空间 PVC（spec.sharedStorage[]）或 ModelDock 缓存（spec.modelMounts[]）"
-                  : "Attach namespace PVCs (spec.sharedStorage[]) or ModelDock caches (spec.modelMounts[])"
-                : zh
-                  ? "挂载同命名空间 PVC 到推理服务容器（spec.volumes[]）"
-                  : "Mount namespace PVCs into serving worker containers (spec.volumes[])"}
-            {targetCluster
-              ? zh
-                ? ` · 集群 (${targetCluster})`
-                : ` · Cluster (${targetCluster})`
-              : ""}
-          </p>
-        </div>
-        <button type="button" className="btn btn-sm" onClick={addVolumeRow}>
+                ? "挂载同命名空间 PVC（spec.volumes[]）或通过 Pod 注解挂载 ModelDock 模型 / DataDock 数据集"
+                : "Attach namespace PVCs (spec.volumes[]) or ModelDock/DataDock mounts via podAnnotations"
+              : zh
+                ? "挂载额外 PVC（spec.volumes[]）或通过 Pod 注解挂载 LoRA 模型 / 数据集"
+                : "Mount additional PVCs (spec.volumes[]) or ModelDock/DataDock mounts via podAnnotations"}
+          {targetCluster
+            ? zh
+              ? ` · 集群 (${targetCluster})`
+              : ` · Cluster (${targetCluster})`
+            : ""}
+        </>
+      }
+      actions={
+        <Button variant="outline" size="sm" onClick={addVolumeRow}>
           + {zh ? "添加挂载" : "Add Mount"}
-        </button>
-      </div>
-
+        </Button>
+      }
+    >
       {volumes.length === 0 ? (
-        <div className="ve-empty-inline">
+        <div className="my-1.5 rounded-lg border border-dashed border-border bg-muted/30 px-4 py-3.5 text-xs text-muted-foreground">
           {zh
             ? "暂未配置额外存储挂载，点击右上角「+ 添加挂载」按需绑定 PVC 或模型缓存。"
             : "No extra storage mounts configured yet. Click + Add Mount to attach PVCs or model caches."}
         </div>
       ) : (
-        <div className="ve-subtable-wrap">
-          <table className="ve-subtable">
-            <thead>
-              <tr>
-                <th>{zh ? "挂载类型" : "Type"}</th>
-                <th>{zh ? "资源名称" : "Claim / Cache Name"}</th>
-                <th>{zh ? "挂载路径" : "Mount Path"}</th>
-                {showSubPath ? <th>{zh ? "子路径（可选）" : "SubPath"}</th> : null}
-                <th>{zh ? "只读" : "RO"}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
+        <DataTable className="my-1.5 shadow-none">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{zh ? "挂载类型" : "Type"}</TableHead>
+                <TableHead>{zh ? "资源名称" : "Claim / Cache Name"}</TableHead>
+                <TableHead>{zh ? "挂载路径" : "Mount Path"}</TableHead>
+                {showSubPath ? <TableHead>{zh ? "子路径（可选）" : "SubPath"}</TableHead> : null}
+                <TableHead className="text-center">{zh ? "只读" : "RO"}</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {volumes.map((row, idx) => {
                 const kindMeta = volumeKindOptions.find((o) => o.kind === row.kind);
                 const opts = kindMeta?.lookupKey ? storageCatalog[kindMeta.lookupKey] ?? [] : [];
                 return (
-                  <tr key={`${row.kind}-${idx}`}>
-                    <td>
-                      <select
+                  <TableRow key={`${row.kind}-${idx}`}>
+                    <TableCell className="py-2">
+                      <NativeSelect
+                        className="w-full min-w-[140px]"
                         value={row.kind}
                         onChange={(e) => {
                           const nextKind = e.target.value;
@@ -766,8 +800,13 @@ export function WorkloadVolumesSection({
                                     ...item,
                                     kind: nextKind,
                                     name: nextOpts[0] ?? "",
-                                    mountPath: nextKind === "modelCache" ? "/models" : "/mnt/data",
-                                    readOnly: nextKind === "modelCache",
+                                    mountPath:
+                                      nextKind === "modelCache"
+                                        ? "/models"
+                                        : nextKind === "dataset"
+                                          ? "/datasets"
+                                          : "/mnt/data",
+                                    readOnly: nextKind === "modelCache" || nextKind === "dataset",
                                   }
                                 : item,
                             ),
@@ -779,11 +818,12 @@ export function WorkloadVolumesSection({
                             {zh ? o.zh : o.en}
                           </option>
                         ))}
-                      </select>
-                    </td>
-                    <td>
+                      </NativeSelect>
+                    </TableCell>
+                    <TableCell className="py-2">
                       {opts.length > 0 ? (
-                        <select
+                        <NativeSelect
+                          className="w-full min-w-[140px]"
                           value={row.name}
                           onChange={(e) =>
                             onChangeVolumes((prev) =>
@@ -797,10 +837,11 @@ export function WorkloadVolumesSection({
                               {n}
                             </option>
                           ))}
-                        </select>
+                        </NativeSelect>
                       ) : (
-                        <input
+                        <Input
                           type="text"
+                          className="min-w-[140px]"
                           value={row.name}
                           placeholder={zh ? "输入 PVC / 缓存名称" : "PVC or cache name"}
                           onChange={(e) =>
@@ -810,11 +851,11 @@ export function WorkloadVolumesSection({
                           }
                         />
                       )}
-                    </td>
-                    <td>
-                      <input
+                    </TableCell>
+                    <TableCell className="py-2">
+                      <Input
                         type="text"
-                        className="mono"
+                        className="min-w-[130px] font-mono"
                         value={row.mountPath}
                         placeholder="/mnt/data"
                         onChange={(e) =>
@@ -825,15 +866,15 @@ export function WorkloadVolumesSection({
                           )
                         }
                       />
-                    </td>
+                    </TableCell>
                     {showSubPath ? (
-                      <td>
-                        <input
+                      <TableCell className="py-2">
+                        <Input
                           type="text"
-                          className="mono"
+                          className="min-w-[110px] font-mono"
                           value={row.subPath}
                           placeholder="sub/dir"
-                          disabled={row.kind === "modelCache"}
+                          disabled={row.kind === "modelCache" || row.kind === "dataset"}
                           onChange={(e) =>
                             onChangeVolumes((prev) =>
                               prev.map((item, i) =>
@@ -842,39 +883,40 @@ export function WorkloadVolumesSection({
                             )
                           }
                         />
-                      </td>
+                      </TableCell>
                     ) : null}
-                    <td style={{ textAlign: "center" }}>
-                      <input
-                        type="checkbox"
-                        checked={row.kind === "modelCache" ? true : row.readOnly}
-                        disabled={row.kind === "modelCache"}
-                        onChange={(e) =>
+                    <TableCell className="py-2 text-center">
+                      <Checkbox
+                        aria-label={zh ? "只读" : "Read only"}
+                        checked={row.kind === "modelCache" || row.kind === "dataset" ? true : row.readOnly}
+                        disabled={row.kind === "modelCache" || row.kind === "dataset"}
+                        onCheckedChange={(checked) =>
                           onChangeVolumes((prev) =>
                             prev.map((item, i) =>
-                              i === idx ? { ...item, readOnly: e.target.checked } : item,
+                              i === idx ? { ...item, readOnly: Boolean(checked) } : item,
                             ),
                           )
                         }
                       />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="ve-link-action danger"
+                    </TableCell>
+                    <TableCell className="py-2 text-right">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                         onClick={() => onChangeVolumes((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         {zh ? "移除" : "Remove"}
-                      </button>
-                    </td>
-                  </tr>
+                      </Button>
+                    </TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </DataTable>
       )}
-    </section>
+    </FormSection>
   );
 }
 
@@ -903,71 +945,69 @@ export function WorkloadEnvEditor({
   };
 
   return (
-    <div className="ve-form-row">
-      <div className="ve-form-label">{zh ? "环境变量" : "Env Vars"}</div>
-      <div className="ve-form-control">
-        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-          {ML_ENV_PRESETS.map((preset) => {
-            const active = preset.vars.every((v) =>
-              envRows.some((r) => r.key.trim() === v.key && r.value.trim() === v.value),
-            );
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
-                title={preset.vars.map((v) => `${v.key}=${v.value}`).join("  ")}
-                onClick={() => applyPreset(preset.vars)}
-              >
-                {zh ? preset.zh : preset.en}
-              </button>
-            );
-          })}
-        </div>
-        {envRows.map((row, idx) => (
-          <div key={idx} className="row" style={{ gap: 8, marginBottom: 8 }}>
-            <input
-              type="text"
-              className="mono"
-              style={{ width: 200 }}
-              placeholder="KEY"
-              value={row.key}
-              onChange={(e) =>
-                onChangeEnvRows((prev) =>
-                  prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
-                )
-              }
-            />
-            <span className="faint">=</span>
-            <input
-              type="text"
-              className="mono"
-              style={{ width: 260 }}
-              placeholder="VALUE"
-              value={row.value}
-              onChange={(e) =>
-                onChangeEnvRows((prev) =>
-                  prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
-                )
-              }
-            />
+    <FormRow label={zh ? "环境变量" : "Env Vars"}>
+      <div className="flex flex-wrap items-center gap-1.5 pb-1">
+        {ML_ENV_PRESETS.map((preset) => {
+          const active = preset.vars.every((v) =>
+            envRows.some((r) => r.key.trim() === v.key && r.value.trim() === v.value),
+          );
+          return (
             <button
+              key={preset.id}
               type="button"
-              className="ve-link-action danger"
-              onClick={() => onChangeEnvRows((prev) => prev.filter((_, i) => i !== idx))}
+              className={`ve-chip-btn ${active ? "active" : ""}`.trim()}
+              title={preset.vars.map((v) => `${v.key}=${v.value}`).join("  ")}
+              onClick={() => applyPreset(preset.vars)}
             >
-              {zh ? "删除" : "Delete"}
+              {zh ? preset.zh : preset.en}
             </button>
-          </div>
-        ))}
-        <button
-          type="button"
-          className="btn btn-sm"
+          );
+        })}
+      </div>
+      {envRows.map((row, idx) => (
+        <div key={idx} className="flex flex-wrap items-center gap-2">
+          <Input
+            type="text"
+            className="w-[200px] font-mono"
+            placeholder="KEY"
+            value={row.key}
+            onChange={(e) =>
+              onChangeEnvRows((prev) =>
+                prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
+              )
+            }
+          />
+          <span className="text-muted-foreground">=</span>
+          <Input
+            type="text"
+            className="w-[260px] font-mono"
+            placeholder="VALUE"
+            value={row.value}
+            onChange={(e) =>
+              onChangeEnvRows((prev) =>
+                prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+              )
+            }
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => onChangeEnvRows((prev) => prev.filter((_, i) => i !== idx))}
+          >
+            {zh ? "删除" : "Delete"}
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button
+          variant="outline"
+          size="sm"
           onClick={() => onChangeEnvRows((prev) => [...prev, { key: "", value: "" }])}
         >
           + {zh ? "添加环境变量" : "Add Env Var"}
-        </button>
+        </Button>
       </div>
-    </div>
+    </FormRow>
   );
 }

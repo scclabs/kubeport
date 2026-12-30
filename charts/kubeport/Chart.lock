@@ -1,10 +1,10 @@
 dependencies:
 - name: workspace
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.27.0
+  version: 0.29.0
 - name: devbox
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.14.3
+  version: 0.17.0
 - name: sshgw
   repository: oci://ghcr.io/scclabs/charts
   version: 0.7.1
@@ -13,33 +13,33 @@ dependencies:
   version: 0.6.3
 - name: voltrash
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.6.2
+  version: 0.7.0
 - name: imgbuild
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.6.2
+  version: 0.6.4
 - name: modeldock
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.4.0
+  version: 0.4.1
 - name: metering
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.8.0
+  version: 0.8.1
 - name: training
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.8.1
+  version: 0.13.0
 - name: inference
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.7.0
+  version: 0.10.0
 - name: datadock
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.0
+  version: 0.2.1
 - name: observability
   repository: oci://ghcr.io/scclabs/charts
-  version: 0.2.0
+  version: 0.2.1
 - name: egress-proxy
   repository: oci://ghcr.io/scclabs/charts
   version: 0.2.0
 - name: gateway-authz
   repository: oci://ghcr.io/scclabs/charts
   version: 0.3.0
-digest: sha256:54caadd631309e2786bc63d801a5a7f05977285ff960edbe6efdc15db8e9d6ac
-generated: "2026-12-29T09:50:02.209066+08:00"
+digest: sha256:387147e7e1b3193859d19d5e61a46e88252c48e96562ae82c846789e6c070113
+generated: "2026-12-30T08:58:08.785984+08:00"

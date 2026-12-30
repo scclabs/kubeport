@@ -1,6 +1,6 @@
 /**
- * Declarative schema definitions for all 38 whitelisted resources in
- * `contracts/policy.go` (37 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
+ * Declarative schema definitions for all 36 whitelisted resources in
+ * `contracts/policy.go` (35 `*.scclabs.dev` CRDs + core `PersistentVolumeClaim`).
  *
  * One typed table drives the sidebar, list columns, guided create forms,
  * and troubleshooting capabilities (`:logs`, `:exec`, `:diagnose`), keeping
@@ -22,7 +22,7 @@ export const CATEGORIES: Array<{
 }> = [
   { id: "compute", label: "Workloads", subtitle: "devboxes, training jobs, online serving" },
   { id: "assets", label: "Assets", subtitle: "images, models, datasets, volumes, recycle bin" },
-  { id: "network", label: "Network", subtitle: "ssh gateways, http access policies, egress proxies, model routing" },
+  { id: "network", label: "Network", subtitle: "ssh gateways, http access policies, egress proxies" },
   { id: "resources", label: "Resources", subtitle: "resource pools and instance types" },
   { id: "management", label: "Management", subtitle: "workspaces, namespace policies, metering" },
 ];
@@ -55,7 +55,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "compute",
     visualId: "inferencedeployments",
     defaultTab: "inferencedeployments",
-    tabs: ["inferencedeployments", "clusterinferenceflavors"],
+    tabs: ["inferencedeployments"],
   },
   {
     id: "builds",
@@ -107,13 +107,6 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     visualId: "httpaccesspolicies",
     defaultTab: "httpaccesspolicies",
     tabs: ["httpaccesspolicies", "egressproxies"],
-  },
-  {
-    id: "routing",
-    category: "network",
-    visualId: "inferenceroutes",
-    defaultTab: "inferenceroutes",
-    tabs: ["inferenceroutes"],
   },
   {
     id: "management",
@@ -300,6 +293,70 @@ function boolVal(obj: unknown, path: string): boolean {
 function countArr(obj: unknown, path: string): string {
   const v = getPath(obj, path);
   return Array.isArray(v) ? String(v.length) : "0";
+}
+
+function formatRolesSummary(obj: unknown): string {
+  const raw = getPath(obj, "spec.roles") ?? getPath(obj, "status.roles");
+  if (!Array.isArray(raw) || raw.length === 0) return "—";
+  const parts = raw
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+    .map((r) => {
+      const rName = String(r.name ?? "role");
+      const rep = Number(r.replicas ?? r.desiredReplicas ?? 1);
+      const gs = Number(r.groupSize ?? 1);
+      const gsTag = Number.isFinite(gs) && gs > 1 ? `×${gs}n` : "";
+      return `${rName}×${Number.isFinite(rep) ? rep : 1}${gsTag}`;
+    });
+  return parts.length > 0 ? parts.join(", ") : "—";
+}
+
+function sumRoleReplicas(obj: unknown): string {
+  const raw = getPath(obj, "spec.roles");
+  if (!Array.isArray(raw) || raw.length === 0) return "—";
+  let sum = 0;
+  for (const r of raw) {
+    if (!r || typeof r !== "object") continue;
+    const rep = Number((r as Record<string, unknown>).replicas ?? 1);
+    if (Number.isFinite(rep) && rep >= 0) sum += rep;
+  }
+  return String(sum);
+}
+
+function extractRoleFlavor(obj: Record<string, unknown>): string {
+  const readLabel = (container: unknown): string | undefined => {
+    if (!container || typeof container !== "object") return undefined;
+    const v = (container as Record<string, unknown>)["workspace.scclabs.dev/instance-type"];
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  };
+  const roles = getPath(obj, "spec.roles");
+  if (Array.isArray(roles)) {
+    const flavors = Array.from(
+      new Set(
+        roles
+          .map((r) => (r && typeof r === "object" ? readLabel((r as Record<string, unknown>).podLabels) : undefined))
+          .filter((v): v is string => Boolean(v)),
+      ),
+    );
+    if (flavors.length > 0) return flavors.join(", ");
+  }
+  const topPod = readLabel(getPath(obj, "spec.podLabels"));
+  if (topPod) return topPod;
+  const metaLabel = metaOf(obj).labels?.["workspace.scclabs.dev/instance-type"];
+  if (metaLabel) return metaLabel;
+  return firstStr(obj, "spec.instanceTypeRef", "status.roles.0.gpuType");
+}
+
+function extractInferenceEndpoint(obj: unknown): string {
+  const epp = str(obj, "status.eppServiceEndpoint");
+  if (epp !== "—") return epp;
+  const eps = getPath(obj, "status.endpoints");
+  if (Array.isArray(eps) && eps.length > 0) {
+    const first = eps[0] as Record<string, unknown> | undefined;
+    if (first && typeof first.url === "string" && first.url.trim()) {
+      return first.url.trim();
+    }
+  }
+  return firstStr(obj, "status.httpRouteName", "status.inferencePoolName");
 }
 
 export function metaOf(obj: Record<string, unknown>): {
@@ -510,6 +567,13 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "AllowAll",
       },
       { path: "registry.enabled", label: "Provision Harbor project", type: "boolean", defaultValue: false },
+      {
+        path: "agentAccess.mode",
+        label: "Agent access mode",
+        type: "select",
+        options: ["", "Disabled", "ReadOnly", "Runner"],
+        defaultValue: "",
+      },
       { path: "trashRetention", label: "Trash retention", type: "text", placeholder: "168h" },
       { path: "suspend", label: "Suspend all workloads", type: "boolean", defaultValue: false },
     ],
@@ -650,6 +714,12 @@ export const RESOURCES: ResourceDef[] = [
       { path: "rootDisk.storageClassName", label: "Storage class", type: "lookup", lookup: "storageclasses", placeholder: "block-nvme" },
       { path: "shmSizePercent", label: "Shared memory %", type: "number", min: 1, max: 100, integer: true },
       { path: "lifecycle.idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", min: 0, integer: true },
+      {
+        path: "kubernetesAccess.serviceAccountName",
+        label: "Kubernetes ServiceAccount",
+        type: "text",
+        placeholder: "ws-agent-view",
+      },
     ],
   },
   {
@@ -682,6 +752,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "destination.tags", label: "Tags (CSV)", type: "csv", required: true, defaultValue: "latest", placeholder: "v1, latest" },
       { path: "consistency", label: "Consistency mode", type: "select", options: ["Sync", "Freeze", "OfflineOnly"], defaultValue: "Sync" },
       { path: "compression", label: "Compression", type: "select", options: ["auto", "zstd", "gzip", "zstd:chunked"], defaultValue: "auto" },
+      { path: "optimizeBaseLayers", label: "Optimize base layers", type: "boolean", defaultValue: false },
       { path: "rebaseDevBox", label: "Rebase DevBox after commit", type: "boolean", defaultValue: false },
       { path: "ttlSecondsAfterFinished", label: "TTL seconds", type: "number", min: 0, integer: true },
     ],
@@ -832,30 +903,41 @@ export const RESOURCES: ResourceDef[] = [
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
-    description: "Distributed PyTorch training job backed by Kubeflow Trainer v2 / JobSet and Kueue gang scheduling.",
+    description: "Framework-agnostic distributed training task with unified spec.roles[] topology, JobSet execution, and Kueue gang scheduling.",
     columns: [
-      { label: "Framework", mono: true, value: (o) => firstStr(o, "spec.framework") },
-      { label: "Workers", mono: true, value: (o) => firstStr(o, "status.currentWorkers", "spec.workers") },
+      { label: "Roles", mono: true, value: (o) => formatRolesSummary(o) },
+      {
+        label: "Workers",
+        mono: true,
+        value: (o) => {
+          const cur = firstStr(o, "status.currentWorkers");
+          return cur !== "—" ? cur : sumRoleReplicas(o);
+        },
+      },
       { label: "GPUs", mono: true, value: (o) => firstStr(o, "status.resolvedTotalGPUs") },
-      { label: "Flavor", mono: true, value: (o) => firstStr(o, "spec.instanceTypeRef") },
+      { label: "Flavor", mono: true, value: (o) => extractRoleFlavor(o) },
       { label: "Restarts", mono: true, value: (o) => firstStr(o, "status.restartCount") },
       { label: "Suspended", mono: true, value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no") },
     ],
     fields: [
-      { path: "image", label: "Image", type: "text", required: true, placeholder: "nvcr.io/nvidia/pytorch:24.10-py3" },
-      { path: "command", label: "Command", type: "argv", required: true, placeholder: "torchrun train.py --epochs 10" },
-      { path: "framework", label: "Framework", type: "select", options: ["PyTorch", "Ray", "MPI", "Plain"], defaultValue: "PyTorch" },
-      { path: "capacityType", label: "Capacity type", type: "select", options: ["Guaranteed", "Spot"], defaultValue: "Guaranteed" },
-      { path: "workers", label: "Workers", type: "number", min: 1, max: 256, integer: true, defaultValue: 1 },
-      { path: "instanceTypeRef", label: "Instance type", type: "lookup", lookup: "instancetypes" },
+      { path: "image", label: "Image", type: "text", required: true, placeholder: "nvcr.io/nvidia/pytorch:25.08-py3" },
+      {
+        path: "roles",
+        label: "Roles (JSON)",
+        type: "json",
+        required: true,
+        defaultValue:
+          '[{"name":"worker","replicas":1,"script":"torchrun --nnodes=$PET_NNODES --nproc_per_node=$PET_NPROC_PER_NODE --node_rank=$PET_NODE_RANK --master_addr=$PET_MASTER_ADDR --master_port=$PET_MASTER_PORT train.py"}]',
+      },
       { path: "workingDir", label: "Working directory", type: "text", placeholder: "/workspace" },
       { path: "description", label: "Description", type: "textarea" },
+      { path: "preStopCommand", label: "Pre-stop command", type: "text", placeholder: "kill -USR1 1 && sleep 10" },
       { path: "rdma", label: "RDMA", type: "boolean", defaultValue: false },
       { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
   },
 
-  // ==================== Inference & AI Gateway (3) ====================
+  // ==================== Inference & AI Gateway (1) ====================
   {
     id: "inferencedeployments",
     kind: "InferenceDeployment",
@@ -867,100 +949,69 @@ export const RESOURCES: ResourceDef[] = [
     hasLogs: true,
     hasExec: true,
     hasDiagnose: true,
-    description: "Distributed LLM serving (vLLM / SGLang / Triton) with SingleNode, MultiNode (LWS), and Disaggregated PD topologies.",
+    description: "Role-based distributed LLM serving (Deployment / LeaderWorkerSet / PD disaggregation) with GAIE EPP, KEDA autoscaling, and declarative HTTPRoute exposure.",
     columns: [
-      { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Engine", mono: true, value: (o) => str(o, "spec.engine.type") },
-      { label: "Mode", mono: true, value: (o) => str(o, "spec.topology.mode") },
+      { label: "Roles", mono: true, value: (o) => formatRolesSummary(o) },
       {
         label: "Replicas",
         mono: true,
-        value: (o) =>
-          `${firstStr(o, "status.readyReplicas")}/${firstStr(o, "status.desiredReplicas", "spec.topology.replicas")}`,
+        value: (o) => {
+          const ready = firstStr(o, "status.readyReplicas");
+          const desired = firstStr(o, "status.desiredReplicas");
+          const statusRoles = getPath(o, "status.roles");
+          const roleReady = Array.isArray(statusRoles)
+            ? String(
+                statusRoles.reduce(
+                  (acc, r) => acc + (Number((r as Record<string, unknown>)?.readyReplicas ?? 0) || 0),
+                  0,
+                ),
+              )
+            : "0";
+          const roleDesired = Array.isArray(statusRoles)
+            ? String(
+                statusRoles.reduce(
+                  (acc, r) => acc + (Number((r as Record<string, unknown>)?.desiredReplicas ?? 0) || 0),
+                  0,
+                ),
+              )
+            : sumRoleReplicas(o);
+          return `${ready !== "—" ? ready : roleReady}/${desired !== "—" ? desired : roleDesired}`;
+        },
       },
-      { label: "Endpoint", mono: true, value: (o) => firstStr(o, "status.eppServiceEndpoint", "status.inferencePoolName") },
+      { label: "GPUs", mono: true, value: (o) => firstStr(o, "status.resolvedTotalGPUs") },
+      { label: "Exposed", mono: true, value: (o) => firstStr(o, "spec.expose.modelNames", "spec.expose.hostnames") },
+      { label: "Endpoint", mono: true, value: (o) => extractInferenceEndpoint(o) },
     ],
     fields: [
-      { path: "displayName", label: "Display name", type: "text" },
-      { path: "desiredState", label: "Desired state", type: "select", options: ["Running", "Stopped"], defaultValue: "Running" },
       {
-        path: "flavorRef",
-        label: "Flavor ref (JSON)",
-        type: "json",
-        defaultValue: '{"apiGroup":"workspace.scclabs.dev","kind":"InstanceType","name":"gpu-5090-1x"}',
-      },
-      {
-        path: "engine",
-        label: "Engine (JSON)",
+        path: "roles",
+        label: "Roles (JSON)",
         type: "json",
         required: true,
-        defaultValue: '{"type":"vllm","image":"vllm/vllm-openai:latest"}',
+        defaultValue:
+          '[{"name":"serving","replicas":1,"image":"vllm/vllm-openai:v0.9.2","args":["--model=/models","--served-model-name=qwen3-8b"]}]',
+      },
+      { path: "servingPorts", label: "Serving ports (CSV)", type: "intcsv", defaultValue: "8000" },
+      {
+        path: "volumes",
+        label: "Volumes (JSON)",
+        type: "json",
+        placeholder: '[{"name":"model","mountPath":"/models","readOnly":true,"persistentVolumeClaim":{"claimName":"qwen3-8b-weights"}}]',
       },
       {
-        path: "modelSource",
-        label: "Model source (JSON)",
+        path: "expose",
+        label: "Expose (JSON)",
         type: "json",
-        defaultValue: '{"pvc":{"claimName":"qwen3-8b-weights"},"mountPath":"/models"}',
+        placeholder: '{"modelNames":["qwen3-8b"],"hostnames":["qwen3-8b.example.com"]}',
       },
       {
-        path: "topology",
-        label: "Topology (JSON)",
+        path: "epp",
+        label: "EPP (JSON)",
         type: "json",
-        defaultValue: '{"mode":"SingleNode","replicas":1,"tensorParallelSize":1}',
+        placeholder: '{"enabled":true,"replicas":1,"failureMode":"FailOpen"}',
       },
-    ],
-  },
-  {
-    id: "clusterinferenceflavors",
-    kind: "ClusterInferenceFlavor",
-    singular: "clusterinferenceflavor",
-    apiVersion: "inference.scclabs.dev/v1alpha1",
-    label: "Inference flavors",
-    category: "compute",
-    namespaced: false,
-    adminOnly: true,
-    description: "Cluster-scoped GPU/CPU/RDMA hardware specification catalog referenced by InferenceDeployments via flavorRef.",
-    columns: [
-      { label: "CPU", mono: true, value: (o) => str(o, "spec.cpu") },
-      { label: "Memory", mono: true, value: (o) => str(o, "spec.memory") },
-      { label: "GPU", mono: true, value: (o) => str(o, "spec.accelerator.count") },
-      { label: "GPU model", mono: true, value: (o) => str(o, "spec.accelerator.productLabelValue") },
-    ],
-    fields: [
-      { path: "cpu", label: "CPU cores", type: "text", defaultValue: "16" },
-      { path: "memory", label: "Memory", type: "text", defaultValue: "64Gi" },
-      { path: "shmRatio", label: "Shared memory ratio", type: "text", defaultValue: "0.25" },
-      {
-        path: "accelerator",
-        label: "Accelerator (JSON)",
-        type: "json",
-        defaultValue: '{"count":1,"resourceName":"nvidia.com/gpu"}',
-      },
-    ],
-  },
-  {
-    id: "inferenceroutes",
-    kind: "InferenceRoute",
-    singular: "inferenceroute",
-    apiVersion: "inference.scclabs.dev/v1alpha1",
-    label: "Inference routes",
-    category: "network",
-    namespaced: true,
-    description: "Routes one or more OpenAI model names across weighted InferenceDeployment backends with canary, mirroring, and failover.",
-    columns: [
-      { label: "Model", mono: true, value: (o) => str(o, "spec.modelNames") },
-      { label: "Backends", mono: true, value: (o) => countArr(o, "spec.backends") },
-      { label: "Endpoint", mono: true, value: (o) => str(o, "status.httpRouteName") },
-    ],
-    fields: [
-      { path: "modelNames", label: "Model names (CSV)", type: "csv", required: true, defaultValue: "qwen3-8b" },
-      {
-        path: "backends",
-        label: "Backends (JSON)",
-        type: "json",
-        required: true,
-        defaultValue: '[{"deploymentRef":{"name":"qwen3-8b"},"weight":100}]',
-      },
+      { path: "headlessService", label: "Headless service", type: "boolean", defaultValue: false },
+      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
   },
 
@@ -1113,7 +1164,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: true,
     hasDiagnose: true,
-    description: "Namespace PersistentVolumeClaims with `:diagnose` and on-demand `:file-session` WebDAV browsing.",
+    description: "Namespace PersistentVolumeClaims with `:diagnose` and on-demand `:file-session` HTTP file access.",
     columns: [
       { label: "Storage class", mono: true, value: (o) => str(o, "spec.storageClassName") },
       { label: "Size", mono: true, value: (o) => firstStr(o, "status.capacity.storage", "spec.resources.requests.storage") },
@@ -1163,18 +1214,39 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: true,
     adminOnly: true,
-    singletonName: "default",
-    description: "On-demand dufs HTTP/WebDAV file server mounting namespace PVCs with idle auto-sleep.",
+    description: "On-demand HTTP+JSON file service (Shared / IsolatedPod) mounting namespace PVCs with idle auto-sleep.",
     columns: [
       { label: "Auth", mono: true, value: (o) => str(o, "spec.authMode") },
+      { label: "Mode", mono: true, value: (o) => firstStr(o, "status.executionMode", "spec.executionMode") },
       { label: "Idle timeout", mono: true, value: (o) => str(o, "spec.idleTimeout") },
       { label: "Endpoint", mono: true, value: (o) => str(o, "status.url") },
     ],
     fields: [
-      { path: "authMode", label: "Auth mode", type: "select", options: ["External", "Basic"], defaultValue: "External" },
+      {
+        path: "authMode",
+        label: "Auth mode",
+        type: "select",
+        options: ["External", "Basic", "Kubernetes"],
+        defaultValue: "External",
+      },
+      {
+        path: "executionMode",
+        label: "Execution mode",
+        type: "select",
+        options: ["", "Auto", "Shared", "IsolatedPod"],
+        defaultValue: "",
+      },
       { path: "idleTimeout", label: "Idle timeout", type: "text", defaultValue: "30m", placeholder: "30m" },
-      { path: "volumes", label: "Volumes (CSV)", type: "csv", placeholder: "shared, datasets" },
-      { path: "volumeMounts", label: "Volume mounts (JSON)", type: "json", placeholder: '[{"name":"data","claimName":"shared"}]' },
+      {
+        path: "mounts",
+        label: "Mounts (JSON)",
+        type: "json",
+        placeholder: '[{"claimName":"shared"},{"name":"inputs","claimName":"datasets","readOnly":true}]',
+      },
+      { path: "hostname", label: "Hostname", type: "text", placeholder: "files.example.com" },
+      { path: "mountAtRoot", label: "Mount at root", type: "boolean", defaultValue: false },
+      { path: "alwaysOn", label: "Always on", type: "boolean", defaultValue: false },
+      { path: "suspend", label: "Suspend", type: "boolean", defaultValue: false },
     ],
   },
 
@@ -1988,6 +2060,26 @@ export function buildApiPayload(
       error: zh
         ? "一致性模式为 Freeze 时不能同时开启 Rebase。"
         : "rebaseDevBox cannot be enabled when consistency is Freeze.",
+    };
+  }
+  if (
+    def.id === "devboxcommits" &&
+    payload.optimizeBaseLayers === true &&
+    payload.compression !== undefined &&
+    payload.compression !== "auto" &&
+    payload.compression !== "zstd:chunked"
+  ) {
+    return {
+      error: zh
+        ? "优化基础镜像层 (optimizeBaseLayers) 要求压缩格式为 auto 或 zstd:chunked。"
+        : "optimizeBaseLayers requires compression to be auto or zstd:chunked.",
+    };
+  }
+  if (def.id === "fileservers" && payload.suspend === true && payload.alwaysOn === true) {
+    return {
+      error: zh
+        ? "暂停服务 (suspend) 与常驻后端 (alwaysOn) 不能同时开启。"
+        : "suspend and alwaysOn cannot both be true.",
     };
   }
   if (def.id === "trashedvolumes" && payload.restore === true && payload.purge === true) {

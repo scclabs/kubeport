@@ -219,8 +219,6 @@ func TestStaticGatewayOpenAPIContract(t *testing.T) {
 		"HTTPAccessPolicy",
 		"HTTPAccessPolicyList",
 		"InferenceDeployment",
-		"InferenceRoute",
-		"ClusterInferenceFlavor",
 		"TrainTask",
 		"Workspace",
 		"ClusterDataset",

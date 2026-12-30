@@ -20,12 +20,15 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/scclabs/kubeport/pkg/wellknown"
 )
 
 const (
-	accessModeRWO = "ReadWriteOnce"
-	accessModeRWX = "ReadWriteMany"
-	accessModeROX = "ReadOnlyMany"
+	accessModeRWO  = "ReadWriteOnce"
+	accessModeRWX  = "ReadWriteMany"
+	accessModeROX  = "ReadOnlyMany"
+	accessModeRWOP = "ReadWriteOncePod"
 )
 
 // ParsedStorageClass is the safe, typed projection of one storage.k8s.io/v1
@@ -37,6 +40,27 @@ type ParsedStorageClass struct {
 	VolumeBindingMode    string
 	ReclaimPolicy        string
 	DefaultClass         bool
+	AnnotatedAccessModes []string
+}
+
+func parseAccessModesAnnotation(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		switch strings.TrimSpace(part) {
+		case accessModeRWO:
+			out = append(out, accessModeRWO)
+		case accessModeRWX:
+			out = append(out, accessModeRWX)
+		case accessModeROX:
+			out = append(out, accessModeROX)
+		case accessModeRWOP:
+			out = append(out, accessModeRWOP)
+		}
+	}
+	return dedupe(out)
 }
 
 // ParseStorageClass extracts catalog metadata from a StorageClass object without
@@ -51,6 +75,7 @@ func ParseStorageClass(u *unstructured.Unstructured) ParsedStorageClass {
 	reclaim, _ := u.Object["reclaimPolicy"].(string)
 	isDef := metaMapValue(u, "annotations", "storageclass.kubernetes.io/is-default-class") == "true" ||
 		metaMapValue(u, "annotations", "storageclass.beta.kubernetes.io/is-default-class") == "true"
+	annotatedModes := parseAccessModesAnnotation(metaMapValue(u, "annotations", wellknown.AnnotationAccessModes))
 	return ParsedStorageClass{
 		Name:                 u.GetName(),
 		Provisioner:          prov,
@@ -58,21 +83,43 @@ func ParseStorageClass(u *unstructured.Unstructured) ParsedStorageClass {
 		VolumeBindingMode:    firstNonEmptyString(binding, "Immediate"),
 		ReclaimPolicy:        firstNonEmptyString(reclaim, "Delete"),
 		DefaultClass:         isDef,
+		AnnotatedAccessModes: annotatedModes,
 	}
 }
 
 // InferStorageClassAccessModes derives safe PVC access modes from the CSI
-// provisioner; operators can override it in Helm values.
+// provisioner; cluster operators can override per StorageClass via the
+// `kubeport.scclabs.dev/access-modes` annotation or Helm storage catalog config.
 func InferStorageClassAccessModes(provisioner string) []string {
-	p := strings.ToLower(provisioner)
-	for _, marker := range []string{
-		"cephfs", "nfs", "juicefs", "lustre", "efs", "azurefile", "vast", "weka", "gpfs", "fuse", "smb", "cifs",
+	p := strings.ToLower(strings.TrimSpace(provisioner))
+	for _, blockMarker := range []string{
+		"block.csi.", "rbd.csi.", "loop.csi.", "ebs.csi.", "disk.csi.",
+		"pd.csi.", "cinder.csi.", "local-path", "longhorn",
 	} {
-		if strings.Contains(p, marker) {
-			return []string{accessModeRWX, accessModeROX}
+		if strings.Contains(p, blockMarker) {
+			return []string{accessModeRWO}
+		}
+	}
+	for _, sharedMarker := range []string{
+		"spectrumscale", "gpfs", "cephfs", "nfs", "juicefs", "lustre",
+		"efs", "azurefile", "vast", "weka", "fuse", "smb", "cifs",
+		"gluster", "beegfs", "fsx", "filestore",
+	} {
+		if strings.Contains(p, sharedMarker) {
+			return []string{accessModeRWX, accessModeRWO, accessModeROX}
 		}
 	}
 	return []string{accessModeRWO}
+}
+
+func resolveStorageClassAccessModes(p *ParsedStorageClass, configured []string) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	if len(p.AnnotatedAccessModes) > 0 {
+		return p.AnnotatedAccessModes
+	}
+	return InferStorageClassAccessModes(p.Provisioner)
 }
 
 // BuildStorageClassCatalog projects raw StorageClass objects into the public catalog.
@@ -113,10 +160,7 @@ func BuildStorageClassCatalog(
 			if name == "" || !ok {
 				continue
 			}
-			modes := opt.AccessModes
-			if len(modes) == 0 {
-				modes = InferStorageClassAccessModes(p.Provisioner)
-			}
+			modes := resolveStorageClassAccessModes(&p, opt.AccessModes)
 			out = append(out, buildStorageClassView(&p, strings.TrimSpace(opt.DisplayName), modes, defaultName, defaultShared))
 		}
 		return out
@@ -130,7 +174,7 @@ func BuildStorageClassCatalog(
 	out := make([]StorageClassView, 0, len(names))
 	for _, name := range names {
 		p := byName[name]
-		out = append(out, buildStorageClassView(&p, "", InferStorageClassAccessModes(p.Provisioner), defaultName, defaultShared))
+		out = append(out, buildStorageClassView(&p, "", resolveStorageClassAccessModes(&p, nil), defaultName, defaultShared))
 	}
 	return out
 }

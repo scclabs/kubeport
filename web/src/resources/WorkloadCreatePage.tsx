@@ -8,7 +8,6 @@ import {
   listFull,
   listPublicImages,
   listStorageClasses,
-  v1CollectionPath,
   type FlavorAvailability,
   type InstanceTypeAvailability,
   type ProjectedObject,
@@ -39,6 +38,7 @@ import {
   metaOf,
   parseArgv,
   poolMetrics,
+  resolveCreateWorkspace,
   validateName,
   type ResourceDef,
 } from "./definitions";
@@ -135,8 +135,22 @@ export function WorkloadCreatePage({
 
   const [name, setName] = useState(() => cloneFrom?.name ?? "");
   const [nameTouched, setNameTouched] = useState(() => Boolean(cloneFrom?.name));
-  const [targetWs, setTargetWs] = useState(() => cloneFrom?.workspace || workspace || workspaces[0] || "");
+  const [manualWs, setManualWs] = useState(() => cloneFrom?.workspace || workspace || workspaces[0] || "");
+  const { workspace: targetWs, showPicker: showWorkspacePicker } = resolveCreateWorkspace(
+    true,
+    workspace,
+    manualWs,
+  );
   const [displayName, setDisplayName] = useState(() => cloneFrom?.displayName ?? "");
+
+  useEffect(() => {
+    const trimmed = workspace.trim();
+    if (trimmed) {
+      setManualWs(trimmed);
+    } else if (!manualWs && workspaces.length > 0) {
+      setManualWs(workspaces[0] ?? "");
+    }
+  }, [workspace, workspaces, manualWs]);
 
   const [imageMode, setImageMode] = useState<ImageSourceMode>(() => (cloneFrom?.image ? "url" : "preset"));
   const [image, setImage] = useState(() => cloneFrom?.image ?? BUILTIN_PRESET_IMAGES[kindId]?.[0]?.image ?? "");
@@ -620,7 +634,6 @@ export function WorkloadCreatePage({
     }
   }, [visibleFlavors, instanceType, instanceAvailabilityMap, kindId]);
 
-  const endpointPath = v1CollectionPath(def.id, targetWs.trim() || "{workspace}");
   const nameError = nameTouched ? validateName(name, locale) : undefined;
 
   const buildPayload = (): { payload?: Record<string, unknown>; error?: string } => {
@@ -974,35 +987,45 @@ export function WorkloadCreatePage({
         />
       </FormRow>
 
-      <FormRow label={zh ? "工作空间" : "Workspace"} required>
-        {workspaces.length > 0 ? (
-          <NativeSelect
-            className="w-full max-w-[340px]"
-            value={targetWs}
-            disabled={busy}
-            onChange={(e) => setTargetWs(e.target.value)}
-          >
-            <option value="">{zh ? "请选择工作空间" : "Select workspace"}</option>
-            {workspaces.map((w) => (
-              <option key={w} value={w}>
-                {w}
-              </option>
-            ))}
-            {targetWs && !workspaces.includes(targetWs) ? (
-              <option value={targetWs}>{targetWs}</option>
-            ) : null}
-          </NativeSelect>
-        ) : (
-          <Input
-            type="text"
-            className="max-w-[340px]"
-            value={targetWs}
-            disabled={busy}
-            placeholder="workspace-name"
-            onChange={(e) => setTargetWs(e.target.value)}
-          />
-        )}
-      </FormRow>
+      {showWorkspacePicker ? (
+        <FormRow
+          label={zh ? "目标工作空间" : "Target Workspace"}
+          required
+          hint={
+            zh
+              ? "当前左上角为「全部工作空间」，请指定本次创建的目标空间"
+              : 'Top-left scope is "All workspaces"; select the target workspace for this resource'
+          }
+        >
+          {workspaces.length > 0 ? (
+            <NativeSelect
+              className="w-full max-w-[340px]"
+              value={targetWs}
+              disabled={busy}
+              onChange={(e) => setManualWs(e.target.value)}
+            >
+              <option value="">{zh ? "请选择工作空间" : "Select workspace"}</option>
+              {workspaces.map((w) => (
+                <option key={w} value={w}>
+                  {w}
+                </option>
+              ))}
+              {targetWs && !workspaces.includes(targetWs) ? (
+                <option value={targetWs}>{targetWs}</option>
+              ) : null}
+            </NativeSelect>
+          ) : (
+            <Input
+              type="text"
+              className="max-w-[340px]"
+              value={targetWs}
+              disabled={busy}
+              placeholder="workspace-name"
+              onChange={(e) => setManualWs(e.target.value)}
+            />
+          )}
+        </FormRow>
+      ) : null}
 
       {kindId !== "inferencedeployments" ? (
         <FormRow
@@ -1047,9 +1070,12 @@ export function WorkloadCreatePage({
         title={titleLabel}
         badges={
           <>
-            <Badge variant="outline" className="font-mono text-[11px]">
-              POST {endpointPath}
-            </Badge>
+            {targetWs ? (
+              <Badge variant="secondary" className="font-mono text-[11px]">
+                {zh ? "工作空间：" : "Workspace: "}
+                {targetWs}
+              </Badge>
+            ) : null}
             {loadingLookups ? (
               <span className="text-xs text-muted-foreground">
                 {zh ? "正在同步集群规格与库存…" : "Loading cluster inventory…"}
@@ -1064,9 +1090,17 @@ export function WorkloadCreatePage({
           <Notice
             kind="info"
             message={
-              zh
-                ? `正在基于「${cloneFrom.sourceName}」克隆新建 — 已自动带入镜像、规格、环境变量与挂载配置，微调后即可提交。`
-                : `Cloning from "${cloneFrom.sourceName}" — image, flavor, env vars, and mounts are pre-filled; tweak any field and launch.`
+              cloneFrom.sourceName
+                ? zh
+                  ? `正在基于「${cloneFrom.sourceName}」克隆新建 — 已自动带入镜像、规格、环境变量与挂载配置，微调后即可提交。`
+                  : `Cloning from "${cloneFrom.sourceName}" — image, flavor, env vars, and mounts are pre-filled; tweak any field and launch.`
+                : cloneFrom.volumes && cloneFrom.volumes.length > 0
+                  ? zh
+                    ? `已自动预填持久卷「${cloneFrom.volumes[0].name}」挂载配置（${cloneFrom.volumes[0].mountPath}），填写名称和规格后即可启动。`
+                    : `Pre-filled PVC "${cloneFrom.volumes[0].name}" mount (${cloneFrom.volumes[0].mountPath}); enter a name and launch.`
+                  : zh
+                    ? "已预填配置草稿，确认后即可提交。"
+                    : "Pre-filled draft configuration; review and launch."
             }
           />
         ) : null}
@@ -1165,7 +1199,7 @@ export function WorkloadCreatePage({
                 />
                 {savedVaultKeys.length > 0 || sshPublicKeysText.trim() ? (
                   <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-                    {savedVaultKeys.length > 0 && !cloneFrom ? (
+                    {savedVaultKeys.length > 0 && !cloneFrom?.sourceName ? (
                       <span className="text-xs text-muted-foreground">
                         {zh
                           ? `已自动填充您在「全局配置」保存的 ${savedVaultKeys.length} 条个人公钥`

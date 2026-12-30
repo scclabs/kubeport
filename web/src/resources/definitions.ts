@@ -1167,8 +1167,8 @@ export const RESOURCES: ResourceDef[] = [
     description: "Namespace PersistentVolumeClaims with `:diagnose` and on-demand `:file-session` HTTP file access.",
     columns: [
       { label: "Storage class", mono: true, value: (o) => str(o, "spec.storageClassName") },
-      { label: "Size", mono: true, value: (o) => firstStr(o, "status.capacity.storage", "spec.resources.requests.storage") },
-      { label: "Access", mono: true, value: (o) => str(o, "spec.accessModes") },
+      { label: "Size", mono: true, value: (o) => formatPvcSizeSummary(o) },
+      { label: "Access", mono: true, value: (o) => formatPvcAccessMode(getPath(o, "spec.accessModes"), "en") },
     ],
     fields: [
       { path: "storageClassName", label: "Storage class", type: "lookup", lookup: "storageclasses", placeholder: "block-nvme" },
@@ -1834,6 +1834,31 @@ export function findResource(id?: string): ResourceDef {
 }
 
 /**
+ * Resolves the target workspace and whether a resource create form should
+ * display an inline workspace picker.
+ *
+ * When the top-left global workspace selector already provides a concrete
+ * workspace, namespaced create forms inherit it automatically and hide the
+ * redundant field; when a cluster admin enters from "All workspaces"
+ * (`contextWorkspace === ""`), the form displays a required target workspace
+ * picker populated from `fallbackWorkspace`.
+ */
+export function resolveCreateWorkspace(
+  namespaced: boolean,
+  contextWorkspace: string,
+  fallbackWorkspace: string,
+): { workspace: string; showPicker: boolean } {
+  if (!namespaced) {
+    return { workspace: "", showPicker: false };
+  }
+  const ctx = contextWorkspace.trim();
+  if (ctx) {
+    return { workspace: ctx, showPicker: false };
+  }
+  return { workspace: fallbackWorkspace.trim(), showPicker: true };
+}
+
+/**
  * Legacy helper kept for compatibility tests.
  */
 export function buildCheckpointSpec(
@@ -2253,5 +2278,559 @@ export function formatFlavorAvailability(
     tone: "zero",
     badge: zh ? "需排队" : "Queue required",
     disabled: false,
+  };
+}
+
+export const STORAGE_UNITS = ["Mi", "Gi", "Ti"] as const;
+export type StorageUnit = (typeof STORAGE_UNITS)[number];
+
+export interface StorageClassExpansionInfo {
+  name: string;
+  isDefault?: boolean;
+  allowVolumeExpansion?: boolean;
+}
+
+const STORAGE_UNIT_BYTES: Record<string, number> = {
+  "": 1,
+  Ki: 1024,
+  Mi: 1024 ** 2,
+  Gi: 1024 ** 3,
+  Ti: 1024 ** 4,
+  Pi: 1024 ** 5,
+  Ei: 1024 ** 6,
+  k: 1000,
+  M: 1000 ** 2,
+  G: 1000 ** 3,
+  T: 1000 ** 4,
+  P: 1000 ** 5,
+  E: 1000 ** 6,
+};
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+const TIB = 1024 ** 4;
+const MAX_PVC_BYTES = 1024 ** 5; // 1 PiB (stays within exact JS safe integers)
+
+/**
+ * Parses a positive Kubernetes storage ResourceQuantity string (e.g. "100Gi",
+ * "2Ti", "512Mi", "50G") into bytes, or returns null when invalid / non-positive.
+ */
+export function parseStorageQuantityBytes(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(/^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  const mult = STORAGE_UNIT_BYTES[m[2] ?? ""];
+  if (!Number.isFinite(num) || num <= 0 || !mult) return null;
+  const bytes = num * mult;
+  if (!Number.isFinite(bytes) || bytes <= 0) return null;
+  return bytes;
+}
+
+/**
+ * Splits a Kubernetes storage quantity into an integer amount + unit pair for
+ * the PVC expansion numeric input (`Mi` / `Gi` / `Ti`).
+ */
+export function splitStorageQuantity(raw: unknown): { amount: string; unit: StorageUnit } {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    const direct = trimmed.match(/^(\d+)(Mi|Gi|Ti)$/);
+    if (direct) {
+      return { amount: direct[1], unit: direct[2] as StorageUnit };
+    }
+  }
+  const bytes = parseStorageQuantityBytes(raw);
+  if (bytes === null) {
+    return { amount: "", unit: "Gi" };
+  }
+  if (bytes >= TIB && bytes % TIB === 0) {
+    return { amount: String(bytes / TIB), unit: "Ti" };
+  }
+  if (bytes >= GIB) {
+    return { amount: String(Math.ceil(bytes / GIB)), unit: "Gi" };
+  }
+  return { amount: String(Math.max(1, Math.ceil(bytes / MIB))), unit: "Mi" };
+}
+
+/** Formats a positive byte increment concisely using binary Kubernetes units. */
+export function formatStorageDelta(deltaBytes: number): string {
+  if (!Number.isFinite(deltaBytes) || deltaBytes <= 0) return "0Gi";
+  if (deltaBytes >= TIB && deltaBytes % TIB === 0) {
+    return `${deltaBytes / TIB}Ti`;
+  }
+  if (deltaBytes >= GIB && deltaBytes % GIB === 0) {
+    return `${deltaBytes / GIB}Gi`;
+  }
+  if (deltaBytes >= TIB) {
+    return `${(deltaBytes / TIB).toFixed(deltaBytes >= 10 * TIB ? 1 : 2).replace(/\.?0+$/, "")}Ti`;
+  }
+  if (deltaBytes >= GIB) {
+    return `${(deltaBytes / GIB).toFixed(deltaBytes >= 10 * GIB ? 1 : 2).replace(/\.?0+$/, "")}Gi`;
+  }
+  return `${Math.max(1, Math.round(deltaBytes / MIB))}Mi`;
+}
+
+/** Computes a quick-step target size from the current PVC size (`+50Gi`, `×2`, etc.). */
+export function stepStorageQuantity(
+  currentRaw: string,
+  mode: { addGiB: number } | { multiply: number },
+): { amount: string; unit: StorageUnit } {
+  const currentBytes = parseStorageQuantityBytes(currentRaw) ?? 0;
+  let nextBytes: number;
+  if ("addGiB" in mode) {
+    nextBytes = currentBytes + mode.addGiB * GIB;
+  } else {
+    nextBytes = Math.max(GIB, currentBytes * mode.multiply);
+  }
+  if (nextBytes >= TIB && nextBytes % TIB === 0) {
+    return { amount: String(nextBytes / TIB), unit: "Ti" };
+  }
+  if (nextBytes >= GIB) {
+    return { amount: String(Math.ceil(nextBytes / GIB)), unit: "Gi" };
+  }
+  return { amount: String(Math.max(1, Math.ceil(nextBytes / MIB))), unit: "Mi" };
+}
+
+export type PvcExpandValidation =
+  | {
+      ok: true;
+      targetQuantity: string;
+      targetBytes: number;
+      currentBytes: number | null;
+      deltaBytes: number | null;
+      deltaLabel: string;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Validates that a PVC expansion target is a positive integer quantity strictly
+ * greater than the PVC's current capacity/request (Kubernetes forbids shrinking).
+ */
+export function validatePvcExpandTarget(
+  currentRaw: string,
+  amountStr: string,
+  unit: StorageUnit,
+  locale: "zh" | "en",
+): PvcExpandValidation {
+  const zh = locale === "zh";
+  const trimmed = amountStr.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: zh ? "请输入扩容后的目标容量。" : "Enter a target capacity.",
+    };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: zh
+        ? "请输入正整数容量（如需更细粒度，可将单位切换为 Gi 或 Mi）。"
+        : "Enter a positive whole number (switch unit to Gi or Mi for finer granularity).",
+    };
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    return {
+      ok: false,
+      error: zh ? "目标容量必须为正整数。" : "Target capacity must be a positive integer.",
+    };
+  }
+  const targetQuantity = `${n}${unit}`;
+  const targetBytes = parseStorageQuantityBytes(targetQuantity);
+  if (targetBytes === null || targetBytes > MAX_PVC_BYTES) {
+    return {
+      ok: false,
+      error: zh ? "目标容量超出允许范围（最大 1Pi）。" : "Target capacity exceeds the maximum supported size (1Pi).",
+    };
+  }
+  const currentBytes = parseStorageQuantityBytes(currentRaw);
+  if (currentBytes !== null && targetBytes <= currentBytes) {
+    return {
+      ok: false,
+      error: zh
+        ? `目标容量必须大于当前容量 ${currentRaw}（存储卷不支持缩容）。`
+        : `Target size must be larger than current size ${currentRaw} (volumes cannot be shrunk).`,
+    };
+  }
+  const deltaBytes = currentBytes !== null ? targetBytes - currentBytes : null;
+  return {
+    ok: true,
+    targetQuantity,
+    targetBytes,
+    currentBytes,
+    deltaBytes,
+    deltaLabel: deltaBytes !== null ? formatStorageDelta(deltaBytes) : targetQuantity,
+  };
+}
+
+export interface PvcExpansionState {
+  phase: string;
+  storageClassName: string;
+  requested: string;
+  capacity: string;
+  effectiveCurrent: string;
+  allowVolumeExpansion: boolean | null;
+  isResizing: boolean;
+  isFileSystemResizePending: boolean;
+  isPendingApply: boolean;
+  canExpand: boolean;
+  disabledReason?: { zh: string; en: string };
+}
+
+/**
+ * Inspects a PersistentVolumeClaim manifest together with the curated
+ * StorageClass catalog to determine expansion eligibility and live progress.
+ */
+export function getPvcExpansionState(
+  obj: Record<string, unknown>,
+  storageClasses?: StorageClassExpansionInfo[] | null,
+): PvcExpansionState {
+  const phase = phaseOf(obj);
+  const storageClassName = String(getPath(obj, "spec.storageClassName") ?? "").trim();
+  const requested = String(getPath(obj, "spec.resources.requests.storage") ?? "").trim();
+  const capacity = String(getPath(obj, "status.capacity.storage") ?? "").trim();
+
+  const requestedBytes = parseStorageQuantityBytes(requested);
+  const capacityBytes = parseStorageQuantityBytes(capacity);
+  let effectiveCurrent = requested || capacity;
+  if (requestedBytes !== null && capacityBytes !== null) {
+    effectiveCurrent = requestedBytes >= capacityBytes ? requested : capacity;
+  }
+
+  const matchedClass = storageClasses
+    ? storageClassName
+      ? storageClasses.find((sc) => sc.name === storageClassName)
+      : storageClasses.find((sc) => sc.isDefault)
+    : undefined;
+  const allowVolumeExpansion = matchedClass ? Boolean(matchedClass.allowVolumeExpansion) : null;
+
+  const rawConds = getPath(obj, "status.conditions");
+  const conds = Array.isArray(rawConds)
+    ? (rawConds as Array<{ type?: string; status?: string }>)
+    : [];
+  const isResizing = conds.some((c) => c?.type === "Resizing" && c?.status === "True");
+  const isFileSystemResizePending = conds.some(
+    (c) => c?.type === "FileSystemResizePending" && c?.status === "True",
+  );
+  const isPendingApply =
+    requestedBytes !== null && capacityBytes !== null && requestedBytes > capacityBytes;
+
+  let canExpand = true;
+  let disabledReason: { zh: string; en: string } | undefined;
+  if (phase && phase !== "Bound") {
+    canExpand = false;
+    disabledReason = {
+      zh: `当前 PVC 状态为 ${phase}，仅已绑定 (Bound) 的存储卷支持扩容。`,
+      en: `PVC is currently ${phase}; only Bound volumes can be expanded.`,
+    };
+  } else if (allowVolumeExpansion === false) {
+    const scLabel = matchedClass?.name || storageClassName || "default";
+    canExpand = false;
+    disabledReason = {
+      zh: `存储类「${scLabel}」未开启在线扩容 (allowVolumeExpansion=false)。`,
+      en: `StorageClass "${scLabel}" does not enable volume expansion (allowVolumeExpansion=false).`,
+    };
+  }
+
+  return {
+    phase,
+    storageClassName,
+    requested,
+    capacity,
+    effectiveCurrent,
+    allowVolumeExpansion,
+    isResizing,
+    isFileSystemResizePending,
+    isPendingApply,
+    canExpand,
+    disabledReason,
+  };
+}
+
+export interface PvcWorkloadConsumer {
+  kind: "DevBox" | "TrainTask" | "InferenceDeployment" | "FileServer";
+  resourceId: "devboxes" | "traintasks" | "inferencedeployments" | "fileservers";
+  name: string;
+  namespace: string;
+  phase: string;
+  mountPath?: string;
+  readOnly?: boolean;
+  note?: string;
+}
+
+/**
+ * Extracts every namespace workload (DevBox, TrainTask, InferenceDeployment,
+ * FileServer) referencing the given PersistentVolumeClaim name so the detail
+ * page can render live mount consumers and pre-delete safety warnings.
+ */
+export function findPvcWorkloadConsumers(
+  pvcName: string,
+  sources: {
+    devboxes?: Array<Record<string, unknown>>;
+    traintasks?: Array<Record<string, unknown>>;
+    inferencedeployments?: Array<Record<string, unknown>>;
+    fileservers?: Array<Record<string, unknown>>;
+  },
+): PvcWorkloadConsumer[] {
+  const target = pvcName.trim();
+  if (!target) return [];
+  const out: PvcWorkloadConsumer[] = [];
+  const seen = new Set<string>();
+  const push = (c: PvcWorkloadConsumer) => {
+    const key = `${c.resourceId}/${c.name}/${c.mountPath ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(c);
+  };
+
+  const scanSpecVolumes = (
+    items: Array<Record<string, unknown>> | undefined,
+    kind: "DevBox" | "TrainTask" | "InferenceDeployment",
+    resourceId: "devboxes" | "traintasks" | "inferencedeployments",
+  ) => {
+    for (const obj of items ?? []) {
+      const m = metaOf(obj);
+      const objNs = m.namespace ?? "";
+      const ph = phaseOf(obj);
+      if (kind === "DevBox") {
+        if (target === `${m.name}-rootdisk`) {
+          push({
+            kind,
+            resourceId,
+            name: m.name,
+            namespace: objNs,
+            phase: ph,
+            mountPath: "/",
+            note: "rootDisk",
+          });
+        } else if (target === `${m.name}-docker`) {
+          push({
+            kind,
+            resourceId,
+            name: m.name,
+            namespace: objNs,
+            phase: ph,
+            mountPath: "/var/lib/docker",
+            note: "dockerDataDisk",
+          });
+        }
+      }
+      const rawVols = getPath(obj, "spec.volumes");
+      if (Array.isArray(rawVols)) {
+        for (const v of rawVols as Array<Record<string, unknown>>) {
+          const claim = String(
+            getPath(v, "persistentVolumeClaim.claimName") ?? v?.claimName ?? "",
+          ).trim();
+          if (claim !== target) continue;
+          const ro =
+            v?.readOnly === true || getPath(v, "persistentVolumeClaim.readOnly") === true;
+          const roles = Array.isArray(v?.roles)
+            ? (v.roles as unknown[]).map(String).filter(Boolean)
+            : [];
+          push({
+            kind,
+            resourceId,
+            name: m.name,
+            namespace: objNs,
+            phase: ph,
+            mountPath: typeof v?.mountPath === "string" ? v.mountPath : undefined,
+            readOnly: ro,
+            note: roles.length > 0 ? roles.join(", ") : undefined,
+          });
+        }
+      }
+      if (kind === "InferenceDeployment") {
+        const modelClaim = String(
+          getPath(obj, "spec.model.pvc.claimName") ??
+            getPath(obj, "spec.modelSource.pvc.claimName") ??
+            "",
+        ).trim();
+        if (modelClaim === target) {
+          const mountPath = String(
+            getPath(obj, "spec.model.mountPath") ??
+              getPath(obj, "spec.modelSource.mountPath") ??
+              "/models",
+          );
+          push({
+            kind,
+            resourceId,
+            name: m.name,
+            namespace: objNs,
+            phase: ph,
+            mountPath,
+            readOnly: true,
+            note: "model",
+          });
+        }
+      }
+    }
+  };
+
+  scanSpecVolumes(sources.devboxes, "DevBox", "devboxes");
+  scanSpecVolumes(sources.traintasks, "TrainTask", "traintasks");
+  scanSpecVolumes(sources.inferencedeployments, "InferenceDeployment", "inferencedeployments");
+
+  for (const fsObj of sources.fileservers ?? []) {
+    const m = metaOf(fsObj);
+    const fsNs = m.namespace ?? "";
+    const ph = phaseOf(fsObj);
+    let matched = false;
+    const rawMounts =
+      (Array.isArray(getPath(fsObj, "spec.mounts"))
+        ? (getPath(fsObj, "spec.mounts") as Array<Record<string, unknown>>)
+        : null) ??
+      (Array.isArray(getPath(fsObj, "spec.volumeMounts"))
+        ? (getPath(fsObj, "spec.volumeMounts") as Array<Record<string, unknown>>)
+        : null);
+    if (rawMounts) {
+      for (const rm of rawMounts) {
+        const claim = String(rm?.claimName ?? "").trim();
+        if (claim !== target) continue;
+        matched = true;
+        const mountName = String(rm?.name ?? claim).trim();
+        push({
+          kind: "FileServer",
+          resourceId: "fileservers",
+          name: m.name,
+          namespace: fsNs,
+          phase: ph,
+          mountPath: `/${mountName}`,
+          readOnly: rm?.readOnly === true,
+        });
+      }
+    }
+    if (!matched) {
+      const statusVols = getPath(fsObj, "status.volumes");
+      const specVols = getPath(fsObj, "spec.volumes");
+      const list = [
+        ...(Array.isArray(statusVols) ? statusVols : []),
+        ...(Array.isArray(specVols) ? specVols : []),
+      ]
+        .map((v) => String(v ?? "").trim())
+        .filter(Boolean);
+      if (list.includes(target)) {
+        push({
+          kind: "FileServer",
+          resourceId: "fileservers",
+          name: m.name,
+          namespace: fsNs,
+          phase: ph,
+          mountPath: `/${target}`,
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+/** Formats Kubernetes PVC access modes into concise bilingual labels. */
+export function formatPvcAccessMode(raw: unknown, locale: "zh" | "en"): string {
+  const modes = Array.isArray(raw)
+    ? raw.map((x) => String(x ?? "").trim()).filter(Boolean)
+    : typeof raw === "string"
+      ? raw.split(",").map((x) => x.trim()).filter(Boolean)
+      : [];
+  if (modes.length === 0) return "—";
+  const zh = locale === "zh";
+  return modes
+    .map((mode) => {
+      switch (mode) {
+        case "ReadWriteOnce":
+          return zh ? "RWO 单机读写" : "RWO";
+        case "ReadWriteMany":
+          return zh ? "RWX 多机共享" : "RWX";
+        case "ReadOnlyMany":
+          return zh ? "ROX 多机只读" : "ROX";
+        case "ReadWriteOncePod":
+          return zh ? "RWOP 单 Pod" : "RWOP";
+        default:
+          return mode;
+      }
+    })
+    .join(" · ");
+}
+
+/** Formats a PVC size cell, showing `actual → requested` while expansion is syncing. */
+export function formatPvcSizeSummary(obj: Record<string, unknown>): string {
+  const capacity = String(getPath(obj, "status.capacity.storage") ?? "").trim();
+  const requested = String(getPath(obj, "spec.resources.requests.storage") ?? "").trim();
+  if (!capacity && !requested) return "—";
+  if (!capacity) return requested;
+  if (!requested) return capacity;
+  const capB = parseStorageQuantityBytes(capacity);
+  const reqB = parseStorageQuantityBytes(requested);
+  if (capB !== null && reqB !== null && reqB > capB) {
+    return `${capacity} → ${requested}`;
+  }
+  return capacity;
+}
+
+export interface PvcInventorySummary {
+  total: number;
+  bound: number;
+  pending: number;
+  terminating: number;
+  resizing: number;
+  totalBytes: number;
+  totalLabel: string;
+  quotaMaxBytes: number | null;
+  quotaMaxLabel: string | null;
+}
+
+/** Summarizes PVC counts, total allocated storage, and optional workspace quota. */
+export function summarizePvcInventory(
+  items: Array<Record<string, unknown>>,
+  workspaceSummary?: Record<string, unknown> | null,
+): PvcInventorySummary {
+  let bound = 0;
+  let pending = 0;
+  let terminating = 0;
+  let resizing = 0;
+  let totalBytes = 0;
+
+  for (const obj of items) {
+    const ph = phaseOf(obj);
+    const meta = (obj.metadata ?? {}) as Record<string, unknown>;
+    if (meta.deletionTimestamp) {
+      terminating += 1;
+    } else if (ph === "Bound") {
+      bound += 1;
+    } else if (ph === "Pending") {
+      pending += 1;
+    }
+    const state = getPvcExpansionState(obj);
+    if (state.isResizing || state.isFileSystemResizePending || state.isPendingApply) {
+      resizing += 1;
+    }
+    const bytes = parseStorageQuantityBytes(state.effectiveCurrent);
+    if (bytes !== null) {
+      totalBytes += bytes;
+    }
+  }
+
+  const maxStorageRaw = workspaceSummary
+    ? getPath(workspaceSummary, "spec.quota.maxStorage")
+    : undefined;
+  const quotaMaxBytes = parseStorageQuantityBytes(maxStorageRaw);
+  const quotaMaxLabel =
+    quotaMaxBytes !== null
+      ? typeof maxStorageRaw === "string" && maxStorageRaw.trim()
+        ? maxStorageRaw.trim()
+        : formatStorageDelta(quotaMaxBytes)
+      : null;
+
+  return {
+    total: items.length,
+    bound,
+    pending,
+    terminating,
+    resizing,
+    totalBytes,
+    totalLabel: totalBytes > 0 ? formatStorageDelta(totalBytes) : "0Gi",
+    quotaMaxBytes,
+    quotaMaxLabel,
   };
 }

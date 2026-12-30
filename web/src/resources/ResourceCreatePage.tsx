@@ -5,7 +5,6 @@ import {
   getInventory,
   listFull,
   listStorageClasses,
-  v1CollectionPath,
   type ApplyResult,
   type ManagedCluster,
   type ProjectedObject,
@@ -33,6 +32,7 @@ import {
   getPath,
   initialFormValues,
   metaOf,
+  resolveCreateWorkspace,
   validateName,
   type FieldDef,
   type LookupSource,
@@ -85,7 +85,12 @@ export function ResourceCreatePage({
   const isMultiClusterWs = def.id === "workspaces" && clusterOptions.length > 1;
   const singletonName = def.singletonName;
   const [name, setName] = useState(() => singletonName ?? "");
-  const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
+  const [manualWs, setManualWs] = useState(() => workspace || workspaces[0] || "");
+  const { workspace: targetWs, showPicker: showWorkspacePicker } = resolveCreateWorkspace(
+    def.namespaced,
+    workspace,
+    manualWs,
+  );
   const [targetCluster, setTargetCluster] = useState(
     () => initialCluster || clusterOptions[0]?.name || "",
   );
@@ -104,7 +109,7 @@ export function ResourceCreatePage({
 
   useEffect(() => {
     setName(singletonName ?? "");
-    setTargetWs(workspace || workspaces[0] || "");
+    setManualWs(workspace || workspaces[0] || "");
     setTargetCluster(initialCluster || clusterOptions[0]?.name || "");
     setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
     setValues({
@@ -114,13 +119,16 @@ export function ResourceCreatePage({
     setFormError("");
     setNameTouched(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def.id, singletonName, workspace, initialCluster, defaultsKey]);
+  }, [def.id, singletonName, initialCluster, defaultsKey]);
 
   useEffect(() => {
-    if (!targetWs && workspaces.length > 0) {
-      setTargetWs(workspace || workspaces[0]);
+    const trimmed = workspace.trim();
+    if (trimmed) {
+      setManualWs(trimmed);
+    } else if (!manualWs && workspaces.length > 0) {
+      setManualWs(workspaces[0] ?? "");
     }
-  }, [workspace, workspaces, targetWs]);
+  }, [workspace, workspaces, manualWs]);
 
   useEffect(() => {
     if (!targetCluster && clusterOptions.length > 0) {
@@ -267,10 +275,6 @@ export function ResourceCreatePage({
   );
 
   const nameError = nameTouched ? validateName(name, locale, def) : undefined;
-  const endpointPath = v1CollectionPath(
-    def.id,
-    def.namespaced ? targetWs.trim() || "{workspace}" : undefined,
-  );
 
   const handleSubmit = () => {
     setFormError("");
@@ -446,10 +450,18 @@ export function ResourceCreatePage({
         title={t("cluster.newResource", { label: resTitle, kind: def.kind })}
         badges={
           <>
-            <Badge variant="outline" className="font-mono text-[11px]">
-              POST {endpointPath}
-              {effectiveCluster ? ` · cluster=${effectiveCluster}` : ""}
-            </Badge>
+            {def.namespaced ? (
+              targetWs ? (
+                <Badge variant="secondary" className="font-mono text-[11px]">
+                  {zh ? "工作空间：" : "Workspace: "}
+                  {targetWs}
+                </Badge>
+              ) : null
+            ) : (
+              <Badge variant="secondary" className="text-[11px]">
+                {t("cluster.scopeCluster")}
+              </Badge>
+            )}
             {loadingLookups ? (
               <span className="text-xs text-muted-foreground">
                 {zh ? "正在同步集群选项…" : "Loading cluster options…"}
@@ -579,15 +591,24 @@ export function ResourceCreatePage({
             />
           </FormRow>
 
-          {def.namespaced ? (
-            <FormRow label={t("common.namespace")} required htmlFor="res-create-ns">
+          {showWorkspacePicker ? (
+            <FormRow
+              label={zh ? "目标工作空间" : "Target Workspace"}
+              required
+              htmlFor="res-create-ns"
+              hint={
+                zh
+                  ? "当前左上角为「全部工作空间」，请指定本次创建的目标空间"
+                  : 'Top-left scope is "All workspaces"; select the target workspace for this resource'
+              }
+            >
               {workspaces.length > 0 ? (
                 <NativeSelect
                   id="res-create-ns"
                   className="w-full max-w-[420px]"
                   value={targetWs}
                   disabled={busy}
-                  onChange={(ev) => setTargetWs(ev.target.value)}
+                  onChange={(ev) => setManualWs(ev.target.value)}
                 >
                   {!targetWs ? <option value="">{t("drawer.optionSelect")}</option> : null}
                   {workspaces.map((ws) => (
@@ -603,7 +624,7 @@ export function ResourceCreatePage({
                   placeholder="demo"
                   value={targetWs}
                   disabled={busy}
-                  onChange={(ev) => setTargetWs(ev.target.value)}
+                  onChange={(ev) => setManualWs(ev.target.value)}
                 />
               )}
             </FormRow>

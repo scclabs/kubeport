@@ -6,6 +6,7 @@ import {
   CopyPlusIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
+  Maximize2Icon,
   PlayIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -14,13 +15,12 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import {
-  applyManifest,
   createKind,
   deleteKind,
   getKind,
-  openVolumeFileSession,
+  listFull,
+  listStorageClasses,
   patchKindMerge,
-  type FileSessionResult,
 } from "../api";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
@@ -32,7 +32,15 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  ControlledSheet,
+  SheetBody,
+  SheetCloseButton,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import {
   DetailBlock,
   DetailGrid,
@@ -41,7 +49,6 @@ import {
 import {
   Page,
   PageBody,
-  PageFooterBar,
   PageHeader,
   PageSection,
 } from "@/components/console/page";
@@ -61,24 +68,32 @@ import {
   buildInferenceSnippets,
   formatBytesCompact,
   parseSshEndpoint,
+  setPendingWorkloadDraft,
 } from "../mlPrefs";
+import { navigate } from "../router";
 import {
   DATADOCK_MOUNTS_ANNOTATION,
   MODELDOCK_MOUNTS_ANNOTATION,
 } from "./workloadPayloads";
 import {
+  STORAGE_UNITS,
+  findPvcWorkloadConsumers,
+  formatPvcAccessMode,
   getPath,
+  getPvcExpansionState,
   metaOf,
   phaseOf,
   poolMetrics,
-  stripServerFields,
+  splitStorageQuantity,
+  stepStorageQuantity,
+  validatePvcExpandTarget,
   type ResourceDef,
+  type StorageUnit,
 } from "./definitions";
 import { DiagnosePanel, ExecPanel, LogsPanel, type WorkloadPodTarget } from "./InspectDrawer";
+import { PvcFileBrowserSheet } from "./PvcFileBrowserSheet";
 
-export type DetailTab = "overview" | "diagnose" | "logs" | "exec" | "edit";
-
-export { stripServerFields };
+export type DetailTab = "overview" | "diagnose" | "logs" | "exec";
 
 /**
  * safeExternalHref validates untrusted CRD status URLs before rendering them in
@@ -105,10 +120,14 @@ export function ResourceDetailPage({
   def,
   object: initialObject,
   initialTab = "overview",
+  initialExpand = false,
   workspace,
   cluster,
   readOnly = false,
   fileSessionEnabled = true,
+  canManageFileServer = false,
+  volumeTrashEnabled = false,
+  devboxesEnabled = true,
   defaultRegistry,
   onClone,
   onBack,
@@ -117,10 +136,14 @@ export function ResourceDetailPage({
   def: ResourceDef;
   object: Record<string, unknown>;
   initialTab?: DetailTab;
+  initialExpand?: boolean;
   workspace: string;
   cluster?: string;
   readOnly?: boolean;
   fileSessionEnabled?: boolean;
+  canManageFileServer?: boolean;
+  volumeTrashEnabled?: boolean;
+  devboxesEnabled?: boolean;
   defaultRegistry?: string;
   onClone?: (obj: Record<string, unknown>) => void;
   onBack: () => void;
@@ -132,12 +155,9 @@ export function ResourceDetailPage({
   const initMeta = metaOf(initialObject);
   const name = initMeta.name;
   const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
-  const canEditSpec = !readOnly && !def.immutableSpec;
 
   const [tab, setTab] = useState<DetailTab>(
-    (!canEditSpec && initialTab === "edit") || (readOnly && initialTab === "exec")
-      ? "overview"
-      : initialTab,
+    readOnly && initialTab === "exec" ? "overview" : initialTab,
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmPurge, setConfirmPurge] = useState(false);
@@ -157,11 +177,21 @@ export function ResourceDetailPage({
   const [scaleByRole, setScaleByRole] = useState<Record<string, string>>({});
   const [showRestoreRenameForm, setShowRestoreRenameForm] = useState(false);
   const [restoreClaimName, setRestoreClaimName] = useState("");
-  const [fileSession, setFileSession] = useState<FileSessionResult | null>(null);
+  const [showExpandForm, setShowExpandForm] = useState(
+    () => Boolean(initialExpand && !readOnly && def.id === "persistentvolumeclaims"),
+  );
+  const [expandAmount, setExpandAmount] = useState(() => {
+    if (def.id !== "persistentvolumeclaims") return "";
+    return splitStorageQuantity(getPvcExpansionState(initialObject).effectiveCurrent).amount;
+  });
+  const [expandUnit, setExpandUnit] = useState<StorageUnit>(() => {
+    if (def.id !== "persistentvolumeclaims") return "Gi";
+    return splitStorageQuantity(getPvcExpansionState(initialObject).effectiveCurrent).unit;
+  });
+  const [expandTouched, setExpandTouched] = useState(false);
+  const [confirmExpand, setConfirmExpand] = useState(false);
+  const [showFileBrowser, setShowFileBrowser] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
-  const [jsonText, setJsonText] = useState("");
-  const [jsonDirty, setJsonDirty] = useState(false);
-  const [jsonError, setJsonError] = useState("");
 
   const hasInitialManifest =
     Boolean(initMeta.creationTimestamp) ||
@@ -174,19 +204,47 @@ export function ResourceDetailPage({
         : getKind(def.id, name, ns || undefined, cluster),
     [def.id, name, ns, cluster, refreshNonce],
   );
+  const pvcStorageClasses = useAsync(
+    () =>
+      def.id === "persistentvolumeclaims"
+        ? listStorageClasses(ns || undefined).catch(() => null)
+        : Promise.resolve(null),
+    [def.id, ns],
+  );
+  const pvcConsumersAsync = useAsync(
+    async () => {
+      if (def.id !== "persistentvolumeclaims" || !ns) return [];
+      const [devboxes, traintasks, inferencedeployments, fileservers] = await Promise.all([
+        listFull("devboxes", ns, undefined, cluster).catch(() => []),
+        listFull("traintasks", ns, undefined, cluster).catch(() => []),
+        listFull("inferencedeployments", ns, undefined, cluster).catch(() => []),
+        listFull("fileservers", ns, undefined, cluster).catch(() => []),
+      ]);
+      return findPvcWorkloadConsumers(name, {
+        devboxes,
+        traintasks,
+        inferencedeployments,
+        fileservers,
+      });
+    },
+    [def.id, ns, name, cluster, refreshNonce],
+  );
+  const pvcConsumers = pvcConsumersAsync.data ?? [];
   const reloadDetail = () => setRefreshNonce((n) => n + 1);
   const obj = live.data ?? initialObject;
+  const pvcState =
+    def.id === "persistentvolumeclaims"
+      ? getPvcExpansionState(obj, pvcStorageClasses.data)
+      : null;
+  const pvcExpandValidation =
+    pvcState !== null
+      ? validatePvcExpandTarget(pvcState.effectiveCurrent, expandAmount, expandUnit, locale)
+      : null;
   const phase = phaseOf(obj);
   const meta = metaOf(obj);
   const dispRaw = getPath(obj, "spec.displayName");
   const displayName =
     typeof dispRaw === "string" && dispRaw.trim() && dispRaw.trim() !== name ? dispRaw.trim() : "";
-
-  useEffect(() => {
-    if (!jsonDirty) {
-      setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
-    }
-  }, [obj, jsonDirty]);
 
   useEffect(() => {
     if (def.id === "inferencedeployments") {
@@ -210,11 +268,20 @@ export function ResourceDetailPage({
       notify(req.toastMsg, "success");
       setShowScaleForm(false);
       setShowRestoreRenameForm(false);
+      setShowExpandForm(false);
+      setConfirmExpand(false);
       setConfirmPurge(false);
       reloadDetail();
       onChanged();
     },
   );
+
+  useEffect(() => {
+    if (mergePatch.error) {
+      setConfirmExpand(false);
+      setConfirmPurge(false);
+    }
+  }, [mergePatch.error]);
 
   const devboxOp = useMutation(
     async (opType: "Restart" | "ResetRootDisk" | "Snapshot") => {
@@ -284,27 +351,6 @@ export function ResourceDetailPage({
     },
   );
 
-  const openFiles = useMutation(
-    async () => openVolumeFileSession(ns, readOnly ? "files:ro" : undefined),
-    (res) => {
-      setFileSession(res);
-      notify(
-        zh ? "已唤醒空间文件服务并签发短期令牌" : "Woke namespace FileServer and minted short-lived token",
-        "success",
-      );
-    },
-  );
-
-  const saveEdit = useMutation(
-    async (doc: Record<string, unknown>) => applyManifest(doc, ns || undefined, cluster),
-    () => {
-      notify(zh ? `已保存 ${name}` : `Saved ${def.kind} ${name}`, "success");
-      setJsonDirty(false);
-      reloadDetail();
-      onChanged();
-    },
-  );
-
   const remove = useMutation(
     () => deleteKind(def.id, name, ns || undefined, cluster),
     () => {
@@ -314,29 +360,6 @@ export function ResourceDetailPage({
       onBack();
     },
   );
-
-  const handleApply = () => {
-    setJsonError("");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (err) {
-      setJsonError(
-        zh
-          ? `JSON 格式错误：${err instanceof Error ? err.message : String(err)}`
-          : `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setJsonError(zh ? "Manifest 必须为 JSON 对象。" : "Manifest must be a JSON object.");
-      return;
-    }
-    const doc = parsed as Record<string, unknown>;
-    if (!doc.apiVersion) doc.apiVersion = def.apiVersion;
-    if (!doc.kind) doc.kind = def.kind;
-    saveEdit.run(`updated ${name}`, doc);
-  };
 
   type CondItem = {
     type?: string;
@@ -399,16 +422,6 @@ export function ResourceDetailPage({
             label: zh ? "命令执行 (:exec)" : "Exec",
             active: tab === "exec",
             onClick: () => setTab("exec"),
-          },
-        ]
-      : []),
-    ...(canEditSpec
-      ? [
-          {
-            id: "edit",
-            label: t("drawer.tabEdit"),
-            active: tab === "edit",
-            onClick: () => setTab("edit"),
           },
         ]
       : []),
@@ -753,18 +766,84 @@ export function ResourceDetailPage({
               </>
             ) : null}
 
+            {!readOnly && def.id === "persistentvolumeclaims" && ns ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={mergePatch.pending || (pvcState !== null && !pvcState.canExpand)}
+                title={
+                  pvcState?.disabledReason
+                    ? zh
+                      ? pvcState.disabledReason.zh
+                      : pvcState.disabledReason.en
+                    : undefined
+                }
+                onClick={() => {
+                  setTab("overview");
+                  if (!showExpandForm && pvcState?.effectiveCurrent) {
+                    const init = splitStorageQuantity(pvcState.effectiveCurrent);
+                    setExpandAmount(init.amount);
+                    setExpandUnit(init.unit);
+                    setExpandTouched(false);
+                  }
+                  setShowExpandForm((v) => !v);
+                }}
+              >
+                <Maximize2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "扩容容量" : "Expand Volume"}</span>
+              </Button>
+            ) : null}
+
+            {!readOnly && def.id === "persistentvolumeclaims" && ns && devboxesEnabled ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setPendingWorkloadDraft({
+                    kindId: "devboxes",
+                    workspace: ns,
+                    draft: {
+                      sourceName: "",
+                      name: "",
+                      workspace: ns,
+                      volumes: [
+                        {
+                          kind: "pvc",
+                          name,
+                          mountPath: "/workspace/data",
+                          subPath: "",
+                          readOnly: false,
+                        },
+                      ],
+                    },
+                  });
+                  navigate({
+                    view: "resource",
+                    tab: "devboxes",
+                    workspace: ns,
+                    action: "create",
+                    ...(cluster ? { cluster } : {}),
+                  });
+                }}
+                title={
+                  zh
+                    ? "跳转至开发机创建页并自动挂载此存储卷到 /workspace/data"
+                    : "Create a new DevBox with this volume pre-mounted at /workspace/data"
+                }
+              >
+                <TerminalIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "挂载并新建开发机" : "Launch DevBox"}</span>
+              </Button>
+            ) : null}
+
             {def.id === "persistentvolumeclaims" && ns && fileSessionEnabled ? (
               <Button
                 variant="outline"
                 size="sm"
-                disabled={openFiles.pending}
-                onClick={() => {
-                  setTab("overview");
-                  openFiles.run(`file-session ${ns}`, undefined);
-                }}
+                onClick={() => setShowFileBrowser(true)}
               >
                 <FolderOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{zh ? "文件浏览 (:file-session)" : "File Session"}</span>
+                <span>{zh ? "文件浏览" : "Browse Files"}</span>
               </Button>
             ) : null}
 
@@ -845,13 +924,6 @@ export function ResourceDetailPage({
             kind="error"
             message={zh ? "镜像导出任务创建失败" : "DevBoxCommit failed."}
             hint={errorLine(devboxCommit.error)}
-          />
-        ) : null}
-        {openFiles.error ? (
-          <Notice
-            kind="error"
-            message={zh ? "打开文件会话失败" : "File session failed."}
-            hint={errorLine(openFiles.error)}
           />
         ) : null}
         {remove.error ? (
@@ -1073,59 +1145,149 @@ export function ResourceDetailPage({
               </PageSection>
             ) : null}
 
-            {fileSession ? (
-              <PageSection title={zh ? "HTTP 文件浏览会话 (:file-session / kubectl ffs)" : "HTTP File Session (:file-session)"}>
-                <DetailGrid columns={3}>
-                  <DetailItem
-                    label="Endpoint URL"
-                    value={fileSession.url || (zh ? "文件服务唤醒中，请稍候重试…" : "FileServer waking up…")}
-                    mono
-                  />
-                  <DetailItem label={zh ? "服务阶段 / 认证" : "Phase / Auth"} value={[fileSession.fileServerPhase, fileSession.authMode].filter(Boolean).join(" · ") || "—"} mono />
-                  <DetailItem label={zh ? "有效期至" : "Expires At"} value={fileSession.expiresAt || "—"} mono />
-                </DetailGrid>
-                {(fileSession.mounts?.length ?? 0) > 0 ? (
-                  <div className="mt-3">
-                    <DetailBlock label={zh ? "可访问挂载目录 (mounts)" : "Accessible Mounts"}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {fileSession.mounts!.map((m) => (
-                          <Pill
-                            key={`${m.name}-${m.path}`}
-                            label={`${m.claimName || m.claim || m.name} → ${m.path}${m.readOnly ? " (RO)" : ""}`}
-                            tone={m.readOnly ? "degraded" : "ready"}
-                          />
-                        ))}
-                      </div>
-                    </DetailBlock>
-                  </div>
-                ) : null}
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  { safeExternalHref(fileSession.url) ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        void copyText(safeExternalHref(fileSession.url)!, zh ? "已复制文件服务 URL" : "Copied URL")
+            {showExpandForm && !readOnly && def.id === "persistentvolumeclaims" && pvcState ? (
+              <PageSection title={zh ? "扩容存储卷容量" : "Expand Volume Capacity"}>
+                {!pvcState.canExpand ? (
+                  <div className="flex flex-col gap-3">
+                    <Notice
+                      kind="warning"
+                      message={
+                        pvcState.disabledReason
+                          ? zh
+                            ? pvcState.disabledReason.zh
+                            : pvcState.disabledReason.en
+                          : zh
+                            ? "当前存储卷不支持扩容。"
+                            : "This volume cannot be expanded right now."
                       }
-                    >
-                      <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{zh ? "复制 URL" : "Copy URL"}</span>
-                    </Button>
-                  ) : null}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      void copyText(
-                        fileSession.accessToken,
-                        zh ? "已复制短期访问 Token" : "Copied access token",
-                      )
-                    }
-                  >
-                    <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{zh ? "复制 STS Token" : "Copy STS Token"}</span>
-                  </Button>
-                </div>
+                    />
+                    <div>
+                      <Button variant="outline" size="sm" onClick={() => setShowExpandForm(false)}>
+                        {t("common.close")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <Notice
+                      kind="warning"
+                      message={
+                        zh
+                          ? "存储卷扩容操作不可逆（不支持缩容），并会立即占用工作空间存储配额。"
+                          : "Volume expansion is irreversible (volumes cannot be shrunk) and immediately counts against workspace storage quota."
+                      }
+                    />
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <Label className="text-muted-foreground">
+                          {zh ? "当前容量" : "Current Size"}
+                        </Label>
+                        <div className="flex h-9 items-center rounded-md border border-border bg-muted/40 px-3 font-mono text-sm text-foreground">
+                          {pvcState.effectiveCurrent || "—"}
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="pvc-expand-amount">
+                          {zh ? "目标容量" : "Target Size"}
+                        </Label>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            id="pvc-expand-amount"
+                            type="number"
+                            min={1}
+                            step={1}
+                            className="w-[140px] font-mono"
+                            value={expandAmount}
+                            onChange={(ev) => {
+                              setExpandTouched(true);
+                              setExpandAmount(ev.target.value);
+                            }}
+                          />
+                          <NativeSelect
+                            aria-label={zh ? "容量单位" : "Storage Unit"}
+                            className="w-[84px] font-mono"
+                            value={expandUnit}
+                            onChange={(ev) => {
+                              setExpandTouched(true);
+                              setExpandUnit(ev.target.value as StorageUnit);
+                            }}
+                          >
+                            {STORAGE_UNITS.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label className="text-muted-foreground">
+                          {zh ? "快捷增量" : "Quick Increment"}
+                        </Label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              ["+50Gi", { addGiB: 50 }],
+                              ["+100Gi", { addGiB: 100 }],
+                              ["+500Gi", { addGiB: 500 }],
+                              ["×2", { multiply: 2 }],
+                            ] as const
+                          ).map(([label, mode]) => (
+                            <Button
+                              key={label}
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-9 font-mono text-xs"
+                              onClick={() => {
+                                const next = stepStorageQuantity(pvcState.effectiveCurrent, mode);
+                                setExpandAmount(next.amount);
+                                setExpandUnit(next.unit);
+                                setExpandTouched(true);
+                              }}
+                            >
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="text-xs">
+                        {pvcExpandValidation?.ok ? (
+                          <span className="inline-flex items-center gap-1.5 font-mono text-foreground">
+                            <span>{pvcState.effectiveCurrent || "—"}</span>
+                            <span className="text-muted-foreground">→</span>
+                            <strong className="font-semibold">{pvcExpandValidation.targetQuantity}</strong>
+                            <Badge variant="secondary" className="font-mono text-[11px]">
+                              +{pvcExpandValidation.deltaLabel}
+                            </Badge>
+                          </span>
+                        ) : expandTouched && pvcExpandValidation ? (
+                          <span className="text-destructive">{pvcExpandValidation.error}</span>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {zh
+                              ? "请选择快捷增量或输入大于当前容量的目标值。"
+                              : "Pick a quick increment or enter a size larger than the current capacity."}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          disabled={mergePatch.pending || !pvcExpandValidation?.ok}
+                          onClick={() => setConfirmExpand(true)}
+                        >
+                          {mergePatch.pending ? t("drawer.submitting") : zh ? "确认扩容" : "Expand"}
+                        </Button>
+                        <Button variant="outline" onClick={() => setShowExpandForm(false)}>
+                          {t("common.cancel")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </PageSection>
             ) : null}
 
@@ -2035,19 +2197,188 @@ export function ResourceDetailPage({
               );
             })() : null}
 
+            {def.id === "persistentvolumeclaims" && pvcState ? (
+              <PageSection title={zh ? "存储卷容量与扩容状态" : "Volume Capacity & Expansion"}>
+                <div className="flex flex-col gap-3">
+                  {pvcState.isResizing ? (
+                    <Notice
+                      kind="info"
+                      message={
+                        zh
+                          ? "底层存储卷正在扩容中，完成后实际生效容量将自动更新。"
+                          : "Underlying volume expansion is in progress; actual capacity will update once complete."
+                      }
+                    />
+                  ) : null}
+                  {pvcState.isFileSystemResizePending ? (
+                    <Notice
+                      kind="warning"
+                      message={
+                        zh
+                          ? "底层存储卷已扩容完成，等待节点完成文件系统扩展。若该卷当前被开发机或工作负载挂载，可能需要重启对应负载使新容量生效。"
+                          : "Volume expanded at storage layer; waiting for filesystem resize on the node. Restarting attached workloads may be required for some CSI drivers."
+                      }
+                    />
+                  ) : null}
+                  <DetailGrid columns={4}>
+                    <DetailItem
+                      label={zh ? "实际生效容量" : "Actual Capacity"}
+                      value={pvcState.capacity || "—"}
+                      mono
+                    />
+                    <DetailItem
+                      label={zh ? "请求容量" : "Requested Size"}
+                      value={
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{pvcState.requested || "—"}</span>
+                          {pvcState.isPendingApply ? (
+                            <Badge variant="info" className="font-sans text-[10px]">
+                              {zh ? "扩容同步中" : "Resizing"}
+                            </Badge>
+                          ) : null}
+                        </span>
+                      }
+                      mono
+                    />
+                    <DetailItem
+                      label={zh ? "访问模式" : "Access Mode"}
+                      value={formatPvcAccessMode(getPath(obj, "spec.accessModes"), locale)}
+                    />
+                    <DetailItem
+                      label={zh ? "存储类与扩容支持" : "StorageClass & Expansion"}
+                      value={
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>{pvcState.storageClassName || "default"}</span>
+                          {pvcState.allowVolumeExpansion === true ? (
+                            <Pill label={zh ? "支持扩容" : "Expandable"} tone="ready" />
+                          ) : pvcState.allowVolumeExpansion === false ? (
+                            <Pill label={zh ? "不支持扩容" : "Fixed Size"} tone="degraded" />
+                          ) : null}
+                        </span>
+                      }
+                      mono
+                    />
+                  </DetailGrid>
+                </div>
+              </PageSection>
+            ) : null}
+
+            {def.id === "persistentvolumeclaims" && ns ? (
+              <PageSection
+                title={zh ? "关联工作负载 / 挂载引用" : "Mounted Workloads"}
+                actions={
+                  <Badge variant="secondary" className="font-mono text-[11px]">
+                    {pvcConsumersAsync.pending
+                      ? zh
+                        ? "检测中…"
+                        : "Checking…"
+                      : zh
+                        ? `${pvcConsumers.length} 个关联负载`
+                        : `${pvcConsumers.length} consumer(s)`}
+                  </Badge>
+                }
+                noPadding={pvcConsumers.length > 0}
+              >
+                {pvcConsumers.length > 0 ? (
+                  <DataTable className="rounded-none border-0 shadow-none">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead>{zh ? "工作负载" : "Workload"}</TableHead>
+                          <TableHead>{zh ? "类型" : "Kind"}</TableHead>
+                          <TableHead>{t("common.status")}</TableHead>
+                          <TableHead>{zh ? "挂载路径与模式" : "Mount Path & Mode"}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {pvcConsumers.map((c) => (
+                          <TableRow key={`${c.resourceId}/${c.name}/${c.mountPath ?? ""}`}>
+                            <TableCell>
+                              <button
+                                type="button"
+                                className="ve-table-link font-mono text-xs font-medium"
+                                onClick={() =>
+                                  navigate({
+                                    view: "resource",
+                                    tab: c.resourceId,
+                                    workspace: c.namespace || ns,
+                                    inspect: c.name,
+                                    ...(cluster ? { cluster } : {}),
+                                  })
+                                }
+                              >
+                                {c.name}
+                              </button>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="font-mono text-[11px]">
+                                {c.kind}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              {c.phase ? (
+                                <StatusBadge phase={c.phase} />
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">
+                              <span className="inline-flex flex-wrap items-center gap-1.5">
+                                <span>{c.mountPath || "—"}</span>
+                                {c.readOnly ? (
+                                  <Badge variant="secondary" className="font-sans text-[10px]">
+                                    RO
+                                  </Badge>
+                                ) : null}
+                                {c.note ? (
+                                  <Badge variant="outline" className="font-mono text-[10px]">
+                                    {c.note}
+                                  </Badge>
+                                ) : null}
+                              </span>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </DataTable>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {pvcConsumersAsync.pending
+                      ? zh
+                        ? "正在扫描同工作空间的开发机、训练任务、推理服务与文件服务挂载记录…"
+                        : "Scanning workloads in this workspace for volume references…"
+                      : zh
+                        ? "当前命名空间暂无开发机、训练任务、推理部署或文件服务挂载此存储卷。"
+                        : "No DevBox, TrainTask, InferenceDeployment, or FileServer in this workspace references this volume."}
+                  </p>
+                )}
+              </PageSection>
+            ) : null}
+
             <PageSection
               title={zh ? "基本信息" : "Basic Information"}
               actions={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    void copyText(JSON.stringify(obj, null, 2), zh ? "已复制完整 JSON" : "Copied full JSON")
-                  }
-                >
-                  <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("drawer.copyJson")}</span>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowRawJson(true)}
+                  >
+                    <Code2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{zh ? "查看 JSON" : "View JSON"}</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void copyText(JSON.stringify(obj, null, 2), zh ? "已复制完整 JSON" : "Copied full JSON")
+                    }
+                  >
+                    <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("drawer.copyJson")}</span>
+                  </Button>
+                </div>
               }
             >
               <DetailGrid columns={3}>
@@ -2069,7 +2400,6 @@ export function ResourceDetailPage({
                   value={<span title={meta.creationTimestamp ?? ""}>{timeAgo(meta.creationTimestamp)}</span>}
                   mono
                 />
-                <DetailItem label={zh ? "API 版本" : "API Version"} value={def.apiVersion} mono />
                 {def.columns.map((col) => (
                   <DetailItem
                     key={col.label}
@@ -2255,46 +2585,6 @@ export function ResourceDetailPage({
                 </DataTable>
               </PageSection>
             ) : null}
-
-            <PageSection
-              title={zh ? "声明式配置与状态 (Spec / Status)" : "Declarative Spec & Status"}
-              actions={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowRawJson((v) => !v)}
-                >
-                  {showRawJson
-                    ? zh
-                      ? "收起 JSON"
-                      : "Hide JSON"
-                    : zh
-                      ? "展开完整 JSON"
-                      : "Show Full JSON"}
-                </Button>
-              }
-            >
-              {showRawJson ? (
-                <div className="flex flex-col gap-3">
-                  <div>
-                    <div className="eyebrow mb-1.5">spec</div>
-                    <pre className="json-preview mono">{JSON.stringify(obj.spec ?? {}, null, 2)}</pre>
-                  </div>
-                  {obj.status ? (
-                    <div>
-                      <div className="eyebrow mb-1.5">status</div>
-                      <pre className="json-preview mono">{JSON.stringify(obj.status, null, 2)}</pre>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  {zh
-                    ? "点击右上角「展开完整 JSON」查看对象的原始 Kubernetes Spec 与 Status 结构。"
-                    : "Click Show Full JSON to inspect the raw Kubernetes Spec and Status fields."}
-                </p>
-              )}
-            </PageSection>
           </>
         ) : tab === "diagnose" ? (
           <PageSection>
@@ -2323,7 +2613,7 @@ export function ResourceDetailPage({
               initialTarget={podTarget}
             />
           </PageSection>
-        ) : tab === "exec" ? (
+        ) : (
           <PageSection>
             <ExecPanel
               kind={def.id}
@@ -2332,72 +2622,44 @@ export function ResourceDetailPage({
               initialTarget={podTarget}
             />
           </PageSection>
-        ) : (
-          <PageSection
-            title={zh ? "声明式配置 JSON (Server-Side Apply)" : "Manifest JSON (Server-Side Apply)"}
-            description={
-              zh
-                ? "修改后点击底部「保存变更」通过 Server-Side Apply 生效。"
-                : "Click Save Changes below to apply via Kubernetes Server-Side Apply."
-            }
-          >
-            <div className="flex flex-col gap-3">
-              {jsonError ? <Notice kind="error" message={jsonError} /> : null}
-              {saveEdit.error ? (
-                <Notice
-                  kind="error"
-                  message={zh ? "保存应用失败" : "Apply failed."}
-                  hint={errorLine(saveEdit.error)}
-                />
-              ) : null}
-              <Textarea
-                rows={24}
-                spellCheck={false}
-                className="min-h-[420px] font-mono text-xs leading-relaxed"
-                value={jsonText}
-                disabled={saveEdit.pending}
-                onChange={(ev) => {
-                  setJsonText(ev.target.value);
-                  setJsonDirty(true);
-                }}
-              />
-            </div>
-          </PageSection>
         )}
       </PageBody>
-
-      {tab === "edit" && canEditSpec ? (
-        <PageFooterBar>
-          <Button
-            variant="outline"
-            disabled={saveEdit.pending}
-            onClick={() => {
-              setJsonDirty(false);
-              setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
-              setJsonError("");
-            }}
-          >
-            {t("drawer.reset")}
-          </Button>
-          <div className="flex items-center gap-2.5">
-            <Button variant="outline" disabled={saveEdit.pending} onClick={() => setTab("overview")}>
-              {t("common.cancel")}
-            </Button>
-            <Button disabled={saveEdit.pending} onClick={handleApply}>
-              {saveEdit.pending ? t("drawer.submitting") : t("drawer.saveChanges")}
-            </Button>
-          </div>
-        </PageFooterBar>
-      ) : null}
 
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={zh ? `确认删除 ${resTitle}` : `Delete ${def.kind}`}
         description={
-          zh
-            ? `确定删除「${name}」？此操作不可撤销。`
-            : `Are you sure you want to delete "${name}"? This action cannot be undone.`
+          def.id === "persistentvolumeclaims" ? (
+            <div className="flex flex-col gap-2">
+              {pvcConsumers.length > 0 ? (
+                <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {zh
+                    ? `警告：该存储卷当前仍被 ${pvcConsumers.length} 个工作负载挂载（${pvcConsumers
+                        .slice(0, 4)
+                        .map((c) => `${c.name} [${c.kind}]`)
+                        .join("、")}${pvcConsumers.length > 4 ? " 等" : ""}）。直接删除会导致 PVC 卡在 Terminating 状态，直到关联负载停止或解绑。`
+                    : `Warning: This PVC is still referenced by ${pvcConsumers.length} workload(s) (${pvcConsumers
+                        .slice(0, 4)
+                        .map((c) => `${c.name} [${c.kind}]`)
+                        .join(", ")}${pvcConsumers.length > 4 ? ", …" : ""}). Deleting now will leave it Terminating until those workloads stop or detach.`}
+                </div>
+              ) : null}
+              <span>
+                {volumeTrashEnabled
+                  ? zh
+                    ? `确定删除持久卷「${name}」？集群已启用回收站，删除后数据卷将暂存至「回收站」并在过期前可一键恢复。`
+                    : `Delete PVC "${name}"? Volume trash is enabled—the backing volume will move to the Recycle Bin and can be restored before expiration.`
+                  : zh
+                    ? `确定删除持久卷「${name}」？此操作不可撤销。`
+                    : `Are you sure you want to delete PVC "${name}"? This action cannot be undone.`}
+              </span>
+            </div>
+          ) : zh ? (
+            `确定删除「${name}」？此操作不可撤销。`
+          ) : (
+            `Are you sure you want to delete "${name}"? This action cannot be undone.`
+          )
         }
         cancelLabel={t("common.cancel")}
         confirmLabel={remove.pending ? t("drawer.submitting") : t("common.delete")}
@@ -2428,6 +2690,32 @@ export function ResourceDetailPage({
       />
 
       <ConfirmDialog
+        open={confirmExpand}
+        onOpenChange={setConfirmExpand}
+        title={zh ? `确认扩容持久卷 ${name}` : `Expand PersistentVolumeClaim ${name}`}
+        description={
+          pvcState && pvcExpandValidation?.ok
+            ? zh
+              ? `确定将持久卷「${name}」从 ${pvcState.effectiveCurrent || "—"} 扩容至 ${pvcExpandValidation.targetQuantity}（+${pvcExpandValidation.deltaLabel}）？此操作不可缩容，并会立即占用工作空间存储配额。`
+              : `Expand PVC "${name}" from ${pvcState.effectiveCurrent || "—"} to ${pvcExpandValidation.targetQuantity} (+${pvcExpandValidation.deltaLabel})? This cannot be reversed (shrinking is unsupported) and counts against workspace storage quota.`
+            : undefined
+        }
+        cancelLabel={t("common.cancel")}
+        confirmLabel={mergePatch.pending ? t("drawer.submitting") : zh ? "确认扩容" : "Expand"}
+        pending={mergePatch.pending}
+        onConfirm={() => {
+          if (!pvcExpandValidation?.ok) return;
+          const target = pvcExpandValidation.targetQuantity;
+          mergePatch.run(`expand ${name}`, {
+            patch: { spec: { resources: { requests: { storage: target } } } },
+            toastMsg: zh
+              ? `已提交扩容请求：${name} → ${target}`
+              : `Requested expansion: ${name} → ${target}`,
+          });
+        }}
+      />
+
+      <ConfirmDialog
         open={confirmResetDisk}
         onOpenChange={setConfirmResetDisk}
         title={zh ? `重置开发机根盘 ${name}` : `Reset DevBox root disk ${name}`}
@@ -2442,6 +2730,57 @@ export function ResourceDetailPage({
         pending={devboxOp.pending}
         onConfirm={() => devboxOp.run(`reset ${name}`, "ResetRootDisk")}
       />
+
+      <ControlledSheet
+        open={showRawJson}
+        onClose={() => setShowRawJson(false)}
+        wide
+        ariaLabel={zh ? `${name} JSON 详情` : `${name} JSON`}
+      >
+        <SheetHeader>
+          <div className="min-w-0">
+            <SheetTitle className="truncate font-mono">{name}</SheetTitle>
+            <SheetDescription>
+              {resTitle}
+              {ns ? ` · ${ns}` : ` · ${t("cluster.scopeCluster")}`}
+              {cluster ? ` · ${cluster}` : ""}
+            </SheetDescription>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                void copyText(JSON.stringify(obj, null, 2), zh ? "已复制完整 JSON" : "Copied full JSON")
+              }
+            >
+              <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("drawer.copyJson")}</span>
+            </Button>
+            <SheetCloseButton label={t("common.close")} />
+          </div>
+        </SheetHeader>
+        <SheetBody className="p-4">
+          <pre className="m-0 min-h-0 flex-1 overflow-auto rounded-md border border-border bg-muted/50 p-4 font-mono text-xs leading-relaxed whitespace-pre text-foreground">
+            {showRawJson ? JSON.stringify(obj, null, 2) : ""}
+          </pre>
+        </SheetBody>
+        <SheetFooter>
+          <Button variant="outline" size="sm" onClick={() => setShowRawJson(false)}>
+            {t("common.close")}
+          </Button>
+        </SheetFooter>
+      </ControlledSheet>
+      {def.id === "persistentvolumeclaims" && ns && fileSessionEnabled ? (
+        <PvcFileBrowserSheet
+          open={showFileBrowser}
+          onClose={() => setShowFileBrowser(false)}
+          namespace={ns}
+          pvcName={name}
+          readOnly={readOnly}
+          canManageFileServer={canManageFileServer}
+        />
+      ) : null}
     </Page>
   );
 }

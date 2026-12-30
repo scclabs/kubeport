@@ -239,6 +239,16 @@ func (s *Server) volumeFileSession(w http.ResponseWriter, r *http.Request) {
 			patchBody,
 			metav1.PatchOptions{},
 		)
+		// Under RBAC impersonation, workspace-member callers have read-only access
+		// to admin-managed FileServer CRs while fileserver 0.8+ wakes on first
+		// data-plane request. Fall back to read-only GET on 403 instead of failing.
+		if apierrors.IsForbidden(err) {
+			fsObj, err = sc.dyn.Resource(fsGVR).Namespace(ns).Get(
+				r.Context(),
+				wellknown.ManagedFileServerName,
+				metav1.GetOptions{},
+			)
+		}
 	} else {
 		fsObj, err = sc.dyn.Resource(fsGVR).Namespace(ns).Get(
 			r.Context(),

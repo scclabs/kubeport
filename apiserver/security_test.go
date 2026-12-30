@@ -291,3 +291,49 @@ func TestVolumeFileSessionMountsV08AndAutoDiscover(t *testing.T) {
 		t.Fatalf("unexpected auto-discover mounts: %+v", resp.Mounts)
 	}
 }
+
+func TestVolumeFileSessionFallsBackToGetOnPatchForbidden(t *testing.T) {
+	patchAttempted := false
+	getCalled := false
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if serveNamespaceGet(w, r, nil) {
+			return
+		}
+		if r.URL.Path == "/apis/fileserver.scclabs.dev/v1alpha1/namespaces/team-a/fileservers/default" {
+			if r.Method == http.MethodPatch {
+				patchAttempted = true
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"fileservers.fileserver.scclabs.dev \"default\" is forbidden"}`))
+				return
+			}
+			getCalled = true
+			_, _ = w.Write([]byte(`{"apiVersion":"fileserver.scclabs.dev/v1alpha1","kind":"FileServer","metadata":{"name":"default","namespace":"team-a"},"spec":{"authMode":"Kubernetes"},"status":{"url":"https://files.example/","phase":"Idle","volumes":["shared"]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+	}))
+	defer k8sSrv.Close()
+
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "runner", Namespaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	s.RegisterKind(domain.Kind{Name: "fileserver", Kind: "FileServer", Group: "fileserver.scclabs.dev", Version: "v1alpha1", Plural: "fileservers", Namespaced: true})
+	srv := newTestHTTPServer(t, s)
+
+	st, body := postJSONStatus(t, srv, "/v1/namespaces/team-a/volumes:file-session", westSecret, map[string]any{"scope": "files:rw"})
+	if st != http.StatusOK {
+		t.Fatalf("workspace-member files:rw with patch 403 = %d (%s), want 200", st, body)
+	}
+	if !patchAttempted || !getCalled {
+		t.Fatalf("expected PATCH attempt then GET fallback, got patchAttempted=%v getCalled=%v", patchAttempted, getCalled)
+	}
+	var resp domain.FileSessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.AuthMode != "Kubernetes" || len(resp.Mounts) != 1 || resp.Mounts[0].Name != "shared" {
+		t.Fatalf("unexpected fallback response: %+v", resp)
+	}
+}

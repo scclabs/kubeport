@@ -950,3 +950,47 @@ export function formatGpuHours(gpuSeconds: number | undefined): string {
   if (hours < 0.1) return `${Math.round(gpuSeconds / 60)}m`;
   return `${hours.toFixed(hours >= 10 ? 1 : 2)} GPU·h`;
 }
+
+export interface PendingWorkloadDraft {
+  kindId: WorkloadKindId;
+  workspace: string;
+  draft: WorkloadCloneDraft;
+}
+
+let pendingWorkloadDraftMemory: PendingWorkloadDraft | null = null;
+const PENDING_DRAFT_KEY = "kubeport.pendingWorkloadDraft.v1";
+
+/** Stores a one-shot workload creation draft for cross-tab handoff (e.g. PVC -> DevBox). */
+export function setPendingWorkloadDraft(entry: PendingWorkloadDraft): void {
+  pendingWorkloadDraftMemory = entry;
+  try {
+    sessionStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore storage errors in restricted contexts; in-memory fallback covers SPA routing.
+  }
+}
+
+/** Consumes and clears a pending workload draft when it matches the active resource kind. */
+export function consumePendingWorkloadDraft(kindId: WorkloadKindId): WorkloadCloneDraft | undefined {
+  let entry = pendingWorkloadDraftMemory;
+  if (!entry) {
+    try {
+      const raw = sessionStorage.getItem(PENDING_DRAFT_KEY);
+      if (raw) {
+        entry = JSON.parse(raw) as PendingWorkloadDraft;
+      }
+    } catch {
+      entry = null;
+    }
+  }
+  if (!entry || entry.kindId !== kindId) {
+    return undefined;
+  }
+  pendingWorkloadDraftMemory = null;
+  try {
+    sessionStorage.removeItem(PENDING_DRAFT_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  return entry.draft;
+}

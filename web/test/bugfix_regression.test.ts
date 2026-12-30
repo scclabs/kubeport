@@ -19,6 +19,7 @@ import { safeExternalHref } from "../src/resources/ResourceDetailPage";
 import { removeAccount, storedAccounts, upsertAccount } from "../src/accounts";
 import { currentAccount, listAccounts, saveAccount } from "../src/auth";
 import {
+  canMutateResource,
   defaultClusterTab,
   getRoleCapabilities,
   isResourceAvailable,
@@ -26,15 +27,40 @@ import {
 } from "../src/rbac";
 import {
   buildManifest,
+  findPvcWorkloadConsumers,
+  findResource,
   findTabGroupForResource,
+  formatPvcAccessMode,
+  formatPvcSizeSummary,
+  getPvcExpansionState,
   initialFormValues,
+  parseStorageQuantityBytes,
   phaseOf,
   poolMetrics,
+  resolveCreateWorkspace,
   RESOURCE_BY_ID,
   RESOURCE_TAB_GROUPS,
   RESOURCES,
+  splitStorageQuantity,
+  stepStorageQuantity,
+  summarizePvcInventory,
   validateName,
+  validatePvcExpandTarget,
 } from "../src/resources/definitions";
+import {
+  buildFileServerUrl,
+  buildFileSessionCommands,
+  isTextPreviewable,
+  parseDufsListing,
+  parseWebDavPropfind,
+  resolveBrowserFileServerUrl,
+  resolveFileSessionToken,
+  resolvePvcMountPath,
+} from "../src/resources/pvcFileBrowser";
+import {
+  consumePendingWorkloadDraft,
+  setPendingWorkloadDraft,
+} from "../src/mlPrefs";
 import { parseRoute } from "../src/router";
 import {
   fallbackOverviewScope,
@@ -727,5 +753,351 @@ describe("web console bugfix regressions", () => {
     expect(buttonTsx).toContain("focus-visible:ring-[3px]");
     expect(nativeSelectTsx).toContain("appearance-none");
     expect(nativeSelectTsx).toContain("ChevronDownIcon");
+  });
+
+  it("hides inline workspace picker on create forms when top-left workspace context is set (Plan A)", () => {
+    // Namespaced create with top-left workspace selected -> inherit context & hide redundant picker.
+    expect(resolveCreateWorkspace(true, "team-a", "team-b")).toEqual({
+      workspace: "team-a",
+      showPicker: false,
+    });
+    // Namespaced create from admin "All workspaces" (context="") -> show required picker with fallback.
+    expect(resolveCreateWorkspace(true, "", "team-b")).toEqual({
+      workspace: "team-b",
+      showPicker: true,
+    });
+    expect(resolveCreateWorkspace(true, "   ", "")).toEqual({
+      workspace: "",
+      showPicker: true,
+    });
+    // Cluster-scoped resources never show a workspace picker.
+    expect(resolveCreateWorkspace(false, "", "team-a")).toEqual({
+      workspace: "",
+      showPicker: false,
+    });
+    expect(resolveCreateWorkspace(false, "team-a", "team-b")).toEqual({
+      workspace: "",
+      showPicker: false,
+    });
+  });
+
+  it("does not expose destructive raw JSON editing or debug protocol labels in detail/create UI", () => {
+    const detailTsx = readFileSync(
+      new URL("../src/resources/ResourceDetailPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const workloadCreateTsx = readFileSync(
+      new URL("../src/resources/WorkloadCreatePage.tsx", import.meta.url),
+      "utf8",
+    );
+    const resourceCreateTsx = readFileSync(
+      new URL("../src/resources/ResourceCreatePage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(detailTsx).not.toContain("applyManifest");
+    expect(detailTsx).not.toContain("drawer.tabEdit");
+    expect(detailTsx).not.toContain("API Version");
+    expect(detailTsx).not.toContain("Declarative Spec & Status");
+    expect(detailTsx).toContain('export type DetailTab = "overview" | "diagnose" | "logs" | "exec";');
+    // Read-only JSON inspection remains available via the on-demand sheet drawer.
+    expect(detailTsx).toContain("showRawJson");
+    expect(detailTsx).toContain("ControlledSheet");
+    // Create page headers show target scope rather than raw REST POST paths.
+    expect(workloadCreateTsx).not.toContain("POST {endpointPath}");
+    expect(resourceCreateTsx).not.toContain("POST {endpointPath}");
+  });
+
+  it("validates PVC expansion quantities, StorageClass eligibility, and workspace-member permissions", () => {
+    // Quantity parsing (binary + decimal) and invalid rejections
+    expect(parseStorageQuantityBytes("100Gi")).toBe(100 * 1024 ** 3);
+    expect(parseStorageQuantityBytes("2Ti")).toBe(2 * 1024 ** 4);
+    expect(parseStorageQuantityBytes("512Mi")).toBe(512 * 1024 ** 2);
+    expect(parseStorageQuantityBytes("10G")).toBe(10 * 1000 ** 3);
+    expect(parseStorageQuantityBytes("0Gi")).toBeNull();
+    expect(parseStorageQuantityBytes("-50Gi")).toBeNull();
+    expect(parseStorageQuantityBytes("100GB")).toBeNull();
+    expect(parseStorageQuantityBytes("")).toBeNull();
+
+    // Split + quick-step presets
+    expect(splitStorageQuantity("100Gi")).toEqual({ amount: "100", unit: "Gi" });
+    expect(splitStorageQuantity("2Ti")).toEqual({ amount: "2", unit: "Ti" });
+    expect(stepStorageQuantity("100Gi", { addGiB: 50 })).toEqual({ amount: "150", unit: "Gi" });
+    expect(stepStorageQuantity("512Gi", { multiply: 2 })).toEqual({ amount: "1", unit: "Ti" });
+
+    // Strict increase validation (Kubernetes forbids shrinking)
+    const ok = validatePvcExpandTarget("100Gi", "250", "Gi", "zh");
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.targetQuantity).toBe("250Gi");
+      expect(ok.deltaLabel).toBe("150Gi");
+    }
+    const equal = validatePvcExpandTarget("100Gi", "100", "Gi", "zh");
+    expect(equal.ok).toBe(false);
+    const shrink = validatePvcExpandTarget("1Ti", "500", "Gi", "en");
+    expect(shrink.ok).toBe(false);
+    const decimal = validatePvcExpandTarget("100Gi", "150.5", "Gi", "en");
+    expect(decimal.ok).toBe(false);
+
+    // StorageClass allowVolumeExpansion + phase + resize condition checks
+    const boundPvc = {
+      spec: {
+        storageClassName: "ceph-rbd",
+        resources: { requests: { storage: "100Gi" } },
+      },
+      status: {
+        phase: "Bound",
+        capacity: { storage: "100Gi" },
+        conditions: [],
+      },
+    };
+    const expandable = getPvcExpansionState(boundPvc, [
+      { name: "ceph-rbd", allowVolumeExpansion: true },
+    ]);
+    expect(expandable.canExpand).toBe(true);
+    expect(expandable.allowVolumeExpansion).toBe(true);
+
+    const fixed = getPvcExpansionState(boundPvc, [
+      { name: "ceph-rbd", allowVolumeExpansion: false },
+    ]);
+    expect(fixed.canExpand).toBe(false);
+    expect(fixed.disabledReason?.zh).toContain("allowVolumeExpansion=false");
+
+    const pending = getPvcExpansionState(
+      { ...boundPvc, status: { phase: "Pending" } },
+      [{ name: "ceph-rbd", allowVolumeExpansion: true }],
+    );
+    expect(pending.canExpand).toBe(false);
+
+    // Mid-resize PVC uses max(requested, capacity) as baseline and surfaces resize conditions
+    const resizing = getPvcExpansionState(
+      {
+        spec: {
+          storageClassName: "ceph-rbd",
+          resources: { requests: { storage: "200Gi" } },
+        },
+        status: {
+          phase: "Bound",
+          capacity: { storage: "100Gi" },
+          conditions: [{ type: "FileSystemResizePending", status: "True" }],
+        },
+      },
+      [{ name: "ceph-rbd", allowVolumeExpansion: true }],
+    );
+    expect(resizing.effectiveCurrent).toBe("200Gi");
+    expect(resizing.isPendingApply).toBe(true);
+    expect(resizing.isFileSystemResizePending).toBe(true);
+    expect(validatePvcExpandTarget(resizing.effectiveCurrent, "150", "Gi", "en").ok).toBe(false);
+
+    // Permission check: regular workspace member can expand, viewer cannot
+    const pvcDef = findResource("persistentvolumeclaims")!;
+    expect(canMutateResource(pvcDef, getRoleCapabilities({ role: "workspace-member" } as never), "team-a")).toBe(true);
+    expect(canMutateResource(pvcDef, getRoleCapabilities({ role: "workspace-admin" } as never), "team-a")).toBe(true);
+    expect(canMutateResource(pvcDef, getRoleCapabilities({ role: "cluster-admin", isClusterAdmin: true } as never), "team-a")).toBe(true);
+    expect(canMutateResource(pvcDef, getRoleCapabilities({ role: "workspace-viewer" } as never), "team-a")).toBe(false);
+  });
+
+  it("extracts PVC workload consumers, summarizes PVC inventory, and builds clone & handoff helpers", () => {
+    const consumers = findPvcWorkloadConsumers("shared-data", {
+      devboxes: [
+        {
+          metadata: { name: "dev-a", namespace: "team-a" },
+          spec: {
+            volumes: [
+              {
+                name: "data",
+                mountPath: "/workspace/data",
+                persistentVolumeClaim: { claimName: "shared-data" },
+              },
+            ],
+          },
+          status: { phase: "Running" },
+        },
+      ],
+      traintasks: [
+        {
+          metadata: { name: "train-1", namespace: "team-a" },
+          spec: {
+            volumes: [
+              {
+                name: "ds",
+                mountPath: "/data",
+                readOnly: true,
+                roles: ["worker"],
+                persistentVolumeClaim: { claimName: "shared-data" },
+              },
+            ],
+          },
+          status: { phase: "Running" },
+        },
+      ],
+      inferencedeployments: [
+        {
+          metadata: { name: "llm-svc", namespace: "team-a" },
+          spec: {
+            model: { pvc: { claimName: "shared-data" }, mountPath: "/models" },
+          },
+          status: { phase: "Ready" },
+        },
+      ],
+      fileservers: [
+        {
+          metadata: { name: "default", namespace: "team-a" },
+          spec: { mounts: [{ name: "shared", claimName: "shared-data", readOnly: false }] },
+          status: { phase: "Ready" },
+        },
+      ],
+    });
+    expect(consumers.map((c) => `${c.kind}:${c.name}:${c.mountPath}`)).toEqual([
+      "DevBox:dev-a:/workspace/data",
+      "TrainTask:train-1:/data",
+      "InferenceDeployment:llm-svc:/models",
+      "FileServer:default:/shared",
+    ]);
+    expect(consumers[1].readOnly).toBe(true);
+    expect(consumers[1].note).toBe("worker");
+
+    // Also detects operator-owned DevBox rootDisk PVC naming convention.
+    const rootConsumers = findPvcWorkloadConsumers("dev-a-rootdisk", {
+      devboxes: [{ metadata: { name: "dev-a", namespace: "team-a" }, status: { phase: "Running" } }],
+    });
+    expect(rootConsumers).toHaveLength(1);
+    expect(rootConsumers[0].note).toBe("rootDisk");
+
+    // Inventory summary + workspace quota + resizing indicator
+    const inv = summarizePvcInventory(
+      [
+        {
+          metadata: { name: "v1" },
+          spec: { resources: { requests: { storage: "200Gi" } } },
+          status: { phase: "Bound", capacity: { storage: "100Gi" } },
+        },
+        {
+          metadata: { name: "v2" },
+          spec: { resources: { requests: { storage: "300Gi" } } },
+          status: { phase: "Pending" },
+        },
+      ],
+      { spec: { quota: { maxStorage: "1Ti" } } },
+    );
+    expect(inv.total).toBe(2);
+    expect(inv.bound).toBe(1);
+    expect(inv.pending).toBe(1);
+    expect(inv.resizing).toBe(1);
+    expect(inv.totalLabel).toBe("500Gi");
+    expect(inv.quotaMaxLabel).toBe("1Ti");
+
+    expect(formatPvcSizeSummary({ spec: { resources: { requests: { storage: "200Gi" } } }, status: { capacity: { storage: "100Gi" } } })).toBe("100Gi → 200Gi");
+    expect(formatPvcAccessMode(["ReadWriteOnce", "ReadWriteMany"], "zh")).toBe("RWO 单机读写 · RWX 多机共享");
+
+    // One-shot workload handoff draft (PVC -> DevBox)
+    setPendingWorkloadDraft({
+      kindId: "devboxes",
+      workspace: "team-a",
+      draft: {
+        sourceName: "",
+        name: "",
+        workspace: "team-a",
+        volumes: [{ kind: "pvc", name: "shared-data", mountPath: "/workspace/data", subPath: "", readOnly: false }],
+      },
+    });
+    expect(consumePendingWorkloadDraft("traintasks")).toBeUndefined();
+    const consumed = consumePendingWorkloadDraft("devboxes");
+    expect(consumed?.volumes?.[0]?.name).toBe("shared-data");
+    expect(consumePendingWorkloadDraft("devboxes")).toBeUndefined();
+  });
+
+  it("parses dufs JSON & WebDAV PROPFIND directory listings and builds safe FileServer URLs/commands", () => {
+    // Path traversal segments are stripped safely
+    expect(
+      buildFileServerUrl("https://files.example/", ["shared-data", "..", "nested dir"], {
+        trailingSlash: true,
+        query: "json",
+      }),
+    ).toBe("https://files.example/shared-data/nested%20dir/?json");
+
+    // dufs JSON parser sorts directories before files
+    const dufsEntries = parseDufsListing({
+      paths: [
+        { path_type: "File", name: "train.py", size: 2048, mtime: 1735500000000 },
+        { path_type: "Dir", name: "checkpoints", size: null, mtime: 1735500001000 },
+        { path_type: "File", name: "README.md", size: 512, mtime: 1735500002000 },
+      ],
+    });
+    expect(dufsEntries.map((e) => `${e.isDir ? "D" : "F"}:${e.name}`)).toEqual([
+      "D:checkpoints",
+      "F:README.md",
+      "F:train.py",
+    ]);
+
+    // Also parses fileserver 0.8 native JSON (`{ entries: [{ name, isDir, size, modTime }] }`)
+    const fs08Entries = parseDufsListing({
+      path: "/",
+      entries: [
+        { name: "file1", isDir: false, size: 21474836480, modTime: "2026-12-19T08:26:37Z" },
+        { name: "testdir", isDir: true, size: 0, modTime: "2026-12-19T08:29:22Z" },
+      ],
+    });
+    expect(fs08Entries.map((e) => `${e.isDir ? "D" : "F"}:${e.name}:${e.size ?? "-"}`)).toEqual([
+      "D:testdir:0",
+      "F:file1:21474836480",
+    ]);
+
+    // WebDAV PROPFIND fallback parser excludes self path and parses collection/size
+    const davEntries = parseWebDavPropfind(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/shared-data/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/shared-data/models/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/shared-data/weights.bin</D:href><D:propstat><D:prop><D:getcontentlength>4096</D:getcontentlength></D:prop></D:propstat></D:response>
+      </D:multistatus>`,
+      "/shared-data/",
+    );
+    expect(davEntries.map((e) => `${e.isDir ? "D" : "F"}:${e.name}:${e.size ?? "-"}`)).toEqual([
+      "D:models:-",
+      "F:weights.bin:4096",
+    ]);
+
+    expect(isTextPreviewable("train.py")).toBe(true);
+    expect(isTextPreviewable("Dockerfile")).toBe(true);
+    expect(isTextPreviewable("model.safetensors")).toBe(false);
+
+    const sess = {
+      namespace: "team-a",
+      url: "https://files.example",
+      accessToken: "eyJ.test.sig",
+      tokenType: "Bearer",
+      mounts: [{ name: "shared", claimName: "shared-data", path: "/shared" }],
+    };
+    expect(resolvePvcMountPath(sess, "shared-data")).toBe("/shared");
+    const cmds = buildFileSessionCommands(sess, "shared-data", "team-a", ["shared", "sub"]);
+    expect(cmds.targetUrl).toBe("https://files.example/shared/sub/");
+    expect(cmds.kubectlFfs).toBe("kubectl ffs ls -n team-a shared-data/sub");
+    expect(cmds.curlUpload).toContain("Authorization: Bearer eyJ.test.sig");
+    expect(cmds.curlUpload).toContain("https://files.example/shared/sub/local-file.txt");
+
+    // Auth mode token resolution: Kubernetes uses caller Bearer token, External uses STS, Basic uses -u
+    expect(
+      resolveFileSessionToken({ ...sess, authMode: "Kubernetes" }, "k8s-sa-token"),
+    ).toEqual({ token: "k8s-sa-token", tokenSource: "k8s" });
+    expect(
+      resolveFileSessionToken({ ...sess, authMode: "External" }, "k8s-sa-token"),
+    ).toEqual({ token: "eyJ.test.sig", tokenSource: "sts" });
+    expect(
+      buildFileSessionCommands({ ...sess, authMode: "Basic" }, "shared-data", "team-a", ["shared"]).curlList,
+    ).toContain('-u "<username>:<password>"');
+
+    // Dev proxy resolution routes /files/... same-origin on localhost dev, untouched in production
+    expect(
+      resolveBrowserFileServerUrl("https://files.bz1.local:8443/files/team-a/default/", {
+        origin: "http://localhost:5173",
+        isDev: true,
+      }),
+    ).toBe("http://localhost:5173/files/team-a/default/");
+    expect(
+      resolveBrowserFileServerUrl("https://files.bz1.local:8443/files/team-a/default/", {
+        origin: "https://console.bz1.local",
+        isDev: false,
+      }),
+    ).toBe("https://files.bz1.local:8443/files/team-a/default/");
   });
 });

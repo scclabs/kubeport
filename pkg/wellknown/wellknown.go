@@ -21,6 +21,10 @@ const (
 	// resource through the whitelisted Kubernetes API passthrough.
 	AnnotationCreatedBy = "kubeport.scclabs.dev/created-by"
 
+	// AnnotationAccessModes optionally overrides the PVC access modes advertised
+	// for a StorageClass (comma-separated, e.g. "ReadWriteMany,ReadWriteOnce").
+	AnnotationAccessModes = "kubeport.scclabs.dev/access-modes"
+
 	// Volume classification labels read by overview and volume diagnostics.
 	LabelVolumeState = "kubeport.scclabs.dev/volume-state" // "Active" | "Trashed"
 	LabelVolumeRole  = "kubeport.scclabs.dev/volume-role"  // "data" | "rootdisk" | "modelcache"

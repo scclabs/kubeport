@@ -239,9 +239,25 @@ gateway-authz:
 egress-proxy:
   enabled: true
 
-# 10. [L3 · v1alpha1] 基于 dufs 的按需 HTTPS/WebDAV 文件服务算子
+# 10. [L3 · v1alpha1] 按需 HTTPS + JSON 文件服务算子
+# 升级至 fileserver >= 0.8.0 后，可取消下方 config.autoProvision 注释，
+# 由 fileserver Operator 为所有 Workspace 命名空间按需惰性预置共享 FileServer/default
+# （普通 workspace-member 直接使用，无需管理员预先创建；单个命名空间可加
+# fileserver.scclabs.dev/auto-provision=false 退出）。
 fileserver:
   enabled: true
+  # config:
+  #   autoProvision:
+  #     enabled: true
+  #     name: default
+  #     onlyWhenPVCsExist: true
+  #     namespaceSelector:
+  #       matchExpressions:
+  #         - key: workspace.scclabs.dev/name
+  #           operator: Exists
+  #     template:
+  #       authMode: Kubernetes
+  #       mountAtRoot: false
 
 # 11. [L3 · v1alpha1] PVC 回收站保留期清理算子（默认读取 Release 命名空间的 workspace-platform）
 voltrash:

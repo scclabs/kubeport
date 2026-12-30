@@ -254,13 +254,44 @@ func TestStorageClassCatalogAndFilter(t *testing.T) {
 			"provisioner": "rbd.csi.ceph.com",
 		}},
 		{Object: map[string]any{
+			"metadata":    map[string]any{"name": "block-vast-cs"},
+			"provisioner": "block.csi.vastdata.com",
+		}},
+		{Object: map[string]any{
+			"metadata":    map[string]any{"name": "shared-gpfs"},
+			"provisioner": "spectrumscale.csi.ibm.com",
+		}},
+		{Object: map[string]any{
+			"metadata": map[string]any{
+				"name":        "custom-csi",
+				"annotations": map[string]any{wellknown.AnnotationAccessModes: "ReadWriteMany, ReadWriteOnce, invalid"},
+			},
+			"provisioner": "csi.arcio.io",
+		}},
+		{Object: map[string]any{
 			"metadata":    map[string]any{"name": "shared-fs"},
 			"provisioner": "cephfs.csi.ceph.com",
 		}},
 	}
 	views := BuildStorageClassCatalog(raw, nil, "", "shared-fs")
-	if len(views) != 2 {
+	if len(views) != 5 {
 		t.Fatalf("views = %+v", views)
+	}
+	byName := make(map[string]*StorageClassView, len(views))
+	for i := range views {
+		byName[views[i].Name] = &views[i]
+	}
+	// block.csi.vastdata.com must stay RWO despite containing "vast".
+	if !StorageClassSupportsMode(byName["block-vast-cs"], "ReadWriteOnce") || StorageClassSupportsMode(byName["block-vast-cs"], "ReadWriteMany") {
+		t.Fatalf("block-vast-cs should be RWO-only, got %+v", byName["block-vast-cs"].SupportedAccessModes)
+	}
+	// spectrumscale.csi.ibm.com (IBM GPFS) must support RWX, RWO, and ROX.
+	if !StorageClassSupportsMode(byName["shared-gpfs"], "ReadWriteMany") || !StorageClassSupportsMode(byName["shared-gpfs"], "ReadWriteOnce") {
+		t.Fatalf("shared-gpfs should support RWX and RWO, got %+v", byName["shared-gpfs"].SupportedAccessModes)
+	}
+	// kubeport.scclabs.dev/access-modes overrides unknown CSI provisioners and strips invalid modes.
+	if got := byName["custom-csi"].SupportedAccessModes; len(got) != 2 || got[0] != "ReadWriteMany" || got[1] != "ReadWriteOnce" {
+		t.Fatalf("custom-csi annotated access modes = %+v", got)
 	}
 	filtered := FilterStorageClassesByAllowedPools([]string{"shared-fs"}, views)
 	if len(filtered) != 1 || filtered[0].Name != "shared-fs" || !filtered[0].IsDefaultShared {

@@ -423,7 +423,7 @@ const DESC_ZH: Record<string, string> = {
   clustermodelpools: "为集群模型目录保存模型产物的存储池。",
   clusterdatasets: "由数据集池支撑的集群共享数据集目录条目。",
   clusterdatasetpools: "为集群数据集目录保存数据集产物的存储池。",
-  persistentvolumeclaims: "命名空间存储卷；支持智能诊断与按需 HTTP 文件浏览会话。",
+  persistentvolumeclaims: "命名空间存储卷；支持在线扩容、智能诊断与按需 HTTP 文件浏览会话。",
   fileservers: "按需 HTTP+JSON 文件服务网关（Shared / IsolatedPod），支持自动发现或显式挂载命名空间 PVC 与闲置自动休眠。",
   sshgatewayclasses: "SSH 网关的控制器绑定（集群级）。",
   resourceusages: "由 ResourceMeter 生成的不可变计量窗口。",

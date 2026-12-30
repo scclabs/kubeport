@@ -305,8 +305,18 @@ export function Metric({
   );
 }
 
-export function Meter({ label, used, total }: { label: string; used: number; total: number }) {
-  return <CapacityMeter label={label} used={used} total={total} />;
+export function Meter({
+  label,
+  used,
+  total,
+  valueLabel,
+}: {
+  label: string;
+  used: number;
+  total: number;
+  valueLabel?: string;
+}) {
+  return <CapacityMeter label={label} used={used} total={total} valueLabel={valueLabel} />;
 }
 
 export function timeAgo(iso?: string): string {

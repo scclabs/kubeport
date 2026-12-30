@@ -42,14 +42,17 @@ import {
   type ResourceDef,
 } from "../resources/definitions";
 import { ResourceCreatePage } from "../resources/ResourceCreatePage";
+import { PvcCreatePage } from "../resources/PvcCreatePage";
 import { ResourceDetailPage, type DetailTab } from "../resources/ResourceDetailPage";
 import {
+  PvcSummaryPanel,
   ResourcePoolPanel,
   type RowClusterMeta,
 } from "../resources/ResourcePanels";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import type { WorkloadKindId } from "../resources/WorkloadFormParts";
 import {
+  consumePendingWorkloadDraft,
   extractWorkloadCloneDraft,
   parseSshEndpoint,
   type WorkloadCloneDraft,
@@ -148,11 +151,16 @@ function ResourceManager({
     [def.id, isPoolView, clusterFilter, scope, needsWorkspace, skipListFetch],
   );
   const [creating, setCreating] = useState(() => routeAction === "create" && canMutate);
-  const [cloneDraft, setCloneDraft] = useState<WorkloadCloneDraft | undefined>(undefined);
+  const [cloneDraft, setCloneDraft] = useState<WorkloadCloneDraft | undefined>(() =>
+    routeAction === "create" && canMutate && isFullPageWorkload(def.id)
+      ? consumePendingWorkloadDraft(def.id)
+      : undefined,
+  );
   const [inspecting, setInspecting] = useState<{
     object: Record<string, unknown>;
     tab: DetailTab;
     cluster?: string;
+    expand?: boolean;
   } | null>(null);
   const [filter, setFilter] = useState("");
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>("all");
@@ -170,9 +178,13 @@ function ResourceManager({
 
   useEffect(() => {
     if (routeAction === "create" && canMutate) {
+      if (isFullPageWorkload(def.id)) {
+        const pending = consumePendingWorkloadDraft(def.id);
+        if (pending) setCloneDraft(pending);
+      }
       setCreating(true);
     }
-  }, [routeAction, canMutate]);
+  }, [routeAction, canMutate, def.id]);
 
   const changed = () => {
     fleetList.reload();
@@ -417,7 +429,8 @@ function ResourceManager({
 
   const hasInsetPanel =
     (isPoolView && allItems.length > 0) ||
-    def.id === "imagebuilds";
+    def.id === "imagebuilds" ||
+    def.id === "persistentvolumeclaims";
 
   const cliListCmd = `kubectl get ${def.id}${def.namespaced && workspace ? ` -n ${workspace}` : ""}`;
 
@@ -479,6 +492,21 @@ function ResourceManager({
     );
   }
 
+  if (creating && canMutate && def.id === "persistentvolumeclaims") {
+    return (
+      <PvcCreatePage
+        def={def}
+        workspace={workspace}
+        workspaces={fleet.workspaces}
+        clusters={fleet.clusters ?? []}
+        initialCluster={clusterFilter || routeCluster || fleet.clusters?.[0]?.name || fleet.cluster?.name}
+        workspaceSummary={fleet.workspaceSummary}
+        onCancel={closeCreate}
+        onCreated={handleCreated}
+      />
+    );
+  }
+
   if (creating && canMutate) {
     return (
       <ResourceCreatePage
@@ -509,10 +537,17 @@ function ResourceManager({
         def={def}
         object={inspecting.object}
         initialTab={inspecting.tab}
+        initialExpand={inspecting.expand}
         workspace={workspace}
         cluster={inspecting.cluster}
         readOnly={!inspectCanMutate}
         fileSessionEnabled={isClusterFeatureEnabled("fileSession", fleet.clusterCapabilities)}
+        canManageFileServer={
+          fleet.capabilities.isPlatformAdmin ||
+          (fleet.capabilities.isWorkspaceAdmin && Boolean(inspectNs))
+        }
+        volumeTrashEnabled={isClusterFeatureEnabled("volumeTrash", fleet.clusterCapabilities)}
+        devboxesEnabled={isClusterFeatureEnabled("devboxes", fleet.clusterCapabilities)}
         defaultRegistry={fleet.clusterCapabilities?.defaults?.registry}
         onClone={
           inspectCanMutate && isFullPageWorkload(def.id) ? startClone : undefined
@@ -606,6 +641,14 @@ function ResourceManager({
                   <ResourcePoolPanel
                     full={allItems}
                     clusterMetaOf={(o) => clusterLookup.get(o)}
+                  />
+                ) : null}
+                {def.id === "persistentvolumeclaims" ? (
+                  <PvcSummaryPanel
+                    items={allItems}
+                    workspace={workspace}
+                    workspaceSummary={fleet.workspaceSummary}
+                    volumeTrashEnabled={isClusterFeatureEnabled("volumeTrash", fleet.clusterCapabilities)}
                   />
                 ) : null}
                 {def.id === "imagebuilds" ? (
@@ -729,11 +772,12 @@ function ResourceManager({
               sortDir={sortDir}
               onSort={toggleSort}
               onSelect={setSelectedKey}
-              onInspect={(object, tab) =>
+              onInspect={(object, tab, opts) =>
                 setInspecting({
                   object,
                   tab,
                   cluster: clusterLookup.get(object)?.cluster,
+                  expand: opts?.expand,
                 })
               }
               onChanged={changed}
@@ -832,7 +876,7 @@ function ResourceTable({
   sortDir: SortDir;
   onSort: (col: string) => void;
   onSelect: (key: string) => void;
-  onInspect: (obj: Record<string, unknown>, tab: DetailTab) => void;
+  onInspect: (obj: Record<string, unknown>, tab: DetailTab, opts?: { expand?: boolean }) => void;
   onChanged: () => void;
   onClone?: (obj: Record<string, unknown>) => void;
   onCreate: () => void;
@@ -1140,6 +1184,18 @@ function ResourceTable({
                             name={m.name}
                             onChanged={onChanged}
                           />
+                        ) : null}
+                        {def.id === "persistentvolumeclaims" &&
+                        rowCanMutate &&
+                        objNs &&
+                        phase === "Bound" ? (
+                          <button
+                            type="button"
+                            className="ve-link-action"
+                            onClick={() => onInspect(o, "overview", { expand: true })}
+                          >
+                            {zh ? "扩容" : "Expand"}
+                          </button>
                         ) : null}
                         {def.hasDiagnose && objNs ? (
                           <button

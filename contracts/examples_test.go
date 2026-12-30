@@ -26,31 +26,34 @@ func TestCuratedExamplesMatchPinnedCRDSchemas(t *testing.T) {
 		byPlural[crds[i].Plural] = &crds[i]
 	}
 
-	// Verify ObjectRef fields are maps (not strings) on inference CRDs.
+	// Verify InferenceDeployment uses roles[] and spec.suspend patch semantics.
 	idObj := ExampleObject(byPlural["inferencedeployments"])
 	if idObj["apiVersion"] != "inference.scclabs.dev/v1alpha1" {
 		t.Fatalf("inferencedeployments apiVersion = %v, want inference.scclabs.dev/v1alpha1", idObj["apiVersion"])
 	}
 	idSpec := idObj["spec"].(map[string]any)
-	if _, ok := idSpec["flavorRef"].(map[string]any); !ok {
-		t.Fatalf("inferencedeployments flavorRef = %T, want map", idSpec["flavorRef"])
+	idRoles, ok := idSpec["roles"].([]any)
+	if !ok || len(idRoles) == 0 {
+		t.Fatalf("inferencedeployments spec.roles = %#v, want non-empty slice", idSpec["roles"])
 	}
-	ir := ExampleObject(byPlural["inferenceroutes"])["spec"].(map[string]any)
-	backends := ir["backends"].([]any)
-	if _, ok := backends[0].(map[string]any)["deploymentRef"].(map[string]any); !ok {
-		t.Fatalf("inferenceroutes backends[0].deploymentRef = %T, want map", backends[0].(map[string]any)["deploymentRef"])
+	if role0, ok := idRoles[0].(map[string]any); !ok || role0["image"] == "" {
+		t.Fatalf("inferencedeployments roles[0] missing image: %#v", idRoles[0])
 	}
-	if byPlural["clusterinferenceflavors"].HasStatus {
-		t.Fatal("clusterinferenceflavors has subresources: {} so HasStatus must be false")
+	if idPatch := PatchExampleObject(byPlural["inferencedeployments"]); idPatch["spec"].(map[string]any)["suspend"] != true {
+		t.Fatalf("inferencedeployments patch example = %#v, want spec.suspend=true", idPatch)
 	}
 
-	// Verify TrainTask uses training.scclabs.dev/v1alpha1 and preserves spec.image.
+	// Verify TrainTask uses training.scclabs.dev/v1alpha1 with spec.roles[] and spec.image.
 	ttObj := ExampleObject(byPlural["traintasks"])
 	if ttObj["apiVersion"] != "training.scclabs.dev/v1alpha1" {
 		t.Fatalf("traintasks apiVersion = %v, want training.scclabs.dev/v1alpha1", ttObj["apiVersion"])
 	}
-	if ttSpec, ok := ttObj["spec"].(map[string]any); !ok || ttSpec["image"] == "" {
+	ttSpec, ok := ttObj["spec"].(map[string]any)
+	if !ok || ttSpec["image"] == "" {
 		t.Fatalf("traintasks spec missing image: %#v", ttObj["spec"])
+	}
+	if ttRoles, ok := ttSpec["roles"].([]any); !ok || len(ttRoles) == 0 {
+		t.Fatalf("traintasks spec.roles = %#v, want non-empty slice", ttSpec["roles"])
 	}
 
 	// Verify ClusterModel & ClusterDataset defaultVersion has state=Ready.

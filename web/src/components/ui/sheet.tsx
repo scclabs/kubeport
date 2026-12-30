@@ -22,7 +22,7 @@ function SheetBackdrop({ className, ...props }: ComponentProps<typeof UiDrawerBa
   return (
     <UiDrawerBackdrop
       className={cn(
-        "fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+        "fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -42,7 +42,7 @@ function SheetContent({
   return (
     <UiDrawerContent
       className={cn(
-        "flex h-dvh max-h-dvh flex-col bg-card text-card-foreground shadow-xl outline-none",
+        "relative flex h-dvh max-h-dvh flex-col gap-0 bg-background p-0 text-foreground shadow-lg outline-none",
         side === "left" ? "border-r border-border" : "border-l border-border",
         side === "left"
           ? "w-[min(272px,88vw)]"
@@ -61,7 +61,7 @@ function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
     <div
       data-slot="sheet-header"
       className={cn(
-        "flex shrink-0 items-start justify-between gap-3 border-b border-border/80 px-5 py-4",
+        "flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4",
         className,
       )}
       {...props}
@@ -84,7 +84,7 @@ function SheetFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
     <div
       data-slot="sheet-footer"
       className={cn(
-        "flex shrink-0 items-center justify-end gap-2 border-t border-border/80 bg-card px-5 py-3",
+        "flex shrink-0 items-center justify-end gap-2 border-t border-border bg-background px-5 py-3",
         className,
       )}
       {...props}
@@ -120,9 +120,9 @@ function SheetCloseButton({ label = "Close" }: { label?: string }) {
   return (
     <UiDrawerClose
       aria-label={label}
-      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity outline-none hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
     >
-      <XIcon className="h-4 w-4" aria-hidden="true" />
+      <XIcon className="size-4" aria-hidden="true" />
     </UiDrawerClose>
   );
 }

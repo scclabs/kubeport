@@ -50,6 +50,14 @@ export interface DevBoxPayloadInput {
   dockerDataDiskGiB?: string;
   /** One OpenSSH public key per line; empty leaves the in-container SSH off. */
   sshPublicKeys?: string;
+  /** Optional `spec.access.ssh.allowLocalPortForwarding` (default true when omitted). */
+  sshAllowLocalPortForwarding?: boolean;
+  /** Optional `spec.access.ssh.allowAgentForwarding` (default false). */
+  sshAllowAgentForwarding?: boolean;
+  /** Optional `spec.access.ssh.allowReversePortForwarding` (default false). */
+  sshAllowReversePortForwarding?: boolean;
+  /** Optional `spec.kubernetesAccess.serviceAccountName` (cannot be "default"). */
+  kubernetesAccessSA?: string;
   extraPorts?: number[];
   /** Optional `spec.access.autoWake` for stopped DevBoxes. */
   autoWake?: boolean;
@@ -168,6 +176,25 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
       }
     : undefined;
 
+  const k8sSA = (input.kubernetesAccessSA ?? "").trim();
+  if (k8sSA === "default") {
+    return {
+      error: zh
+        ? 'kubernetesAccess 不能使用 "default" ServiceAccount。'
+        : 'kubernetesAccess cannot use the "default" ServiceAccount.',
+    };
+  }
+
+  const sshSpec: Record<string, unknown> | undefined =
+    sshKeys.length > 0
+      ? {
+          authorizedKeys: sshKeys,
+          ...(input.sshAllowLocalPortForwarding === false ? { allowLocalPortForwarding: false } : {}),
+          ...(input.sshAllowAgentForwarding ? { allowAgentForwarding: true } : {}),
+          ...(input.sshAllowReversePortForwarding ? { allowReversePortForwarding: true } : {}),
+        }
+      : undefined;
+
   const access: Record<string, unknown> = {
     ...(input.autoWake ? { autoWake: true } : {}),
     ...(ports.length > 0
@@ -179,7 +206,7 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
           })),
         }
       : {}),
-    ...(sshKeys.length > 0 ? { ssh: { authorizedKeys: sshKeys } } : {}),
+    ...(sshSpec ? { ssh: sshSpec } : {}),
   };
 
   const usedVolNames = new Set<string>();
@@ -190,6 +217,7 @@ export function buildDevBoxPayload(input: DevBoxPayloadInput): DevBoxPayloadResu
     desiredState: input.suspend ? "Stopped" : "Running",
     ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
     ...(Object.keys(rootDisk).length > 0 ? { rootDisk } : {}),
+    ...(k8sSA ? { kubernetesAccess: { serviceAccountName: k8sSA } } : {}),
     ...(dockerSpec ? { docker: dockerSpec } : {}),
     ...(Number.isInteger(idle) && idle >= 0 ? { lifecycle: { idleShutdownMinutes: idle } } : {}),
     ...(Object.keys(access).length > 0 ? { access } : {}),

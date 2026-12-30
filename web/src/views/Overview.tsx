@@ -183,7 +183,22 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     for (const entry of data.traintasks) {
       const o = entry.object;
       const m = metaOf(o);
-      const workersCount = getPath(o, "spec.workers");
+      const specRoles = Array.isArray(getPath(o, "spec.roles"))
+        ? (getPath(o, "spec.roles") as Array<Record<string, unknown>>)
+        : [];
+      const workersCount =
+        specRoles.reduce((acc, r) => acc + (Number(r?.replicas ?? 0) || 0), 0) ||
+        Number(getPath(o, "status.currentWorkers") ?? 0);
+      const roleFlavor =
+        specRoles
+          .map((r) => {
+            const pl = r?.podLabels;
+            return pl && typeof pl === "object"
+              ? (pl as Record<string, unknown>)["workspace.scclabs.dev/instance-type"]
+              : undefined;
+          })
+          .find((v): v is string => typeof v === "string" && v.trim() !== "") ??
+        m.labels?.["workspace.scclabs.dev/instance-type"];
       rows.push({
         tab: "traintasks",
         kindLabel: tRes("traintasks", "TrainTask"),
@@ -193,8 +208,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         phase: phaseOf(o) || "Pending",
         createdAt: m.creationTimestamp,
         detail: [
-          getPath(o, "spec.instanceTypeRef"),
-          workersCount ? `${String(workersCount)}× worker` : undefined,
+          roleFlavor,
+          workersCount > 0 ? `${workersCount}× worker` : undefined,
         ]
           .filter(Boolean)
           .join(" · "),
@@ -203,10 +218,12 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     for (const entry of data.inferencedeployments) {
       const o = entry.object;
       const m = metaOf(o);
+      const specRoles = Array.isArray(getPath(o, "spec.roles"))
+        ? (getPath(o, "spec.roles") as Array<Record<string, unknown>>)
+        : [];
+      const roleDesired = specRoles.reduce((acc, r) => acc + (Number(r?.replicas ?? 1) || 0), 0);
       const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
-      const desired = Number(
-        getPath(o, "status.desiredReplicas") ?? getPath(o, "spec.topology.replicas") ?? 1,
-      );
+      const desired = Number(getPath(o, "status.desiredReplicas") ?? (roleDesired || 1));
       rows.push({
         tab: "inferencedeployments",
         kindLabel: tRes("inferencedeployments", "InferenceDeployment"),

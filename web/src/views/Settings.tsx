@@ -437,17 +437,31 @@ export function LoginPanel({
                         </span>
                         <span className="account-item-meta">
                           {acc.role ? (
-                            <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
+                            <Badge
+                              variant={
+                                acc.role === "platform_admin"
+                                  ? "info"
+                                  : acc.role === "workspace_admin"
+                                    ? "success"
+                                    : "secondary"
+                              }
+                              className="h-4 px-1.5 text-[10px]"
+                            >
+                              {tRole(acc.role)}
+                            </Badge>
                           ) : null}
                           {needsRelogin ? (
-                            <span className="account-expired-tag">{t("auth.expiredShort")}</span>
+                            <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
+                              {t("auth.expiredShort")}
+                            </Badge>
                           ) : null}
                         </span>
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="account-remove-btn"
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
                       title={t("auth.removeSaved")}
                       aria-label={t("auth.removeSaved")}
                       onClick={() => {
@@ -456,7 +470,7 @@ export function LoginPanel({
                       }}
                     >
                       <CloseIcon />
-                    </button>
+                    </Button>
                   </div>
                 );
               })}

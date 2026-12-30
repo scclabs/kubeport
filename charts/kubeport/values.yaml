@@ -219,7 +219,7 @@ devbox:
 training:
   enabled: true
 
-# 6. [L2 · v1alpha1] 基于 llm-d / LWS / Gateway API 的分布式大模型推理编排算子（ClusterInferenceFlavor / InferenceDeployment / InferenceRoute）
+# 6. [L2 · v1alpha1] 基于 llm-d / LWS / Gateway API 的分布式大模型推理编排算子（InferenceDeployment）
 inference:
   enabled: true
 

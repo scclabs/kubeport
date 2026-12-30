@@ -19,7 +19,7 @@ function DialogBackdrop({ className, ...props }: ComponentProps<typeof UiDialogB
   return (
     <UiDialogBackdrop
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+        "fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -39,7 +39,7 @@ function DialogContent({
   return (
     <UiDialogContent
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[min(480px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-background p-6 text-foreground shadow-lg transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 outline-none",
+        "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-background p-6 text-foreground shadow-lg outline-none transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -48,9 +48,9 @@ function DialogContent({
       {showClose ? (
         <UiDialogClose
           aria-label="Close"
-          className="absolute right-4 top-4 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+          className="absolute top-4 right-4 inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-70 transition-opacity outline-none hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none"
         >
-          <XIcon className="h-4 w-4" aria-hidden="true" />
+          <XIcon className="size-4" aria-hidden="true" />
         </UiDialogClose>
       ) : null}
     </UiDialogContent>
@@ -93,7 +93,7 @@ function DialogDescription({ className, ...props }: ComponentProps<typeof UiDial
   return (
     <UiDialogDescription
       className={cn(
-        "text-xs text-muted-foreground leading-relaxed",
+        "text-[13px] leading-relaxed text-muted-foreground",
         typeof className === "string" ? className : undefined,
       )}
       {...props}

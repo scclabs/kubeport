@@ -65,10 +65,31 @@ spec:
                 description: |-
                   adoptExistingNamespace explicitly permits adopting a pre-existing Namespace
                   that does not carry workspace.scclabs.dev/name. Adopted namespaces preserve
-                  their existing default ServiceAccount and PodSecurity labels, and are always
-                  retained when the Workspace is deleted (regardless of deletionPolicy).
-                  Immutable once set.
+                  their existing default ServiceAccount and any PodSecurity level they already
+                  declare, and are always retained when the Workspace is deleted (regardless of
+                  deletionPolicy). Adoption is not a security exemption: unless
+                  spec.enforceSecurityPolicy=false is set, an adopted Namespace gets the
+                  workspace.scclabs.dev/security-policy=enforce label that binds the tenant
+                  admission policies, and every PodSecurity level it does not declare itself —
+                  so it cannot end up without an enforce level. Immutable once set.
                 type: boolean
+              agentAccess:
+                description: |-
+                  agentAccess optionally provisions scoped in-namespace ServiceAccounts
+                  (ws-agent-view / ws-agent-runner), RoleBindings, and per-Pod kube-apiserver
+                  network access for interactive agent workloads inside this Workspace.
+                  Defaults to Disabled when omitted.
+                properties:
+                  mode:
+                    description: |-
+                      mode selects the highest in-namespace agent access tier provisioned in this
+                      Workspace: Disabled (default), ReadOnly, or Runner.
+                    enum:
+                    - Disabled
+                    - ReadOnly
+                    - Runner
+                    type: string
+                type: object
               compute:
                 description: |-
                   compute optionally configures Kueue three-tier queues: reserved, ondemand, and spot.
@@ -140,7 +161,7 @@ spec:
                     description: |-
                       instanceTypePolicy controls whether workloads in this workspace must resolve an
                       InstanceType ("Strict") or may declare native Kubernetes resources ("Optional").
-                      Empty inherits platform config instanceTypes.defaultPolicy (which defaults to "Optional").
+                      Empty inherits platform config instanceTypes.defaultPolicy (which defaults to "Strict").
                     enum:
                     - Strict
                     - Optional
@@ -257,6 +278,10 @@ spec:
                           - gpuModel
                           - gpus
                           type: object
+                          x-kubernetes-validations:
+                          - message: lendingLimitGPUs must not exceed gpus
+                            rule: '!has(self.lendingLimitGPUs) || self.lendingLimitGPUs
+                              <= self.gpus'
                         maxItems: 32
                         type: array
                         x-kubernetes-list-type: atomic
@@ -359,7 +384,12 @@ spec:
               enforceSecurityPolicy:
                 description: |-
                   enforceSecurityPolicy controls whether workspace.scclabs.dev/security-policy=enforce
-                  is applied to this namespace. Nil defaults to true for managed workspaces and false for adopted namespaces.
+                  is applied to this namespace, which binds the tenant admission policies; it also
+                  gates projection of the platform PodSecurity levels onto an adopted namespace
+                  that does not declare them itself. Nil defaults to true, for managed
+                  and adopted namespaces alike; setting it to false is the explicit, cluster-admin
+                  only opt-out for a brownfield namespace that cannot yet meet the tenant admission
+                  policies.
                 type: boolean
               expiresAt:
                 description: |-
@@ -431,7 +461,9 @@ spec:
               network:
                 description: |-
                   network optionally configures isolation, egress, and gateway access.
-                  Nil disables network policy projection for this workspace.
+                  Omitted projects the platform-default isolation (east-west isolation plus the platform
+                  egress deny CIDRs). Omission only projects no NetworkPolicy at all when platform config
+                  sets network.omitSpecPolicy=disabled (legacy behaviour).
                 properties:
                   allowKubeAPIServer:
                     description: |-
@@ -443,27 +475,43 @@ spec:
                     description: egressAllowCIDRs lists outbound IP/CIDR allowlist
                       entries (applied when egressMode is Allowlist).
                     items:
+                      maxLength: 43
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be a valid CIDR in IP/prefixlen notation
+                        rule: isCIDR(self)
+                    maxItems: 256
                     type: array
                   egressAllowDomains:
                     description: egressAllowDomains lists outbound DNS/wildcard patterns
                       (enforced via CiliumNetworkPolicy toFQDNs).
                     items:
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^[a-zA-Z0-9*]([a-zA-Z0-9*-]{0,61}[a-zA-Z0-9*])?(\.[a-zA-Z0-9*]([a-zA-Z0-9*-]{0,61}[a-zA-Z0-9*])?)*$
                       type: string
+                    maxItems: 256
                     type: array
                   egressAllowNamespaces:
                     description: |-
                       egressAllowNamespaces lists additional Kubernetes Namespace names this namespace
                       may initiate egress connections to.
                     items:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
-                    maxItems: 64
+                    maxItems: 256
                     type: array
                   egressDenyCIDRs:
                     description: egressDenyCIDRs lists outbound IP/CIDR blocklist
                       entries (deny always overrides allow).
                     items:
+                      maxLength: 43
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be a valid CIDR in IP/prefixlen notation
+                        rule: isCIDR(self)
+                    maxItems: 256
                     type: array
                   egressMode:
                     description: |-
@@ -503,8 +551,10 @@ spec:
                       ingressAllowNamespaces lists additional Kubernetes Namespace names allowed to
                       initiate ingress connections into this namespace when isolateCrossWorkspace is true.
                     items:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
-                    maxItems: 64
+                    maxItems: 256
                     type: array
                   injectProxy:
                     description: |-
@@ -688,7 +738,9 @@ spec:
                         storageClassName:
                           description: storageClassName is the Kubernetes StorageClass
                             name.
+                          maxLength: 253
                           minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                           type: string
                         volumes:
                           description: volumes is the maximum number of PVCs using
@@ -699,6 +751,11 @@ spec:
                       required:
                       - storageClassName
                       type: object
+                      x-kubernetes-validations:
+                      - message: storageClasses[].storage must be non-negative
+                        rule: '!has(self.storage) || (type(self.storage) == int ?
+                          self.storage >= 0 : !self.storage.startsWith(''-''))'
+                    maxItems: 64
                     type: array
                     x-kubernetes-list-map-keys:
                     - storageClassName
@@ -709,6 +766,8 @@ spec:
                   rule: '!has(self.maxCPU) || quantity(string(self.maxCPU)).isGreaterThan(quantity(''0''))'
                 - message: quota.maxMemory must be greater than zero
                   rule: '!has(self.maxMemory) || quantity(string(self.maxMemory)).isGreaterThan(quantity(''0''))'
+                - message: quota.maxStorage must be greater than zero
+                  rule: '!has(self.maxStorage) || quantity(string(self.maxStorage)).isGreaterThan(quantity(''0''))'
               registry:
                 description: |-
                   registry optionally configures Harbor project lifecycle, policies, and
@@ -904,14 +963,14 @@ spec:
                 && !self.compute.ondemand.enabled && has(self.compute.spot) && has(self.compute.spot.enabled)
                 && !self.compute.spot.enabled)'
             - message: defaultQueue 'reserved' requires an enabled reserved queue
-              rule: '(!has(oldSelf.compute) || (has(self.compute) && oldSelf.compute
-                == self.compute)) || !has(self.compute) || !has(self.compute.defaultQueue)
+              rule: '(has(oldSelf.compute) && has(self.compute) && oldSelf.compute
+                == self.compute) || !has(self.compute) || !has(self.compute.defaultQueue)
                 || self.compute.defaultQueue != ''reserved'' || (has(self.compute.reserved)
                 && (!has(self.compute.reserved.enabled) ? (has(self.compute.reserved.quotas)
                 && size(self.compute.reserved.quotas) > 0) : self.compute.reserved.enabled))'
             - message: at least one of reserved, ondemand, or spot queue must be enabled
-              rule: '(!has(oldSelf.compute) || (has(self.compute) && oldSelf.compute
-                == self.compute)) || !has(self.compute) || !((!has(self.compute.reserved)
+              rule: '(has(oldSelf.compute) && has(self.compute) && oldSelf.compute
+                == self.compute) || !has(self.compute) || !((!has(self.compute.reserved)
                 || (has(self.compute.reserved.enabled) ? !self.compute.reserved.enabled
                 : (!has(self.compute.reserved.quotas) || size(self.compute.reserved.quotas)
                 == 0))) && has(self.compute.ondemand) && has(self.compute.ondemand.enabled)

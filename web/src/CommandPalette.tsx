@@ -27,6 +27,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
+import { Kbd } from "@/components/ui/kbd";
 
 interface CommandEntry {
   id: string;
@@ -441,14 +442,18 @@ export function CommandPalette({
             ))}
           </CommandList>
           <div className="flex items-center gap-3.5 border-t border-border bg-muted/40 px-3.5 py-2 text-[11px] text-muted-foreground">
-            <span>
-              <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> {t("palette.hintNav")}
+            <span className="inline-flex items-center gap-1">
+              <Kbd>↑</Kbd>
+              <Kbd>↓</Kbd>
+              <span>{t("palette.hintNav")}</span>
             </span>
-            <span>
-              <kbd className="kbd">↵</kbd> {t("palette.hintRun")}
+            <span className="inline-flex items-center gap-1">
+              <Kbd>↵</Kbd>
+              <span>{t("palette.hintRun")}</span>
             </span>
-            <span>
-              <kbd className="kbd">ESC</kbd> {t("palette.hintClose")}
+            <span className="inline-flex items-center gap-1">
+              <Kbd>ESC</Kbd>
+              <span>{t("palette.hintClose")}</span>
             </span>
           </div>
         </Command>

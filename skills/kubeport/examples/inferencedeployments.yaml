@@ -2,20 +2,27 @@
 apiVersion: inference.scclabs.dev/v1alpha1
 kind: InferenceDeployment
 metadata:
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
   name: qwen3-8b
 spec:
-  desiredState: Running
-  displayName: Qwen3 8B
-  engine:
-    image: vllm/vllm-openai:v0.8.5
-    maxModelLen: 8192
-    type: vllm
   expose:
-    enabled: true
     modelNames:
     - qwen3-8b
-  flavorRef:
-    name: gpu-5090-1x
-  modelSource:
-    pvc:
+  roles:
+  - args:
+    - --model=/models
+    - --served-model-name=qwen3-8b
+    image: vllm/vllm-openai:v0.9.2
+    name: serving
+    podLabels:
+      workspace.scclabs.dev/instance-type: gpu-5090-1x
+    replicas: 1
+  servingPorts:
+  - 8000
+  volumes:
+  - mountPath: /models
+    name: model
+    persistentVolumeClaim:
       claimName: qwen3-8b-weights
+    readOnly: true

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   apiFetch,
@@ -289,17 +290,18 @@ describe("web console bugfix regressions", () => {
   });
 
   it("CRD guided forms and columns align with pinned CRD schemas", () => {
-    // InferenceRoute requires modelNames (array) and backends with deploymentRef
-    const ir = buildManifest(
-      RESOURCE_BY_ID.inferenceroutes,
-      "route-1",
+    // InferenceDeployment uses spec.roles[] and spec.servingPorts (inference 0.10+)
+    const id = buildManifest(
+      RESOURCE_BY_ID.inferencedeployments,
+      "qwen-svc",
       "team-a",
-      initialFormValues(RESOURCE_BY_ID.inferenceroutes),
+      initialFormValues(RESOURCE_BY_ID.inferencedeployments),
     );
-    expect(ir.error).toBeUndefined();
-    const irSpec = ir.manifest?.spec as Record<string, unknown>;
-    expect(irSpec.modelNames).toEqual(["qwen3-8b"]);
-    expect((irSpec.backends as Array<Record<string, unknown>>)[0].deploymentRef).toEqual({ name: "qwen3-8b" });
+    expect(id.error).toBeUndefined();
+    const idSpec = id.manifest?.spec as Record<string, unknown>;
+    expect(Array.isArray(idSpec.roles)).toBe(true);
+    expect((idSpec.roles as Array<Record<string, unknown>>)[0]?.image).toBeTruthy();
+    expect(idSpec.servingPorts).toEqual([8000]);
 
     // TrashedVolume requires capacity and accessModes
     const tv = buildManifest(RESOURCE_BY_ID.trashedvolumes, "tv-1", "team-a", {
@@ -323,26 +325,46 @@ describe("web console bugfix regressions", () => {
     expect(Array.isArray(srRule.authorizedKeys) && (srRule.authorizedKeys as unknown[]).length).toBeGreaterThan(0);
     expect((srRule.backendRefs as Array<Record<string, unknown>>)[0].username).toBeTruthy();
 
-    // TrainTask uses training.scclabs.dev/v1alpha1
+    // TrainTask uses training.scclabs.dev/v1alpha1 with spec.roles[] (training 0.13+)
     const ttDef = RESOURCE_BY_ID.traintasks;
     expect(ttDef.apiVersion).toBe("training.scclabs.dev/v1alpha1");
     const tt = buildManifest(ttDef, "run-1", "team-a", {
       ...initialFormValues(ttDef),
       image: "nvcr.io/nvidia/pytorch:25.08-py3",
-      command: "torchrun train.py",
     });
     expect(tt.error).toBeUndefined();
     expect((tt.manifest as Record<string, unknown>).apiVersion).toBe("training.scclabs.dev/v1alpha1");
+    expect(Array.isArray((tt.manifest?.spec as Record<string, unknown>).roles)).toBe(true);
+
+    // DevBoxCommit enforces optimizeBaseLayers compression constraint (devbox 0.17+)
+    const dbcBad = buildManifest(RESOURCE_BY_ID.devboxcommits, "cm-bad", "team-a", {
+      ...initialFormValues(RESOURCE_BY_ID.devboxcommits),
+      devBoxName: "dev-1",
+      "destination.repository": "reg/team/img",
+      compression: "gzip",
+      optimizeBaseLayers: true,
+    });
+    expect(dbcBad.error).toContain("optimizeBaseLayers");
+
+    // FileServer enforces suspend & alwaysOn mutual exclusion (fileserver 0.8+)
+    const fsBad = buildManifest(RESOURCE_BY_ID.fileservers, "data", "team-a", {
+      ...initialFormValues(RESOURCE_BY_ID.fileservers),
+      suspend: true,
+      alwaysOn: true,
+    });
+    expect(fsBad.error).toContain("alwaysOn");
 
     // DevBoxCommit and DevBoxOperation use exact CRD field names
     const dbc = buildManifest(RESOURCE_BY_ID.devboxcommits, "cm-1", "team-a", {
       ...initialFormValues(RESOURCE_BY_ID.devboxcommits),
       devBoxName: "dev-1",
       "destination.repository": "reg/team/img",
+      optimizeBaseLayers: true,
       rebaseDevBox: true,
       ttlSecondsAfterFinished: "3600",
     });
     expect(dbc.error).toBeUndefined();
+    expect((dbc.manifest?.spec as Record<string, unknown>).optimizeBaseLayers).toBe(true);
     expect((dbc.manifest?.spec as Record<string, unknown>).rebaseDevBox).toBe(true);
     expect((dbc.manifest?.spec as Record<string, unknown>).ttlSecondsAfterFinished).toBe(3600);
 
@@ -373,23 +395,48 @@ describe("web console bugfix regressions", () => {
       version: "v1",
     });
 
-    // FileServer enforces singleton metadata.name="default" and volumes is string[]
-    expect(
-      buildManifest(RESOURCE_BY_ID.fileservers, "fs-1", "team-a", {
-        ...initialFormValues(RESOURCE_BY_ID.fileservers),
-      }).error,
-    ).toContain("default");
-    const fs = buildManifest(RESOURCE_BY_ID.fileservers, "default", "team-a", {
+    // FileServer 0.8+ supports named instances, authMode, executionMode, and spec.mounts[]
+    const fs = buildManifest(RESOURCE_BY_ID.fileservers, "data", "team-a", {
       ...initialFormValues(RESOURCE_BY_ID.fileservers),
-      volumes: "shared, datasets",
+      authMode: "Kubernetes",
+      executionMode: "Shared",
+      mounts: '[{"claimName":"shared"},{"name":"inputs","claimName":"datasets","readOnly":true}]',
     });
     expect(fs.error).toBeUndefined();
-    expect((fs.manifest?.spec as Record<string, unknown>).volumes).toEqual(["shared", "datasets"]);
+    expect((fs.manifest?.spec as Record<string, unknown>).authMode).toBe("Kubernetes");
+    expect((fs.manifest?.spec as Record<string, unknown>).executionMode).toBe("Shared");
+    expect((fs.manifest?.spec as Record<string, unknown>).mounts).toEqual([
+      { claimName: "shared" },
+      { name: "inputs", claimName: "datasets", readOnly: true },
+    ]);
     expect((fs.manifest?.spec as Record<string, unknown>).replicas).toBeUndefined();
 
-    // InferenceDeployment Endpoint column reads status.eppServiceEndpoint
+    // InferenceDeployment Endpoint and Replicas columns handle status.eppServiceEndpoint and suspended status.roles[]
     const isCol = RESOURCE_BY_ID.inferencedeployments.columns.find((c) => c.label === "Endpoint")!;
     expect(isCol.value({ status: { eppServiceEndpoint: "epp-qwen.team-a.svc:9002" } })).toBe("epp-qwen.team-a.svc:9002");
+    const repCol = RESOURCE_BY_ID.inferencedeployments.columns.find((c) => c.label === "Replicas")!;
+    expect(
+      repCol.value({
+        spec: { suspend: true, roles: [{ name: "serving", replicas: 1 }] },
+        status: { roles: [{ name: "serving", readyReplicas: 0, desiredReplicas: 0 }] },
+      }),
+    ).toBe("0/0");
+
+    // TrainTask Flavor column reads dotted label key from spec.roles[].podLabels
+    const flavorCol = RESOURCE_BY_ID.traintasks.columns.find((c) => c.label === "Flavor")!;
+    expect(
+      flavorCol.value({
+        spec: {
+          roles: [
+            {
+              name: "worker",
+              replicas: 1,
+              podLabels: { "workspace.scclabs.dev/instance-type": "gpu-5090-8x" },
+            },
+          ],
+        },
+      }),
+    ).toBe("gpu-5090-8x");
   });
 
   it("recovers from stale remembered workspace (404/403/400) after login", () => {
@@ -647,5 +694,38 @@ describe("web console bugfix regressions", () => {
         gpuModel: "",
       }).error,
     ).toBeDefined();
+  });
+
+  it("aligns console UI primitives with shadcn/ui while preserving theme tokens, radius, and clean tab/form styles", () => {
+    const styleCss = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+    const tabsTsx = readFileSync(new URL("../src/components/ui/tabs.tsx", import.meta.url), "utf8");
+    const buttonTsx = readFileSync(new URL("../src/components/ui/button.tsx", import.meta.url), "utf8");
+    const nativeSelectTsx = readFileSync(
+      new URL("../src/components/ui/native-select.tsx", import.meta.url),
+      "utf8",
+    );
+
+    // Do not import @ui-sdk/core/web.css (it injects underlines, borders, and inset rules that fight shadcn/ui).
+    expect(styleCss).not.toContain("@ui-sdk/core/web.css");
+
+    // Preserve the project's theme primary color and border-radius scale.
+    expect(styleCss).toContain("--primary: oklch(0.546 0.196 258);");
+    expect(styleCss).toContain("--radius: 0.75rem;");
+
+    // Mixing primary blue with oklch(L 0 0) in polar oklch drifts hue through ~350deg (pink).
+    expect(styleCss).not.toMatch(/color-mix\(\s*in\s+oklch\b/i);
+    expect(styleCss).toContain("--ve-blue-surface: color-mix(in oklab, var(--primary) 8%, var(--background));");
+    expect(styleCss).toContain("--ve-blue-surface: color-mix(in oklab, var(--sidebar-primary) 12%, var(--card));");
+
+    // Keep base links un-underlined so tabs/buttons rendered as <a> stay clean.
+    expect(styleCss).toMatch(/@layer\s+base\s*\{[\s\S]*?a\s*\{[\s\S]*?text-decoration:\s*none;/);
+
+    // Tabs, Button, and NativeSelect follow shadcn/ui New York design.
+    expect(tabsTsx).toContain("no-underline");
+    expect(tabsTsx).toContain("border-transparent");
+    expect(tabsTsx).toContain("focus-visible:ring-[3px]");
+    expect(buttonTsx).toContain("focus-visible:ring-[3px]");
+    expect(nativeSelectTsx).toContain("appearance-none");
+    expect(nativeSelectTsx).toContain("ChevronDownIcon");
   });
 });

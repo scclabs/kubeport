@@ -21,7 +21,7 @@ function AlertDialogBackdrop({
   return (
     <UiAlertDialogBackdrop
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+        "fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -36,7 +36,7 @@ function AlertDialogContent({
   return (
     <UiAlertDialogContent
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-lg outline-none transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
+        "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-background p-6 text-foreground shadow-lg outline-none transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -71,7 +71,7 @@ function AlertDialogTitle({
   return (
     <UiAlertDialogTitle
       className={cn(
-        "text-[15px] font-semibold leading-snug tracking-tight text-foreground",
+        "text-base font-semibold leading-snug tracking-tight text-foreground",
         typeof className === "string" ? className : undefined,
       )}
       {...props}

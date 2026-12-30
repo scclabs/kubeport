@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "../i18n";
@@ -1042,16 +1043,16 @@ export function HarborRegistryPanel({
               </div>
               <div className="flex flex-col gap-1">
                 <Label htmlFor="kp-robot-access">{zh ? "权限范围" : "Access"}</Label>
-                <select
+                <NativeSelect
                   id="kp-robot-access"
-                  className="h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                  className="w-full"
                   value={tokenAccess}
                   disabled={mint.pending}
                   onChange={(e) => setTokenAccess(e.target.value as ImageRobotAccess)}
                 >
                   <option value="write">{zh ? "读写 (pull + push)" : "Read & Write (pull + push)"}</option>
                   <option value="read">{zh ? "只读 (pull)" : "Read-only (pull)"}</option>
-                </select>
+                </NativeSelect>
               </div>
               <div className="flex flex-col gap-1">
                 <Label htmlFor="kp-robot-days">{zh ? "有效天数" : "Duration (days)"}</Label>

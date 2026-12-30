@@ -10,7 +10,7 @@ function Avatar({ className, ...props }: ComponentProps<typeof UiAvatar>) {
   return (
     <UiAvatar
       className={cn(
-        "relative flex h-7 w-7 shrink-0 overflow-hidden rounded-full",
+        "relative flex size-7 shrink-0 overflow-hidden rounded-full select-none",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -21,7 +21,10 @@ function Avatar({ className, ...props }: ComponentProps<typeof UiAvatar>) {
 function AvatarImage({ className, ...props }: ComponentProps<typeof UiAvatarImage>) {
   return (
     <UiAvatarImage
-      className={cn("aspect-square h-full w-full object-cover", typeof className === "string" ? className : undefined)}
+      className={cn(
+        "aspect-square size-full object-cover",
+        typeof className === "string" ? className : undefined,
+      )}
       {...props}
     />
   );
@@ -31,7 +34,7 @@ function AvatarFallback({ className, ...props }: ComponentProps<typeof UiAvatarF
   return (
     <UiAvatarFallback
       className={cn(
-        "flex h-full w-full items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary",
+        "flex size-full items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary",
         typeof className === "string" ? className : undefined,
       )}
       {...props}

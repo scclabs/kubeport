@@ -109,14 +109,19 @@ describe("DevBox SSH & Remote-IDE endpoint parser", () => {
 });
 
 describe("InferenceDeployment OpenAI snippet builder", () => {
-  it("prefers --served-model-name and status.eppServiceEndpoint", () => {
+  it("prefers roles[].args --served-model-name and status.eppServiceEndpoint", () => {
     const snippets = buildInferenceSnippets({
       metadata: { name: "qwen3-32b", namespace: "team-a" },
       spec: {
-        expose: { enabled: true, modelNames: ["qwen3-32b-cache"] },
-        engine: {
-          extraArgs: ["--tensor-parallel-size", "4", "--served-model-name", "qwen3-prod"],
-        },
+        servingPorts: [8000],
+        expose: { modelNames: ["qwen3-32b-cache"] },
+        roles: [
+          {
+            name: "serving",
+            image: "vllm/vllm-openai:v0.9.2",
+            args: ["--tensor-parallel-size", "4", "--served-model-name", "qwen3-prod"],
+          },
+        ],
       },
       status: {
         eppServiceEndpoint: "https://infer.bz1.example.com/qwen3-32b/",
@@ -130,13 +135,20 @@ describe("InferenceDeployment OpenAI snippet builder", () => {
     expect(snippets.pythonOpenAI).toContain('base_url="https://infer.bz1.example.com/qwen3-32b/v1"');
   });
 
-  it("falls back to cluster-internal service URL when status endpoint is absent", () => {
+  it("uses spec.expose.hostnames when set and falls back to cluster-internal URL otherwise", () => {
+    const exposed = buildInferenceSnippets({
+      metadata: { name: "qwen3-8b", namespace: "team-a" },
+      spec: { expose: { hostnames: ["qwen3.example.com"], modelNames: ["Qwen/Qwen3-8B"] } },
+    });
+    expect(exposed.baseUrl).toBe("https://qwen3.example.com");
+    expect(exposed.isClusterInternal).toBe(false);
+
     const snippets = buildInferenceSnippets({
       metadata: { name: "llama-eval", namespace: "research" },
-      spec: { expose: { enabled: true, modelNames: ["llama-3-8b"] } },
+      spec: { servingPorts: [8080], expose: { modelNames: ["llama-3-8b"] } },
     });
     expect(snippets.modelName).toBe("llama-3-8b");
-    expect(snippets.baseUrl).toBe("http://llama-eval.research.svc.cluster.local:8000");
+    expect(snippets.baseUrl).toBe("http://llama-eval.research.svc.cluster.local:8080");
     expect(snippets.isClusterInternal).toBe(true);
   });
 });
@@ -193,65 +205,126 @@ describe("Workload clone draft extractor", () => {
     ]);
   });
 
-  it("extracts TrainTask clone draft including framework, checkpoint dir, sharedStorage and modelMounts", () => {
+  it("extracts TrainTask v0.13 clone draft including roles[], volumes[], podAnnotations, checkpoint and preStopCommand", () => {
     const draft = extractWorkloadCloneDraft("traintasks", {
-      metadata: { name: "qwen-sft-v2", namespace: "team-a" },
+      metadata: {
+        name: "qwen-sft-v2",
+        namespace: "team-a",
+        labels: { "kueue.x-k8s.io/queue-name": "spot" },
+      },
       spec: {
-        instanceTypeRef: "gpu.h100.8x",
-        queueName: "train-q",
         image: "cr.example.com/ml/sft:v1",
-        workers: 4,
-        framework: "PyTorch",
-        capacityType: "Spot",
         rdma: true,
-        command: ["torchrun --nproc_per_node=8 train.py"],
         workingDir: "/workspace",
+        preStopCommand: "kill -USR1 1 && sleep 10",
         checkpoint: { dir: "/mnt/shared/checkpoints" },
+        debug: { retainOnFailureSeconds: 1800 },
         faultTolerance: { autoRestart: true, maxRestarts: 5, maxRuntimeSeconds: 86400 },
-        sharedStorage: [{ claimName: "ckpt-pvc", mountPath: "/mnt/shared", readOnly: false }],
-        modelMounts: [{ modelCache: "qwen3-32b", mountPath: "/models/qwen3" }],
+        podAnnotations: {
+          "modeldock.scclabs.dev/mounts": JSON.stringify([
+            { name: "qwen3-32b", mountPath: "/models/qwen3" },
+          ]),
+          "datadock.scclabs.dev/mounts": JSON.stringify([
+            { name: "fineweb", mountPath: "/datasets/fineweb" },
+          ]),
+        },
+        volumes: [
+          {
+            name: "ckpt-pvc",
+            mountPath: "/mnt/shared",
+            persistentVolumeClaim: { claimName: "ckpt-pvc" },
+          },
+        ],
+        roles: [
+          {
+            name: "worker",
+            replicas: 4,
+            script: "torchrun --nproc_per_node=8 train.py",
+            podLabels: { "workspace.scclabs.dev/instance-type": "gpu.h100.8x" },
+          },
+        ],
       },
     });
     expect(draft.name).toBe("qwen-sft-v3");
+    expect(draft.queue).toBe("spot");
+    expect(draft.instanceType).toBe("gpu.h100.8x");
     expect(draft.workers).toBe("4");
     expect(draft.trainFramework).toBe("PyTorch");
-    expect(draft.capacityType).toBe("Spot");
     expect(draft.rdmaMode).toBe("true");
     expect(draft.checkpointDir).toBe("/mnt/shared/checkpoints");
+    expect(draft.checkpointPreStopCommand).toBe("kill -USR1 1 && sleep 10");
+    expect(draft.retainOnFailureSeconds).toBe("1800");
     expect(draft.maxRestarts).toBe("5");
     expect(draft.volumes).toEqual([
       { kind: "pvc", name: "ckpt-pvc", mountPath: "/mnt/shared", subPath: "", readOnly: false },
       { kind: "modelCache", name: "qwen3-32b", mountPath: "/models/qwen3", subPath: "", readOnly: true },
+      { kind: "dataset", name: "fineweb", mountPath: "/datasets/fineweb", subPath: "", readOnly: true },
     ]);
   });
 
-  it("extracts InferenceDeployment clone draft including topology and autoscaling", () => {
+  it("extracts InferenceDeployment v0.10 clone draft including roles[], expose, epp, modelDock and autoscaling", () => {
     const draft = extractWorkloadCloneDraft("inferencedeployments", {
-      metadata: { name: "vllm-qwen", namespace: "team-a" },
+      metadata: {
+        name: "vllm-qwen",
+        namespace: "team-a",
+        labels: { "kueue.x-k8s.io/queue-name": "prod-gpu" },
+      },
       spec: {
-        flavorRef: { name: "gpu.h100.4x" },
-        scheduling: { capacityPolicy: "Spot" },
-        modelSource: { externalRef: { name: "qwen3-32b" }, mountPath: "/models/qwen" },
-        engine: { type: "vllm", image: "vllm/vllm-openai:latest", maxModelLen: 32768, extraArgs: ["--enable-prefix-caching"] },
-        topology: { mode: "Disaggregated", prefillPool: { replicas: 2 }, decodePool: { replicas: 4 }, tensorParallelSize: 4, pipelineParallelSize: 1 },
-        autoscaling: { minReplicas: 1, maxReplicas: 6 },
+        servingPorts: [8000],
+        suspend: true,
+        headlessService: true,
+        epp: { enabled: true, replicas: 2 },
+        expose: { modelNames: ["Qwen/Qwen3-32B"], hostnames: ["qwen.example.com"] },
+        roles: [
+          {
+            name: "prefill",
+            ingress: true,
+            replicas: 2,
+            image: "vllm/vllm-openai:v0.9.2",
+            args: ["--model=/models", "--enable-prefix-caching"],
+            podLabels: { "workspace.scclabs.dev/instance-type": "gpu.h100.4x" },
+            podAnnotations: {
+              "modeldock.scclabs.dev/mounts": JSON.stringify([
+                { name: "qwen3-32b", mountPath: "/models/qwen" },
+              ]),
+            },
+          },
+          {
+            name: "decode",
+            replicas: 4,
+            image: "vllm/vllm-openai:v0.9.2",
+            args: ["--model=/models", "--enable-prefix-caching"],
+            podLabels: { "workspace.scclabs.dev/instance-type": "gpu.h100.4x" },
+            autoscaling: {
+              minReplicas: 1,
+              maxReplicas: 6,
+              triggers: [{ type: "prometheus", metadata: { query: "q", threshold: "15" } }],
+            },
+          },
+        ],
       },
     });
     expect(draft.name).toBe("vllm-qwen-v2");
+    expect(draft.queue).toBe("prod-gpu");
     expect(draft.instanceType).toBe("gpu.h100.4x");
-    expect(draft.engineType).toBe("vllm");
-    expect(draft.capacityPolicy).toBe("Preemptible");
+    expect(draft.suspend).toBe(true);
     expect(draft.modelSource).toBe("modeldock");
     expect(draft.modelRefName).toBe("qwen3-32b");
+    expect(draft.modelMountPath).toBe("/models/qwen");
     expect(draft.topologyMode).toBe("Disaggregated");
     expect(draft.prefillReplicas).toBe("2");
     expect(draft.decodeReplicas).toBe("4");
-    expect(draft.tpSize).toBe("4");
-    expect(draft.maxModelLen).toBe("32768");
-    expect(draft.inferArgsText).toBe("--enable-prefix-caching");
+    expect(draft.inferArgsText).toBe("--model=/models --enable-prefix-caching");
+    expect(draft.exposeEnabled).toBe(true);
+    expect(draft.exposeModelNamesText).toBe("Qwen/Qwen3-32B");
+    expect(draft.exposeHostnamesText).toBe("qwen.example.com");
+    expect(draft.eppEnabled).toBe(true);
+    expect(draft.eppReplicas).toBe("2");
+    expect(draft.headlessService).toBe(true);
     expect(draft.autoscalingEnabled).toBe(true);
     expect(draft.minReplicas).toBe("1");
     expect(draft.maxReplicas).toBe("6");
+    expect(draft.queueDepthThreshold).toBe("15");
   });
 });
 

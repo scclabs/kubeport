@@ -77,9 +77,7 @@ var resourcePolicies = []ResourcePolicy{
 	{Subchart: "imgbuild", Feature: "imageBuilds", OverviewKey: "imagebuilds", CountInOverview: true, Group: "imgbuild.scclabs.dev", Version: "v1alpha1", Resource: "imagebuilds", Kind: "ImageBuild", Namespaced: true, Writes: true, Actions: workloadActions},
 
 	// inference.scclabs.dev
-	{Subchart: "inference", Feature: "inferences", Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "clusterinferenceflavors", Kind: "ClusterInferenceFlavor", Writes: true, AdminWriteOnly: true},
 	{Subchart: "inference", Feature: "inferences", OverviewKey: "inferencedeployments", CountInOverview: true, Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferencedeployments", Kind: "InferenceDeployment", Namespaced: true, Writes: true, Actions: workloadActions},
-	{Subchart: "inference", Feature: "inferences", Group: "inference.scclabs.dev", Version: "v1alpha1", Resource: "inferenceroutes", Kind: "InferenceRoute", Namespaced: true, Writes: true},
 
 	// metering.scclabs.dev — billing/usage records are strictly read-only.
 	{Subchart: "metering", Feature: "usage", Group: "metering.scclabs.dev", Version: "v1alpha1", Resource: "resourcemeters", Kind: "ResourceMeter"},

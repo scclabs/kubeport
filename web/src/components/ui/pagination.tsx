@@ -9,6 +9,7 @@ import {
   PaginationPrevious as UiPaginationPrevious,
 } from "@ui-sdk/react/pagination";
 import { ChevronLeftIcon, ChevronRightIcon, MoreHorizontalIcon } from "lucide-react";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 function Pagination({ className, ...props }: ComponentProps<typeof UiPagination>) {
@@ -41,7 +42,8 @@ function PaginationLink({ className, ...props }: ComponentProps<typeof UiPaginat
   return (
     <UiPaginationLink
       className={cn(
-        "inline-flex h-7 min-w-7 items-center justify-center rounded-md border border-transparent px-2 text-xs font-medium text-muted-foreground transition-colors outline-none cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-current:border-border data-current:bg-background data-current:text-foreground data-current:shadow-xs",
+        buttonVariants({ variant: "ghost", size: "icon-sm" }),
+        "min-w-7 px-2 text-xs text-muted-foreground no-underline data-current:border data-current:border-input data-current:bg-background data-current:text-foreground data-current:shadow-xs dark:data-current:bg-input/30",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
@@ -54,12 +56,13 @@ function PaginationPrevious({ className, ...props }: ComponentProps<typeof UiPag
     <UiPaginationPrevious
       aria-label="Previous page"
       className={cn(
-        "inline-flex h-7 w-7 items-center justify-center rounded-md border border-input bg-background text-foreground shadow-xs transition-colors outline-none cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-disabled:pointer-events-none data-disabled:opacity-40",
+        buttonVariants({ variant: "outline", size: "icon-sm" }),
+        "data-disabled:pointer-events-none data-disabled:opacity-40",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
     >
-      <ChevronLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      <ChevronLeftIcon className="size-3.5" aria-hidden="true" />
     </UiPaginationPrevious>
   );
 }
@@ -69,12 +72,13 @@ function PaginationNext({ className, ...props }: ComponentProps<typeof UiPaginat
     <UiPaginationNext
       aria-label="Next page"
       className={cn(
-        "inline-flex h-7 w-7 items-center justify-center rounded-md border border-input bg-background text-foreground shadow-xs transition-colors outline-none cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-disabled:pointer-events-none data-disabled:opacity-40",
+        buttonVariants({ variant: "outline", size: "icon-sm" }),
+        "data-disabled:pointer-events-none data-disabled:opacity-40",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
     >
-      <ChevronRightIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      <ChevronRightIcon className="size-3.5" aria-hidden="true" />
     </UiPaginationNext>
   );
 }
@@ -83,12 +87,12 @@ function PaginationEllipsis({ className, ...props }: ComponentProps<typeof UiPag
   return (
     <UiPaginationEllipsis
       className={cn(
-        "inline-flex h-7 w-7 items-center justify-center text-muted-foreground",
+        "inline-flex size-7 items-center justify-center text-muted-foreground",
         typeof className === "string" ? className : undefined,
       )}
       {...props}
     >
-      <MoreHorizontalIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
     </UiPaginationEllipsis>
   );
 }

@@ -1014,7 +1014,7 @@ export function execWorkload(
 
 /**
  * openVolumeFileSession wakes `FileServer/default` in the namespace and mints
- * a short-lived Ed25519 STS token for WebDAV/HTTP file browsing.
+ * a short-lived Ed25519 STS token for HTTP file browsing (`kubectl ffs`).
  */
 export function openVolumeFileSession(
   workspace: string,

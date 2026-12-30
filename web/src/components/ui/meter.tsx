@@ -34,7 +34,7 @@ function CapacityMeter({
           {used}/{total}
         </UiMeterValue>
       </div>
-      <UiMeterTrack className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+      <UiMeterTrack className="relative h-2 w-full overflow-hidden rounded-full bg-primary/20">
         <UiMeterIndicator className="h-full rounded-full bg-primary transition-[width] duration-200" />
       </UiMeterTrack>
     </UiMeter>

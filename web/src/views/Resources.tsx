@@ -23,6 +23,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { translateColumnLabel } from "../fieldLabels";
 import { useI18n, type MessageKey } from "../i18n";
 import { SortArrowsIcon } from "../icons";
@@ -923,9 +924,9 @@ function ResourceTable({
             {pending ? (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={colSpan} className="px-6 py-7">
-                  <div className="stack">
-                    <div className="skeleton" style={{ width: "35%" }} />
-                    <div className="skeleton" style={{ width: "60%" }} />
+                  <div className="flex flex-col gap-3">
+                    <Skeleton className="h-3.5 w-[35%]" />
+                    <Skeleton className="h-3.5 w-[60%]" />
                   </div>
                 </TableCell>
               </TableRow>
@@ -1203,12 +1204,19 @@ function WorkloadToggleAction({
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
-  const desired = String(getPath(object, "spec.desiredState") ?? "").trim().toLowerCase();
-  const isStopped = desired === "stopped" || (!desired && phase.trim().toLowerCase() === "stopped");
-  const nextState = isStopped ? "Running" : "Stopped";
+  const usesSuspend = kind === "inferencedeployments";
+  const isStopped = usesSuspend
+    ? getPath(object, "spec.suspend") === true || phase.trim().toLowerCase() === "stopped"
+    : (() => {
+        const desired = String(getPath(object, "spec.desiredState") ?? "").trim().toLowerCase();
+        return desired === "stopped" || (!desired && phase.trim().toLowerCase() === "stopped");
+      })();
+  const patchBody = usesSuspend
+    ? { spec: { suspend: !isStopped } }
+    : { spec: { desiredState: isStopped ? "Running" : "Stopped" } };
 
   const toggle = useMutation(
-    () => patchKindMerge(kind, name, { spec: { desiredState: nextState } }, workspace),
+    () => patchKindMerge(kind, name, patchBody, workspace),
     () => {
       notify(
         isStopped
@@ -1229,7 +1237,7 @@ function WorkloadToggleAction({
       type="button"
       className="ve-link-action"
       disabled={toggle.pending}
-      onClick={() => toggle.run(`${nextState} ${name}`, undefined)}
+      onClick={() => toggle.run(`${isStopped ? "start" : "stop"} ${name}`, undefined)}
       title={toggle.error ? errorLine(toggle.error) : undefined}
     >
       {isStopped ? (zh ? "启动" : "Start") : zh ? "停止" : "Stop"}

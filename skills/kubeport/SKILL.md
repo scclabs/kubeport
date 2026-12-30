@@ -81,7 +81,6 @@ All files under `examples/` are generated directly from `contracts/examples.go` 
 - `examples/devboxcommits.yaml` — Online `DevBoxCommit` to OCI registry
 - `examples/devboxoperations.yaml` — Lifecycle `DevBoxOperation`
 - `examples/inferencedeployments.yaml` — Distributed `InferenceDeployment`
-- `examples/inferenceroutes.yaml` — `InferenceRoute` traffic policy
 - `examples/imagebuilds.yaml` — Rootless in-cluster `ImageBuild`
 - `examples/models.yaml` — Tenant private `Model`
 - `examples/datasets.yaml` — Tenant private `Dataset`

@@ -73,10 +73,10 @@ rules:
     resources: ["imagebuilds/status"]
     verbs: ["get"]
   - apiGroups: ["inference.scclabs.dev"]
-    resources: ["clusterinferenceflavors", "inferencedeployments", "inferenceroutes"]
+    resources: ["inferencedeployments"]
     verbs: {{ toJson $crdVerbs }}
   - apiGroups: ["inference.scclabs.dev"]
-    resources: ["inferencedeployments/status", "inferenceroutes/status"]
+    resources: ["inferencedeployments/status"]
     verbs: ["get"]
   # metering.scclabs.dev billing records are strictly read-only even when k8sProxy is enabled.
   - apiGroups: ["metering.scclabs.dev"]

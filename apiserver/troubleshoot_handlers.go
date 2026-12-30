@@ -276,14 +276,21 @@ func (s *Server) volumeFileSession(w http.ResponseWriter, r *http.Request) {
 	phase, _, _ := unstructured.NestedString(fsObj.Object, "status", "phase")
 
 	var mounts []domain.FileSessionMount
-	if rawMounts, ok, _ := unstructured.NestedSlice(fsObj.Object, "spec", "volumeMounts"); ok {
+	rawMounts, ok, _ := unstructured.NestedSlice(fsObj.Object, "spec", "mounts")
+	if !ok || len(rawMounts) == 0 {
+		rawMounts, ok, _ = unstructured.NestedSlice(fsObj.Object, "spec", "volumeMounts")
+	}
+	if ok {
 		for _, rm := range rawMounts {
 			mm, ok := rm.(map[string]any)
 			if !ok {
 				continue
 			}
-			mName, _ := mm["name"].(string)
 			claimName, _ := mm["claimName"].(string)
+			mName, _ := mm["name"].(string)
+			if mName == "" {
+				mName = claimName
+			}
 			ro, _ := mm["readOnly"].(bool)
 			mounts = append(mounts, domain.FileSessionMount{
 				Name:     mName,
@@ -291,6 +298,20 @@ func (s *Server) volumeFileSession(w http.ResponseWriter, r *http.Request) {
 				Path:     "/" + mName,
 				ReadOnly: ro,
 			})
+		}
+	}
+	if len(mounts) == 0 {
+		if statusVols, ok, _ := unstructured.NestedStringSlice(fsObj.Object, "status", "volumes"); ok {
+			for _, v := range statusVols {
+				if v == "" {
+					continue
+				}
+				mounts = append(mounts, domain.FileSessionMount{
+					Name:  v,
+					Claim: v,
+					Path:  "/" + v,
+				})
+			}
 		}
 	}
 

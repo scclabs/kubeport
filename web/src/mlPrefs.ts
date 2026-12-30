@@ -16,6 +16,13 @@
 
 import { getPath, metaOf } from "./resources/definitions";
 import { INSTANCE_TYPE_LABEL, QUEUE_LABEL } from "./resources/devboxPayload";
+import {
+  DATADOCK_MOUNTS_ANNOTATION,
+  MODELDOCK_MOUNTS_ANNOTATION,
+  type InferenceModelSourceKind,
+  type InferenceTopologyMode,
+  type TrainPresetMode,
+} from "./resources/workloadPayloads";
 import type { EnvRow, VolumeRow, WorkloadKindId } from "./resources/WorkloadFormParts";
 
 const SSH_KEYS_STORAGE = "kp.sshPublicKeys";
@@ -235,45 +242,108 @@ export interface InferenceSnippets {
   pythonOpenAI: string;
 }
 
-export function buildInferenceSnippets(obj: Record<string, unknown>): InferenceSnippets {
-  const m = metaOf(obj);
-  const extraArgs = Array.isArray(getPath(obj, "spec.engine.extraArgs"))
-    ? (getPath(obj, "spec.engine.extraArgs") as unknown[]).map(String)
-    : [];
-  let servedModelName = "";
-  for (let i = 0; i < extraArgs.length; i++) {
-    const arg = extraArgs[i];
-    if ((arg === "--served-model-name" || arg === "--model-name") && extraArgs[i + 1]) {
-      servedModelName = extraArgs[i + 1];
-      break;
+function parseServedModelFromArgs(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if ((arg === "--served-model-name" || arg === "--model-name") && args[i + 1]) {
+      return args[i + 1]!;
     }
     if (arg.startsWith("--served-model-name=")) {
-      servedModelName = arg.slice("--served-model-name=".length);
-      break;
+      return arg.slice("--served-model-name=".length);
+    }
+    if (arg.startsWith("--model-name=")) {
+      return arg.slice("--model-name=".length);
     }
   }
+  return "";
+}
+
+function parseDockMountAnnotation(
+  raw: unknown,
+  kind: "modelCache" | "dataset",
+  defaultPrefix: string,
+): VolumeRow[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: VolumeRow[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const name = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (!name) continue;
+      out.push({
+        kind,
+        name,
+        mountPath:
+          typeof rec.mountPath === "string" && rec.mountPath.trim()
+            ? rec.mountPath.trim()
+            : `${defaultPrefix}/${name}`,
+        subPath: "",
+        readOnly: true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function buildInferenceSnippets(obj: Record<string, unknown>): InferenceSnippets {
+  const m = metaOf(obj);
+  const roles = Array.isArray(getPath(obj, "spec.roles"))
+    ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+    : [];
+  const primaryRole = roles.find((r) => r?.ingress === true) ?? roles[0];
+  const roleArgs = Array.isArray(primaryRole?.args)
+    ? (primaryRole.args as unknown[]).map(String)
+    : Array.isArray(getPath(obj, "spec.engine.extraArgs"))
+      ? (getPath(obj, "spec.engine.extraArgs") as unknown[]).map(String)
+      : [];
+  const roleScript = typeof primaryRole?.script === "string" ? primaryRole.script : "";
+  let servedModelName = parseServedModelFromArgs(roleArgs);
+  if (!servedModelName && roleScript) {
+    const sm = roleScript.match(/--served-model-name(?:=|\s+)([^\s\\'"]+)/);
+    if (sm?.[1]) servedModelName = sm[1];
+  }
+
   const exposedModels = getPath(obj, "spec.expose.modelNames");
-  const firstExposedModel = Array.isArray(exposedModels) && exposedModels.length > 0 ? String(exposedModels[0] ?? "") : "";
-  const modelName =
-    servedModelName ||
-    firstExposedModel ||
-    String(getPath(obj, "spec.modelSource.externalRef.name") ?? "") ||
-    String(getPath(obj, "status.boundModelCache") ?? "") ||
-    m.name;
+  const firstExposedModel =
+    Array.isArray(exposedModels) && exposedModels.length > 0 ? String(exposedModels[0] ?? "") : "";
+  const modelName = servedModelName || firstExposedModel || m.name;
+
+  const exposedHosts = getPath(obj, "spec.expose.hostnames");
+  const firstHost =
+    Array.isArray(exposedHosts) && exposedHosts.length > 0 && typeof exposedHosts[0] === "string"
+      ? exposedHosts[0].trim()
+      : "";
+
+  const statusEndpoints = Array.isArray(getPath(obj, "status.endpoints"))
+    ? (getPath(obj, "status.endpoints") as Array<Record<string, unknown>>)
+    : [];
+  const firstStatusEndpoint = statusEndpoints.find(
+    (ep) => typeof ep?.url === "string" && ep.url.trim().length > 0,
+  );
+  const servingPorts = Array.isArray(getPath(obj, "spec.servingPorts"))
+    ? (getPath(obj, "spec.servingPorts") as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  const primaryPort = servingPorts[0] ?? 8000;
 
   const rawEndpoint = String(
-    getPath(obj, "status.eppServiceEndpoint") ??
-      getPath(obj, "status.endpoint") ??
-      getPath(obj, "status.url") ??
+    (firstHost ? `https://${firstHost}` : "") ||
+      getPath(obj, "status.eppServiceEndpoint") ||
+      (firstStatusEndpoint ? firstStatusEndpoint.url : "") ||
       "",
   ).trim();
 
-  const isClusterInternal = !rawEndpoint || !/^https?:\/\//i.test(rawEndpoint);
+  const isClusterInternal =
+    !firstHost && (!rawEndpoint || !/^https?:\/\//i.test(rawEndpoint) || rawEndpoint.includes(".svc."));
   const baseUrl = rawEndpoint
     ? /^https?:\/\//i.test(rawEndpoint)
       ? rawEndpoint.replace(/\/+$/, "")
       : `http://${rawEndpoint.replace(/\/+$/, "")}`
-    : `http://${m.name}.${m.namespace || "default"}.svc.cluster.local:8000`;
+    : `http://${m.name}.${m.namespace || "default"}.svc.cluster.local:${primaryPort}`;
 
   const curlModels = `curl -sS "${baseUrl}/v1/models"`;
   const curlChat = [
@@ -325,40 +395,49 @@ export interface WorkloadCloneDraft {
   dockerDataDiskGiB?: string;
   autoWake?: boolean;
   sshPublicKeysText?: string;
+  sshAllowLocalPortForwarding?: boolean;
+  sshAllowAgentForwarding?: boolean;
+  sshAllowReversePortForwarding?: boolean;
+  kubernetesAccessSA?: string;
   extraPortsText?: string;
   devboxCommandText?: string;
 
-  // TrainTask
+  // TrainTask (training.scclabs.dev/v1alpha1 v0.13+)
   workers?: string;
-  trainFramework?: "PyTorch" | "Ray" | "MPI" | "Plain";
-  capacityType?: "Guaranteed" | "Spot";
+  trainFramework?: TrainPresetMode;
   commandText?: string;
   workingDir?: string;
   rdmaMode?: "auto" | "true" | "false";
   autoRestart?: boolean;
   maxRestarts?: string;
   maxRuntimeSeconds?: string;
+  retainOnFailureSeconds?: string;
   checkpointDir?: string;
   checkpointPreStopCommand?: string;
 
-  // InferenceDeployment
-  engineType?: "vllm" | "sglang" | "triton";
-  capacityPolicy?: "Guaranteed" | "Preemptible";
-  modelSource?: "none" | "modeldock" | "pvc" | "uri";
+  // InferenceDeployment (inference.scclabs.dev/v1alpha1 v0.10+)
+  modelSource?: InferenceModelSourceKind;
   modelRefName?: string;
   modelSubPath?: string;
   modelMountPath?: string;
   replicas?: string;
+  groupSize?: string;
   prefillReplicas?: string;
   decodeReplicas?: string;
-  topologyMode?: "SingleNode" | "MultiNode" | "Disaggregated";
-  tpSize?: string;
-  ppSize?: string;
-  maxModelLen?: string;
+  topologyMode?: InferenceTopologyMode;
+  servingPortsText?: string;
   inferArgsText?: string;
+  workerScript?: string;
+  exposeEnabled?: boolean;
+  exposeModelNamesText?: string;
+  exposeHostnamesText?: string;
+  eppEnabled?: boolean;
+  eppReplicas?: string;
+  headlessService?: boolean;
   autoscalingEnabled?: boolean;
   minReplicas?: string;
   maxReplicas?: string;
+  queueDepthThreshold?: string;
 }
 
 export function suggestCloneName(originalName: string): string {
@@ -428,6 +507,16 @@ export function extractWorkloadCloneDraft(
     if (Array.isArray(sshKeys)) {
       draft.sshPublicKeysText = sshKeys.map(String).filter(Boolean).join("\n");
     }
+    const localFwd = getPath(obj, "spec.access.ssh.allowLocalPortForwarding");
+    if (typeof localFwd === "boolean") draft.sshAllowLocalPortForwarding = localFwd;
+    if (getPath(obj, "spec.access.ssh.allowAgentForwarding") === true) {
+      draft.sshAllowAgentForwarding = true;
+    }
+    if (getPath(obj, "spec.access.ssh.allowReversePortForwarding") === true) {
+      draft.sshAllowReversePortForwarding = true;
+    }
+    const k8sSA = getPath(obj, "spec.kubernetesAccess.serviceAccountName");
+    if (typeof k8sSA === "string" && k8sSA.trim()) draft.kubernetesAccessSA = k8sSA.trim();
     const ports = getPath(obj, "spec.access.ports");
     if (Array.isArray(ports)) {
       draft.extraPortsText = ports
@@ -457,19 +546,53 @@ export function extractWorkloadCloneDraft(
   if (kindId === "traintasks") {
     const desc = getPath(obj, "spec.description");
     if (typeof desc === "string" && desc.trim()) draft.displayName = desc.trim();
+    const roles = Array.isArray(getPath(obj, "spec.roles"))
+      ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+      : [];
+    const primaryRole = roles.find((r) => r?.name === "worker") ?? roles[0];
+    const rolePodLabels =
+      primaryRole?.podLabels && typeof primaryRole.podLabels === "object"
+        ? (primaryRole.podLabels as Record<string, string>)
+        : {};
+    const topPodLabels =
+      getPath(obj, "spec.podLabels") && typeof getPath(obj, "spec.podLabels") === "object"
+        ? (getPath(obj, "spec.podLabels") as Record<string, string>)
+        : {};
     draft.instanceType =
-      String(getPath(obj, "spec.instanceTypeRef") ?? labels[INSTANCE_TYPE_LABEL] ?? "") || undefined;
-    draft.image = String(getPath(obj, "spec.image") ?? "") || undefined;
-    const w = getPath(obj, "spec.workers");
-    if (typeof w === "number") draft.workers = String(w);
-    const fw = String(getPath(obj, "spec.framework") ?? "");
-    if (fw === "PyTorch" || fw === "Ray" || fw === "MPI" || fw === "Plain") draft.trainFramework = fw;
-    const cap = String(getPath(obj, "spec.capacityType") ?? "");
-    if (cap === "Guaranteed" || cap === "Spot") draft.capacityType = cap;
-    const cmd = getPath(obj, "spec.command");
-    if (Array.isArray(cmd)) draft.commandText = cmd.map(String).join("\n");
-    draft.workingDir = String(getPath(obj, "spec.workingDir") ?? "") || undefined;
-    const rdma = getPath(obj, "spec.rdma");
+      rolePodLabels[INSTANCE_TYPE_LABEL] ||
+      topPodLabels[INSTANCE_TYPE_LABEL] ||
+      labels[INSTANCE_TYPE_LABEL] ||
+      undefined;
+    draft.image =
+      String(primaryRole?.image ?? getPath(obj, "spec.image") ?? "") || undefined;
+    const rep = primaryRole?.replicas;
+    if (typeof rep === "number") draft.workers = String(rep);
+
+    if (getPath(obj, "spec.hostfile") || getPath(obj, "spec.ssh")) {
+      draft.trainFramework = "MPI";
+    } else if (primaryRole?.rendezvousScope === "None") {
+      draft.trainFramework = "Plain";
+    } else if (roles.some((r) => String(r?.name ?? "") === "head")) {
+      draft.trainFramework = "Ray";
+    } else {
+      draft.trainFramework = "PyTorch";
+    }
+
+    const scriptStr = primaryRole?.script ?? getPath(obj, "spec.script");
+    if (typeof scriptStr === "string" && scriptStr.trim()) {
+      draft.commandText = scriptStr;
+    } else {
+      const cmd = primaryRole?.command ?? getPath(obj, "spec.command");
+      const args = primaryRole?.args ?? getPath(obj, "spec.args");
+      if (Array.isArray(cmd)) {
+        const joined = [...cmd.map(String), ...(Array.isArray(args) ? args.map(String) : [])].join(" ");
+        if (joined.trim()) draft.commandText = joined;
+      }
+    }
+
+    draft.workingDir =
+      String(primaryRole?.workingDir ?? getPath(obj, "spec.workingDir") ?? "") || undefined;
+    const rdma = primaryRole?.rdma ?? getPath(obj, "spec.rdma");
     draft.rdmaMode = rdma === true ? "true" : rdma === false ? "false" : "auto";
     draft.suspend = getPath(obj, "spec.suspend") === true;
     const autoRestart = getPath(obj, "spec.faultTolerance.autoRestart");
@@ -478,131 +601,186 @@ export function extractWorkloadCloneDraft(
     if (typeof maxR === "number") draft.maxRestarts = String(maxR);
     const maxRun = getPath(obj, "spec.faultTolerance.maxRuntimeSeconds");
     if (typeof maxRun === "number") draft.maxRuntimeSeconds = String(maxRun);
+    const debugHold = getPath(obj, "spec.debug.retainOnFailureSeconds");
+    if (typeof debugHold === "number" && debugHold > 0) {
+      draft.retainOnFailureSeconds = String(debugHold);
+    }
     const ckptDir = getPath(obj, "spec.checkpoint.dir");
     if (typeof ckptDir === "string" && ckptDir.trim()) draft.checkpointDir = ckptDir.trim();
-    const ckptPreStop = getPath(obj, "spec.checkpoint.preStopCommand");
-    if (typeof ckptPreStop === "string" && ckptPreStop.trim()) {
-      draft.checkpointPreStopCommand = ckptPreStop.trim();
+    const preStop = primaryRole?.preStopCommand ?? getPath(obj, "spec.preStopCommand");
+    if (typeof preStop === "string" && preStop.trim()) {
+      draft.checkpointPreStopCommand = preStop.trim();
     }
-    draft.envRows = extractEnvRows(getPath(obj, "spec.env"));
+    draft.envRows = extractEnvRows(
+      Array.isArray(primaryRole?.env) && primaryRole.env.length > 0
+        ? primaryRole.env
+        : getPath(obj, "spec.env"),
+    );
 
     const volRows: VolumeRow[] = [];
-    const shared = getPath(obj, "spec.sharedStorage");
-    if (Array.isArray(shared)) {
-      for (const s of shared) {
-        if (!s || typeof s !== "object") continue;
-        const r = s as Record<string, unknown>;
-        if (typeof r.claimName === "string" && r.claimName) {
+    const vols = getPath(obj, "spec.volumes");
+    if (Array.isArray(vols)) {
+      for (const v of vols) {
+        if (!v || typeof v !== "object") continue;
+        const r = v as Record<string, unknown>;
+        const claimName = String(getPath(r, "persistentVolumeClaim.claimName") ?? "");
+        if (claimName) {
           volRows.push({
             kind: "pvc",
-            name: r.claimName,
-            mountPath: String(r.mountPath ?? "/mnt/shared"),
+            name: claimName,
+            mountPath: String(r.mountPath ?? "/mnt/data"),
             subPath: String(r.subPath ?? ""),
             readOnly: r.readOnly === true,
           });
         }
       }
     }
-    const mm = getPath(obj, "spec.modelMounts");
-    if (Array.isArray(mm)) {
-      for (const s of mm) {
-        if (!s || typeof s !== "object") continue;
-        const r = s as Record<string, unknown>;
-        if (typeof r.modelCache === "string" && r.modelCache) {
-          volRows.push({
-            kind: "modelCache",
-            name: r.modelCache,
-            mountPath: String(r.mountPath ?? `/models/${r.modelCache}`),
-            subPath: "",
-            readOnly: true,
-          });
-        }
-      }
-    }
+    const podAnns =
+      (primaryRole?.podAnnotations && typeof primaryRole.podAnnotations === "object"
+        ? (primaryRole.podAnnotations as Record<string, unknown>)
+        : undefined) ??
+      (getPath(obj, "spec.podAnnotations") && typeof getPath(obj, "spec.podAnnotations") === "object"
+        ? (getPath(obj, "spec.podAnnotations") as Record<string, unknown>)
+        : {});
+    volRows.push(
+      ...parseDockMountAnnotation(podAnns[MODELDOCK_MOUNTS_ANNOTATION], "modelCache", "/models"),
+      ...parseDockMountAnnotation(podAnns[DATADOCK_MOUNTS_ANNOTATION], "dataset", "/datasets"),
+    );
     draft.volumes = volRows;
     return draft;
   }
 
-  // InferenceDeployment
-  const disp = getPath(obj, "spec.displayName");
-  if (typeof disp === "string" && disp.trim()) draft.displayName = disp.trim();
+  // InferenceDeployment (`inference.scclabs.dev/v1alpha1` v0.10+)
+  const roles = Array.isArray(getPath(obj, "spec.roles"))
+    ? (getPath(obj, "spec.roles") as Array<Record<string, unknown>>)
+    : [];
+  const prefillRole = roles.find((r) => String(r?.name ?? "") === "prefill");
+  const decodeRole = roles.find((r) => String(r?.name ?? "") === "decode");
+  const primaryRole = roles.find((r) => r?.ingress === true) ?? roles[0];
+  const primaryPodLabels =
+    primaryRole?.podLabels && typeof primaryRole.podLabels === "object"
+      ? (primaryRole.podLabels as Record<string, string>)
+      : {};
   draft.instanceType =
-    String(getPath(obj, "spec.flavorRef.name") ?? labels[INSTANCE_TYPE_LABEL] ?? "") || undefined;
-  draft.image = String(getPath(obj, "spec.engine.image") ?? "") || undefined;
-  const engType = String(getPath(obj, "spec.engine.type") ?? "");
-  if (engType === "vllm" || engType === "sglang" || engType === "triton") draft.engineType = engType;
-  const capPol = String(getPath(obj, "spec.scheduling.capacityPolicy") ?? "");
-  if (capPol === "Guaranteed") {
-    draft.capacityPolicy = "Guaranteed";
-  } else if (capPol === "Preemptible" || capPol === "Spot") {
-    draft.capacityPolicy = "Preemptible";
-  }
-  draft.suspend = String(getPath(obj, "spec.desiredState") ?? "") === "Stopped";
+    primaryPodLabels[INSTANCE_TYPE_LABEL] || labels[INSTANCE_TYPE_LABEL] || undefined;
+  draft.image = typeof primaryRole?.image === "string" ? primaryRole.image : undefined;
+  draft.suspend = getPath(obj, "spec.suspend") === true;
 
-  const modelSrc = getPath(obj, "spec.modelSource") as Record<string, unknown> | undefined;
-  if (modelSrc && typeof modelSrc === "object") {
-    const pvc = modelSrc.pvc as Record<string, unknown> | undefined;
-    const ext = modelSrc.externalRef as Record<string, unknown> | undefined;
-    if (typeof modelSrc.storageUri === "string" && modelSrc.storageUri) {
-      draft.modelSource = "uri";
-      draft.modelRefName = modelSrc.storageUri;
-    } else if (pvc && typeof pvc.claimName === "string" && pvc.claimName) {
-      draft.modelSource = "pvc";
-      draft.modelRefName = pvc.claimName;
-      if (typeof pvc.subPath === "string") draft.modelSubPath = pvc.subPath;
-    } else if (ext && typeof ext.name === "string" && ext.name) {
-      draft.modelSource = "modeldock";
-      draft.modelRefName = ext.name;
+  const ports = getPath(obj, "spec.servingPorts");
+  if (Array.isArray(ports) && ports.length > 0) {
+    draft.servingPortsText = ports.map(String).join(", ");
+  }
+
+  if (prefillRole && decodeRole) {
+    draft.topologyMode = "Disaggregated";
+    if (typeof prefillRole.replicas === "number") draft.prefillReplicas = String(prefillRole.replicas);
+    if (typeof decodeRole.replicas === "number") draft.decodeReplicas = String(decodeRole.replicas);
+  } else {
+    const gs = Number(primaryRole?.groupSize ?? 1);
+    draft.topologyMode = Number.isFinite(gs) && gs >= 2 ? "MultiNode" : "SingleNode";
+    if (Number.isFinite(gs) && gs >= 2) draft.groupSize = String(gs);
+    if (typeof primaryRole?.replicas === "number") draft.replicas = String(primaryRole.replicas);
+    const workerScript = getPath(primaryRole, "worker.script");
+    if (typeof workerScript === "string" && workerScript.trim()) {
+      draft.workerScript = workerScript;
     }
-    if (!draft.modelSubPath && typeof modelSrc.subPath === "string") draft.modelSubPath = modelSrc.subPath;
-    if (typeof modelSrc.mountPath === "string") draft.modelMountPath = modelSrc.mountPath;
   }
 
-  const topoMode = String(getPath(obj, "spec.topology.mode") ?? "");
-  if (
-    topoMode === "SingleNode" ||
-    topoMode === "MultiNode" ||
-    topoMode === "Disaggregated"
-  ) {
-    draft.topologyMode = topoMode;
+  if (Array.isArray(primaryRole?.args)) {
+    draft.inferArgsText = (primaryRole.args as unknown[]).map(String).join(" ");
   }
-  const rep = getPath(obj, "spec.topology.replicas");
-  if (typeof rep === "number") draft.replicas = String(rep);
-  const pre = getPath(obj, "spec.topology.prefillPool.replicas");
-  if (typeof pre === "number") draft.prefillReplicas = String(pre);
-  const dec = getPath(obj, "spec.topology.decodePool.replicas");
-  if (typeof dec === "number") draft.decodeReplicas = String(dec);
-  const tp = getPath(obj, "spec.topology.tensorParallelSize");
-  if (typeof tp === "number") draft.tpSize = String(tp);
-  const pp = getPath(obj, "spec.topology.pipelineParallelSize");
-  if (typeof pp === "number") draft.ppSize = String(pp);
-  const maxLen = getPath(obj, "spec.engine.maxModelLen");
-  if (typeof maxLen === "number") draft.maxModelLen = String(maxLen);
-  const extraArgs = getPath(obj, "spec.engine.extraArgs");
-  if (Array.isArray(extraArgs)) draft.inferArgsText = extraArgs.map(String).join(" ");
 
-  const asMin = getPath(obj, "spec.autoscaling.minReplicas");
-  const asMax = getPath(obj, "spec.autoscaling.maxReplicas");
+  const autoscaledRole = decodeRole ?? primaryRole;
+  const asMin = getPath(autoscaledRole, "autoscaling.minReplicas");
+  const asMax = getPath(autoscaledRole, "autoscaling.maxReplicas");
   if (typeof asMin === "number" || typeof asMax === "number") {
     draft.autoscalingEnabled = true;
     if (typeof asMin === "number") draft.minReplicas = String(asMin);
     if (typeof asMax === "number") draft.maxReplicas = String(asMax);
+    const triggers = getPath(autoscaledRole, "autoscaling.triggers");
+    if (Array.isArray(triggers) && triggers[0] && typeof triggers[0] === "object") {
+      const thresh = getPath(triggers[0], "metadata.threshold");
+      if (thresh !== undefined) draft.queueDepthThreshold = String(thresh);
+    }
   }
 
-  draft.envRows = extractEnvRows(getPath(obj, "spec.engine.env"));
+  const expose = getPath(obj, "spec.expose") as Record<string, unknown> | undefined;
+  if (expose && typeof expose === "object") {
+    draft.exposeEnabled = true;
+    if (Array.isArray(expose.modelNames)) {
+      draft.exposeModelNamesText = expose.modelNames.map(String).filter(Boolean).join(", ");
+    }
+    if (Array.isArray(expose.hostnames)) {
+      draft.exposeHostnamesText = expose.hostnames.map(String).filter(Boolean).join(", ");
+    }
+  }
+  if (getPath(obj, "spec.epp.enabled") === true) {
+    draft.eppEnabled = true;
+    const eppRep = getPath(obj, "spec.epp.replicas");
+    if (typeof eppRep === "number") draft.eppReplicas = String(eppRep);
+  }
+  if (getPath(obj, "spec.headlessService") === true) {
+    draft.headlessService = true;
+  }
+
+  draft.envRows = extractEnvRows(primaryRole?.env);
+
+  const primaryPodAnns =
+    primaryRole?.podAnnotations && typeof primaryRole.podAnnotations === "object"
+      ? (primaryRole.podAnnotations as Record<string, unknown>)
+      : {};
+  const modelDockMounts = parseDockMountAnnotation(
+    primaryPodAnns[MODELDOCK_MOUNTS_ANNOTATION],
+    "modelCache",
+    "/models",
+  );
+  const dataDockMounts = parseDockMountAnnotation(
+    primaryPodAnns[DATADOCK_MOUNTS_ANNOTATION],
+    "dataset",
+    "/datasets",
+  );
+
+  const extraVolumes: VolumeRow[] = [...dataDockMounts];
+  if (modelDockMounts.length > 0) {
+    const firstModel = modelDockMounts[0]!;
+    draft.modelSource = "modeldock";
+    draft.modelRefName = firstModel.name;
+    draft.modelMountPath = firstModel.mountPath;
+    extraVolumes.push(...modelDockMounts.slice(1));
+  }
+
   const vols = getPath(obj, "spec.volumes");
   if (Array.isArray(vols)) {
-    draft.volumes = vols
-      .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
-      .map((v) => ({
-        kind: "pvc",
-        name: String(v.claimName ?? v.pvcName ?? v.name ?? ""),
-        mountPath: String(v.mountPath ?? ""),
-        subPath: String(v.subPath ?? ""),
-        readOnly: v.readOnly === true,
-      }))
-      .filter((v) => v.name);
+    for (const raw of vols) {
+      if (!raw || typeof raw !== "object") continue;
+      const v = raw as Record<string, unknown>;
+      const ociRef = String(getPath(v, "image.reference") ?? "");
+      const claimName = String(getPath(v, "persistentVolumeClaim.claimName") ?? "");
+      if (ociRef && !draft.modelSource) {
+        draft.modelSource = "oci";
+        draft.modelRefName = ociRef;
+        draft.modelMountPath = String(v.mountPath ?? "/models");
+        continue;
+      }
+      if (claimName && String(v.name ?? "") === "model" && !draft.modelSource) {
+        draft.modelSource = "pvc";
+        draft.modelRefName = claimName;
+        draft.modelSubPath = String(v.subPath ?? "");
+        draft.modelMountPath = String(v.mountPath ?? "/models");
+        continue;
+      }
+      if (claimName) {
+        extraVolumes.push({
+          kind: "pvc",
+          name: claimName,
+          mountPath: String(v.mountPath ?? "/mnt/data"),
+          subPath: String(v.subPath ?? ""),
+          readOnly: v.readOnly === true,
+        });
+      }
+    }
   }
+  draft.volumes = extraVolumes;
   return draft;
 }
 
@@ -672,7 +850,7 @@ export const TRAIN_SCRIPT_PRESETS: TrainScriptPreset[] = [
     labelEn: "Torchrun DDP/FSDP",
     framework: "PyTorch",
     command:
-      "torchrun --nnodes=$NNODES --node_rank=$NODE_RANK --nproc_per_node=auto --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT train.py",
+      'torchrun --nnodes="${PET_NNODES}" --nproc_per_node="${PET_NPROC_PER_NODE}" --node_rank="${PET_NODE_RANK}" --master_addr="${PET_MASTER_ADDR}" --master_port="${PET_MASTER_PORT}" train.py',
   },
   {
     id: "deepspeed",
@@ -680,7 +858,7 @@ export const TRAIN_SCRIPT_PRESETS: TrainScriptPreset[] = [
     labelEn: "Accelerate / DeepSpeed",
     framework: "PyTorch",
     command:
-      "accelerate launch --num_machines=$NNODES --machine_rank=$NODE_RANK --main_process_ip=$MASTER_ADDR --main_process_port=$MASTER_PORT --use_deepspeed train_sft.py",
+      'accelerate launch --num_machines="${PET_NNODES}" --machine_rank="${PET_NODE_RANK}" --main_process_ip="${PET_MASTER_ADDR}" --main_process_port="${PET_MASTER_PORT}" --use_deepspeed train_sft.py',
   },
   {
     id: "llamafactory",
@@ -688,14 +866,14 @@ export const TRAIN_SCRIPT_PRESETS: TrainScriptPreset[] = [
     labelEn: "LLaMA-Factory SFT",
     framework: "PyTorch",
     command:
-      "FORCE_TORCHRUN=1 NNODES=$NNODES NODE_RANK=$NODE_RANK MASTER_ADDR=$MASTER_ADDR MASTER_PORT=$MASTER_PORT llamafactory-cli train examples/train_lora/qwen3_lora_sft.yaml",
+      'FORCE_TORCHRUN=1 NNODES="${PET_NNODES}" NODE_RANK="${PET_NODE_RANK}" MASTER_ADDR="${PET_MASTER_ADDR}" MASTER_PORT="${PET_MASTER_PORT}" llamafactory-cli train examples/train_lora/qwen3_lora_sft.yaml',
   },
   {
     id: "ray",
     labelZh: "Ray 分布式训练",
     labelEn: "Ray Distributed",
     framework: "Ray",
-    command: "python3 train_ray.py --num-workers $NNODES",
+    command: 'python3 train_ray.py --num-workers "${PET_NNODES}"',
   },
   {
     id: "mpi",

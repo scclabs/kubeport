@@ -12,11 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-image:
-  repository: ghcr.io/scclabs/kubeport
-  tag: ""          # 为空时默认跟随 .Chart.AppVersion
-  pullPolicy: IfNotPresent
-
 # 面向租户直连 kubectl 与 AI Agent 的 Kubernetes API Priority & Fairness (APF) 护栏。
 # 默认开启：使用 ByUser + Shuffle Sharding 将租户流量与平台核心组件硬隔离，
 # 防止单个失控 Agent 的死循环 get/watch 拖垮 kube-apiserver。
@@ -34,144 +29,15 @@ apf:
     - system:serviceaccounts:workspace-accounts
     - kubeport:tenants
 
-# 可选组件：无状态单集群管理网关（kp-apiserver）与内嵌 Web 运维控制台（含 /docs OpenAPI 3.1 Schema Explorer）。
-# 默认关闭（api.enabled=false），伞状 Chart 默认仅部署 Kubernetes Operator 子项目。
-# 网关不参与业务逻辑翻译或后台协调：所有业务资源 CRUD 均由下游算子以原生 CRD 承接；
-# 按需设 api.enabled=true 开启身份鉴权、命名空间隔离、Web 控制台（/ 与 /docs）、
-# Ed25519 STS/JWKS、脱敏目录、8 跳 :logs/:exec/:diagnose 与白名单透传 /v1/k8s/...。
-api:
+# Workspace 双层 Kubernetes ServiceAccount 身份命名空间配置（供 APF 与下游算子引用）。
+workspaceIdentity:
+  accountsNamespace: workspace-accounts
+  managersNamespace: workspace-managers
+
+# 可选：为 kp-agent 开启 Kubernetes User Impersonation 时配套安装租户 ClusterRole
+#（kubeport:namespace-admin / kubeport:namespace-member / kubeport:namespace-view）。
+tenantRbac:
   enabled: false
-  # 可选：单独覆盖 kp-apiserver 镜像标签（默认取 image.tag）。
-  imageTag: ""
-  # 未配置 api.sts.signingKeySecret 时默认 1 副本，保证临时 STS 密钥一致；
-  # 扩容至 api.replicas > 1 前请先通过 Secret 提供共享 Ed25519 私钥。
-  replicas: 1
-  listenAddr: ":8080"
-  # /v1/overview 上报的逻辑集群名；为空时默认取 .Release.Name。
-  clusterName: ""
-  displayName: ""
-  region: ""
-  # 设为 false 可关闭内嵌控制台 / 与 /docs，仅保留纯无头 API 网关模式。
-  enableConsole: true
-  # 可选：独立 Prometheus /metrics 监听端口（如 ":9090"）。
-  metrics:
-    enabled: false
-    listenAddr: ":9090"
-    port: 9090
-  # 可选：高可用 PodDisruptionBudget 与入向 NetworkPolicy。
-  pdb:
-    enabled: false
-    minAvailable: 1
-  networkPolicy:
-    enabled: false
-  # 开启 Kubernetes User Impersonation，将受限命名空间调用下推至 K8s RBAC 二次隔离。
-  impersonation:
-    enabled: false
-  # 默认开启：/v1/k8s/... 白名单原生 Kubernetes 资源透传。仅暴露 kubeport 显式登记的
-  # GVR 与动词；secrets/pods/nodes/namespaces/RBAC 永不暴露，命名空间隔离与创建审计注解始终生效。
-  # 若上游平台直连 kube-apiserver 且不需要经网关透传，可设为 false（同时自动收紧写 RBAC）。
-  k8sProxy:
-    enabled: true
-  # 可选：覆盖 /v1/capabilities 与目录接口上报的默认存储类与默认镜像仓库前缀。
-  defaultStorageClass: ""
-  sharedStorageClass: ""
-  defaultRegistry: ""
-  # 可选：无状态 Harbor v2 镜像目录、私有仓库浏览/删除与外部 docker push/pull 单项目 Robot 令牌签发。
-  # 使用独立非 Admin 平台 System Robot（仅 project:read、quota:read、repository:list/read/pull/push、
-  # artifact:read/list/delete、tag:list/delete、scan:read、robot:CRUD；零 project CRUD），
-  # 凭据经 existingSecret 的 env secretKeyRef 注入，kp-apiserver ClusterRole 仍保持零 secrets 权限。
-  harbor:
-    url: ""
-    publicProject: "public"
-    projectPrefix: ""
-    insecureSkipVerify: false
-    caConfigMap: ""
-    caConfigMapKey: "ca.crt"
-    existingSecret: ""
-    usernameKey: "username"
-    passwordKey: "password"
-    robotDefaultDurationDays: 30
-    robotMaxDurationDays: 365
-  # 存储类目录（GET /v1/[namespaces/{ns}/]storageclasses）。为空时自动发现
-  # 集群全部 StorageClass；非空时仅暴露此处声明的类，并可覆写展示名与访问模式。
-  # storageClasses:
-  #   - name: ceph-fs
-  #     displayName: 共享文件存储
-  #     accessModes: [ReadWriteMany, ReadOnlyMany]
-  #   - name: block-nvme
-  #     displayName: NVMe 块存储
-  #     accessModes: [ReadWriteOnce]
-  storageClasses: []
-  # 静态 API Key Secret 引用配置。Secret 以目录方式挂载（非 subPath），kp-apiserver
-  # 每 keysReloadInterval 轮询并热加载：新增/轮换/吊销 Key 只需更新 Secret，无需重启。
-  # 每个 Key 必须声明 namespaces，可选 expiresAt（RFC 3339）与 rateLimit。
-  keysSecret: ""
-  keysSecretKey: keys.yaml
-  keysReloadInterval: 5s
-  # 用户与登录完全复用 workspace 子项目的双层 Kubernetes ServiceAccount 令牌体系：
-  # Tier 1 平台管理员位于 managersNamespace（kubectl ws platform），
-  # Tier 2 租户账号位于 accountsNamespace（kubectl ws access / pkg/access 原生 SA + RoleBinding），
-  # kp-apiserver 通过 Kubernetes TokenReview 与实时 SA/Workspace 状态完成验签、过期与吊销校验。
-  workspaceIdentity:
-    accountsNamespace: workspace-accounts
-    managersNamespace: workspace-managers
-  # 按调用方（Principal）内存令牌桶限流与并发 watch/logs/exec 流上限；0 表示不限。
-  # keys.yaml 中单个 Key 的 rateLimit 优先于此默认值（推荐给外部公司 Key 单独设置）。
-  rateLimit:
-    qps: 0
-    burst: 0
-    maxStreams: 64
-    ipQps: 0
-    ipBurst: 0
-  # 上游委派 Bearer JWT（JWKS）校验配置。JWT 必须携带非空 namespaces 声明，
-  # 或通过下方 oidc.namespacePrefix / oidc.adminGroup 将 IdP 组映射为命名空间；
-  # namespaces ["*"]（集群管理员）默认拒绝，仅在 trustedJwtAllowAdmin=true 时放行
-  # （oidc.adminGroup 是显式管理员授权，不受此开关限制）。
-  trustedJwksUrl: ""
-  trustedJwtIssuer: ""
-  trustedJwtAudience: ""
-  trustedJwtAllowAdmin: false
-  # 控制台无状态 OIDC 登录（Authorization Code + PKCE，浏览器直连 IdP，
-  # kubeport 不保存会话或 client secret）。issuer 与 clientId 同时非空时，
-  # 登录页展示 OIDC 按钮，/v1/auth/config 会公开这两个值。
-  oidc:
-    issuer: ""
-    clientId: ""
-    scopes: [openid, profile, email]
-    # 可选：注册到 IdP 的 redirect_uri，默认 <控制台地址>/auth/callback。
-    redirectUri: ""
-    # 读取 IdP 组声明的 claim 名（仅当 JWT 无 namespaces 声明时使用）。
-    groupsClaim: groups
-    # 组名前缀映射命名空间：kp-ns-team-a -> team-a；空表示不映射。
-    namespacePrefix: ""
-    # 该组成员获得集群管理员权限。
-    adminGroup: ""
-  allowAnonymous: false
-  externalURL: ""
-  # 可选：数据面 Ed25519 PKCS#8 PEM 私钥 Secret，用于 /v1/sts/token 签发。
-  sts:
-    signingKeySecret: ""
-    signingKeySecretKey: sts.key
-  service:
-    type: ClusterIP
-    port: 80
-  # 通过 Kubernetes Gateway API（gateway.networking.k8s.io/v1 HTTPRoute）暴露 kp-apiserver。
-  gateway:
-    enabled: false
-    # 父 Gateway 名称与命名空间（为空时默认取 Release 命名空间）。
-    parentName: default
-    parentNamespace: ""
-    # 可选：Gateway Listener 的 sectionName（如 "https" 或 "http"）。
-    sectionName: ""
-    host: kubeport.example.com
-    annotations: {}
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: "1"
-      memory: 512Mi
 
 podAnnotations: {}
 nodeSelector: {}

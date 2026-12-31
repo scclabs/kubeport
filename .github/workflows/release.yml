@@ -1,4 +1,4 @@
-# Publish kp-apiserver container image, OCI Helm chart, and GitHub Release artifacts.
+# Publish OCI Helm umbrella chart and GitHub Release skill/chart artifacts.
 name: release
 
 on:
@@ -18,49 +18,9 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  images:
-    needs: ci
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - bin: kp-apiserver
-            image: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ matrix.image }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-            type=sha,prefix=,format=short
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            BIN=${{ matrix.bin }}
-            VERSION=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ github.event.head_commit.timestamp || github.run_started_at || 'unknown' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          no-cache: true
-
   charts:
     runs-on: ubuntu-latest
-    needs: [images]
+    needs: [ci]
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -80,16 +40,9 @@ jobs:
 
   github-release:
     runs-on: ubuntu-latest
-    needs: [images, charts]
+    needs: [charts]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
@@ -97,29 +50,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
-      - name: build release archives and extract changelog notes
+      - name: package helm chart and skill archives
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          make web-build
           mkdir -p dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            goos="${target%/*}"; goarch="${target#*/}"
-            stage="dist/stage_${goos}_${goarch}"
-            mkdir -p "$stage"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
-              -trimpath \
-              -ldflags "-s -w \
-                -X github.com/scclabs/kubeport/pkg/version.Version=${GITHUB_REF_NAME} \
-                -X github.com/scclabs/kubeport/pkg/version.Commit=${GITHUB_SHA} \
-                -X github.com/scclabs/kubeport/pkg/version.BuildDate=${stamp}" \
-              -o "${stage}/kp-apiserver" ./cmd/kp-apiserver
-            cp README.md CHANGELOG.md "$stage/"
-            if [ -f LICENSE ]; then cp LICENSE "$stage/"; fi
-            tar -C "$stage" -czf "dist/kp-apiserver_${version}_${goos}_${goarch}.tar.gz" .
-            rm -rf "$stage"
-          done
           helm dependency build charts/kubeport
           helm package charts/kubeport --version "$version" --app-version "$version" --destination dist
           tar -czf "dist/kubeport-skill_${version}.tar.gz" -C skills kubeport

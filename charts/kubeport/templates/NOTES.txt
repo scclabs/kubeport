@@ -18,12 +18,8 @@ KubePort ({{ .Chart.Version }}) 已部署至命名空间 {{ .Release.Namespace }
   如需开启 GPU/RDMA 节点故障主动体检与自动隔离，可按需独立安装 L0 nodehealth：
     helm upgrade --install nodehealth oci://ghcr.io/scclabs/charts/nodehealth --version 0.4.0 -n nodehealth-system --create-namespace
 {{- end }}
-{{- if .Values.api.enabled }}
 
-[可选管理网关与控制台]
-  kp-apiserver 已启用：{{ include "kubeport.apiserverURL" . }}
-{{- else }}
-
-[可选管理网关与控制台]
-  默认未启用 kp-apiserver 与内嵌 Web 控制台（api.enabled=false）；如需开启可添加 --set api.enabled=true。
-{{- end }}
+[多集群控制面与统一 Web 控制台]
+  管理 API Server、Harbor 镜像目录与多集群 Web 控制台已统一收敛至 kubeport-platform（kp-platform + kp-agent）。
+  本集群如需接入统一控制台，请部署 kp-agent Chart：
+    helm upgrade --install kp-agent oci://ghcr.io/scclabs/charts/kp-agent -n {{ .Release.Namespace }} ...

@@ -1,5 +1,5 @@
-# Continuous integration: prove stateless kp-apiserver, skills/kubeport, and charts/kubeport
-# build, pass unit/race/boundary tests, lint cleanly, and render valid Helm manifests.
+# Continuous integration: verify charts/kubeport umbrella chart builds, lints cleanly,
+# and renders valid Kubernetes manifests.
 name: ci
 
 on:
@@ -18,43 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: build + unit + race
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - name: verify
-        run: make verify && make verify-skills && make web-verify
-      - name: build
-        run: make build
-      - name: unit, race, and boundary tests
-        run: make web-test && go test -race ./...
-
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: golangci/golangci-lint-action@v7
-        with:
-          version: v2.13.1
-          install-mode: binary
-      - name: lint
-        run: make lint
-
   helm:
+    name: helm chart lint & template
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -66,10 +31,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: verify crd lock, build chart dependencies, lint and render kubeport chart
+      - name: build chart dependencies, lint and render kubeport chart
         run: |
-          make verify-crds
           helm dependency build charts/kubeport
           helm lint charts/kubeport
           helm template kp charts/kubeport -n kubeport-system >/dev/null
-          helm template kp charts/kubeport -n kubeport-system --set api.enabled=true --set api.impersonation.enabled=true --set api.metrics.enabled=true --set api.pdb.enabled=true --set api.networkPolicy.enabled=true >/dev/null
+          helm template kp charts/kubeport -n kubeport-system --set tenantRbac.enabled=true >/dev/null

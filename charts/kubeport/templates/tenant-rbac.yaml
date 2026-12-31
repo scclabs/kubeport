@@ -10,7 +10,7 @@ resources are absent (the gateway reserves them for cluster admins). Bind it
 per tenant namespace to group kubeport:ns:<namespace> with a RoleBinding.
 test/boundary enforces the mirror.
 */ -}}
-{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+{{- if and .Values.tenantRbac .Values.tenantRbac.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

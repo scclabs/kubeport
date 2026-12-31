@@ -13,7 +13,7 @@ Bind it per tenant namespace to group kubeport:ns-admin:<namespace> with a
 RoleBinding, next to the kubeport:ns:<namespace> member binding. test/boundary
 enforces this mirror.
 */ -}}
-{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+{{- if and .Values.tenantRbac .Values.tenantRbac.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

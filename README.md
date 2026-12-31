@@ -4,7 +4,7 @@ KubePort 是面向 Kubernetes 与云原生 AI 算力场景的**模块化 Operato
 
 - **纯声明式 Kubernetes 原生**：所有资源编排、准入护栏与生命周期控制均由各子项目 Operator 原生实现，内部平台与外部客户直接对接 `kube-apiserver`（或通过 `kubectl`、Helm、GitOps）操作原生 CRD，零外部数据库依赖。
 - **开箱全量、按需裁减**：伞状 Chart 默认启用全部 14 个 Operator 子项目，一键交付完整平台能力；各子项目代码与发版完全独立，支持通过 `<subchart>.enabled=false` 按需裁减或在存量集群单独安装。
-- **参考管理面按需可选**：伞状 Chart 默认仅部署 Operator 子项目与 APF 租户限流护栏（`api.enabled=false`）；命令行与 AI Agent 操作收敛至原生 `kubectl` + 各子项目 `kubectl-*` 插件 + 官方 [Agent Skill](./skills/kubeport/SKILL.md)；内嵌 Web 控制台与无状态网关 `kp-apiserver` 仅作为可选的**产品设计参考**与可视化排障入口按需开启（详见[可选参考管理面](#可选参考管理面web-控制台与无状态-api-网关)与子文档）。
+- **统一控制台与多集群控制面解耦**：本仓库专注单集群 Kubernetes Operator 伞状发行、APF 租户限流护栏与官方 [Agent Skill](./skills/kubeport/SKILL.md)；命令行与 AI Agent 操作直接对接原生 `kubectl` + 各子项目 `kubectl-*` 插件。多集群统一 Web 控制台、管理 API Server、Harbor 镜像目录与可选计费控制面统一由配套仓库 [`kubeport-platform`](https://github.com/scclabs/kubeport-cloud)（`kp-platform` + `kp-agent`）交付。
 
 ## 架构总览
 
@@ -131,11 +131,9 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
   --wait --timeout 10m
 ```
 
-## 可选参考管理面：Web 控制台与无状态 API 网关
+## 统一 Web 控制台与多集群控制面
 
-内部平台与外部客户直接对接 `kube-apiserver` 操作原生 CRD（结合 `kubectl`、各子项目 `kubectl-*` 插件与官方 [Agent Skill](./skills/kubeport/SKILL.md)）即可使用全部平台能力。本仓库同时提供**默认关闭（`api.enabled=false`）**的纯无状态、零业务逻辑参考管理面组件，主要用于**产品设计参考**、可视化浏览与单集群无感跳链排障（`--set api.enabled=true`）：
-
-- **Web 控制台与无状态参考网关（`kp-apiserver`）**：内嵌运维控制台（`/`）与 OpenAPI 3.1 Inspector（`/docs`），复用 `workspace` 原生 ServiceAccount `TokenReview` / API Key / OIDC / 委派短效 JWT 鉴权，提供白名单 CRD 零翻译透传与 8 跳工作负载排障。开启方式与详细说明见 [Web 控制台与可选参考管理面](./docs/console.md)、[部署指南](./docs/deployment.md) 与 [REST API 参考](./docs/api.md)。
+内部平台与外部客户可直接对接 `kube-apiserver` 操作原生 CRD（结合 `kubectl`、各子项目 `kubectl-*` 插件与官方 [Agent Skill](./skills/kubeport/SKILL.md)）。如需统一多集群 Web 控制台、工作负载与 Harbor 镜像浏览、集中 IAM 与可选计费能力，请使用配套的 **`kubeport-platform`**（中心 `kp-platform` + 集群侧单组件 `kp-agent`）接入本集群。
 
 ## 文档导航
 
@@ -152,8 +150,8 @@ helm upgrade --install kp oci://ghcr.io/scclabs/charts/kubeport \
 | [架构与边界](./docs/architecture.md) | Operator 与可选参考管理面职责边界、CRD 契约锁机制、请求链路与 Go 包红线 |
 | [开发指南](./docs/development.md) | 本地构建校验、`sync-crds` / `sync-skills` 契约同步、调试方式与研发红线 |
 
-## 本地构建与校验
+## 本地校验
 
 ```bash
-make fmt && make verify && make verify-skills && make web-verify && make build && make test && make lint
+make lint && make template
 ```

@@ -18,15 +18,14 @@ description: |
   KubePort 云原生 AI 算力 Kubernetes Operator 伞状 Helm Chart：聚合全套 14 个可独立开关的
   自治 Operator Subchart（workspace、devbox、training、inference、sshgw、gateway-authz、
   egress-proxy、voltrash、fileserver、imgbuild、modeldock、metering、datadock、
-  observability），并提供可选开启的无状态管理网关（kp-apiserver）与内嵌 Web 运维控制台
-  （含 /docs OpenAPI 3.1 Schema Explorer）。
+  observability）。单集群 API 网关与统一多集群 Web 控制台由 kubeport-platform（kp-agent / kp-platform）提供。
 type: application
 version: 0.10.0
 appVersion: "0.10.0"
 keywords:
   - kubernetes
-  - apiserver
-  - openapi
+  - operator
+  - helm-chart
   - ai
 home: https://github.com/scclabs/kubeport
 sources:

@@ -8,7 +8,7 @@ It grants strictly read-only verbs (get/list/watch plus status get and pod logs/
 on namespaced whitelisted resources, with zero write verbs and zero pods/exec.
 Bind it per tenant namespace to group kubeport:ns-view:<namespace> with a RoleBinding.
 */ -}}
-{{- if and .Values.api.enabled .Values.api.impersonation .Values.api.impersonation.enabled }}
+{{- if and .Values.tenantRbac .Values.tenantRbac.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
